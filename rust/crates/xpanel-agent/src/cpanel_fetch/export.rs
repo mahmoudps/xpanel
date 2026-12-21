@@ -25,11 +25,19 @@ pub(super) enum Method<'a> {
 }
 
 /// The panels whose own backup tool is run. cPanel and plain servers have their own methods.
-pub(super) const BACKUP_PANELS: [&str; 4] = ["directadmin", "plesk", "hestia", "cyberpanel"];
+/// CyberPanel's tool is not run: its backup has no place for a site's forwarders, FTP accounts,
+/// cron jobs and suspension, for the mail of its child domains or for what its database users
+/// are granted.
+const BACKUP_PANELS: [&str; 3] = ["directadmin", "plesk", "hestia"];
 
 /// The panels whose accounts [`PANEL_STREAM`] can send. DirectAdmin's come from its own backup
 /// only: no stream was measured against a DirectAdmin server.
 pub(super) const STREAM_PANELS: [&str; 3] = ["plesk", "hestia", "cyberpanel"];
+
+/// Whether accounts of `panel` are fetched as its backup or as its stream.
+pub(super) fn is_panel(panel: &str) -> bool {
+    BACKUP_PANELS.contains(&panel) || STREAM_PANELS.contains(&panel)
+}
 
 /// Plesk and CyberPanel name an account by its domain; the others have logins.
 pub(super) fn named_by_domain(panel: &str) -> bool {
@@ -87,15 +95,15 @@ impl<'a> Method<'a> {
             Some(method @ ("panel" | "panelStream")) => {
                 let panel = body["panel"]
                     .as_str()
-                    .filter(|p| BACKUP_PANELS.contains(p))
+                    .filter(|p| is_panel(p))
                     .ok_or_else(|| invalid("the source panel is invalid"))?;
                 let account = body["sourceAccount"]
                     .as_str()
                     .filter(|a| is_panel_account(panel, a))
                     .ok_or_else(|| invalid("the source account is invalid"))?;
                 // A backup has no "changed since": a sync takes the stream, whichever way the
-                // account first came.
-                if method == "panel" && !sync {
+                // account first came. So does a panel whose own backup is never run.
+                if method == "panel" && !sync && BACKUP_PANELS.contains(&panel) {
                     Ok(Self::Panel { panel, account })
                 } else if STREAM_PANELS.contains(&panel) {
                     Ok(Self::PanelStream { panel, account })
@@ -159,10 +167,7 @@ tar --create --gzip --file="$top.tar.gz" -- "$top"
 /// folder. The archive's reader tells its packing from its bytes, so one name serves all.
 ///
 /// HestiaCP has one backup folder and drops its oldest archive at the package's limit: an account
-/// at that limit is refused, and the record of the moved archive is removed again. CyberPanel
-/// writes below the site's home, which its owner controls, so the file is checked after the move;
-/// it packs as the site's user and leaves no archive when that user may not read a file, so its
-/// own last status is the error then.
+/// at that limit is refused, and the record of the moved archive is removed again.
 pub(super) const PANEL_EXPORT: &str = r#"
 set -eu
 umask 077
@@ -184,24 +189,6 @@ directadmin)
 plesk)
     /usr/sbin/plesk bin pleskbackup --domains-name "$account" "--output-file=$made/export.tar" >&2
     one "$made"/*
-    ;;
-cyberpanel)
-    /usr/bin/cyberpanel createBackup --domainName "$account" >/dev/null || :
-    archive=$(newer "/home/$account/backup" "backup-$account-*.tar.gz")
-    if [ -z "$archive" ]; then
-        # The panel packs as the site's user and tells why it failed only in this file of that
-        # user: it is read through one descriptor, and only when that user owns what was opened.
-        status=/home/$account/backup/status
-        owner=$(stat -c %u "/home/$account")
-        reason=
-        if [ "$status" -nt "$dir/start" ]; then
-            reason=$({ [ "$(stat -Lc '%F %u' /proc/self/fd/4)" = "regular file $owner" ] && head -c 240 <&4; } \
-                4< "$status" | tr -c '[:print:]' ' ')
-        fi
-        echo "CyberPanel made no backup${reason:+: $reason}" >&2
-        exit 1
-    fi
-    one $archive
     ;;
 hestia)
     export HESTIA=/usr/local/hestia
@@ -260,6 +247,15 @@ pub(super) fn stream_command<'c>(
 /// `pleskbackup` keeps its working files in Plesk's own dump folders while it runs; CyberPanel
 /// writes its description in `/tmp` first, and its dump options file when it has none yet.
 ///
+/// A stream also carries what the server holds and the panel's backup leaves out. Every dump has
+/// the database's routines and events. HestiaCP's has `hestia/grants.sql` and
+/// `hestia/grants-auth.json`: every account granted one of the databases with all it is granted
+/// and its stored password, as cPanel's `mysql.sql` and `mysql.sql-auth.json` hold them.
+/// CyberPanel's has `stream.json` (the site's suspension, its user's crontab, its FTP accounts,
+/// mail forwardings and pipes, the mailboxes of its child domains, and `SHOW GRANTS` of every
+/// database account) and `child-vmail/<domain>`, the mail folders of those child domains; its
+/// `meta.xml` comes without the owner's key to the old panel's API.
+///
 /// The body is one function, called with no input: the script itself arrives on the input.
 pub(super) const PANEL_STREAM: &str = r#"
 main() {
@@ -307,8 +303,12 @@ hestia)
             for f; do [ ! -f "$f" ] || cp -- "$f" "$s/$kind/$d/hestia/"; done
         done < <(lines "$data/$kind.conf")
     done
-    dump=/usr/bin/mariadb-dump
+    dump=/usr/bin/mariadb-dump client=/usr/bin/mariadb
     [ -f "$dump" ] || dump=mysqldump
+    [ -f "$client" ] || client=mysql
+    sql() { "$client" "--defaults-file=$dir/login" -NBr "$@"; }
+    : > "$dir/grants"
+    : > "$dir/auth"
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         db=$(field "$line" DB)
@@ -327,7 +327,22 @@ hestia)
             "$(field "$server" USER)" "$(field "$server" PASSWORD)" "${port:-3306}" > "$dir/login"
         "$dump" "--defaults-file=$dir/login" --single-transaction --routines --events "$db" \
             | gzip > "$s/db/$db/$db.mysql.sql.gz"
+        # Every account with a grant on this database, one made beside the panel too, with all
+        # it is granted and its stored password. The server keeps the name with `_` escaped.
+        granted="FROM mysql.user u JOIN mysql.db d ON d.User = u.User AND d.Host = u.Host
+            WHERE REPLACE(d.Db, CHAR(92), '') = '$db'"
+        sql -e "SELECT DISTINCT CONCAT('SHOW GRANTS FOR ', QUOTE(u.User), '@', QUOTE(u.Host), ';') $granted" > "$dir/show"
+        sql < "$dir/show" | sed 's/$/;/' >> "$dir/grants"
+        sql -e "SELECT u.User, u.Host, u.plugin, u.authentication_string $granted" >> "$dir/auth"
     done < <(lines "$data/db.conf")
+    sort -u "$dir/grants" > "$s/hestia/grants.sql"
+    # Only a name, a host and a hash that need no escaping are written.
+    sort -u "$dir/auth" | awk -F'\t' '
+        $1 ~ /^[A-Za-z0-9_.-]+$/ && $2 ~ /^[A-Za-z0-9_.%:-]+$/ && $3 == "mysql_native_password" && $4 ~ /^[*][0-9A-Fa-f]+$/ {
+            hosts[$1] = hosts[$1] (hosts[$1] == "" ? "" : ",") "\"" $2 "\":{\"auth_plugin\":\"" $3 "\",\"pass_hash\":\"" $4 "\"}"
+        }
+        END { printf "{"; for (u in hosts) { printf "%s\"%s\":{%s}", sep, u, hosts[u]; sep = "," }; print "}" }
+    ' > "$s/hestia/grants-auth.json"
     # The home without HestiaCP's own server files, its scratch folder and the web logs.
     options=(--anchored --no-wildcards-match-slash "--exclude=home/$account/conf"
         "--exclude=home/$account/tmp" "--exclude=home/$account/web/*/logs/*"
@@ -353,7 +368,7 @@ plesk)
     while IFS= read -r db; do
         [ -n "$db" ] || continue
         named "$db"
-        /usr/sbin/plesk db dump "$db" | gzip > "$s/databases/$db.sql.gz"
+        /usr/sbin/plesk db dump --routines --events "$db" | gzip > "$s/databases/$db.sql.gz"
     done <<< "$databases"
     # What the subscription's system user owns in its folder, and the mail of each of its domains.
     find "$root" -mindepth 1 -maxdepth 1 -user "$owner" ! -name logs -print0 > "$dir/members"
@@ -368,19 +383,31 @@ plesk)
 cyberpanel)
     [ -d "home/$account" ] && [ ! -L "home/$account" ] || fail "CyberPanel has no site $account"
     # The site's description and its dumps by the panel's own functions, the rest as its backup copies it.
-    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" <<'PY'
-import os, shutil, sys
+    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" "$dir/childmail" <<'PY'
+import json, os, shutil, subprocess, sys
 sys.path.insert(0, '/usr/local/CyberCP')
 from xml.etree import ElementTree
 from plogical.backupUtilities import backupUtilities
 from plogical.mysqlUtilities import mysqlUtilities
 from plogical.backupExcludes import SITE_BACKUP_EXCLUDED_NAMES
-site, out, excluded = sys.argv[1:]
+from django.db.utils import ProgrammingError
+from websiteFunctions.models import Websites
+from mailServer.models import Domains, EUsers, Forwardings, Pipeprograms
+from ftp.models import Users as FtpUsers
+site, out, excluded, childmail = sys.argv[1:]
 made, why, meta = backupUtilities.prepareBackupMeta(site, 'stream', out, out, 0)
 if made != 1:
     sys.exit('the site description was not made: %s' % why)
-shutil.move(meta, out + '/meta.xml')
-tree = ElementTree.parse(out + '/meta.xml')
+tree = ElementTree.parse(meta)
+os.remove(meta)
+# The owner's key to the old panel's API opens nothing on the new server: it stays behind.
+for token in tree.getroot().findall('token'):
+    tree.getroot().remove(token)
+tree.write(out + '/meta.xml', encoding='utf-8', xml_declaration=True)
+# The panel's dump command leaves routines and events out; it takes the options that add them.
+build = getattr(mysqlUtilities, 'buildMysqldumpCommand', None)
+if build:
+    mysqlUtilities.buildMysqldumpCommand = staticmethod(lambda *a: build(*a) + ' --routines --events')
 for name in tree.findall('Databases/database/dbName'):
     if mysqlUtilities.createDatabaseBackup(name.text, out, use_compression=False) != 1:
         sys.exit('database %s was not dumped' % name.text)
@@ -394,15 +421,52 @@ for name, prefix in [(site, '')] + [(c, c + '.') for c in children]:
     live = '/etc/letsencrypt/live/' + name
     if os.path.isfile(live + '/fullchain.pem') and os.path.isfile(live + '/privkey.pem'):
         backupUtilities.copyCertificateFiles(live, out, destinationPrefix=name + '.')
+# What the panel's backup has no place for, from the panel's own records and the servers behind it.
+website = Websites.objects.get(domain=site)
+mail = {site} | set(Domains.objects.filter(domain__in=children).values_list('domain', flat=True))
+of_site = lambda rows: [r for r in rows if r.source.rsplit('@', 1)[-1] in mail]
+try:
+    from mailServer.models import PatternForwarding
+    patterns = ['%s (%s)' % (p.pattern, p.domain_id) for p in PatternForwarding.objects.filter(domain_id__in=mail)]
+except (ImportError, ProgrammingError):
+    patterns = []
+accounts = {(u.findtext('dbUser'), u.findtext('dbHost')) for u in tree.findall('Databases/database/databaseUsers')}
+cursor = mysqlUtilities.setupConnection()[1]
+grants = []
+for account in sorted(accounts):
+    cursor.execute('SHOW GRANTS FOR %s@%s', account)
+    grants += [row[0].decode() if isinstance(row[0], bytes) else row[0] for row in cursor.fetchall()]
+cron = subprocess.run(['crontab', '-l', '-u', website.externalApp], capture_output=True, text=True)
+with open(out + '/stream.json', 'w') as f:
+    json.dump({
+        'suspended': website.state == 0,
+        'routines': build is not None,
+        'cron': cron.stdout if cron.returncode == 0 else '',
+        'ftp': [{'user': u.user, 'dir': u.dir, 'password': u.password, 'active': str(u.status) == '1'}
+                for u in FtpUsers.objects.filter(domain=website)],
+        'forwardings': [[r.source, r.destination] for r in of_site(Forwardings.objects.all())],
+        'pipes': [r.source for r in of_site(Pipeprograms.objects.all())],
+        'patterns': patterns,
+        'emails': [{'email': u.email, 'password': u.password}
+                   for u in EUsers.objects.filter(emailOwner_id__in=mail - {site})],
+        'grants': ''.join(g + ';\n' for g in grants),
+    }, f)
 with open(excluded, 'w') as f:
     f.writelines('home/%s/%s\n' % (site, name) for name in SITE_BACKUP_EXCLUDED_NAMES)
+with open(childmail, 'w') as f:
+    f.writelines(d + '\n' for d in sorted(mail - {site}))
 PY
     for f in "$s"/*.sql; do [ ! -f "$f" ] || gzip -- "$f"; done
     u=$(rx "$account")
-    options=(--anchored "--exclude-from=$dir/excluded"
-        "--transform=s,^home/vmail/$u\(/\|\$\),vmail\1,rh" "--transform=s,^home/$u\(/\|\$\),public_html\1,rh")
+    options=(--anchored "--exclude-from=$dir/excluded" "--transform=s,^home/vmail/$u\(/\|\$\),vmail\1,rh"
+        "--transform=s,^home/vmail/,child-vmail/,rh" "--transform=s,^home/$u\(/\|\$\),public_html\1,rh")
     members=("home/$account")
     [ ! -d "home/vmail/$account" ] || members+=("home/vmail/$account")
+    # The mail of a child domain lies beside the site's own, in a folder named after that domain.
+    while IFS= read -r d; do
+        plain "$d"
+        [ ! -d "home/vmail/$d" ] || members+=("home/vmail/$d")
+    done < "$dir/childmail"
     ;;
 *) fail "no stream for $panel" ;;
 esac
@@ -524,7 +588,6 @@ mod tests {
             ("hestia", "bob.smith"),
             ("directadmin", "bob"),
             ("plesk", "shop.example.test"),
-            ("cyberpanel", "shop.example.test"),
         ] {
             assert!(matches!(
                 Method::parse("bob", &body(panel, account), false),
@@ -532,16 +595,13 @@ mod tests {
             ));
             assert!(PANEL_EXPORT.contains(&format!("\n{panel})\n")));
         }
-        // CyberPanel ends without an archive and without an error: its own status is the reason,
-        // read only from this run and only as a file of the site's user.
-        for part in [
-            r#"createBackup --domainName "$account" >/dev/null || :"#,
-            r#"[ "$status" -nt "$dir/start" ]"#,
-            r#"= "regular file $owner" ] && head -c 240 <&4; }"#,
-            r#"echo "CyberPanel made no backup${reason:+: $reason}" >&2"#,
-        ] {
-            assert!(PANEL_EXPORT.contains(part), "{part}");
-        }
+        // CyberPanel's own backup leaves much of a site behind: its tool is never run, and a
+        // site asked for that way comes as the stream.
+        assert!(!PANEL_EXPORT.contains("cyberpanel"));
+        assert!(matches!(
+            Method::parse("bob", &body("cyberpanel", "shop.example.test"), false),
+            Ok(Method::PanelStream { .. })
+        ));
         for (panel, account) in [
             ("cpanel", "bob"),
             ("hestia", "--all"),
@@ -584,6 +644,28 @@ mod tests {
         let mut odd = body("panelStream", "plesk");
         odd["sourceAccount"] = json!("shop.example.test;id");
         assert!(Method::parse("bob", &odd, false).is_err());
+    }
+
+    #[test]
+    fn a_stream_carries_what_a_panels_own_backup_leaves_out() {
+        for part in [
+            // Routines and events in every dump.
+            r#"--single-transaction --routines --events "$db""#,
+            r#"/usr/sbin/plesk db dump --routines --events "$db""#,
+            "build(*a) + ' --routines --events'",
+            // HestiaCP: every account granted a database, with its grants and stored password.
+            r#"sort -u "$dir/grants" > "$s/hestia/grants.sql""#,
+            r#"' > "$s/hestia/grants-auth.json""#,
+            // CyberPanel: the records its backup has no place for, the mail of its child
+            // domains, and never the owner's key to the old panel's API.
+            "tree.getroot().remove(token)",
+            "with open(out + '/stream.json', 'w') as f:",
+            r#""--transform=s,^home/vmail/,child-vmail/,rh""#,
+        ] {
+            assert!(PANEL_STREAM.contains(part), "{part}");
+        }
+        // The description is written once, after the key is taken out of it.
+        assert_eq!(PANEL_STREAM.matches("/meta.xml'").count(), 1);
     }
 
     #[test]

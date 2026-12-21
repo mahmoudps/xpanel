@@ -822,8 +822,9 @@ async fn copy_archive(
             .await?;
         if !out.ok {
             let mut failed = fetch_failed("the source panel's account backup", &out.stderr);
-            // A panel that cannot pack the account (a file its own user may not read, its backup
-            // limit) still lets root read it: the account comes as a stream where there is one.
+            // A panel that cannot pack the account (its backup limit reached since the review, a
+            // tool that fails) still lets root read it: the account comes as a stream where
+            // there is one.
             if !export::STREAM_PANELS.contains(panel) {
                 return Err(failed);
             }

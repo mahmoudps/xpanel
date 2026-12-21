@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use super::export::{BACKUP_PANELS, is_panel_account, named_by_domain};
+use super::export::{is_panel, is_panel_account, named_by_domain};
 use super::*;
 use crate::website_backups::free_bytes;
 
@@ -346,7 +346,7 @@ fn parse_probe(text: &str) -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
-    if BACKUP_PANELS.contains(&panel) {
+    if is_panel(panel) {
         rows = panel_accounts(panel, text)?;
     }
     Ok(json!({

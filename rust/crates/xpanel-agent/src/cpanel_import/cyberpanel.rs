@@ -3,21 +3,31 @@
 //! describes the site, `public_html/` is the whole `/home/<domain>`, `vmail/<user>/Maildir` the
 //! main domain's mail, `<db>.sql` (or `.sql.gz`) the dumps and `<domain>.fullchain.pem` and
 //! `<domain>.privkey.pem` the certificates.
+//!
+//! A backup has no place for the site's forwarders, FTP accounts, cron jobs and suspension, for
+//! the mailboxes of its child domains, or for what each database user is granted, and its dumps
+//! leave routines and events out. A transfer from the server over SSH sends them beside the
+//! same files: `stream.json` holds the records, `child-vmail/<domain>/<user>/Maildir` the mail
+//! of a child domain.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::sync::OnceLock;
 
+use regex::Regex;
 use roxmltree::{Document, Node};
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Walk, account_json, add_domain, crypt_hash, db_hosts, db_user, home_rel,
-    mailbox_address, name_account, parent_of, password_notices, php_of, remote_notice, under,
-    zone_from_records,
+    AccountFacts, Entry, Walk, account_json, add_domain, crypt_hash, db_hosts, db_user,
+    forwarders_json, home_rel, join, mailbox_address, name_account, parent_of, password_notices,
+    php_of, rehome, remote_notice, under, zone_from_records,
 };
 use super::{
-    Kind, Planned, ReadResult, build_databases, build_mailboxes, clip, invalid, is_local_part,
+    Kind, Planned, ReadResult, ReadState, build_databases, build_db_users, build_mailboxes, clip,
+    invalid, is_address, is_local_part,
 };
 
 fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
@@ -40,12 +50,17 @@ fn all<'a>(n: Node<'a, 'a>, list: &str, item: &str) -> Vec<Node<'a, 'a>> {
 /// The source's dump of database users: name, host and stored password per database.
 type DbUsers = Vec<(String, Vec<(String, String, Option<String>)>)>;
 
+/// What `meta.xml` says of the site. Its `token`, the owner's key to the old panel's API, is
+/// never read.
 struct Meta {
     master: String,
     user: String,
+    /// The panel user that owns the site: the panel names FTP accounts after it.
+    owner: Option<String>,
     php: Option<String>,
     contact: Option<String>,
-    account_password: bool,
+    /// The owner's stored panel password.
+    password: Option<String>,
     children: Vec<(String, Option<String>, Option<String>)>,
     aliases: Vec<String>,
     databases: DbUsers,
@@ -130,9 +145,10 @@ fn parse_meta(xml: &str) -> Result<Meta> {
     Ok(Meta {
         master,
         user,
+        owner: text(root, "userName"),
         php: text(root, "phpSelection"),
         contact: text(root, "email"),
-        account_password: text(root, "userPassword").is_some(),
+        password: text(root, "userPassword"),
         children,
         aliases,
         databases,
@@ -141,52 +157,127 @@ fn parse_meta(xml: &str) -> Result<Meta> {
     })
 }
 
-/// `vmail/<user>/Maildir/<rest>` as `mail/<domain>/<user>/<rest>`.
-fn maildir_rel(path: &str, master: &str) -> Option<String> {
-    let rest = under(path, "vmail")?;
-    let (user, rest) = rest.split_once('/').unwrap_or((rest, ""));
-    let user = user.to_ascii_lowercase();
-    if !is_local_part(&user) {
-        return None;
-    }
-    let inner = if rest == "Maildir" {
-        ""
-    } else {
-        rest.strip_prefix("Maildir/")?
-    };
-    Some(super::formats::join(
-        &format!("mail/{master}/{user}"),
-        inner,
-    ))
+/// The records of `stream.json`, as the panel and the servers behind it hold them.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Stream {
+    suspended: bool,
+    /// Whether the dumps hold routines and events: an older panel builds its dump command
+    /// where the stream cannot add them.
+    routines: bool,
+    /// The crontab of the site's system user.
+    cron: String,
+    ftp: Vec<FtpUser>,
+    /// One row per destination; `@<domain>` as the source is the domain's catch-all.
+    forwardings: Vec<(String, String)>,
+    pipes: Vec<String>,
+    patterns: Vec<String>,
+    /// The mailboxes of the child domains.
+    emails: Vec<Email>,
+    /// `SHOW GRANTS` of every account `meta.xml` names.
+    grants: String,
 }
 
-fn on_entry(m: &Meta, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Result<()> {
+#[derive(Deserialize)]
+struct FtpUser {
+    user: String,
+    dir: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    active: bool,
+}
+
+#[derive(Deserialize)]
+struct Email {
+    email: String,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+/// What the walk finds beside the files it stores.
+#[derive(Default)]
+struct Seen {
+    stream: Option<Stream>,
+    /// The mailboxes that have Sieve scripts.
+    sieve: BTreeSet<String>,
+}
+
+/// A bcrypt hash as this server checks it at a sign-in, at a cost it accepts there (the API's
+/// `movable_service_hash`).
+fn bcrypt_hash(field: &str) -> Option<String> {
+    static HASH: OnceLock<Regex> = OnceLock::new();
+    let cost = super::re(&HASH, r"^\$2[aby]\$([0-9]{2})\$[./0-9A-Za-z]{53}$").captures(field)?[1]
+        .parse::<u32>()
+        .ok()?;
+    (4..=13)
+        .contains(&cost)
+        .then(|| format!("{{BLF-CRYPT}}{field}"))
+}
+
+/// The mail domain, the mailbox and the path below it of a mail folder entry: `vmail/<user>/…`
+/// belongs to the main domain, `child-vmail/<domain>/<user>/…` to a child domain.
+fn mailbox_of<'a>(path: &'a str, m: &Meta) -> Option<(String, String, &'a str)> {
+    let (domain, rest) = match under(path, "vmail") {
+        Some(rest) => (m.master.clone(), rest),
+        None => {
+            let (domain, rest) = under(path, "child-vmail")?.split_once('/')?;
+            let domain = domain.to_ascii_lowercase();
+            (m.children.iter().any(|(c, _, _)| *c == domain)).then_some((domain, rest))?
+        }
+    };
+    let (user, inner) = rest.split_once('/').unwrap_or((rest, ""));
+    let user = user.to_ascii_lowercase();
+    is_local_part(&user).then_some((domain, user, inner))
+}
+
+/// `<mailbox>/Maildir/<rest>` as `mail/<domain>/<user>/<rest>`.
+fn maildir_rel(path: &str, m: &Meta) -> Option<String> {
+    let (domain, user, inner) = mailbox_of(path, m)?;
+    let inner = if inner == "Maildir" {
+        ""
+    } else {
+        inner.strip_prefix("Maildir/")?
+    };
+    Some(join(&format!("mail/{domain}/{user}"), inner))
+}
+
+fn on_entry(
+    m: &Meta,
+    seen: &mut Seen,
+    w: &mut Walk<'_>,
+    e: &Entry,
+    body: &mut dyn Read,
+) -> Result<()> {
     let path = e.path.as_str();
     if let Some(rel) = under(path, "public_html") {
         let map = |t: &str| under(t, "public_html").map(str::to_owned);
         return w.home(rel, e, body, &map);
     }
-    if path == "public_html" {
+    if matches!(path, "public_html" | "vmail" | "child-vmail") {
         return Ok(());
     }
-    if path == "vmail" || path.starts_with("vmail/") {
-        match maildir_rel(path, &m.master) {
-            Some(rel) => {
-                let master = m.master.clone();
-                let map = move |t: &str| maildir_rel(t, &master);
-                return w.home(&rel, e, body, &map);
-            }
-            None if e.kind == Kind::Dir => return Ok(()),
-            None => {
-                w.s.warn_once(
-                    "vmail",
-                    "unsupported-item",
-                    format!("{} is not imported", clip(path, 80)),
-                    Some(path),
-                );
-                return Ok(());
-            }
+    if path.starts_with("vmail/") || path.starts_with("child-vmail/") {
+        if let Some(rel) = maildir_rel(path, m) {
+            return w.home(&rel, e, body, &|t| maildir_rel(t, m));
         }
+        // Dovecot keeps a mailbox's Sieve scripts beside its Maildir: this server writes its
+        // own from the filters and autoresponders saved here.
+        match mailbox_of(path, m) {
+            Some((domain, user, inner)) if inner == "sieve" || inner.starts_with("sieve/") => {
+                if e.kind == Kind::File && inner.ends_with(".sieve") {
+                    seen.sieve.insert(format!("{user}@{domain}"));
+                }
+            }
+            _ if e.kind == Kind::Dir => {}
+            _ => w.s.warn_once(
+                "vmail",
+                "unsupported-item",
+                format!("{} is not imported", clip(path, 80)),
+                Some(path),
+            ),
+        }
+        return Ok(());
     }
     if e.kind != Kind::File || path.contains('/') {
         if e.kind == Kind::File {
@@ -197,6 +288,17 @@ fn on_entry(m: &Meta, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Resul
                 Some(path),
             );
         }
+        return Ok(());
+    }
+    if path == "stream.json" {
+        let read = w.text(body, super::GRANTS_CAP, path)?;
+        // The parser's own words can quote the file, which holds password hashes.
+        let stream = read.as_deref().map(serde_json::from_str::<Stream>);
+        seen.stream = Some(
+            stream
+                .and_then(|s| s.ok())
+                .ok_or_else(|| invalid("the stream's stream.json is not readable"))?,
+        );
         return Ok(());
     }
     if let Some(db) = path.strip_suffix(".sql") {
@@ -252,12 +354,221 @@ pub(super) fn read(
         target,
         &format!("/home/{}", m.master),
     )?;
-    w.tar(src, &mut |w, e, body| on_entry(&m, w, e, body))?;
-    finish(m, w, now_iso)
+    let mut seen = Seen::default();
+    w.tar(src, &mut |w, e, body| on_entry(&m, &mut seen, w, e, body))?;
+    finish(m, seen, w, now_iso)
 }
 
-fn finish(m: Meta, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
+/// The database users of a backup: every account it names, with all privileges on its databases.
+fn backup_db_users(
+    s: &mut ReadState,
+    m: &Meta,
+    db_map: &BTreeMap<String, String>,
+) -> (Vec<Value>, Vec<String>) {
+    let mut remote = BTreeSet::new();
+    let mut grouped: BTreeMap<String, (Vec<String>, Option<String>, super::formats::DbGrants)> =
+        BTreeMap::new();
+    for (db, users) in &m.databases {
+        let Some(mapped) = db_map.get(db) else {
+            continue;
+        };
+        for (user, host, password) in users {
+            let entry = grouped.entry(user.clone()).or_default();
+            entry.0.push(host.clone());
+            entry.1 = entry.1.take().or_else(|| password.clone());
+            if !entry.2.iter().any(|(d, _)| d == mapped) {
+                entry.2.push((mapped.clone(), vec!["ALL".to_owned()]));
+            }
+        }
+    }
+    let mut db_users = Vec::new();
+    let mut names = Vec::new();
+    for (user, (hosts, hash, grants)) in grouped {
+        let hosts = db_hosts(s, &user, &hosts, &mut remote);
+        if hosts.is_empty() {
+            continue;
+        }
+        if let Some(u) = db_user(s, &user, &hosts, grants, hash.as_deref()) {
+            db_users.push(u);
+            names.push(user);
+        }
+    }
+    remote_notice(s, &remote);
+    if !names.is_empty() {
+        s.warn(
+            "grants-not-in-backup",
+            format!(
+                "the backup holds no database grants: {} get all privileges on their databases; review them",
+                clip(&names.join(", "), 300)
+            ),
+            None,
+        );
+    }
+    (db_users, remote.into_iter().collect())
+}
+
+/// The stored passwords of `meta.xml` as cPanel's `mysql.sql-auth.json` holds them, which the
+/// reader of the stream's grants takes.
+fn db_auth(m: &Meta) -> String {
+    let mut users = serde_json::Map::new();
+    for (user, host, password) in m.databases.iter().flat_map(|(_, users)| users) {
+        if let (Some(hash), Value::Object(hosts)) = (
+            password,
+            users.entry(user.clone()).or_insert_with(|| json!({})),
+        ) {
+            hosts.insert(
+                host.clone(),
+                json!({ "auth_plugin": "mysql_native_password", "pass_hash": hash }),
+            );
+        }
+    }
+    Value::Object(users).to_string()
+}
+
+/// The stream's forwardings as each mail domain's forwarders and default address. A row from an
+/// address back to itself keeps a copy in that mailbox, as a forwarder of a mailbox always does
+/// here.
+fn mail_routing(
+    s: &mut ReadState,
+    own: &BTreeSet<String>,
+    mailboxes: &[Value],
+    x: &Stream,
+) -> Vec<Value> {
+    let mut domains: BTreeMap<String, (Vec<(String, Vec<String>)>, Vec<String>)> = BTreeMap::new();
+    let mut copied = BTreeSet::new();
+    let mut forwarded = BTreeSet::new();
+    for (source, to) in &x.forwardings {
+        let (source, to) = (
+            source.trim().to_ascii_lowercase(),
+            to.trim().to_ascii_lowercase(),
+        );
+        let Some((local, domain)) = source.split_once('@').filter(|(_, d)| own.contains(*d)) else {
+            s.warn(
+                "forwarder-skipped",
+                format!("invalid forwarder source {}", clip(&source, 100)),
+                None,
+            );
+            continue;
+        };
+        let (forwarders, catch_all) = domains.entry(domain.to_owned()).or_default();
+        if local.is_empty() {
+            catch_all.push(to);
+        } else if to == source {
+            copied.insert(source);
+        } else {
+            forwarders.push((local.to_owned(), vec![to]));
+            forwarded.insert(source);
+        }
+    }
+    let moved: Vec<&str> = forwarded
+        .difference(&copied)
+        .filter(|a| mailboxes.iter().any(|m| m["address"] == a.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !moved.is_empty() {
+        s.warn(
+            "forwarder-keeps-copy",
+            format!(
+                "{} forward without keeping a copy at the source; a copy stays in the mailbox here",
+                clip(&moved.join(", "), 300)
+            ),
+            None,
+        );
+    }
+    for source in &x.pipes {
+        s.warn(
+            "forwarder-unsafe",
+            format!(
+                "{} delivers to a {}; not imported and never executed",
+                clip(source, 100),
+                "pipe"
+            ),
+            None,
+        );
+    }
+    for pattern in &x.patterns {
+        s.warn(
+            "forwarder-skipped",
+            format!(
+                "forwarding pattern {} is not imported; recreate it as forwarders",
+                clip(pattern, 100)
+            ),
+            None,
+        );
+    }
+    domains
+        .into_iter()
+        .map(|(domain, (forwarders, catch_all))| {
+            let default = match catch_all.first() {
+                Some(c) if is_address(c) => json!({ "kind": "forward", "to": [c] }),
+                Some(c) => {
+                    s.warn("default-address-skipped", format!("default address for {domain} ({}) is not imported; unknown recipients are rejected", clip(c, 100)), None);
+                    json!({ "kind": "reject" })
+                }
+                None => json!({ "kind": "reject" }),
+            };
+            forwarders_json(s, &domain, forwarders, default)
+        })
+        .collect()
+}
+
+/// The stream's FTP accounts. The panel names one `<owner>_<name>` and keeps its folder as a
+/// path of the old server; here it signs in as `<name>@<main domain>`.
+fn ftp_accounts(
+    s: &mut ReadState,
+    m: &Meta,
+    own: &BTreeSet<String>,
+    mailboxes: &mut [Value],
+    x: &Stream,
+) -> Vec<Value> {
+    let prefix = m.owner.as_ref().map(|o| format!("{o}_"));
+    let old_home = format!("/home/{}", m.master);
+    let mut out = Vec::new();
+    for f in &x.ftp {
+        if !f.active {
+            s.warn(
+                "ftp-account-skipped",
+                format!(
+                    "FTP account {} is disabled at the source and is not imported",
+                    clip(&f.user, 64)
+                ),
+                None,
+            );
+            continue;
+        }
+        let name = prefix
+            .as_deref()
+            .and_then(|p| f.user.strip_prefix(p))
+            .unwrap_or(&f.user);
+        let login = format!("{}@{}", name.to_ascii_lowercase(), m.master);
+        let before = out.len();
+        super::add_ftp(
+            s,
+            own,
+            mailboxes,
+            &mut out,
+            &login,
+            home_rel(&f.dir, &old_home),
+            crypt_hash(&f.password),
+        );
+        if out.len() > before {
+            s.warn(
+                "ftp-account-renamed",
+                format!(
+                    "FTP account {} signs in as {} here",
+                    clip(&f.user, 64),
+                    clip(&login, 100)
+                ),
+                None,
+            );
+        }
+    }
+    out
+}
+
+fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let s = &mut w.s;
+    let Seen { stream, sieve } = seen;
     let old_home = format!("/home/{}", m.master);
     let mut domains = Vec::new();
     add_domain(
@@ -310,14 +621,7 @@ fn finish(m: Meta, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         return Err(invalid("the archive has no valid main domain"));
     }
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
-    if m.account_password {
-        s.warn(
-            "password-not-kept",
-            "the account password is not imported; a reset is required",
-            None,
-        );
-    }
-    let account = account_json(
+    let mut account = account_json(
         s,
         &m.master,
         AccountFacts {
@@ -329,35 +633,28 @@ fn finish(m: Meta, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             caps: serde_json::Map::new(),
         },
     );
+    // The site's owner signs in here with the password of the old panel.
+    match m.password.as_deref().and_then(bcrypt_hash) {
+        Some(kept) => {
+            account["authString"] = json!(kept);
+            account["passwordResetRequired"] = json!(false);
+        }
+        None => s.warn(
+            "password-not-kept",
+            "the account password is not imported; a reset is required",
+            None,
+        ),
+    }
 
     let (databases, db_map) = build_databases(s);
-    let mut remote = BTreeSet::new();
-    let mut grouped: BTreeMap<String, (Vec<String>, Option<String>, super::formats::DbGrants)> =
-        BTreeMap::new();
-    for (db, users) in &m.databases {
-        let Some(mapped) = db_map.get(db) else {
-            continue;
-        };
-        for (user, host, password) in users {
-            let entry = grouped.entry(user.clone()).or_default();
-            entry.0.push(host.clone());
-            entry.1 = entry.1.take().or_else(|| password.clone());
-            if !entry.2.iter().any(|(d, _)| d == mapped) {
-                entry.2.push((mapped.clone(), vec!["ALL".to_owned()]));
-            }
+    let (db_users, remote) = match &stream {
+        Some(x) => {
+            s.grants = Some(x.grants.clone());
+            s.db_auth = Some(db_auth(&m));
+            build_db_users(s, &db_map)
         }
-    }
-    let mut db_users = Vec::new();
-    for (user, (hosts, hash, grants)) in grouped {
-        let hosts = db_hosts(s, &user, &hosts, &mut remote);
-        if hosts.is_empty() {
-            continue;
-        }
-        if let Some(u) = db_user(s, &user, &hosts, grants, hash.as_deref()) {
-            db_users.push(u);
-        }
-    }
-    remote_notice(s, &remote);
+        None => backup_db_users(s, &m, &db_map),
+    };
 
     // Each record belongs to the zone of the longest domain it falls under.
     let mut zones: BTreeMap<String, Vec<xpanel_os::types::RecordInput>> = BTreeMap::new();
@@ -392,7 +689,11 @@ fn finish(m: Meta, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         .map(|(zone, records)| zone_from_records(s, &zone, records))
         .collect();
 
-    for (email, password) in &m.emails {
+    let streamed = stream.iter().flat_map(|x| &x.emails);
+    let emails: Vec<(&String, &Option<String>)> = (m.emails.iter().map(|(e, p)| (e, p)))
+        .chain(streamed.map(|e| (&e.email, &e.password)))
+        .collect();
+    for (email, password) in &emails {
         let Some((local, domain)) = mailbox_address(s, &own, email) else {
             continue;
         };
@@ -404,21 +705,72 @@ fn finish(m: Meta, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             s.mail_shadow.entry(domain).or_default().insert(local, h);
         }
     }
-    if !m.emails.is_empty() {
+    if !emails.is_empty() {
         s.warn(
             "mail-quota-unknown",
             "the backup holds no mailbox quotas; the imported mailboxes have no quota",
             None,
         );
     }
-    let mailboxes = build_mailboxes(s, &own);
-    let logins: Vec<&Value> = mailboxes.iter().collect();
+    let mut mailboxes = build_mailboxes(s, &own);
+    if !sieve.is_empty() {
+        let list: Vec<&str> = sieve.iter().map(String::as_str).collect();
+        s.warn(
+            "filters-not-imported",
+            format!(
+                "Sieve scripts of {} are not translated; recreate them as filters and autoresponders",
+                clip(&list.join(", "), 300)
+            ),
+            None,
+        );
+    }
+    let (ftp_accounts, mail) = match &stream {
+        Some(x) => {
+            // A job names its files below the old home, which is not the new user's name.
+            let new_home = format!("/home/{}", s.target);
+            let cron = rehome(&x.cron, &s.old_homes, &new_home);
+            s.cron = Some(cron.unwrap_or_else(|| x.cron.clone()));
+            if x.suspended {
+                s.warn(
+                    "site-suspended",
+                    "the site is suspended at the source; suspend the account here after the import",
+                    None,
+                );
+            }
+            if !x.routines && !databases.is_empty() {
+                s.warn(
+                    "routines-not-dumped",
+                    "this CyberPanel version dumps a database without its routines and events; recreate those the site uses after the import",
+                    None,
+                );
+            }
+            let ftp = ftp_accounts(s, &m, &own, &mut mailboxes, x);
+            let mail = mail_routing(s, &own, &mailboxes, x);
+            (ftp, mail)
+        }
+        None => {
+            // What this backup could have held and has no place for; a kind the site cannot
+            // have (mail of child domains without one, grants without a database) is not named.
+            let lacks = match (m.children.is_empty(), databases.is_empty()) {
+                (true, true) => {
+                    "this CyberPanel backup holds no forwarders, FTP accounts or cron jobs and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
+                }
+                (false, true) => {
+                    "this CyberPanel backup holds no forwarders, FTP accounts, cron jobs or mailboxes of child domains and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
+                }
+                (true, false) => {
+                    "this CyberPanel backup holds no forwarders, FTP accounts, cron jobs, database grants, routines or events and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
+                }
+                (false, false) => {
+                    "this CyberPanel backup holds no forwarders, FTP accounts, cron jobs, mailboxes of child domains, database grants, routines or events and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
+                }
+            };
+            s.warn("not-in-backup", lacks, None);
+            (Vec::new(), Vec::new())
+        }
+    };
+    let logins: Vec<&Value> = mailboxes.iter().chain(&ftp_accounts).collect();
     password_notices(s, &db_users, &logins);
-    s.warn(
-        "not-in-backup",
-        "CyberPanel backups hold no forwarders, FTP accounts or cron jobs; recreate them after the import",
-        None,
-    );
     w.dns_leftovers(
         &zones,
         &[("default._domainkey", &["TXT"], super::formats::OLD_DKIM)],
@@ -428,11 +780,11 @@ fn finish(m: Meta, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         domains,
         databases,
         db_users,
-        remote: remote.into_iter().collect(),
+        remote,
         zones,
         mailboxes,
-        ftp_accounts: Vec::new(),
-        mail: Vec::new(),
+        ftp_accounts,
+        mail,
     };
     w.finish(planned, now_iso)
 }
@@ -449,6 +801,8 @@ fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::super::formats::tests::{Item, codes, gz, plan_of, staged, tar_of};
 
     const META: &str = r#"<?xml version="1.0" ?>
@@ -459,6 +813,7 @@ mod tests {
   <phpSelection>PHP 8.2</phpSelection>
   <externalApp>shope1234</externalApp>
   <userName>admin</userName><userPassword>$2b$12$abc</userPassword>
+  <token>Basic b2xkLXBhbmVsLWtleQ==</token>
   <email>Owner@Shop.Example</email>
   <ChildDomains>
     <domain><domain>blog.shop.example</domain><phpSelection>PHP 8.1</phpSelection><path>/home/shop.example/blog</path><state>1</state></domain>
@@ -494,7 +849,9 @@ mod tests {
                 "./public_html/blog/index.html",
             ),
             Item::File("./vmail/info/Maildir/cur/1", b"Subject: hi\n"),
-            Item::File("./vmail/info/sieve/x", b"x"),
+            Item::File("./vmail/info/sieve/rules.sieve", b"keep;"),
+            Item::File("./vmail/info/sieve/.dovecot.svbin", b"x"),
+            Item::File("./vmail/info/notes", b"x"),
             Item::File("./shope_wp.sql", b"CREATE TABLE t (id int);\n"),
             Item::File("./shope_wp.backup.json", b"{}"),
             Item::File("./vhost.conf", b"x"),
@@ -502,6 +859,11 @@ mod tests {
         ]));
         let read = plan_of(&archive).unwrap();
         let plan = &read.plan;
+        // The owner's key to the old panel's API is in the description and nowhere in the plan.
+        assert!(META.contains("b2xkLXBhbmVsLWtleQ"));
+        for part in [plan.to_string(), format!("{:?}", read.unmapped)] {
+            assert!(!part.contains("b2xkLXBhbmVsLWtleQ"));
+        }
         assert_eq!(plan["format"], "cyberpanel");
         assert_eq!(plan["sourceUsername"], "shope1234");
         assert_eq!(plan["account"]["primaryDomain"], "shop.example");
@@ -565,10 +927,23 @@ mod tests {
             "password-not-kept",
             "mail-quota-unknown",
             "not-in-backup",
+            "grants-not-in-backup",
+            "filters-not-imported",
             "database-renamed",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }
+        // The users that get every privilege for want of grants are named, and so is the
+        // mailbox whose Sieve script stays behind.
+        assert!(privileges(&plan["dbUsers"][0]).contains(&"DROP"));
+        assert!(message(plan, "grants-not-in-backup").contains(": shope_wp get all privileges"));
+        assert!(message(plan, "not-in-backup").contains(
+            "cron jobs, mailboxes of child domains, database grants, routines or events and not"
+        ));
+        assert!(
+            message(plan, "filters-not-imported")
+                .starts_with("Sieve scripts of info@shop.example ")
+        );
     }
 
     #[test]
@@ -586,6 +961,30 @@ mod tests {
             b"<!DOCTYPE x [<!ENTITY a 'b'>]><metaFile/>",
         )]));
         assert!(plan_of(&archive).is_err());
+        // A description that cannot be read is refused without a word of what it holds.
+        let broken = META.replace("</metaFile>", "");
+        let refused = plan_of(&gz(&tar_of(&[Item::File("./meta.xml", broken.as_bytes())])));
+        let said = refused.unwrap_err().message;
+        assert!(said.starts_with("meta.xml is not readable: "), "{said}");
+        assert!(
+            !said.contains("b2xkLXBhbmVsLWtleQ") && !said.contains("$2b$"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_backup_names_only_the_kinds_its_site_could_have_had() {
+        // No child domain and no database: nothing is said of their mail, grants or routines.
+        let start = META.find("<ChildDomains>").unwrap();
+        let end = META.find("<Aliases>").unwrap();
+        let plain = format!("{}{}", &META[..start], &META[end..]);
+        let archive = gz(&tar_of(&[Item::File("./meta.xml", plain.as_bytes())]));
+        let plan = plan_of(&archive).unwrap().plan;
+        assert_eq!(
+            message(&plan, "not-in-backup"),
+            "this CyberPanel backup holds no forwarders, FTP accounts or cron jobs and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
+        );
+        assert!(!codes(&plan).contains(&"grants-not-in-backup".to_owned()));
     }
 
     #[test]
@@ -602,6 +1001,11 @@ mod tests {
             Item::File("./vhost.conf", b"x"),
             Item::File("./meta.xml", META.as_bytes()),
         ]));
+        // The server grants the one user what a backup assumes: all privileges on its database.
+        let records = json!({
+            "routines": true,
+            "grants": "GRANT USAGE ON *.* TO `shope_wp`@`localhost` IDENTIFIED BY PASSWORD '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19';\nGRANT ALL PRIVILEGES ON `shope\\_wp`.* TO `shope_wp`@`localhost`;\n",
+        });
         // The panel's records first, in no order of their own, then the two folders as tar
         // reads them from the disk; the panel's own top folders are left on the source.
         let stream = gz(&tar_of(&[
@@ -609,6 +1013,7 @@ mod tests {
             Item::File("./blog.shop.example.vhost.conf", b"x"),
             Item::File("./shope_wp.backup.json", b"{}"),
             Item::File("./shope_wp.sql.gz", &packed_sql),
+            Item::File("./stream.json", records.to_string().as_bytes()),
             Item::File("./vhost.conf", b"x"),
             Item::File("./meta.xml", META.as_bytes()),
             Item::Dir("public_html"),
@@ -644,5 +1049,233 @@ mod tests {
             assert_eq!(streamed.get(path), Some(bytes), "{path}");
         }
         assert_eq!(streamed["mail/shop.example/info/cur/1"], b"Subject: hi\n");
+    }
+
+    /// A bcrypt hash in shape only.
+    const BCRYPT: &str = "$2b$12$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234";
+    const NATIVE: &str = "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19";
+
+    /// The description of a site whose owner's password is one this server keeps, with the
+    /// accounts the panel finds granted on its database.
+    fn live_meta() -> String {
+        let users = format!(
+            "<databaseUsers><dbUser>shope_wp</dbUser><dbHost>203.0.113.7</dbHost><password>{NATIVE}</password></databaseUsers>\
+             <databaseUsers><dbUser>shope_ro</dbUser><dbHost>localhost</dbHost><password>{NATIVE}</password></databaseUsers>\
+             </database>"
+        );
+        META.replace(
+            "$2b$12$abc</userPassword>",
+            &format!("{BCRYPT}</userPassword>"),
+        )
+        .replace("</database>", &users)
+    }
+
+    /// What a database user may do on its first database.
+    fn privileges(user: &Value) -> Vec<&str> {
+        let list = user["grants"][0]["privileges"].as_array().unwrap();
+        list.iter().map(|p| p.as_str().unwrap()).collect()
+    }
+
+    fn message(plan: &Value, code: &str) -> String {
+        let w = plan["warnings"].as_array().unwrap();
+        let w = w.iter().find(|w| w["code"] == code);
+        w.unwrap_or_else(|| panic!("{code} in {:?}", codes(plan)))["message"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_stream_brings_what_a_backup_has_no_place_for() {
+        let sha = format!("$6$salt${}", "f".repeat(86));
+        let grants = format!(
+            "GRANT USAGE ON *.* TO `shope_wp`@`203.0.113.7` IDENTIFIED BY PASSWORD '{NATIVE}';\n\
+             GRANT ALL PRIVILEGES ON `shope\\_wp`.* TO `shope_wp`@`203.0.113.7`;\n\
+             GRANT USAGE ON *.* TO `shope_wp`@`localhost` IDENTIFIED BY PASSWORD '{NATIVE}';\n\
+             GRANT ALL PRIVILEGES ON `shope\\_wp`.* TO `shope_wp`@`localhost`;\n\
+             GRANT USAGE ON *.* TO `shope_ro`@`localhost` IDENTIFIED BY PASSWORD '{NATIVE}';\n\
+             GRANT SELECT ON `shope\\_wp`.* TO `shope_ro`@`localhost`;\n"
+        );
+        let records = json!({
+            "suspended": true, "routines": true,
+            "cron": "*/15 * * * * /usr/bin/php /home/shop.example/public_html/cron.php\n",
+            "ftp": [
+                { "user": "admin_uploads", "dir": "/home/shop.example/public_html/uploads", "password": sha, "active": true },
+                { "user": "admin_etc", "dir": "/etc", "password": sha, "active": true },
+                { "user": "admin_old", "dir": "/home/shop.example", "password": sha, "active": false },
+            ],
+            "forwardings": [
+                ["info@shop.example", "info@shop.example"],
+                ["info@shop.example", "someone@elsewhere.test"],
+                ["sales@shop.example", "info@shop.example"],
+                ["team@blog.shop.example", "someone@elsewhere.test"],
+                ["@shop.example", "info@shop.example"],
+                ["x@elsewhere.test", "info@shop.example"],
+            ],
+            "pipes": ["robot@shop.example"],
+            "patterns": ["^order-.*@ (shop.example)"],
+            "emails": [{ "email": "team@blog.shop.example", "password": format!("{{CRYPT}}{sha}") }],
+            "grants": grants,
+        });
+        let meta = live_meta();
+        let stream = gz(&tar_of(&[
+            Item::Dir("./"),
+            Item::File("./shope_wp.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
+            Item::File("./stream.json", records.to_string().as_bytes()),
+            Item::File("./meta.xml", meta.as_bytes()),
+            Item::Dir("public_html"),
+            Item::File("public_html/public_html/index.php", b"<?php echo 1;"),
+            Item::Dir("vmail"),
+            Item::File("vmail/info/Maildir/cur/1", b"Subject: hi\n"),
+            Item::Dir("child-vmail"),
+            Item::Dir("child-vmail/blog.shop.example"),
+            Item::Dir("child-vmail/blog.shop.example/team"),
+            Item::File(
+                "child-vmail/blog.shop.example/team/Maildir/cur/2",
+                b"Subject: team\n",
+            ),
+            Item::File(
+                "child-vmail/blog.shop.example/team/sieve/away.sieve",
+                b"vacation \"out\";",
+            ),
+            Item::File(
+                "child-vmail/elsewhere.test/x/Maildir/cur/3",
+                b"Subject: not ours\n",
+            ),
+        ]));
+        let (read, stored) = staged(&stream);
+        let plan = &read.plan;
+        let c = codes(plan);
+
+        // The owner signs in with the password of the old panel.
+        assert_eq!(
+            plan["account"]["authString"],
+            format!("{{BLF-CRYPT}}{BCRYPT}")
+        );
+        assert_eq!(plan["account"]["passwordResetRequired"], false);
+
+        // Each database user has what the server grants it, from where it is granted.
+        let user = |name: &str| {
+            let users = plan["dbUsers"].as_array().unwrap();
+            users
+                .iter()
+                .find(|u| u["sourceName"] == name)
+                .unwrap()
+                .clone()
+        };
+        assert!(privileges(&user("shope_wp")).contains(&"DROP"));
+        assert_eq!(
+            user("shope_wp")["hosts"],
+            json!(["203.0.113.7", "localhost"])
+        );
+        assert_eq!(privileges(&user("shope_ro")), ["SELECT"]);
+        assert_eq!(
+            user("shope_ro")["grants"][0]["database"],
+            "shope1234_shope_wp"
+        );
+        assert_eq!(user("shope_ro")["authString"], NATIVE);
+        assert_eq!(plan["remoteDbHosts"], json!(["203.0.113.7"]));
+
+        // The mailbox of a child domain comes with its password and its mail.
+        let team = plan["mailboxes"].as_array().unwrap();
+        let team = team
+            .iter()
+            .find(|m| m["address"] == "team@blog.shop.example")
+            .unwrap();
+        assert_eq!(team["hasMaildir"], true);
+        assert_eq!(team["passwordResetRequired"], false);
+        assert_eq!(
+            stored["mail/blog.shop.example/team/cur/2"],
+            b"Subject: team\n"
+        );
+        assert!(!stored.keys().any(|k| k.contains("elsewhere.test")));
+        assert!(message(plan, "filters-not-imported").contains(" team@blog.shop.example "));
+
+        // One FTP account moves; the two that cannot are named with the reason.
+        assert_eq!(
+            plan["ftpAccounts"],
+            json!([{
+                "login": "uploads@shop.example", "ftpDir": "public_html/uploads",
+                "passwordResetRequired": false, "authString": format!("{{SHA512-CRYPT}}{sha}"),
+            }])
+        );
+        assert_eq!(
+            message(plan, "ftp-account-renamed"),
+            "FTP account admin_uploads signs in as uploads@shop.example here"
+        );
+        assert_eq!(c.iter().filter(|c| *c == "ftp-account-skipped").count(), 2);
+
+        // A row from a mailbox to itself is the copy it keeps; `@domain` is the catch-all.
+        assert_eq!(
+            plan["mail"],
+            json!([
+                { "domain": "blog.shop.example", "defaultAddress": { "kind": "reject" },
+                  "forwarders": [{ "local": "team", "to": ["someone@elsewhere.test"] }] },
+                { "domain": "shop.example",
+                  "defaultAddress": { "kind": "forward", "to": ["info@shop.example"] },
+                  "forwarders": [
+                      { "local": "info", "to": ["someone@elsewhere.test"] },
+                      { "local": "sales", "to": ["info@shop.example"] },
+                  ] },
+            ])
+        );
+        assert!(
+            message(plan, "forwarder-keeps-copy").starts_with("team@blog.shop.example forward")
+        );
+        assert!(
+            message(plan, "forwarder-unsafe").starts_with("robot@shop.example delivers to a pipe")
+        );
+
+        // A job names its files in the new home.
+        assert_eq!(
+            plan["cronJobs"][0]["command"],
+            "/usr/bin/php /home/shope1234/public_html/cron.php"
+        );
+        for code in [
+            "site-suspended",
+            "cron-paused",
+            "forwarder-skipped",
+            "unsupported-item",
+        ] {
+            assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
+        }
+        for code in [
+            "not-in-backup",
+            "grants-not-in-backup",
+            "routines-not-dumped",
+        ] {
+            assert!(!c.contains(&code.to_owned()), "{code} in {c:?}");
+        }
+        // The one password still to set is the mailbox's, whose hash is not one kept here.
+        assert!(
+            !plan["warnings"]
+                .to_string()
+                .contains("the account password is not imported")
+        );
+    }
+
+    #[test]
+    fn a_stream_says_when_its_dumps_lack_routines_and_an_unreadable_one_is_refused() {
+        let archive = |records: &[u8]| {
+            gz(&tar_of(&[
+                Item::File("./shope_wp.sql", b"CREATE TABLE t (id int);\n"),
+                Item::File("./stream.json", records),
+                Item::File("./meta.xml", META.as_bytes()),
+            ]))
+        };
+        let plan = plan_of(&archive(b"{}")).unwrap().plan;
+        let c = codes(&plan);
+        assert!(c.contains(&"routines-not-dumped".to_owned()), "{c:?}");
+        // Records without grants give no user a privilege it may not have had.
+        assert_eq!(plan["dbUsers"], json!([]));
+        assert!(!c.contains(&"grants-not-in-backup".to_owned()), "{c:?}");
+
+        let refused = plan_of(&archive(
+            br#"{"ftp":[{"user":"a","password":"$6$not-shown"}]}"#,
+        ));
+        assert_eq!(
+            refused.unwrap_err().message,
+            "the stream's stream.json is not readable"
+        );
     }
 }

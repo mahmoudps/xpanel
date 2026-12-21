@@ -237,8 +237,12 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             job["sourceAccount"] = row["sourceAccount"].clone();
             // The panel gathers the account first and packs it afterwards.
             let packed = bytes.unwrap_or_default().saturating_mul(2);
+            // CyberPanel's own backup has no place for a site's forwarders, FTP accounts, cron
+            // jobs and suspension, for the mail of its child domains or for what its database
+            // users are granted: the server sends the site as it lies there.
+            let partial = source["panel"] == "cyberpanel";
             if streams(&source["panel"])
-                && (row["exportable"] != true || packed > free.saturating_sub(RESERVE))
+                && (partial || row["exportable"] != true || packed > free.saturating_sub(RESERVE))
             {
                 // Only the settings and the database dumps are staged on the source.
                 "panelStream"
@@ -504,7 +508,7 @@ mod tests {
                 plan.view["blocking"].clone(),
             )
         };
-        for panel in ["hestia", "plesk", "cyberpanel"] {
+        for panel in ["hestia", "plesk"] {
             inventory["source"]["panel"] = json!(panel);
             inventory["source"]["freeBytes"] = json!(10_000_000_000u64);
             inventory["accounts"][0]["exportable"] = json!(true);
@@ -519,6 +523,11 @@ mod tests {
         }
         inventory["source"]["panel"] = json!("directadmin");
         assert_eq!(method(&inventory), (json!("panel"), json!(["sourceSpace"])));
+        // A CyberPanel site is streamed with all the room a backup could ask for: its own
+        // backup leaves much of a site behind.
+        inventory["source"]["panel"] = json!("cyberpanel");
+        inventory["source"]["freeBytes"] = json!(10_000_000_000u64);
+        assert_eq!(method(&inventory), (json!("panelStream"), json!([])));
     }
 
     #[test]
