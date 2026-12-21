@@ -546,7 +546,8 @@
       "rsync": "Settings and databases with pkgacct, home via rsync",
       "tar": "Settings and databases with pkgacct, home via tar",
       "site": "Site files from public_html",
-      "panel": "The source panel's own account backup"
+      "panel": "The source panel's own account backup",
+      "panelStream": "Settings and databases from the source panel, files straight from its disk"
     },
     "checks": {
       "sourceSpace": "Insufficient or unknown free space on the source. Check the export volume.",
