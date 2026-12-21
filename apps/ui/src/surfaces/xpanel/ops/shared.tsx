@@ -3,6 +3,7 @@ import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import type { PhpVersionChoice } from '../../../lib/php-versions.ts'
 import type { CapabilityState, LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -36,6 +37,7 @@ export interface OwnedDomainItem {
 export interface DomainsWorkspaceResponse {
   readonly revision?: string
   readonly domains?: readonly OwnedDomainItem[]
+  readonly phpVersions?: readonly PhpVersionChoice[]
 }
 
 export function tr(locale: LocaleCode, en: string, ar: string): string {
@@ -73,6 +75,7 @@ export function formatApiError(err: unknown, fallback: string): { message: strin
 }
 
 const NO_DOMAINS: readonly OwnedDomainItem[] = []
+const NO_PHP_VERSIONS: readonly PhpVersionChoice[] = []
 
 export function useOwnedDomains() {
   const { data, loading, error, reload } = useLiveResource(async (signal) => {
@@ -80,11 +83,13 @@ export function useOwnedDomains() {
     return {
       domains: Array.isArray(res.domains) ? res.domains : NO_DOMAINS,
       revision: typeof res.revision === 'string' ? res.revision : null,
+      phpVersions: Array.isArray(res.phpVersions) ? res.phpVersions : NO_PHP_VERSIONS,
     }
   })
 
   return {
     domains: data?.domains ?? NO_DOMAINS,
+    phpVersions: data?.phpVersions ?? NO_PHP_VERSIONS,
     revision: data?.revision ?? null,
     loading,
     error: error ? formatApiError(error, 'Could not load domains').message : null,

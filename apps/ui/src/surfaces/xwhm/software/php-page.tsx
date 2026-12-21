@@ -37,6 +37,7 @@ import {
 import { bi, biTpl } from './shared.tsx'
 import { PhpDomainAssignments, type PhpDomainRow } from './php-domain-assignments.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { phpVersionLabel, type PhpLifecycle, type PhpVersionChoice } from '../../../lib/php-versions.ts'
 
 interface FpmSettings {
   readonly mode: 'ondemand' | 'dynamic' | 'static'
@@ -74,7 +75,7 @@ interface PhpManageVersion {
   readonly fpmInstalled: boolean
   readonly ini: Record<string, string> | null
   readonly extensions: readonly PhpManageExtension[]
-  readonly lifecycle: { readonly state: string; readonly activeUntil: string | null; readonly securityUntil: string | null }
+  readonly lifecycle: PhpLifecycle | null
   readonly domainCount: number
   readonly accountCount: number
 }
@@ -93,6 +94,7 @@ interface PhpManagePayload {
   readonly defaultVersion: string
   readonly versions: readonly PhpManageVersion[]
   readonly installable: readonly string[]
+  readonly buildable?: readonly PhpVersionChoice[]
   readonly domains?: readonly PhpDomainRow[]
   readonly exceptions: readonly PhpExceptionRow[]
   readonly exceptionsRevision: string
@@ -326,8 +328,10 @@ export function PhpPage(props: WorkspacePageProps) {
       header: bi(locale, 'Support lifecycle', 'دورة الدعم'),
       cell: r => (
         <div className="space-y-1">
-          <StatusBadge tone={stateTone(r.lifecycle.state)} label={stateLabel(locale, r.lifecycle.state)} />
-          {r.lifecycle.securityUntil && (
+          {r.lifecycle && (
+            <StatusBadge tone={stateTone(r.lifecycle.state)} label={stateLabel(locale, r.lifecycle.state)} />
+          )}
+          {r.lifecycle?.securityUntil && (
             <div className="text-[12px] text-muted">
               <Bdi>{r.lifecycle.securityUntil}</Bdi>
             </div>
@@ -374,7 +378,7 @@ export function PhpPage(props: WorkspacePageProps) {
             <Button
               size="sm"
               variant="secondary"
-              disabled={busy || !canWrite || isDefault || !r.fpmInstalled || r.lifecycle.state === 'end-of-life'}
+              disabled={busy || !canWrite || isDefault || !r.fpmInstalled}
               onClick={async () => {
                 if (!manage?.revision) return
                 setBusy(true)
@@ -602,8 +606,11 @@ export function PhpPage(props: WorkspacePageProps) {
                               ariaLabel={bi(locale, 'Installable PHP version', 'إصدار PHP القابل للتثبيت')}
                               value={installCandidate}
                               onValueChange={setInstallCandidate}
-                              className="w-36"
-                              options={manage.installable.map(v => ({ value: v, label: `PHP ${v}` }))}
+                              className="w-56"
+                              options={manage.installable.map(v => ({
+                                value: v,
+                                label: phpVersionLabel(locale, v, manage.buildable?.find(b => b.version === v)?.lifecycle),
+                              }))}
                             />
                             <Button
                               size="sm"

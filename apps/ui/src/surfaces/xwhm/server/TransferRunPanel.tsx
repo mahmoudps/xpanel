@@ -177,6 +177,11 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
     }
   }, [rows])
   const left = counts.total - counts.done
+  // What the run did about PHP versions this server lacked; a retry repeats a line, shown once.
+  const phpNotes = useMemo(
+    () => [...new Set((session.log ?? []).filter(e => e.event === 'php').map(e => e.detail))],
+    [session.log],
+  )
   const recovery = rows.some(row => row.result?.recoveryRequired && (row.progress?.phase === 'done' || row.progress?.phase === 'failed'))
   const canRetry = !recovery && (session.state === 'failed' || session.state === 'cancelled') && left > 0 && entry.digest !== null
 
@@ -345,6 +350,11 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
           )}
           {session.state === 'applying' && ` ${bi(locale, 'This view updates as each account moves.', 'يتحدّث هذا العرض مع نقل كل حساب.')}`}
         </p>
+        {phpNotes.length > 0 && (
+          <ul className="space-y-1 p-0 list-none text-sm text-text-2">
+            {phpNotes.map(note => <li key={note}>{note}</li>)}
+          </ul>
+        )}
         {recovery ? (
           <ErrorState message={bi(locale,
             'Retry is blocked. DNS or mail may still point to the destination. Check both servers for new messages and data before starting a new transfer.',

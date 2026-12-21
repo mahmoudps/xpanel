@@ -27,6 +27,7 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { useLiveForm, useLiveResource, type LiveForm } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { FolderPathField, withoutHome } from '../files/FolderPathField.tsx'
@@ -44,7 +45,6 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 
-const PHP_VERSIONS = ['8.4', '8.3', '8.2', '8.1', '8.0', '7.4'] as const
 
 function parseKeyValueLines(raw: string, separator: '=' | ':'): Record<string, string> {
   const result: Record<string, string> = {}
@@ -647,7 +647,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         value={phpVersion}
                         onValueChange={setPhpVersion}
                         disabled={isAlias || saving}
-                        options={PHP_VERSIONS.map(v => ({ value: v, label: `PHP ${v}` }))}
+                        options={phpVersionChoices(locale, workspace?.phpVersions, phpVersion)}
                       />
                     )}
                   </Field>

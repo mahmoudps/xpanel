@@ -17,6 +17,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -139,7 +140,6 @@ interface AccountPhpIniView {
   readonly previewText: string
 }
 
-const PHP_VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'] as const
 const PHP_HANDLERS = ['fpm', 'cgi', 'suphp', 'lsphp'] as const
 const PHP_INI_KEYS = [
   'memory_limit',
@@ -154,7 +154,7 @@ const PHP_INI_KEYS = [
 export function PhpPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const { domains, revision, loading: domainsLoading, error: domainsError, reload: reloadDomains } = useOwnedDomains()
+  const { domains, phpVersions, revision, loading: domainsLoading, error: domainsError, reload: reloadDomains } = useOwnedDomains()
 
   const phpDomains = useMemo(() => domains.filter(d => d.kind !== 'alias' && d.siteType === 'php'), [domains])
   const [domainId, setDomainId] = useState('')
@@ -273,7 +273,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                       id={id}
                       value={phpVersion}
                       onValueChange={setPhpVersion}
-                      options={PHP_VERSIONS.map(v => ({ value: v, label: `PHP ${v}` }))}
+                      options={phpVersionChoices(locale, phpVersions, phpVersion)}
                     />
                   )}
                 </Field>
