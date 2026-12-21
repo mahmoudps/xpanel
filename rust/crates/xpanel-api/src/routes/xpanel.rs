@@ -84,6 +84,13 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/account/team/{id}/{action}", post(team_member_action))
         .route("/api/account/team-audit", get(team_audit_list))
+        .route(
+            "/api/account/alerting/{*rest}",
+            get(account_alerting)
+                .post(account_alerting)
+                .put(account_alerting)
+                .delete(account_alerting),
+        )
         .route("/api/account/announcements", get(announcements_list))
         .route(
             "/api/account/announcements/{id}/dismiss",
@@ -751,6 +758,32 @@ async fn assert_active_owner(
         ));
     }
     Ok((caller, account))
+}
+
+/// Alerting for the account owner: its own alerts, channels, quiet hours and delivery log.
+async fn account_alerting(
+    State(state): State<AppState>,
+    Path(rest): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/account/alerting/{rest}");
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &method,
+        &path,
+        "account.alerting",
+    )
+    .await?;
+    let scope = Some(AuditScope {
+        account_id: Some(account.id.clone()),
+        reseller_id: account.owner_id.clone(),
+    });
+    crate::alerting::forward(&state, &caller, method, &rest, &body, scope).await
 }
 
 async fn assert_domain_access(

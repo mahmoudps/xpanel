@@ -251,7 +251,7 @@ pub fn parse_report(text: &str, target: &str) -> Report {
 }
 
 /// Root scans and every owner's scans, so the root quarantine acts on both.
-fn is_scan_kind(kind: &str) -> bool {
+pub(crate) fn is_scan_kind(kind: &str) -> bool {
     kind.strip_prefix(SCAN_JOB_KIND)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
 }
@@ -265,7 +265,7 @@ fn first_exit_code(job: &DurableJobRecord) -> Option<i64> {
 }
 
 /// clamscan(1): 0 no virus found, 1 virus(es) found, 2 error.
-fn scan_result(job: &DurableJobRecord) -> &'static str {
+pub(crate) fn scan_result(job: &DurableJobRecord) -> &'static str {
     match (job.status.as_str(), first_exit_code(job)) {
         ("queued" | "running", _) => "pending",
         ("cancelled", _) => "cancelled",

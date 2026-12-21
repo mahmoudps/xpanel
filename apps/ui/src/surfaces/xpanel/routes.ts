@@ -45,6 +45,18 @@ export const xpanelManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xpanel.site-health"
         },
         {
+          "id": "alerts",
+          "name": "Alerts",
+          "route": "/alerts",
+          "template": "list",
+          "primaryAction": "Add channel",
+          "roles": [
+            "owner"
+          ],
+          "disposition": "verified",
+          "summaryKey": "nav.pages.xpanel.alerts"
+        },
+        {
           "id": "server-information",
           "name": "Server information",
           "route": "/server-information",

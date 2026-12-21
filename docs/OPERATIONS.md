@@ -21,15 +21,6 @@ journalctl -u xpanel-agent.service -n 100 --no-pager
 
 During generation activation, Apache and Dovecot reload when their managed files change, including removals and repairs to missing or edited files. A forced apply with identical inputs keeps a running service up and still starts a stopped one. Apache log rotation retains its separate reload to reopen the logs.
 
-### Monitoring alerts
-
-With **Monitoring alert** enabled in xWHM notifications, **Critical only** defers email for a warning.
-Other configured channels receive the warning once. The first evaluation outside quiet hours that
-finds the same incident at critical severity queues the deferred email for normal delivery.
-It keeps the original incident start time. A restart or another rise in severity does not schedule
-another firing for that channel. A clear result triggers the usual resolution notice, and disabling
-the rule closes the incident silently.
-
 ## Command-line tools
 
 | Tool | Purpose |
@@ -367,6 +358,61 @@ the status pages never pass the rules.
 The engine reads the first part of a large request body and lets the rest pass, so an upload is not
 refused for its size. The rules take about 25 MB of memory in the nginx master process, up to 70 MB
 after a reload. To remove the package, switch the firewall off first.
+
+## Alerting
+
+Alerts cover security (SSH and panel sign-ins, lockouts, SSH bans, malware, two-factor changes) and monitoring
+(load, memory, swap, disks, inodes, services, configuration drift, certificates, reboots, bandwidth, backups, failed
+jobs and upgrades, account disk and bandwidth). The design is in [the alerting note](planning/ALERTING.md).
+
+- **Where.** xWHM → Monitoring → Alerts for root (every alert) and resellers (their accounts' alerts); xPanel →
+  General → Alerts for account owners (their own account). Each page has Inbox, Rules, Channels, Delivery log and
+  Quiet hours, and updates live through the `alert.changed` event.
+- **Pipeline.** The agent runs one pass every 60 seconds: event sources every pass, condition checks every 5 minutes
+  (Evaluate now runs them at once). A repeat of an open alert raises its count instead of a new notice; a condition
+  must pass twice in a row before its alert resolves, so a flapping check does not page twice. Acknowledge stops the
+  escalation of an alert; Resolve closes it, and the next failure opens it again as *Firing again*.
+- **Rules.** Root saves which rules run, their limits and severities in `server/alerting/rules.json`. Resellers and
+  owners read the rules and mute the ones they do not want on the Quiet hours tab. The SSH sign-in rule follows the
+  switch on the SSH page. Turning off a security rule asks for confirmation; nothing else does.
+- **Channels.** Each owner keeps up to 10 in `<scope>/alerting/channels.json`: email (through the panel's own mail
+  server), Telegram (bot token and chat id), SMS (Twilio account SID, sender and auth token, or an HTTPS gateway that
+  takes `{ "to", "text" }` with a bearer token) and webhooks. A channel without its token is saved and shows **Not
+  configured**; nothing is sent to it and the log says so. Every channel has **Send test**, which reports what the
+  receiver answered.
+- **Secrets.** Tokens are written once, stored by the agent in `<scope>/alerting/secrets.json` (root, `0600`) and
+  never returned by the API, written to the audit log or put on a command line: the agent passes them to `curl` on
+  standard input. The page shows only whether a token is set. A webhook's signing key is made by the server and shown
+  once, on create and on **New signing key**; the page then shows its fingerprint.
+- **Webhook verification.** Each request is `POST`ed as JSON with `X-Xpanel-Event: alert.<kind>` and
+  `X-Xpanel-Signature: t=<unix>,v1=<hex>`, where the hex is the HMAC-SHA256 of `<unix>.<body>` under the signing
+  key. Reject a request whose time is more than 5 minutes off. Only HTTPS addresses on public hosts are accepted, for
+  webhooks and SMS gateways alike.
+- **Quiet hours, escalation and limits.** Quiet hours (UTC) hold notices below critical, or all of them, and send one
+  summary when the window ends. Escalation sends an alert nobody acknowledged within 5 to 1440 minutes to the
+  owner's escalation channels. A channel takes at most 20 notices an hour (5 for SMS); the rest wait for the next
+  summary.
+- **Delivery log.** `<scope>/alerting/deliveries.json` keeps the last 500 sends. A send is `sent` only when the
+  provider answered 2xx or the local mail server accepted it. A timeout is logged as failed with an unknown outcome
+  and retried with backoff; after the last attempt it is `gave_up`. `sent` does not prove that a person read it.
+- **Files.** `server/alerting/alerts.json` holds open alerts and recent resolved ones; `cursors.json` the source
+  positions. All of them are plain files the agent writes; deleting `alerts.json` and `cursors.json` starts the
+  inbox empty and reads new events only.
+- **CLI.** Every command prints one JSON document. A token is read from standard input only:
+
+  ```sh
+  xwhmapi alert list
+  xwhmapi alert acknowledge <id>
+  xwhmapi alert-channel create type=telegram name=Ops enabled:=true minSeverity=warning \
+    'categories:=["security","monitoring"]' escalation:=false accounts:=false \
+    'settings:={"chatId":"-1001234567890"}' secret:=@- <<< '{"botToken":"<token>"}'
+  xwhmapi alert-channel test <id>
+  xwhmapi alert-delivery list
+  xuapi alert list
+  ```
+
+  `xwhmapi alerting <function>` and `xuapi alerting <function>` reach the same routes (`policy_update`,
+  `channel_update`, `channel_signing_key`, `rules_update` for root).
 
 ## Server tools
 

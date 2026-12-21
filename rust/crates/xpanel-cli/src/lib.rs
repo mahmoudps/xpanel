@@ -18,7 +18,7 @@ use std::task::{Context, Poll};
 use thiserror::Error;
 use tokio::net::UnixStream;
 
-pub use commands::{CliCommand, XWHMAPI_COMMANDS, commands_for, find_command};
+pub use commands::{CliCommand, XUAPI_COMMANDS, XWHMAPI_COMMANDS, commands_for, find_command};
 pub use functions::{
     CliApiCommand, CliApiFunction, CliApiMethod, XUAPI_FUNCTIONS, XWHMAPI_FUNCTIONS, find_function,
     functions_for,
@@ -986,13 +986,21 @@ mod tests {
 
         let help = help_text(CliApiCommand::Xwhmapi);
         assert!(help.contains("service restart <id>") && help.contains("Restart one service"));
-        assert!(!help_text(CliApiCommand::Xuapi).contains("Commands:"));
+        let help = help_text(CliApiCommand::Xuapi);
+        assert!(help.contains("alert-channel test <id>") && !help.contains("alert evaluate"));
+        let ack = parse_call(
+            CliApiCommand::Xuapi,
+            &["alert", "acknowledge", "al_1"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(ack.path, "/api/account/alerting/alerts/al_1/acknowledge");
     }
 
     #[test]
     fn catalog_has_complete_unique_entries() {
-        assert_eq!(XUAPI_FUNCTIONS.len(), 330);
-        assert_eq!(XWHMAPI_FUNCTIONS.len(), 858);
+        assert_eq!(XUAPI_FUNCTIONS.len(), 343);
+        assert_eq!(XWHMAPI_FUNCTIONS.len(), 866);
         for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
             let list = functions_for(cmd);
             let mut names = HashSet::new();

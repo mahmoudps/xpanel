@@ -171,18 +171,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/identity-provider/request",
             post(identity_provider_request),
         )
-        .route(
-            "/host/monitoring-alerts/evaluate",
-            post(host_alerts_evaluate_handler),
-        )
-        .route(
-            "/host/notifications/signing-key",
-            get(host_signing_key_get_handler).post(host_signing_key_post_handler),
-        )
-        .route(
-            "/host/notifications/test",
-            post(host_notifications_test_handler),
-        )
+        .route("/host/alerting/{*rest}", any(host_alerting_handler))
         .route(
             "/host/notifications/admin-mail",
             post(host_notifications_admin_mail_handler),
@@ -1743,76 +1732,65 @@ async fn ops_health_handler(
     .await
 }
 
-/// One on-demand alert evaluation, recorded and delivered like a scheduled one.
-async fn host_alerts_evaluate_handler(
+/// The alerting routes: every caller acts on its own scope, root alone on the rules and on an
+/// evaluation now. The owner comes from the caller, never from the body.
+async fn host_alerting_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
+    method: Method,
     uri: Uri,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let outcome = crate::alerts::tick(&state, false)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
-        Ok(json_no_store(
-            StatusCode::OK,
-            &serde_json::json!({ "outcome": outcome }),
-        ))
-    })
-    .await
-}
-
-/// The webhook signing key's fingerprint and origin; the key itself never leaves this route.
-async fn host_signing_key_get_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let server_dir = state.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
-    Ok(json_no_store(
-        StatusCode::OK,
-        &crate::alerts::signing_key_view(&server_dir),
-    ))
-}
-
-/// Creates or replaces the root-only webhook signing key and returns it this once.
-async fn host_signing_key_post_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
+    Path(rest): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
+    use crate::alerts::service;
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let body = parse_json_value(&body, &uri)?;
-    let created_by = body["createdBy"].as_str().unwrap_or_default();
-    let server_dir = state.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
-    let created =
-        crate::alerts::create_signing_key(&server_dir, created_by, time::OffsetDateTime::now_utc())
-            .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_no_store(StatusCode::OK, &created))
-}
-
-/// One test message on every saved notification channel, with each channel's real outcome.
-async fn host_notifications_test_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let sent = crate::alerts::test_tick(&state)
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let root_only = matches!(
+        (&method, rest.as_str()),
+        (&Method::PUT, "rules") | (&Method::POST, "evaluate")
+    );
+    if root_only {
+        assert_root_caller(&caller, state.db.as_ref(), uri.path())
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
-        Ok(json_no_store(StatusCode::OK, &sent))
+    }
+    let body = if method == Method::GET || method == Method::DELETE {
+        serde_json::Value::Null
+    } else {
+        parse_json_value(&body, &uri)?
+    };
+    let instance = uri.path().to_string();
+    with_route_timeout(state.route_timeout_ms, instance, async move {
+        let st = state.as_ref();
+        let parts: Vec<&str> = rest.split('/').collect();
+        let out = match (&method, parts.as_slice()) {
+            (&Method::GET, ["alerts"]) => service::list_alerts(st, &caller).await,
+            (&Method::POST, ["alerts", id, action]) => {
+                service::act_on(st, &caller, id, action).await
+            }
+            (&Method::GET, ["rules"]) => service::rules_view(st, &caller),
+            (&Method::PUT, ["rules"]) => service::put_rules(st, &caller, &body).await,
+            (&Method::GET, ["policy"]) => service::policy_view(st, &caller),
+            (&Method::PUT, ["policy"]) => service::put_policy(st, &caller, &body).await,
+            (&Method::GET, ["channels"]) => service::channels_view(st, &caller),
+            (&Method::POST, ["channels"]) => service::create_channel(st, &caller, &body).await,
+            (&Method::PUT, ["channels", id]) => {
+                service::update_channel(st, &caller, id, &body).await
+            }
+            (&Method::DELETE, ["channels", id]) => service::delete_channel(st, &caller, id).await,
+            (&Method::POST, ["channels", id, "test"]) => {
+                service::test_channel(st, &caller, id).await
+            }
+            (&Method::POST, ["channels", id, "signing-key"]) => {
+                service::rotate_signing_key(st, &caller, id).await
+            }
+            (&Method::GET, ["deliveries"]) => service::deliveries_view(st, &caller),
+            (&Method::POST, ["evaluate"]) => service::evaluate(st).await,
+            _ => Err(xpanel_err(ErrorCode::NotFound, "unknown alerting route")),
+        };
+        out.map(|v| json_no_store(StatusCode::OK, &v))
+            .map_err(|e| RouteError::from_err(e, &uri))
     })
     .await
 }

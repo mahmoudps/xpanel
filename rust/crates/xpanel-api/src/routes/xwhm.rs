@@ -4,7 +4,7 @@
 use crate::AppState;
 use crate::measured_usage;
 use crate::routes::{
-    ApiError, CallerContext, ensure_allowed_single_query, ensure_no_query,
+    ApiError, AuditScope, CallerContext, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
     normalize_domain_name, parse_json_object, reader_locale, reject_unknown_keys,
     require_any_entry_point, require_entry_point, translate_items, translate_texts,
@@ -644,14 +644,6 @@ pub fn router() -> Router<AppState> {
             get(panel_integrations_get).post(panel_integrations_post),
         )
         .route(
-            "/api/server/panel/notifications",
-            get(panel_notifications_get).put(panel_notifications_put),
-        )
-        .route(
-            "/api/server/panel/notifications/{action}",
-            post(panel_notifications_action),
-        )
-        .route(
             "/api/server/panel-access",
             get(panel_access_get).put(panel_access_put),
         )
@@ -738,12 +730,8 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/server/schedulers", get(server_schedulers_get))
         .route(
-            "/api/server/monitoring-alerts",
-            get(server_monitoring_alerts_get).put(server_monitoring_alerts_put),
-        )
-        .route(
-            "/api/server/monitoring-alerts/{*rest}",
-            get(server_monitoring_alerts_sub_get).post(server_monitoring_alerts_sub_post),
+            "/api/alerting/{*rest}",
+            get(alerting).post(alerting).put(alerting).delete(alerting),
         )
         .route("/api/server/nodes", get(server_nodes_get))
         .route(
@@ -10837,227 +10825,6 @@ async fn panel_integrations_post(
     Ok(json_response(res))
 }
 
-/// The agent's `{ fingerprint, createdAt, createdBy }` of the root-only webhook signing key.
-async fn notification_signing_key(
-    state: &AppState,
-    caller: &CallerContext,
-) -> Result<Value, ApiError> {
-    let res = state
-        .forward_agent_json(
-            Some(caller),
-            Method::GET,
-            "/host/notifications/signing-key",
-            None,
-        )
-        .await?;
-    Ok(res["signingKey"].clone())
-}
-
-async fn notifications_audit(
-    state: &AppState,
-    caller: &CallerContext,
-    action: &str,
-    detail: Map<String, Value>,
-    ok: bool,
-) -> Result<(), ApiError> {
-    state
-        .emit_audit(
-            xpanel_db::NewAuditEntry {
-                actor: caller.username().to_owned(),
-                action: action.to_owned(),
-                target: "panel:notifications".to_owned(),
-                detail: detail.into_iter().collect(),
-                outcome: if ok {
-                    xpanel_core::AuditOutcome::Ok
-                } else {
-                    xpanel_core::AuditOutcome::Failed
-                },
-                principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
-            },
-            None,
-        )
-        .await
-}
-
-async fn panel_notifications_get(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    RawQuery(q): RawQuery,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/server/panel/notifications",
-        "panel.notifications.read",
-    )
-    .await?;
-    ensure_no_query(
-        q.as_deref(),
-        "notification settings do not accept selectors",
-    )?;
-    let key = notification_signing_key(&state, &caller).await?;
-    let res = state
-        .store_read("panel.notifications.get", json!({ "signingKey": key }))
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn panel_notifications_put(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::PUT,
-        "/api/server/panel/notifications",
-        "panel.notifications.write",
-    )
-    .await?;
-    if body.len() > 16 * 1024 {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "the request body is too large",
-        ));
-    }
-    let parsed = parse_json_object(&body)?;
-    let key = notification_signing_key(&state, &caller).await?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "panel.notifications.put",
-            json!({ "body": parsed, "signingKey": key }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-/// `webhook-key` creates the signing key and shows it this once, `test` sends one message on every
-/// saved channel and reports each outcome, `reset` removes the saved settings.
-async fn panel_notifications_action(
-    State(state): State<AppState>,
-    Path(action): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/server/panel/notifications/{action}"),
-        "panel.notifications.action",
-    )
-    .await?;
-    if action == "reset" {
-        let parsed = parse_json_object(&body)?;
-        let key = notification_signing_key(&state, &caller).await?;
-        let res = state
-            .store_mutate(
-                &caller,
-                "panel.notifications.reset",
-                json!({ "body": parsed, "signingKey": key }),
-            )
-            .await?;
-        return Ok(json_response(res));
-    }
-    if !matches!(action.as_str(), "webhook-key" | "test") {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "notification action not found",
-        ));
-    }
-    if !body.is_empty() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "this action does not accept a body",
-        ));
-    }
-    if action == "webhook-key" {
-        let created = state
-            .forward_agent_json(
-                Some(&caller),
-                Method::POST,
-                "/host/notifications/signing-key",
-                Some(json!({ "createdBy": caller.username() })),
-            )
-            .await?;
-        let key = json!({
-            "fingerprint": created["fingerprint"],
-            "createdAt": created["createdAt"],
-            "createdBy": created["createdBy"],
-        });
-        let mut detail = Map::new();
-        detail.insert("fingerprint".to_owned(), created["fingerprint"].clone());
-        notifications_audit(
-            &state,
-            &caller,
-            "server.notifications.webhook_key_created",
-            detail,
-            true,
-        )
-        .await?;
-        let mut res = state
-            .store_read("panel.notifications.get", json!({ "signingKey": key }))
-            .await?;
-        res["createdSigningKey"] = created["key"].clone();
-        return Ok(json_response(res));
-    }
-    let sent = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            "/host/notifications/test",
-            Some(json!({})),
-        )
-        .await?;
-    let results = sent["results"].as_array().cloned().unwrap_or_default();
-    let delivered = !results.is_empty() && results.iter().all(|r| r["error"].is_null());
-    let mut detail = Map::new();
-    detail.insert("results".to_owned(), Value::Array(results.clone()));
-    notifications_audit(
-        &state,
-        &caller,
-        "server.notifications.tested",
-        detail,
-        delivered,
-    )
-    .await?;
-    if !delivered {
-        let failed: Vec<String> = results
-            .iter()
-            .filter(|r| !r["error"].is_null())
-            .map(|r| {
-                format!(
-                    "{} ({})",
-                    r["channel"].as_str().unwrap_or_default(),
-                    r["error"].as_str().unwrap_or_default()
-                )
-            })
-            .collect();
-        let mut err = ApiError::unchanged(
-            ErrorCode::EngineUnavailable,
-            format!("the test did not reach {}", failed.join(", ")),
-        );
-        err.detail.insert("test".to_owned(), sent);
-        return Err(err);
-    }
-    let key = notification_signing_key(&state, &caller).await?;
-    let mut res = state
-        .store_read("panel.notifications.get", json!({ "signingKey": key }))
-        .await?;
-    res["test"] = sent;
-    Ok(json_response(res))
-}
-
 async fn panel_access_get(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -12924,111 +12691,22 @@ async fn server_schedulers_get(
     Ok(json_response(res))
 }
 
-async fn server_monitoring_alerts_get(
+/// Alerting for root and resellers: each acts on its own scope, which the agent takes from the
+/// caller; root alone saves rules and evaluates now.
+async fn alerting(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/server/monitoring-alerts",
-        "server.monitoring.read",
-    )
-    .await?;
-    let res = state
-        .store_read("server.monitoring_alerts.get", json!({}))
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn server_monitoring_alerts_put(
-    State(state): State<AppState>,
+    Path(rest): Path<String>,
+    method: Method,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::PUT,
-        "/api/server/monitoring-alerts",
-        "server.monitoring.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.monitoring_alerts.put",
-            Value::Object(parsed),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn server_monitoring_alerts_sub_get(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &format!("/api/server/monitoring-alerts/{rest}"),
-        "server.monitoring.read",
-    )
-    .await?;
-    let res = state
-        .store_read("server.monitoring_alerts.sub", json!({ "path": rest }))
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn server_monitoring_alerts_sub_post(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/server/monitoring-alerts/{rest}"),
-        "server.monitoring.write",
-    )
-    .await?;
-    if rest != "evaluate" {
-        return Err(ApiError::unchanged(ErrorCode::NotFound, "route not found"));
-    }
-    if !body.is_empty() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "evaluation does not accept a body",
-        ));
-    }
-    // The agent reads the host, records the evaluation and delivers its notices.
-    state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            "/host/monitoring-alerts/evaluate",
-            Some(json!({})),
-        )
-        .await?;
-    let res = state
-        .store_read("server.monitoring_alerts.get", json!({}))
-        .await?;
-    Ok(json_response(res))
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let scope = caller.is_reseller().then(|| AuditScope {
+        account_id: None,
+        reseller_id: Some(caller.principal_id().to_owned()),
+    });
+    crate::alerting::forward(&state, &caller, method, &rest, &body, scope).await
 }
 
 async fn server_nodes_get(

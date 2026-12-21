@@ -1,29 +1,22 @@
 //! SSH login alarm: while the server's `loginAlarm` switch is on, each Accepted sign-in in the SSH
-//! daemon's journal becomes one notice on the panel's alert channels, reported at once even inside
-//! quiet hours. The journal cursor of the last read entry is saved server state, so a sign-in is
-//! reported once, and turning the switch on starts at the present instead of replaying history.
+//! daemon's journal is an `ssh-login` alert event. The journal cursor of the last read entry is
+//! saved server state, so a sign-in is read once, and turning the switch on starts at the present
+//! instead of replaying history.
 
-use std::collections::HashSet;
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use crate::error::xpanel_err;
+use crate::server_health::iso_millis;
+use crate::state_store::{atomic_write_json, read_json_if_exists};
 use regex::Regex;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use xpanel_core::{ErrorCode, Result};
-use xpanel_state::monitoring_alerts::ALERT_DELIVERY_FILE;
-
-use crate::alerts::{
-    AlertTransport, DELIVERY_LOCK, DeliveryState, Notice, dispatch, notice_id, read_channels,
-};
-use crate::error::xpanel_err;
-use crate::server_health::iso_millis;
-use crate::state_store::{atomic_write_json, read_json_if_exists};
 
 /// Extended state: the journal cursor of the last read entry. The switch lives in server.json.
 pub const SSH_ALARM_FILE: &str = "security/ssh-login-alarm.json";
-pub const SSH_ALARM_INTERVAL_SECS: u64 = 60;
 pub const SSH_LOGIN_LINES: usize = 2000;
 /// The executor cuts output at this size, so a read that reaches it is incomplete.
 const JOURNAL_BOUND: usize = crate::executor::DEFAULT_MAX_OUTPUT_BYTES;
@@ -170,57 +163,29 @@ pub fn parse_logins(stdout: &str, unit: &str) -> Result<LoginRead> {
     Ok(read)
 }
 
-/// `matches` holds user, address, port and method in this order.
-pub fn login_notice(login: &SshLogin, now: OffsetDateTime) -> Notice {
-    Notice {
-        id: notice_id(&["login", &login.id]),
-        kind: "login".to_owned(),
-        rule_id: None,
-        severity: None,
-        first_fired_at: Some(login.at.clone()),
-        evaluated_at: iso_millis(now),
-        value: None,
-        threshold: None,
-        matches: vec![
-            login.username.clone(),
-            login.address.clone(),
-            login.port.to_string(),
-            login.method.clone(),
-        ],
-        evidence: String::new(),
-    }
-}
-
-/// One cycle: while the switch is off the cursor is dropped, so turning it on again starts at
-/// the present instead of replaying the sign-ins made meanwhile. The first read only sets the
-/// cursor; after that each new login becomes one notice, delivered under the alert delivery
-/// lock, and the cursor then moves past it. A failed journal read keeps the cursor and fails
-/// the cycle.
-pub async fn run_cycle<T, F, Fut>(
+/// New sign-ins after the saved cursor and the cursor to save once they are recorded. While the
+/// switch is off the cursor is dropped, so turning it on again starts at the present instead of
+/// replaying the sign-ins made meanwhile; the first read only finds the cursor. A failed journal
+/// read keeps the cursor and fails.
+pub async fn read_new_logins<F, Fut>(
     server_dir: &Path,
     enabled: bool,
     unit: &str,
     read_journal: F,
-    t: &T,
-    server: &str,
-    now: OffsetDateTime,
-) -> Result<String>
+) -> Result<(Vec<SshLogin>, Option<String>)>
 where
-    T: AlertTransport,
     F: FnOnce(Vec<String>) -> Fut,
     Fut: Future<Output = Result<String>>,
 {
     let state_path = server_dir.join(SSH_ALARM_FILE);
     if !enabled {
-        match std::fs::remove_file(&state_path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(xpanel_err(
-                    ErrorCode::EngineUnavailable,
-                    format!("the SSH alarm cursor could not be dropped: {e}"),
-                ));
-            }
-            _ => return Ok("off".to_owned()),
-        }
+        return match std::fs::remove_file(&state_path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(xpanel_err(
+                ErrorCode::EngineUnavailable,
+                format!("the SSH alarm cursor could not be dropped: {e}"),
+            )),
+            _ => Ok((vec![], None)),
+        };
     }
     let saved: Option<Value> = read_json_if_exists(&state_path).ok().flatten();
     let cursor = saved
@@ -232,58 +197,36 @@ where
         &read_journal(logins_argv(unit, cursor.as_deref())).await?,
         unit,
     )?;
-    let notices: Vec<Notice> = match cursor {
-        Some(_) => read.items.iter().map(|l| login_notice(l, now)).collect(),
-        None => vec![],
-    };
-    let delivery_path = server_dir.join(ALERT_DELIVERY_FILE);
-    let _guard = DELIVERY_LOCK.lock().await;
-    let before: DeliveryState = read_json_if_exists(&delivery_path)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let told: HashSet<&str> = before
-        .log
-        .iter()
-        .map(|e| e.notice_id.as_str())
-        .chain(before.outbox.iter().map(|o| o.notice.id.as_str()))
-        .collect();
-    let fresh: Vec<Notice> = notices
-        .into_iter()
-        .filter(|n| !told.contains(n.id.as_str()))
-        .collect();
-    let count = fresh.len();
-    let channels = read_channels(server_dir);
-    // Quiet holds every other alert for the alerts cycle; a login is sent at once.
-    let after = dispatch(
-        before.clone(),
-        fresh,
-        channels.as_ref(),
-        t,
-        server,
-        now,
-        true,
-    )
-    .await;
-    if after != before {
-        atomic_write_json(&delivery_path, &after, 0o640)?;
-    }
-    match read.cursor.or(cursor) {
-        Some(next) => atomic_write_json(&state_path, &json!({ "cursor": next }), 0o600)?,
-        None => return Ok("no journal entry".to_owned()),
-    }
-    Ok(format!("{count} sign-ins reported"))
+    let logins = if cursor.is_some() { read.items } else { vec![] };
+    Ok((
+        logins,
+        read.cursor.filter(|next| Some(next) != cursor.as_ref()),
+    ))
 }
 
-/// One cycle on the host, from the saved switch and the SSH unit's journal.
-pub async fn tick(st: &crate::routes::AgentAppState) -> Result<String> {
-    let enabled = st
+pub fn save_cursor(server_dir: &Path, cursor: &str) -> Result<()> {
+    atomic_write_json(
+        &server_dir.join(SSH_ALARM_FILE),
+        &json!({ "cursor": cursor }),
+        0o600,
+    )
+}
+
+/// Whether the SSH page's login alarm is on.
+pub fn alarm_on(st: &crate::routes::AgentAppState) -> Result<bool> {
+    Ok(st
         .store
         .get_server_settings()?
         .and_then(|s| s.ssh)
-        .is_some_and(|ssh| ssh["loginAlarm"] == true);
-    let (transport, server) = crate::alerts::host_transport(st);
-    let server_dir = st.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
+        .is_some_and(|ssh| ssh["loginAlarm"] == true))
+}
+
+/// Reads the SSH unit's journal on the host.
+pub async fn read_host_logins(
+    st: &crate::routes::AgentAppState,
+    server_dir: &Path,
+    enabled: bool,
+) -> Result<(Vec<SshLogin>, Option<String>)> {
     let executor = &st.executor;
     let read = |argv: Vec<String>| async move {
         let res = executor.run_command(&argv).await?;
@@ -296,24 +239,13 @@ pub async fn tick(st: &crate::routes::AgentAppState) -> Result<String> {
             ))
         }
     };
-    run_cycle(
-        &server_dir,
-        enabled,
-        crate::host_ops::ssh_unit(),
-        read,
-        &transport,
-        &server,
-        OffsetDateTime::now_utc(),
-    )
-    .await
+    read_new_logins(server_dir, enabled, crate::host_ops::ssh_unit(), read).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alerts::SendError;
     use std::sync::Mutex;
-    use time::macros::datetime;
 
     const UNIT: &str = "ssh.service";
 
@@ -414,132 +346,65 @@ mod tests {
         );
     }
 
-    #[derive(Default)]
-    struct Fake {
-        sent: Mutex<Vec<String>>,
-    }
-
-    impl AlertTransport for Fake {
-        async fn email(
-            &self,
-            to: &[String],
-            subject: &str,
-            _text: &str,
-        ) -> std::result::Result<(), SendError> {
-            self.sent
-                .lock()
-                .unwrap()
-                .push(format!("{} {subject}", to.join(",")));
-            Ok(())
-        }
-        async fn post(
-            &self,
-            _url: &str,
-            _body: &str,
-            _headers: &[(String, String)],
-        ) -> std::result::Result<u16, SendError> {
-            Ok(200)
-        }
-    }
-
-    async fn cycle(
+    async fn read(
         dir: &Path,
         enabled: bool,
         journal: &str,
         argvs: &Mutex<Vec<Vec<String>>>,
-        fake: &Fake,
-    ) -> Result<String> {
+    ) -> Result<(Vec<SshLogin>, Option<String>)> {
         let read = |argv: Vec<String>| {
             argvs.lock().unwrap().push(argv);
             let out = journal.to_owned();
             async move { Ok(out) }
         };
-        run_cycle(
-            dir,
-            enabled,
-            UNIT,
-            read,
-            fake,
-            "host.example.test",
-            datetime!(2026-12-16 05:00 UTC),
-        )
-        .await
+        read_new_logins(dir, enabled, UNIT, read).await
     }
 
     #[tokio::test]
-    async fn cycle_sets_the_cursor_first_then_reports_each_login_once_even_in_quiet_hours() {
+    async fn the_first_read_only_finds_the_cursor_then_each_login_is_read_once() {
         let dir = crate::test_dir::TestDir::new("xpanel-ssh-alarm");
-        std::fs::create_dir_all(dir.join("panel")).unwrap();
-        // Alerts are not selected: a login still goes to every configured channel.
-        std::fs::write(
-            dir.join(xpanel_state::monitoring_alerts::NOTIFICATIONS_FILE),
-            json!({ "events": [], "recipients": ["ops@example.com"] }).to_string(),
-        )
-        .unwrap();
-        let (argvs, fake) = (Mutex::new(vec![]), Fake::default());
+        let argvs = Mutex::new(vec![]);
         let state = dir.join(SSH_ALARM_FILE);
 
-        assert_eq!(cycle(&dir, false, "", &argvs, &fake).await.unwrap(), "off");
+        assert_eq!(read(&dir, false, "", &argvs).await.unwrap(), (vec![], None));
         assert!(argvs.lock().unwrap().is_empty() && !state.exists());
 
         let first = lines(&[entry(1, LOGIN)]);
-        cycle(&dir, true, &first, &argvs, &fake).await.unwrap();
+        let (logins, next) = read(&dir, true, &first, &argvs).await.unwrap();
         assert_eq!(argvs.lock().unwrap()[0][6], "--lines=1");
-        assert!(fake.sent.lock().unwrap().is_empty(), "no replay of history");
-        let saved: Value = read_json_if_exists(&state).unwrap().unwrap();
-        assert_eq!(saved["cursor"], cursor(1));
+        assert!(logins.is_empty(), "no replay of history");
+        save_cursor(&dir, &next.unwrap()).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::mode(
             &std::fs::metadata(&state).unwrap().permissions(),
         );
         assert_eq!(mode & 0o777, 0o600);
 
-        let next = lines(&[entry(2, LOGIN)]);
-        let out = cycle(&dir, true, &next, &argvs, &fake).await.unwrap();
-        assert_eq!(out, "1 sign-ins reported");
+        let (logins, next) = read(&dir, true, &lines(&[entry(2, LOGIN)]), &argvs)
+            .await
+            .unwrap();
         assert_eq!(argvs.lock().unwrap()[1][7], cursor(1));
-        assert_eq!(
-            *fake.sent.lock().unwrap(),
-            ["ops@example.com [xPanel] SSH sign-in: root from 203.0.113.9 on host.example.test"]
-        );
-        let saved: Value = read_json_if_exists(&state).unwrap().unwrap();
-        assert_eq!(saved["cursor"], cursor(2));
-
-        // The same entry read again (a cursor that did not move) gives no second notice.
-        std::fs::write(&state, json!({ "cursor": cursor(1) }).to_string()).unwrap();
-        let out = cycle(&dir, true, &next, &argvs, &fake).await.unwrap();
-        assert_eq!(out, "0 sign-ins reported");
-        assert_eq!(fake.sent.lock().unwrap().len(), 1);
+        assert_eq!(logins.len(), 1);
+        assert_eq!(next, Some(cursor(2)));
 
         // A failed read keeps the cursor and reports the failure.
-        let failing = run_cycle(
-            &dir,
-            true,
-            UNIT,
-            |_| async {
-                Err(xpanel_err(
-                    ErrorCode::EngineUnavailable,
-                    "the SSH journal could not be read",
-                ))
-            },
-            &fake,
-            "host.example.test",
-            datetime!(2026-12-16 05:01 UTC),
-        )
+        let failing = read_new_logins(&dir, true, UNIT, |_| async {
+            Err(xpanel_err(
+                ErrorCode::EngineUnavailable,
+                "the SSH journal could not be read",
+            ))
+        })
         .await;
         assert!(failing.is_err());
         let saved: Value = read_json_if_exists(&state).unwrap().unwrap();
-        assert_eq!(saved["cursor"], cursor(2));
+        assert_eq!(saved["cursor"], cursor(1));
 
         // Off drops the cursor: turning the alarm on again reads only the present entry.
-        assert_eq!(cycle(&dir, false, "", &argvs, &fake).await.unwrap(), "off");
+        read(&dir, false, "", &argvs).await.unwrap();
         assert!(!state.exists());
-        let later = lines(&[entry(3, LOGIN)]);
-        cycle(&dir, true, &later, &argvs, &fake).await.unwrap();
+        let (logins, _) = read(&dir, true, &lines(&[entry(3, LOGIN)]), &argvs)
+            .await
+            .unwrap();
         assert_eq!(argvs.lock().unwrap().last().unwrap()[6], "--lines=1");
-        assert_eq!(
-            fake.sent.lock().unwrap().len(),
-            1,
-            "no replay after re-enabling"
-        );
+        assert!(logins.is_empty(), "no replay after re-enabling");
     }
 }

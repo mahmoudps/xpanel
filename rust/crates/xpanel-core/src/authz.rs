@@ -678,6 +678,7 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
                 "generations",
                 "reconcile",
                 "audit",
+                "alerting",
             ],
         );
     }
@@ -917,6 +918,9 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
                 if let Some(id) = rest.strip_suffix("/run") {
                     return is_uuid(id) && method == "POST";
                 }
+            }
+            if pathname.starts_with("/api/account/alerting/") {
+                return matches!(method, "GET" | "POST" | "PUT" | "DELETE");
             }
             if pathname.starts_with("/api/account/dynamic-dns") {
                 return matches!(method, "GET" | "POST" | "DELETE");
@@ -1494,6 +1498,19 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             false,
             &["whm-notifications"],
         ));
+    }
+    // The agent takes each caller's scope from the caller; root alone saves rules.
+    if pathname.starts_with("/api/alerting/") {
+        return Ok(p(
+            "alerting",
+            None,
+            None,
+            false,
+            &["alert-rules", "notification-channels"],
+        ));
+    }
+    if pathname.starts_with("/api/account/alerting/") {
+        return Ok(p("alerting", None, None, false, &["account-alerts"]));
     }
     if pathname == "/api/account/backups" || pathname.starts_with("/api/account/backups/") {
         let tool = if pathname.ends_with("preview")

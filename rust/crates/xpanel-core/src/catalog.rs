@@ -1,5 +1,5 @@
-//! Embedded catalog manifest and loader (`203` canonical pages, `18` registered aliases,
-//! `601` catalog tools / `517` qualification-eligible tools, disposition lookup, and visibility rules).
+//! Embedded catalog manifest and loader (`204` canonical pages, `18` registered aliases,
+//! `602` catalog tools / `517` qualification-eligible tools, disposition lookup, and visibility rules).
 
 use crate::authz::{Reseller, ResellerAcl};
 use crate::{ErrorCode, Principal, Result, XpanelError};

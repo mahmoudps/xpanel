@@ -1,4 +1,4 @@
-//! Everyday server commands of `xwhmapi`: `<noun> <verb> [<target>] [key=value ...]`.
+//! Everyday commands of `xwhmapi` and `xuapi`: `<noun> <verb> [<target>] [key=value ...]`.
 //!
 //! Each one names an API call and the values it sends unless given; the API still
 //! authorizes and validates every call, so a command adds no power the API lacks.
@@ -239,12 +239,187 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         &[],
         "Link to the server that made the code; give label= and role=web|dns|mail|db|all",
     ),
+    c(
+        "alert",
+        "list",
+        Get,
+        "/api/alerting/alerts",
+        None,
+        &[],
+        "List the open alerts and the newest resolved ones",
+    ),
+    c(
+        "alert",
+        "acknowledge",
+        Post,
+        "/api/alerting/alerts/{id}/acknowledge",
+        Some("id"),
+        &[],
+        "Acknowledge an alert, which stops its escalation",
+    ),
+    c(
+        "alert",
+        "resolve",
+        Post,
+        "/api/alerting/alerts/{id}/resolve",
+        Some("id"),
+        &[],
+        "Resolve an alert by hand",
+    ),
+    c(
+        "alert",
+        "evaluate",
+        Post,
+        "/api/alerting/evaluate",
+        None,
+        &[],
+        "Evaluate every alert rule now and deliver what it finds",
+    ),
+    c(
+        "alert-rule",
+        "list",
+        Get,
+        "/api/alerting/rules",
+        None,
+        &[],
+        "List the alert rules, their thresholds and severities",
+    ),
+    c(
+        "alert-channel",
+        "list",
+        Get,
+        "/api/alerting/channels",
+        None,
+        &[],
+        "List the alert channels and whether each can send",
+    ),
+    c(
+        "alert-channel",
+        "create",
+        Post,
+        "/api/alerting/channels",
+        None,
+        &[],
+        "Add a channel; give name=, type=, settings:=<json> and secret=@-",
+    ),
+    c(
+        "alert-channel",
+        "delete",
+        Delete,
+        "/api/alerting/channels/{id}",
+        Some("id"),
+        &[],
+        "Delete an alert channel and its secret",
+    ),
+    c(
+        "alert-channel",
+        "test",
+        Post,
+        "/api/alerting/channels/{id}/test",
+        Some("id"),
+        &[],
+        "Send a test message on a channel and show each result",
+    ),
+    c(
+        "alert-delivery",
+        "list",
+        Get,
+        "/api/alerting/deliveries",
+        None,
+        &[],
+        "List the delivery log, newest first",
+    ),
+];
+
+/// Everyday account commands of `xuapi`, in the same form.
+pub const XUAPI_COMMANDS: &[CliCommand] = &[
+    c(
+        "alert",
+        "list",
+        Get,
+        "/api/account/alerting/alerts",
+        None,
+        &[],
+        "List the open alerts and the newest resolved ones",
+    ),
+    c(
+        "alert",
+        "acknowledge",
+        Post,
+        "/api/account/alerting/alerts/{id}/acknowledge",
+        Some("id"),
+        &[],
+        "Acknowledge an alert, which stops its escalation",
+    ),
+    c(
+        "alert",
+        "resolve",
+        Post,
+        "/api/account/alerting/alerts/{id}/resolve",
+        Some("id"),
+        &[],
+        "Resolve an alert by hand",
+    ),
+    c(
+        "alert-rule",
+        "list",
+        Get,
+        "/api/account/alerting/rules",
+        None,
+        &[],
+        "List the alert rules, their thresholds and severities",
+    ),
+    c(
+        "alert-channel",
+        "list",
+        Get,
+        "/api/account/alerting/channels",
+        None,
+        &[],
+        "List the alert channels and whether each can send",
+    ),
+    c(
+        "alert-channel",
+        "create",
+        Post,
+        "/api/account/alerting/channels",
+        None,
+        &[],
+        "Add a channel; give name=, type=, settings:=<json> and secret=@-",
+    ),
+    c(
+        "alert-channel",
+        "delete",
+        Delete,
+        "/api/account/alerting/channels/{id}",
+        Some("id"),
+        &[],
+        "Delete an alert channel and its secret",
+    ),
+    c(
+        "alert-channel",
+        "test",
+        Post,
+        "/api/account/alerting/channels/{id}/test",
+        Some("id"),
+        &[],
+        "Send a test message on a channel and show each result",
+    ),
+    c(
+        "alert-delivery",
+        "list",
+        Get,
+        "/api/account/alerting/deliveries",
+        None,
+        &[],
+        "List the delivery log, newest first",
+    ),
 ];
 
 pub fn commands_for(command: CliApiCommand) -> &'static [CliCommand] {
     match command {
         CliApiCommand::Xwhmapi => XWHMAPI_COMMANDS,
-        CliApiCommand::Xuapi => &[],
+        CliApiCommand::Xuapi => XUAPI_COMMANDS,
     }
 }
 
@@ -263,39 +438,44 @@ mod tests {
     fn every_command_is_unique_standard_and_shadows_no_function() {
         let kebab =
             |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
-        for (i, cmd) in XWHMAPI_COMMANDS.iter().enumerate() {
-            assert!(
-                kebab(cmd.noun) && kebab(cmd.verb),
-                "{} {}",
-                cmd.noun,
-                cmd.verb
-            );
-            assert!(cmd.path.starts_with("/api/"), "{}", cmd.path);
-            assert!(
-                XWHMAPI_COMMANDS[..i]
-                    .iter()
-                    .all(|o| (o.noun, o.verb) != (cmd.noun, cmd.verb)),
-                "{} {} twice",
-                cmd.noun,
-                cmd.verb
-            );
-            assert!(find_function(CliApiCommand::Xwhmapi, cmd.noun, cmd.verb).is_none());
-            for (_, json) in cmd.defaults {
-                serde_json::from_str::<serde_json::Value>(json).expect("default is JSON");
-            }
-            let placeholder = cmd
-                .path
-                .split('{')
-                .nth(1)
-                .map(|s| s.split('}').next().unwrap_or(""));
-            if let Some(name) = placeholder {
-                assert_eq!(
-                    cmd.target,
-                    Some(name),
-                    "{} {} fills {{{name}}}",
+        for (command, list) in [
+            (CliApiCommand::Xwhmapi, XWHMAPI_COMMANDS),
+            (CliApiCommand::Xuapi, XUAPI_COMMANDS),
+        ] {
+            for (i, cmd) in list.iter().enumerate() {
+                assert!(
+                    kebab(cmd.noun) && kebab(cmd.verb),
+                    "{} {}",
                     cmd.noun,
                     cmd.verb
                 );
+                assert!(cmd.path.starts_with("/api/"), "{}", cmd.path);
+                assert!(
+                    list[..i]
+                        .iter()
+                        .all(|o| (o.noun, o.verb) != (cmd.noun, cmd.verb)),
+                    "{} {} twice",
+                    cmd.noun,
+                    cmd.verb
+                );
+                assert!(find_function(command, cmd.noun, cmd.verb).is_none());
+                for (_, json) in cmd.defaults {
+                    serde_json::from_str::<serde_json::Value>(json).expect("default is JSON");
+                }
+                let placeholder = cmd
+                    .path
+                    .split('{')
+                    .nth(1)
+                    .map(|s| s.split('}').next().unwrap_or(""));
+                if let Some(name) = placeholder {
+                    assert_eq!(
+                        cmd.target,
+                        Some(name),
+                        "{} {} fills {{{name}}}",
+                        cmd.noun,
+                        cmd.verb
+                    );
+                }
             }
         }
     }

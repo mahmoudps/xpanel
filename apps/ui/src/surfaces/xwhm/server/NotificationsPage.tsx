@@ -1,15 +1,12 @@
-import { Bell, KeyRound, RefreshCw, RotateCcw, Save, Send } from 'lucide-react'
+import { RefreshCw, Save } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
-  Bdi,
   Button,
   Card,
   CardBody,
   CardFooter,
   CardHeader,
-  ConfirmDialog,
-  Dialog,
   ErrorState,
   Field,
   Input,
@@ -18,49 +15,19 @@ import {
   PageHeader,
   Select,
   Skeleton,
-  StatusBadge,
-  Switch,
   Tabs,
   useToast,
 } from '../../../components/index.ts'
-import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { SystemMailCard } from './SystemMailCard.tsx'
 import { TemplateActions } from './TemplateActions.tsx'
 import {
   bi,
   extractErrorInfo,
-  formatTimestamp,
-  parseCommaOrLineList,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
-
-interface NotificationsResponse {
-  readonly state: 'default' | 'saved' | 'invalid'
-  readonly settings: {
-    readonly recipients: readonly string[]
-    readonly events: readonly string[]
-    readonly webhook: {
-      readonly enabled: boolean
-      readonly url: string
-    } | null
-    readonly emailMinimumSeverity?: string
-    readonly telegram?: {
-      readonly enabled: boolean
-      readonly chatId: string
-      readonly tokenSet: boolean
-    } | null
-  } | null
-  readonly revision: string
-  readonly events: readonly string[]
-  readonly signingKey: {
-    readonly fingerprint: string
-    readonly createdAt: string
-    readonly createdBy: string
-  } | null
-  readonly createdSigningKey?: string
-}
 
 interface TemplateEventRow {
   readonly event: string
@@ -115,52 +82,9 @@ export default function NotificationsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const { data: loaded, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [notifRes, tplRes] = await Promise.all([
-      apiGet<NotificationsResponse>('/api/server/panel/notifications', { signal }),
-      apiGet<NotificationTemplatesResponse>('/api/server/notification-templates', { signal }).catch(() => null),
-    ])
-    return { notifications: notifRes, templates: tplRes }
-  })
-  const data = loaded?.notifications ?? null
-  const templatesData = loaded?.templates ?? null
+  const { data: templatesData, loading, error: loadError, reload: loadAll } = useLiveResource((signal) =>
+    apiGet<NotificationTemplatesResponse>('/api/server/notification-templates', { signal }))
   const error = loadError ? extractErrorInfo(loadError, locale) : null
-
-  const savedSettings = useMemo(
-    () =>
-      data
-        ? {
-            recipientsText: (data.settings?.recipients ?? []).join('\n'),
-            selectedEvents: [...(data.settings?.events ?? [])],
-            emailMinSeverity: data.settings?.emailMinimumSeverity ?? 'warning',
-            webhookEnabled: data.settings?.webhook?.enabled ?? false,
-            webhookUrl: data.settings?.webhook?.url ?? '',
-            revision: data.revision,
-          }
-        : null,
-    [data],
-  )
-  const settingsForm = useLiveForm(savedSettings, {
-    recipientsText: '',
-    selectedEvents: [] as string[],
-    emailMinSeverity: 'warning',
-    webhookEnabled: false,
-    webhookUrl: '',
-    revision: '',
-  })
-  const { recipientsText, selectedEvents, emailMinSeverity, webhookEnabled, webhookUrl } = settingsForm.values
-  const setRecipientsText = (value: string) => settingsForm.set('recipientsText', value)
-  const setSelectedEvents = (update: (prev: string[]) => string[]) =>
-    settingsForm.setValues((current) => ({ ...current, selectedEvents: update(current.selectedEvents) }))
-  const setEmailMinSeverity = (value: string) => settingsForm.set('emailMinSeverity', value)
-  const setWebhookEnabled = (value: boolean) => settingsForm.set('webhookEnabled', value)
-  const setWebhookUrl = (value: string) => settingsForm.set('webhookUrl', value)
-
-  const [saving, setSaving] = useState(false)
-  const [testing, setTesting] = useState(false)
-  const [rotatingKey, setRotatingKey] = useState(false)
-  const [revealedKey, setRevealedKey] = useState<string | null>(null)
-  const [resetOpen, setResetOpen] = useState(false)
 
   const [templateChoice, setSelectedTemplateEvent] = useState('')
   const selectedTemplateRow =
@@ -189,93 +113,6 @@ export default function NotificationsPage(props: WorkspacePageProps) {
     if (!row || !templatesData) return
     setSelectedTemplateEvent(row.event)
     templateForm.setValues(templateFields(row, templatesData.revision))
-  }
-
-  const handleSaveSettings = async () => {
-    if (!data) return
-    setSaving(true)
-    try {
-      await apiPut<NotificationsResponse>('/api/server/panel/notifications', {
-        recipients: parseCommaOrLineList(recipientsText),
-        events: selectedEvents,
-        emailMinimumSeverity: emailMinSeverity,
-        webhook: webhookUrl.trim() ? { enabled: webhookEnabled, url: webhookUrl.trim() } : null,
-        expectedRevision: settingsForm.values.revision,
-      })
-      settingsForm.markSaved()
-      await loadAll()
-      pushToast({
-        tone: 'ok',
-        title: bi(locale, 'Notification settings saved', 'تم حفظ إعدادات الإشعارات'),
-      })
-    } catch (err) {
-      const parsed = extractErrorInfo(err, locale)
-      pushToast({
-        tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save notifications', 'تعذر حفظ الإشعارات'),
-        description: parsed.message,
-      })
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleRotateWebhookKey = async () => {
-    setRotatingKey(true)
-    try {
-      const res = await apiPost<NotificationsResponse>('/api/server/panel/notifications/webhook-key')
-      await loadAll()
-      if (res.createdSigningKey) {
-        setRevealedKey(res.createdSigningKey)
-      }
-      pushToast({
-        tone: 'ok',
-        title: bi(locale, 'Webhook signing key generated', 'تم إنشاء مفتاح توقيع Webhook'),
-      })
-    } catch (err) {
-      const parsed = extractErrorInfo(err, locale)
-      pushToast({
-        tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to rotate key', 'تعذر تدوير المفتاح'),
-        description: parsed.message,
-      })
-    } finally {
-      setRotatingKey(false)
-    }
-  }
-
-  const handleSendTest = async () => {
-    setTesting(true)
-    try {
-      await apiPost('/api/server/panel/notifications/test')
-      pushToast({
-        tone: 'ok',
-        title: bi(locale, 'Test notification dispatched', 'تم إرسال إشعار تجريبي'),
-      })
-    } catch (err) {
-      const parsed = extractErrorInfo(err, locale)
-      pushToast({
-        tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Test dispatch failed', 'فشل إرسال الإشعار التجريبي'),
-        description: parsed.message,
-      })
-    } finally {
-      setTesting(false)
-    }
-  }
-
-  const handleResetSettings = async () => {
-    if (!data) return
-    await apiPost<NotificationsResponse>('/api/server/panel/notifications/reset', {
-      expectedRevision: data.revision,
-    })
-    // The reset replaces the settings on purpose: let the form take the reset values.
-    settingsForm.markSaved()
-    await loadAll()
-    pushToast({
-      tone: 'ok',
-      title: bi(locale, 'Notification settings reset', 'تمت إعادة ضبط إعدادات الإشعارات'),
-    })
   }
 
   const handleSaveTemplate = async () => {
@@ -312,27 +149,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
-        primaryAction={{
-          label: bi(locale, 'Save alert channels', 'حفظ قنوات التنبيه'),
-          icon: <Save className="size-4" />,
-          onClick: () => void handleSaveSettings(),
-          disabled: loading || saving || !data,
-        }}
         secondaryActions={[
-          {
-            id: 'send-test',
-            label: bi(locale, 'Send test alert', 'إرسال تنبيه تجريبي'),
-            icon: <Send className="size-4" />,
-            onSelect: () => void handleSendTest(),
-            disabled: loading || testing || !data,
-          },
-          {
-            id: 'reset',
-            label: bi(locale, 'Reset defaults', 'إعادة للافتراضي'),
-            icon: <RotateCcw className="size-4" />,
-            onSelect: () => setResetOpen(true),
-            disabled: loading || !data,
-          },
           {
             id: 'refresh',
             label: t('common.refresh'),
@@ -352,138 +169,8 @@ export default function NotificationsPage(props: WorkspacePageProps) {
         />
       ) : (
         <Tabs
-          defaultValue="channels"
+          defaultValue="templates"
           items={[
-            {
-              value: 'channels',
-              label: bi(locale, 'Alert channels & events', 'قنوات التنبيه والأحداث'),
-              content: (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                  <Card className="lg:col-span-7">
-                    <CardHeader
-                      title={bi(locale, 'Email & webhook routing', 'توجيه البريد الإلكتروني و Webhook')}
-                      actions={<Bell className="size-4 text-text-2" />}
-                    />
-                    <CardBody className="ds-form">
-                      <LiveFormNotice form={settingsForm} />
-                      <Field label={bi(locale, 'Alert recipient emails (one per line)', 'عناوين البريد المستلمة (واحد لكل سطر)')}>
-                        {({ id }) => (
-                          <textarea
-                            id={id}
-                            rows={4}
-                            dir="ltr"
-                            value={recipientsText}
-                            onChange={(e) => setRecipientsText(e.target.value)}
-                            placeholder="ops@example.com"
-                            className="ds-input font-mono"
-                          />
-                        )}
-                      </Field>
-
-                      <Field label={bi(locale, 'Minimum email severity', 'الحد الأدنى لخطورة البريد')}>
-                        {({ id }) => (
-                          <Select
-                            id={id}
-                            value={emailMinSeverity}
-                            onValueChange={setEmailMinSeverity}
-                            options={[
-                              { value: 'all', label: bi(locale, 'Info & above', 'معلومات فأعلى') },
-                              { value: 'warning', label: bi(locale, 'Warning & above', 'تحذير فأعلى') },
-                              { value: 'critical', label: bi(locale, 'Critical only', 'حرج فقط') },
-                            ]}
-                          />
-                        )}
-                      </Field>
-
-                      <Switch
-                        checked={webhookEnabled}
-                        onCheckedChange={setWebhookEnabled}
-                        label={bi(locale, 'Enable signed webhook delivery', 'تفعيل إرسال Webhook الموقع')}
-                      />
-
-                      {webhookEnabled ? (
-                        <Field label={bi(locale, 'Webhook endpoint URL', 'رابط نقطة نهاية Webhook')} required>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              type="url"
-                              technicalLtr
-                              value={webhookUrl}
-                              onChange={(e) => setWebhookUrl(e.target.value)}
-                              placeholder="https://alerts.example.com/hook"
-                            />
-                          )}
-                        </Field>
-                      ) : null}
-
-                      <div className="space-y-3 pt-2 border-t border-border-1">
-                        <div className="text-[14px] font-medium">
-                          {bi(locale, 'Subscribed system events', 'أحداث النظام المشترك بها')}
-                        </div>
-                        {(data?.events ?? []).map((ev) => (
-                          <Switch
-                            key={ev}
-                            checked={selectedEvents.includes(ev)}
-                            onCheckedChange={(checked) =>
-                              setSelectedEvents((prev) =>
-                                checked ? [...new Set([...prev, ev])] : prev.filter((item) => item !== ev),
-                              )
-                            }
-                            label={eventLabel(locale, ev)}
-                          />
-                        ))}
-                      </div>
-                    </CardBody>
-                    <CardFooter>
-                      <Button
-                        variant="primary"
-                        leadingIcon={<Save className="size-4" />}
-                        loading={saving}
-                        onClick={() => void handleSaveSettings()}
-                      >
-                        {bi(locale, 'Save alert channels', 'حفظ القنوات')}
-                      </Button>
-                    </CardFooter>
-                  </Card>
-
-                  <Card className="lg:col-span-5">
-                    <CardHeader
-                      title={bi(locale, 'HMAC signing key', 'مفتاح التوقيع HMAC')}
-                      actions={
-                        <StatusBadge
-                          tone={data?.signingKey ? 'ok' : 'neutral'}
-                          label={data?.signingKey ? bi(locale, 'Active', 'نشط') : bi(locale, 'Not generated', 'غير منشأ')}
-                        />
-                      }
-                    />
-                    <CardBody className="space-y-3 text-[14px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-text-2">{bi(locale, 'Fingerprint', 'البصمة')}</span>
-                        <span className="font-mono text-[13px]">
-                          <Bdi>{data?.signingKey?.fingerprint ?? '—'}</Bdi>
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-text-2">{bi(locale, 'Created', 'تاريخ الإنشاء')}</span>
-                        <Bdi>{formatTimestamp(data?.signingKey?.createdAt, locale)}</Bdi>
-                      </div>
-                    </CardBody>
-                    <CardFooter>
-                      <Button
-                        variant="secondary"
-                        leadingIcon={<KeyRound className="size-4" />}
-                        loading={rotatingKey}
-                        onClick={() => void handleRotateWebhookKey()}
-                      >
-                        {data?.signingKey
-                          ? bi(locale, 'Rotate signing key', 'تدوير مفتاح التوقيع')
-                          : bi(locale, 'Generate signing key', 'إنشاء مفتاح توقيع')}
-                      </Button>
-                    </CardFooter>
-                  </Card>
-                </div>
-              ),
-            },
             {
               value: 'templates',
               label: bi(locale, 'Bilingual templates', 'قوالب الإشعارات الثنائية'),
@@ -587,46 +274,6 @@ export default function NotificationsPage(props: WorkspacePageProps) {
           ]}
         />
       )}
-
-      <Dialog
-        open={revealedKey !== null}
-        onOpenChange={(open) => {
-          if (!open) setRevealedKey(null)
-        }}
-        title={bi(locale, 'Webhook HMAC signing secret', 'سر توقيع Webhook')}
-        footer={
-          <Button variant="primary" onClick={() => setRevealedKey(null)}>
-            {t('common.close')}
-          </Button>
-        }
-      >
-        <div className="space-y-3 text-[14px]">
-          <p className="text-text-2">
-            {bi(
-              locale,
-              'Store this secret securely now. It is displayed only once and cannot be retrieved later.',
-              'احفظ هذا المفتاح السري الآن في مكان آمن. يُعرض لمرة واحدة فقط ولا يمكن استرجاعه لاحقاً.',
-            )}
-          </p>
-          <pre dir="ltr" className="ds-code text-[13px] break-all whitespace-pre-wrap">
-            {revealedKey ?? ''}
-          </pre>
-        </div>
-      </Dialog>
-
-      <ConfirmDialog
-        open={resetOpen}
-        onOpenChange={setResetOpen}
-        title={bi(locale, 'Reset notification settings', 'إعادة ضبط إعدادات الإشعارات')}
-        description={bi(
-          locale,
-          'The recipients and the webhook address are deleted and the alerts return to their defaults. This cannot be undone.',
-          'يُحذف المستلمون وعنوان Webhook وتعود التنبيهات إلى القيم الافتراضية. لا يمكن التراجع.',
-        )}
-        confirmLabel={bi(locale, 'Reset', 'إعادة ضبط')}
-        destructive
-        onConfirm={handleResetSettings}
-      />
     </div>
   )
 }

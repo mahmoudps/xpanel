@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react'
+import { lazy, type ComponentType } from 'react'
 import { HomePage } from './HomePage.tsx'
 import { LanguagePage } from './LanguagePage.tsx'
 import { ManageTeamPage } from './ManageTeamPage.tsx'
@@ -21,10 +21,14 @@ export {
   ManageTeamPage,
 }
 
+// Alerts loads on demand, outside the first bundle.
+const AlertsPage = lazy(() => import('./AlertsPage.tsx'))
+
 export const generalPages: Record<string, ComponentType<WorkspacePageProps>> = {
   home: HomePage,
   resources: ResourcesPage,
   'site-health': SiteHealthPage,
+  alerts: AlertsPage,
   'server-information': ServerInfoPage,
   'account-preferences': PreferencesPage,
   language: LanguagePage,

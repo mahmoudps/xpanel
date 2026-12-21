@@ -32,10 +32,6 @@ pub const SCHEDULERS: &[(&str, u64)] = &[
     ("updater", crate::updater::UPDATER_INTERVAL_SECS),
     ("alerts", crate::alerts::ALERTS_INTERVAL_SECS),
     (
-        "ssh-login-alarm",
-        crate::ssh_login_alarm::SSH_ALARM_INTERVAL_SECS,
-    ),
-    (
         "leech-protection",
         crate::leech_protection::LEECH_INTERVAL_SECS,
     ),

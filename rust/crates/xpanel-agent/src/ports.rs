@@ -776,6 +776,21 @@ pub trait AgentDbPort: Send + Sync {
             ))
         })
     }
+    /// The operational log signals of the alert sources; only the SQLite store records them.
+    fn alert_signals(
+        &self,
+        _after_audit_id: Option<i64>,
+        _actions: &'static [&'static str],
+        _lockouts_after: String,
+        _failures_since: String,
+    ) -> BoxFuture<'_, Result<xpanel_db::repos::Signals>> {
+        Box::pin(async {
+            Err(xpanel_core::XpanelError::new(
+                xpanel_core::ErrorCode::ServiceUnavailable,
+                "the operational log is not available",
+            ))
+        })
+    }
     fn list_durable_jobs(
         &self,
         kind_prefix: Option<&str>,

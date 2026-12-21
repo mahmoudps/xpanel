@@ -544,6 +544,24 @@ impl AgentDbPort for SqliteAgentDb {
         })
     }
 
+    fn alert_signals(
+        &self,
+        after_audit_id: Option<i64>,
+        actions: &'static [&'static str],
+        lockouts_after: String,
+        failures_since: String,
+    ) -> BoxFuture<'_, Result<xpanel_db::repos::Signals>> {
+        let db = self.db.clone();
+        run_blocking(move || {
+            xpanel_db::repos::read_signals(
+                &db,
+                after_audit_id,
+                actions,
+                &lockouts_after,
+                &failures_since,
+            )
+        })
+    }
     fn list_durable_jobs(
         &self,
         kind_prefix: Option<&str>,
