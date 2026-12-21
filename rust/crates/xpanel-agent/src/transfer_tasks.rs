@@ -508,8 +508,9 @@ pub fn dump_reader_argv(archive: &str, source_database: &str) -> Vec<String> {
     ]
 }
 
-/// `[{ source, target }]`: each target belongs to `username` (the renamed account).
-pub fn parse_database_map(raw: &Value, username: &str) -> Result<Vec<(String, String)>> {
+/// `[{ source, target }]` in names a database can have. Whose a target is comes from the saved
+/// state: the restore loads only into a database of its account (`load_into_database`).
+pub fn parse_database_map(raw: &Value) -> Result<Vec<(String, String)>> {
     let list = match raw {
         Value::Null => return Ok(Vec::new()),
         Value::Array(a) if a.len() <= 1000 => a,
@@ -522,7 +523,7 @@ pub fn parse_database_map(raw: &Value, username: &str) -> Result<Vec<(String, St
                 .filter(|s| crate::backup_restore::valid_db_name(s));
             let target = item["target"]
                 .as_str()
-                .and_then(|t| xpanel_os::validate::assert_db_name_owned(username, t).ok());
+                .and_then(|t| xpanel_os::db::assert_database_name(t).ok());
             match (source, target) {
                 (Some(s), Some(t)) => Ok((s.to_owned(), t)),
                 _ => Err(invalid("invalid database mapping")),
@@ -1043,20 +1044,27 @@ mod tests {
     }
 
     #[test]
-    fn renamed_databases_must_belong_to_the_new_account() {
-        let map = parse_database_map(
-            &json!([{ "source": "carol_shop", "target": "carol2_shop" }]),
-            "carol2",
-        )
+    fn a_database_map_holds_names_a_database_can_have() {
+        let map = parse_database_map(&json!([
+            { "source": "carol_shop", "target": "carol2_shop" },
+            { "source": "wordpress", "target": "wordpress" },
+        ]))
         .unwrap();
-        assert_eq!(map, [("carol_shop".to_owned(), "carol2_shop".to_owned())]);
+        assert_eq!(
+            map,
+            [
+                ("carol_shop".to_owned(), "carol2_shop".to_owned()),
+                ("wordpress".to_owned(), "wordpress".to_owned())
+            ]
+        );
         for bad in [
-            json!([{ "source": "carol_shop", "target": "dave_shop" }]),
+            json!([{ "source": "carol_shop", "target": "mysql" }]),
+            json!([{ "source": "carol_shop", "target": "shop`x" }]),
             json!([{ "source": "../x", "target": "carol2_shop" }]),
             json!([{ "source": "carol_shop" }]),
             json!({ "source": "carol_shop" }),
         ] {
-            assert!(parse_database_map(&bad, "carol2").is_err(), "{bad}");
+            assert!(parse_database_map(&bad).is_err(), "{bad}");
         }
     }
 

@@ -635,7 +635,10 @@ fn assert_db_name_fits(name: &str) -> Result<String> {
             "database name exceeds {DB_NAME_MAX} characters (each \"_\" counts twice because GRANT stores it escaped)"
         )));
     }
-    if MARIADB_SYSTEM_SCHEMAS.contains(&name) {
+    if MARIADB_SYSTEM_SCHEMAS
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name))
+    {
         return Err(invalid(format!("\"{name}\" is a MariaDB system schema")));
     }
     Ok(name.to_string())
@@ -678,18 +681,20 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
     db_name(&user, suffix)
 }
 
+/// The GRANT pattern of one database, each `_` escaped. The name is one the panel can hold:
+/// letters, digits and `_` after a letter or digit, and no system schema. Whose it is comes
+/// from the saved state: a name made in the panel carries its account's prefix
+/// (`assert_db_name_owned`), a name that came with an import or a transfer is as it was written.
 pub fn db_grant_pattern(name: &str) -> Result<String> {
-    static FULL_RE: OnceLock<Regex> = OnceLock::new();
-    let re = FULL_RE.get_or_init(|| {
-        Regex::new(r"^[a-z][a-z0-9]*_[A-Za-z0-9][A-Za-z0-9_]*$").expect("valid full db re")
-    });
-    if name.len() > DB_NAME_MAX || !re.is_match(name) {
+    let b = name.as_bytes();
+    if b.is_empty()
+        || !b[0].is_ascii_alphanumeric()
+        || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    {
         return Err(invalid(
-            "database name must look like <username>_<suffix> in letters, digits and _",
+            "database name may contain only letters, digits and _, starting with a letter or digit",
         ));
     }
-    let idx = name.find('_').expect("regex guarantees underscore");
-    validate_username(&name[..idx])?;
     let checked = assert_db_name_fits(name)?;
     Ok(checked.replace('_', "\\_"))
 }
@@ -1481,6 +1486,11 @@ mod tests {
         assert_eq!(db_grant_pattern("alice_ShopDB").unwrap(), "alice\\_ShopDB");
         assert!(db_name("alice", "_x").is_err());
         assert!(db_name("alice", "Shop-DB").is_err());
-        assert!(db_grant_pattern("Alice_shop").is_err());
+        // A name that came with an import carries no account prefix.
+        assert_eq!(db_grant_pattern("Alice_shop").unwrap(), "Alice\\_shop");
+        assert_eq!(db_grant_pattern("wordpress").unwrap(), "wordpress");
+        for bad in ["", "_x", "shop-db", "a.b", "a`b", "MySQL", &"a".repeat(65)] {
+            assert!(db_grant_pattern(bad).is_err(), "{bad}");
+        }
     }
 }

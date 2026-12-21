@@ -644,7 +644,13 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         let req: Value =
                             serde_json::from_str(head.split("\r\n\r\n").nth(1).unwrap_or("{}"))
                                 .unwrap_or_else(|_| json!({}));
-                        let read = xpanel_agent::cpanel_import::inspect(&root, &id, &req).unwrap();
+                        let read = xpanel_agent::cpanel_import::inspect(
+                            &root,
+                            &id,
+                            &req,
+                            &Default::default(),
+                        )
+                        .unwrap();
                         Box::leak(read.to_string().into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/")
                         && head.contains("/fetch ")

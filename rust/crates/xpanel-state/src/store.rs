@@ -46,10 +46,11 @@ use crate::types::{
 };
 use crate::validate::{
     MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_abs_path, assert_cap_available, assert_db_auth,
-    assert_db_name_owned, assert_db_privileges, assert_email, assert_id, assert_line, assert_name,
-    assert_postgresql_role_name, assert_postgresql_verifier, assert_service_hash,
-    assert_sha256_hex, checksum_state_tree, db_user_name, effective_plan, format_short_reference,
-    panel_config_revision, parse_service_login, reseller_policy, sum_limits, validate_account_file,
+    assert_db_name_owned, assert_db_privileges, assert_email, assert_id, assert_line,
+    assert_mariadb_name, assert_mariadb_user_name, assert_name, assert_postgresql_role_name,
+    assert_postgresql_verifier, assert_service_hash, assert_sha256_hex, checksum_state_tree,
+    db_user_name, effective_plan, format_short_reference, panel_config_revision,
+    parse_service_login, reseller_policy, sum_limits, validate_account_file,
     validate_certificate_file, validate_cron_job, validate_database_file,
     validate_database_user_file, validate_dns_zone_file, validate_domain_custom_config,
     validate_domain_file, validate_domain_name, validate_feature_keys, validate_feature_list,
@@ -3095,10 +3096,48 @@ impl StateStore {
             .find(|d| d.id == valid_id))
     }
 
+    /// A name that came with an import, a transfer or a map of the server stays as it was
+    /// written, outside the names of every other account: its username and `<username>_...`.
+    pub fn kept_name(&self, acc: &StoredAccount, name: String) -> Result<String> {
+        let head = name.split('_').next().unwrap_or_default();
+        if head != acc.username
+            && self
+                .list_stored_accounts(None)?
+                .iter()
+                .any(|a| a.username == head)
+        {
+            return Err(validation(format!(
+                "{name} is among the names of account {head}"
+            )));
+        }
+        Ok(name)
+    }
+
+    /// A database made in the panel: its name carries the account's prefix.
     pub fn create_database(
         &self,
         account_id: &str,
         name: &str,
+        opts: &MutationOptions,
+    ) -> Result<Database> {
+        self.add_database(account_id, name, false, opts)
+    }
+
+    /// A database that came with an import, a transfer or a map of the server: its name is kept.
+    pub fn keep_database(
+        &self,
+        account_id: &str,
+        name: &str,
+        opts: &MutationOptions,
+    ) -> Result<Database> {
+        self.add_database(account_id, name, true, opts)
+    }
+
+    fn add_database(
+        &self,
+        account_id: &str,
+        name: &str,
+        kept: bool,
         opts: &MutationOptions,
     ) -> Result<Database> {
         let acc = self
@@ -3111,7 +3150,11 @@ impl StateStore {
         let existing = self.list_databases(Some(&acc.id))?;
         assert_cap_available(eff.caps.databases, existing.len() as u64, 1, "databases")?;
 
-        let db_name = assert_db_name_owned(&acc.username, name)?;
+        let db_name = if kept {
+            self.kept_name(&acc, assert_mariadb_name(name)?)?
+        } else {
+            assert_db_name_owned(&acc.username, name)?
+        };
         if self.database_name_taken(&db_name)? {
             return Err(already_exists(format!(
                 "database \"{db_name}\" already exists"
@@ -3337,19 +3380,43 @@ impl StateStore {
             .find(|u| u.id == valid_id))
     }
 
+    /// A database user made in the panel: its name carries the account's prefix.
     pub fn create_database_user(
         &self,
         input: &NewDatabaseUser,
         opts: &MutationOptions,
     ) -> Result<StoredDatabaseUser> {
+        self.add_database_user(input, false, opts)
+    }
+
+    /// A database user that came with an import, a transfer or a map of the server: its name
+    /// is kept.
+    pub fn keep_database_user(
+        &self,
+        input: &NewDatabaseUser,
+        opts: &MutationOptions,
+    ) -> Result<StoredDatabaseUser> {
+        self.add_database_user(input, true, opts)
+    }
+
+    fn add_database_user(
+        &self,
+        input: &NewDatabaseUser,
+        kept: bool,
+        opts: &MutationOptions,
+    ) -> Result<StoredDatabaseUser> {
         let acc = self
             .get_account_by_id(&input.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
-        let suffix = input
-            .name
-            .strip_prefix(&format!("{}_", acc.username))
-            .unwrap_or(&input.name);
-        let name = db_user_name(&acc.username, suffix)?;
+        let name = if kept {
+            self.kept_name(&acc, assert_mariadb_user_name(&input.name)?)?
+        } else {
+            let suffix = input
+                .name
+                .strip_prefix(&format!("{}_", acc.username))
+                .unwrap_or(&input.name);
+            db_user_name(&acc.username, suffix)?
+        };
         if self
             .list_stored_database_users(None)?
             .iter()

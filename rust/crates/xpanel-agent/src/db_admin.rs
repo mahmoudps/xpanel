@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
-use xpanel_os::db::{assert_db_user, quote_string};
+use xpanel_os::db::{assert_database_name, assert_db_user, quote_string};
 
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::mariadb_grants::database_grants_of;
@@ -36,7 +36,7 @@ fn exact_keys(body: &Value, keys: &[&str]) -> bool {
         .is_some_and(|o| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k)))
 }
 
-fn names(body: &Value, key: &str) -> Result<Vec<String>> {
+fn names(body: &Value, key: &str, check: fn(&str) -> Result<String>) -> Result<Vec<String>> {
     let list = body[key]
         .as_array()
         .filter(|l| l.len() <= MAX_NAMES)
@@ -45,7 +45,7 @@ fn names(body: &Value, key: &str) -> Result<Vec<String>> {
         .map(|v| {
             v.as_str()
                 .ok_or_else(|| xpanel_err(ErrorCode::Validation, format!("{key} must hold names")))
-                .and_then(assert_db_user)
+                .and_then(check)
         })
         .collect()
 }
@@ -68,7 +68,10 @@ pub async fn inspect_for_map(state: &AgentAppState, body: &Value) -> Result<Valu
             "exactly username, databases and users are required",
         ));
     }
-    let (databases, users) = (names(body, "databases")?, names(body, "users")?);
+    let (databases, users) = (
+        names(body, "databases", assert_database_name)?,
+        names(body, "users", assert_db_user)?,
+    );
     let mut observed = Vec::new();
     if !databases.is_empty() {
         let list: Vec<String> = databases

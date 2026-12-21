@@ -1374,20 +1374,23 @@ fn build(
         )?;
         domains.insert(name, (created.id, created.doc_root));
     }
+    // A name the review kept as the source wrote it is checked once more against the server.
+    let held = &params["_mariadbNames"];
+    let free = crate::server_databases::assert_kept_name_free;
     let mut databases = BTreeMap::new();
     for db in list(&plan["databases"]) {
         let name = db["name"].as_str().unwrap_or_default();
-        databases.insert(
-            name.to_owned(),
-            store.create_database(&aid, name, &opts)?.id,
-        );
+        free(held, "databases", &account.username, name)?;
+        databases.insert(name.to_owned(), store.keep_database(&aid, name, &opts)?.id);
     }
     let users = list(&plan["dbUsers"]);
     for user in &users {
-        let created = store.create_database_user(
+        let name = user["name"].as_str().unwrap_or_default();
+        free(held, "users", &account.username, name)?;
+        let created = store.keep_database_user(
             &NewDatabaseUser {
                 account_id: aid.clone(),
-                name: user["name"].as_str().unwrap_or_default().to_owned(),
+                name: name.to_owned(),
                 auth_string: match user["authString"].as_str().filter(|h| is_native_hash(h)) {
                     Some(hash) => hash.to_owned(),
                     None => unknown_native_hash()?,

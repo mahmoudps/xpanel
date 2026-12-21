@@ -4013,7 +4013,16 @@ async fn account_databases_drop_handler(
             .unwrap_or_default()
     };
     let (databases, users) = (names("databases"), names("users"));
-    let prefix = format!("{}_", acc.account.username);
+    // The saved state says whose a name is; the record is still there when the drop is asked.
+    let mariadb = |engine: &str| engine.is_empty() || engine == "mariadb";
+    let owned_databases = state
+        .store
+        .list_databases(&acc.account.id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let owned_users = state
+        .store
+        .list_database_users(&acc.account.username)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     let mut stmts = Vec::new();
     let invalid = |name: &str| {
         RouteError::from_err(
@@ -4025,13 +4034,19 @@ async fn account_databases_drop_handler(
         )
     };
     for db in &databases {
-        if !db.starts_with(&prefix) {
+        if !owned_databases
+            .iter()
+            .any(|d| &d.name == db && mariadb(&d.engine))
+        {
             return Err(invalid(db));
         }
         stmts.extend(xpanel_os::db::drop_database(db).map_err(|e| RouteError::from_err(e, &uri))?);
     }
     for user in &users {
-        if !user.starts_with(&prefix) {
+        if !owned_users
+            .iter()
+            .any(|u| &u.name == user && u.account_id == acc.account.id && mariadb(&u.engine))
+        {
             return Err(invalid(user));
         }
     }
@@ -5780,6 +5795,33 @@ async fn host_account_rearrange_handler(
         .map_err(|e| RouteError::from_err(e, &uri))
 }
 
+/// What a removed account leaves in MariaDB, as `DROP` statements and user names. Its own
+/// records are gone by then, so the names are the caller's list of them (`databases`,
+/// `dbUsers`), less any name another account's state holds.
+fn account_leftovers<'a>(
+    listed: &'a serde_json::Value,
+    held_databases: &BTreeSet<String>,
+    held_users: &BTreeSet<String>,
+) -> (Vec<String>, Vec<&'a str>) {
+    let names = |key: &str| {
+        listed
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+    };
+    let statements = names("databases")
+        .filter(|name| !held_databases.contains(*name))
+        .filter_map(|name| xpanel_os::db::drop_database(name).ok())
+        .flatten()
+        .collect();
+    let users = names("dbUsers")
+        .filter(|name| !held_users.contains(*name) && xpanel_os::db::assert_db_user(name).is_ok())
+        .collect();
+    (statements, users)
+}
+
 fn validate_cleanup_id(id: u32, kind: &str) -> xpanel_core::Result<()> {
     if id < MIN_MANAGED_ACCOUNT_UID || id == 65_534 {
         return Err(xpanel_err(
@@ -5917,32 +5959,20 @@ async fn host_account_cleanup_handler(
             .await;
     }
 
-    // 2. Drop account MariaDB databases & users
-    let prefix = format!("{username}_");
-    let mut sql_stmts = Vec::new();
-    if let Some(dbs) = parsed
-        .get("databases")
-        .and_then(serde_json::Value::as_array)
-    {
-        for d in dbs {
-            if let Some(name) = d.as_str()
-                && name.starts_with(&prefix)
-                && let Ok(stmts) = xpanel_os::db::drop_database(name)
-            {
-                sql_stmts.extend(stmts);
-            }
-        }
-    }
-    let db_users: Vec<&str> = parsed
-        .get("dbUsers")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .filter(|name| name.starts_with(&prefix))
-        .collect();
+    // 2. Drop account MariaDB databases & users.
     // Every step below is idempotent, so a failed cleanup is reported and can be run again.
     let mut failures: Vec<String> = Vec::new();
+    let (sql_stmts, db_users) = match state.store.read_snapshot() {
+        Ok(snap) => account_leftovers(
+            &parsed,
+            &snap.databases.into_iter().map(|d| d.name).collect(),
+            &snap.database_users.into_iter().map(|u| u.name).collect(),
+        ),
+        Err(e) => {
+            failures.push(format!("databases: {}", e.message));
+            Default::default()
+        }
+    };
     if !sql_stmts.is_empty()
         && let Err(e) = state.executor.run_mariadb(&sql_stmts.join("\n")).await
     {
@@ -10614,16 +10644,20 @@ async fn transfers_cpanel_inspect_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let root = state.store.root_dir().to_path_buf();
-    let out =
-        tokio::task::spawn_blocking(move || crate::cpanel_import::inspect(&root, &id, &parsed))
-            .await
-            .map_err(|_| {
-                RouteError::from_err(
-                    xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"),
-                    &uri,
-                )
-            })?
-            .map_err(|e| RouteError::from_err(e, &uri))?;
+    let server = crate::cpanel_import::ServerNames::read(&state.store, &state.executor)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = tokio::task::spawn_blocking(move || {
+        crate::cpanel_import::inspect(&root, &id, &parsed, &server)
+    })
+    .await
+    .map_err(|_| {
+        RouteError::from_err(
+            xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"),
+            &uri,
+        )
+    })?
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }
 
@@ -11075,8 +11109,8 @@ async fn transfers_task_start_handler(
             let acc = resolve_account_by_username(&state, &username, &uri)?;
             let fetch = parsed["fetch"].as_str().unwrap_or_default().to_owned();
             uuid_path(&fetch, &uri)?;
-            let map = crate::transfer_tasks::parse_database_map(&parsed["databases"], &username)
-                .map_err(fail)?;
+            let map =
+                crate::transfer_tasks::parse_database_map(&parsed["databases"]).map_err(fail)?;
             let incremental = match &parsed["incremental"] {
                 serde_json::Value::Null => false,
                 serde_json::Value::Bool(true) => true,
@@ -11742,6 +11776,31 @@ pub(crate) mod tests {
             done.load(Ordering::SeqCst),
             "the work was cut off with the wait"
         );
+    }
+
+    #[test]
+    fn a_removed_account_leaves_the_names_its_state_held_whatever_their_prefix() {
+        let listed = serde_json::json!({
+            "databases": ["psrc1_shop", "alice_wp", "wordpress", "mysql", "bad-name"],
+            "dbUsers": ["psrc1_shopuser", "alice_wp", "shared", "root"],
+        });
+        // Another account's state holds `wordpress` and `shared`: they stay.
+        let held_databases = ["wordpress".to_owned()].into();
+        let held_users = ["shared".to_owned()].into();
+        let (statements, users) = super::account_leftovers(&listed, &held_databases, &held_users);
+        let dropped: Vec<&str> = statements
+            .iter()
+            .filter(|s| s.starts_with("DROP DATABASE"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            dropped,
+            [
+                "DROP DATABASE IF EXISTS `psrc1_shop`;",
+                "DROP DATABASE IF EXISTS `alice_wp`;"
+            ]
+        );
+        assert_eq!(users, ["psrc1_shopuser", "alice_wp"]);
     }
 
     #[test]

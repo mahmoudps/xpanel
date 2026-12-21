@@ -591,8 +591,8 @@ export function DatabasesPage(props: WorkspacePageProps) {
                     title={bi(locale, 'Assign unowned objects to an account', 'إسناد الكائنات غير المملوكة لحساب')}
                     subtitle={bi(
                       locale,
-                      'Only unowned databases and users prefixed with the account username can be mapped.',
-                      'يمكن فقط إسناد القواعد والمستخدمين غير المملوكين البادئين باسم الحساب.',
+                      'Only databases and users that no account owns can be mapped. A name that starts with another account username stays with that account.',
+                      'يمكن إسناد القواعد والمستخدمين الذين لا يملكهم أي حساب فقط. والاسم الذي يبدأ باسم مستخدم حساب آخر يبقى لذلك الحساب.',
                     )}
                   />
                   <CardBody className="space-y-4">

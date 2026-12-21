@@ -220,6 +220,28 @@ pub(crate) fn admin_args(bin: &str) -> Vec<String> {
     v
 }
 
+/// Every schema and every user name MariaDB holds, whoever made them.
+pub async fn names_held(exec: &LinuxHostExecutor) -> Result<(Vec<String>, Vec<String>)> {
+    let rows = exec
+        .run_mariadb(
+            "SELECT 'D', SCHEMA_NAME FROM information_schema.SCHEMATA;\n\
+             SELECT DISTINCT 'U', User FROM mysql.user;",
+        )
+        .await?;
+    Ok(held_names(&rows))
+}
+
+fn held_names(rows: &str) -> (Vec<String>, Vec<String>) {
+    let of = |kind: &str| {
+        rows.lines()
+            .filter_map(|l| l.split_once('\t'))
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, name)| name.to_owned())
+            .collect()
+    };
+    (of("D"), of("U"))
+}
+
 async fn schema_exists(exec: &LinuxHostExecutor, name: &str) -> Result<bool> {
     let out = exec
         .run_mariadb(&format!(
@@ -576,6 +598,14 @@ async fn retire_definer(exec: &LinuxHostExecutor, db: &str, target: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::table_results;
+
+    #[test]
+    fn the_names_mariadb_holds_are_read_by_kind() {
+        let (databases, users) =
+            super::held_names("D\tmysql\nD\tpsrc1_shop\nU\troot\nU\tmariadb.sys\nU\tshop user\n");
+        assert_eq!(databases, ["mysql", "psrc1_shop"]);
+        assert_eq!(users, ["root", "mariadb.sys", "shop user"]);
+    }
 
     #[test]
     fn a_dump_of_another_server_loses_its_definers_and_unknown_collations_but_no_data() {

@@ -756,8 +756,8 @@ pub fn reap_tickets(host: &impl SignonHost, dir: &str, now: i64) -> usize {
 /// Who the session user may act for: one account's databases, or the whole server for root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
+    /// The databases the saved state gives the account, whatever their names.
     Account {
-        username: String,
         databases: Vec<String>,
     },
     Root,
@@ -808,19 +808,10 @@ pub async fn issue(
             "GRANT ALL PRIVILEGES ON *.* TO {};",
             sql_user(&user)
         )],
-        Scope::Account {
-            username,
-            databases,
-        } => {
+        Scope::Account { databases } => {
             let privileges = xpanel_os::db::MARIADB_PRIVILEGES.join(", ");
             let mut out = Vec::new();
             for name in databases.iter().collect::<BTreeSet<_>>() {
-                if !name.starts_with(&format!("{username}_")) {
-                    return Err(xpanel_err(
-                        ErrorCode::Forbidden,
-                        "a database outside the account was offered to the sign-on",
-                    ));
-                }
                 let pattern = xpanel_os::validate::db_grant_pattern(name)?;
                 out.push(format!(
                     "GRANT {privileges} ON {}.* TO {};",
@@ -1006,7 +997,6 @@ pub async fn account_sign_on(
 ) -> Result<Value> {
     empty_body(body)?;
     let scope = Scope::Account {
-        username: acc.account.username.clone(),
         databases: account_databases(state, acc)?,
     };
     sign_on(&LiveHost(&state.executor), state.os.family, &scope).await
@@ -1098,7 +1088,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, CREATE TEMPORA
 
     fn account_scope() -> Scope {
         Scope::Account {
-            username: "alice".into(),
             databases: vec!["alice_shop".into()],
         }
     }
@@ -1194,18 +1183,26 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, CREATE TEMPORA
     }
 
     #[tokio::test]
-    async fn a_database_of_another_account_is_refused_before_any_user_exists() {
+    async fn a_kept_name_is_granted_and_a_system_schema_is_refused_before_any_user_exists() {
         let fake = ready_fake();
-        let scope = Scope::Account {
-            username: "alice".into(),
-            databases: vec!["bob_shop".into()],
+        for refused in ["mysql", "shop-db"] {
+            let scope = Scope::Account {
+                databases: vec![refused.into()],
+            };
+            assert!(
+                issue(&fake, &scope, &config(), 33, 0, &[1; 62])
+                    .await
+                    .is_err(),
+                "{refused}"
+            );
+            assert!(fake.sql.lock().unwrap().is_empty());
+        }
+        // A database that came with an import has no account prefix; the state names its owner.
+        let kept = Scope::Account {
+            databases: vec!["psrc1_shop".into()],
         };
-        assert!(
-            issue(&fake, &scope, &config(), 33, 0, &[1; 62])
-                .await
-                .is_err()
-        );
-        assert!(fake.sql.lock().unwrap().is_empty());
+        let _ = issue(&fake, &kept, &config(), 33, 0, &[1; 62]).await;
+        assert!(fake.sql.lock().unwrap()[0].contains("ON `psrc1\\_shop`.* TO 'xpsso-"));
     }
 
     #[tokio::test]

@@ -11,7 +11,8 @@ use xpanel_core::{AccountStatus, ErrorCode, Result, XpanelError};
 use xpanel_os::db::{TWEAK_AUTOTUNE_LIMITS, TWEAK_INNODB_BY_RAM};
 use xpanel_os::validate::db_grant_pattern;
 use xpanel_state::validate::{
-    assert_db_name_owned, panel_config_revision, parse_database_remote_entries,
+    assert_mariadb_name, assert_mariadb_user_name, panel_config_revision,
+    parse_database_remote_entries,
 };
 use xpanel_state::{
     DatabaseGrant, DatabaseRemoteAccessEntry, MutationOptions, NewDatabaseUser, StateStore,
@@ -305,6 +306,33 @@ pub fn map_request(body: &Value) -> Result<(String, Vec<String>, Vec<String>)> {
     Ok((account, databases, users))
 }
 
+/// Refuses a database (`kind` "databases") or database user (`kind` "users") name that an import
+/// or a transfer keeps as its source wrote it when MariaDB here already holds it, or was not
+/// read (`held` is the host's `/host/databases/names`). A `<username>_` name is the panel's own.
+pub(crate) fn assert_kept_name_free(
+    held: &Value,
+    kind: &str,
+    username: &str,
+    name: &str,
+) -> Result<()> {
+    if name.starts_with(&format!("{username}_")) {
+        return Ok(());
+    }
+    let Some(names) = held[kind].as_array() else {
+        return Err(err(
+            ErrorCode::ServiceUnavailable,
+            "MariaDB did not answer, so a database name kept from the source could not be checked",
+        ));
+    };
+    if names.iter().any(|n| n == name) {
+        return Err(err(
+            ErrorCode::Conflict,
+            format!("MariaDB on this server already holds {name}; nothing was changed"),
+        ));
+    }
+    Ok(())
+}
+
 /// What the map changes: the account, each new database's grant pattern, and the users with
 /// their grants as database names. Everything is checked here, before the first change.
 #[derive(Debug, PartialEq, Eq)]
@@ -347,7 +375,7 @@ pub fn map_plan(
                 &[("reason", "database_name_taken"), ("name", name)],
             ));
         }
-        assert_db_name_owned(&acc.username, name)?;
+        store.kept_name(&acc, assert_mariadb_name(name)?)?;
         if !observed.contains(name) {
             return Err(with_reason(
                 ErrorCode::NotFound,
@@ -365,7 +393,7 @@ pub fn map_plan(
                 &[("reason", "already_owned"), ("name", name)],
             ));
         }
-        assert_db_name_owned(&acc.username, name)?;
+        store.kept_name(&acc, assert_mariadb_user_name(name)?)?;
     }
     if adopted.len() != users.len() || adopted.iter().zip(&users).any(|(a, n)| &a.name != n) {
         return Err(err(
@@ -426,7 +454,7 @@ pub fn map_apply(
     let mut changed = false;
     let result = (|| -> Result<()> {
         for name in &plan.databases {
-            store.create_database(&plan.account_id, name, opts)?;
+            store.keep_database(&plan.account_id, name, opts)?;
             changed = true;
         }
         let by_name: BTreeMap<String, String> = store
@@ -435,7 +463,7 @@ pub fn map_apply(
             .map(|d| (d.name, d.id))
             .collect();
         for MappedUser { user, grants } in &plan.users {
-            let saved = store.create_database_user(
+            let saved = store.keep_database_user(
                 &NewDatabaseUser {
                     account_id: plan.account_id.clone(),
                     name: user.name.clone(),
@@ -924,6 +952,25 @@ mod tests {
         let v = settings_view(&json!([1]));
         assert_eq!(v["state"], "invalid");
         assert!(v["autotuneLimits"].is_null());
+    }
+
+    #[test]
+    fn a_kept_name_needs_a_read_mariadb_that_does_not_hold_it() {
+        let held = json!({ "databases": ["mysql", "wordpress"], "users": ["root", "shop"] });
+        assert!(assert_kept_name_free(&held, "databases", "alice", "psrc1_shop").is_ok());
+        assert!(assert_kept_name_free(&held, "users", "alice", "wordpress").is_ok());
+        let taken = assert_kept_name_free(&held, "databases", "alice", "wordpress").unwrap_err();
+        assert_eq!(taken.code, ErrorCode::Conflict);
+        assert_eq!(
+            assert_kept_name_free(&held, "users", "alice", "shop")
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        // With MariaDB unread only the panel's own `<username>_` names pass.
+        let unread = assert_kept_name_free(&Value::Null, "databases", "alice", "wordpress");
+        assert_eq!(unread.unwrap_err().code, ErrorCode::ServiceUnavailable);
+        assert!(assert_kept_name_free(&Value::Null, "databases", "alice", "alice_wp").is_ok());
     }
 
     #[test]

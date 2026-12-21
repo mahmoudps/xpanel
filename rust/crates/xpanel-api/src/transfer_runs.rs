@@ -302,17 +302,17 @@ pub(crate) fn verify_manifest(
 
 // ---- Destination: the account built from a bundle -------------------------------------------
 
-/// `source_x` -> `target_x` for databases and database users when the account is renamed.
+/// `source_x` -> `target_x` for databases and database users when the account is renamed. A
+/// name outside the source's prefix came to the source as it was written, and stays so.
 pub(crate) fn rename_prefixed(
     name: &str,
     source: &str,
     target: &str,
     max: usize,
 ) -> Result<String> {
-    let rest = name
-        .strip_prefix(source)
-        .filter(|r| r.starts_with('_'))
-        .ok_or_else(|| precondition(format!("{name} does not carry the account prefix")))?;
+    let Some(rest) = name.strip_prefix(source).filter(|r| r.starts_with('_')) else {
+        return Ok(name.to_owned());
+    };
     let renamed = format!("{target}{rest}");
     if renamed.len() > max {
         return Err(precondition(format!(
@@ -423,6 +423,7 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
         source,
         &dropped,
         &params["_observedPhp"],
+        &params["_mariadbNames"],
     ) {
         Ok(s) => s,
         Err(mut e) => {
@@ -470,6 +471,7 @@ fn build(
     source: &str,
     dropped: &BTreeSet<String>,
     observed_php: &Value,
+    held: &Value,
 ) -> Result<Value> {
     let opts = MutationOptions::default();
     let (aid, home, target) = (
@@ -561,15 +563,17 @@ fn build(
         let created = store.create_domain(&new, &opts)?;
         domains.insert(name, (created.id, created.doc_root));
     }
+    let free = crate::server_databases::assert_kept_name_free;
     let mut databases = std::collections::BTreeMap::new();
     for db in list(&b["databases"]) {
         let name = db["name"].as_str().unwrap_or_default();
         let renamed = rename_prefixed(name, source, &target, DB_NAME_MAX)?;
+        free(held, "databases", &target, &renamed)?;
         databases.insert(
             name.to_owned(),
             (
                 renamed.clone(),
-                store.create_database(&aid, &renamed, &opts)?.id,
+                store.keep_database(&aid, &renamed, &opts)?.id,
             ),
         );
     }
@@ -581,7 +585,8 @@ fn build(
         } else {
             rename_prefixed(name, source, &target, DB_USER_MAX)?
         };
-        let created = store.create_database_user(
+        free(held, "users", &target, &renamed)?;
+        let created = store.keep_database_user(
             &NewDatabaseUser {
                 account_id: aid.clone(),
                 name: renamed,
@@ -1966,8 +1971,10 @@ mod tests {
             rename_prefixed("carol_shop", "carol", "carol2", 64).unwrap(),
             "carol2_shop"
         );
-        assert!(rename_prefixed("carolshop", "carol", "carol2", 64).is_err());
-        assert!(rename_prefixed("dave_shop", "carol", "carol2", 64).is_err());
+        // A name outside the account's prefix was kept from another panel: it stays as it is.
+        for kept in ["carolshop", "dave_shop", "wordpress"] {
+            assert_eq!(rename_prefixed(kept, "carol", "carol2", 64).unwrap(), kept);
+        }
         assert!(
             rename_prefixed(&format!("carol_{}", "x".repeat(58)), "carol", "carol22", 64).is_err()
         );

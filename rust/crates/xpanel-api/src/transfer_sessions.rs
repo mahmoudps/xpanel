@@ -412,13 +412,11 @@ fn check_source_account(a: &SourceAccount) -> Result<()> {
     if !is_plan_name(&a.plan) {
         return Err(invalid(format!("invalid plan for {who}")));
     }
-    let prefix = format!("{who}_");
+    // Whose a database is comes from the source's state; here a name only has to be one.
     if a.databases.len() > 10_000
-        || a.databases.iter().any(|d| {
-            d.len() > 64
-                || !d.starts_with(&prefix)
-                || !d.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        })
+        || a.databases
+            .iter()
+            .any(|d| xpanel_os::validate::db_grant_pattern(d).is_err())
     {
         return Err(invalid(format!("invalid databases for {who}")));
     }
@@ -2033,10 +2031,18 @@ mod tests {
                 .message
                 .contains("duplicate")
         );
-        let mut foreign_db = reply;
-        foreign_db["accounts"][0]["databases"] = json!(["alice_wp"]);
-        let (_, inv) = parse_source_inventory(&foreign_db).unwrap();
-        assert!(check_inventory(&inv).is_err());
+        // A database kept from another panel has no account prefix; a name MariaDB cannot
+        // hold is refused.
+        let mut kept_db = reply.clone();
+        kept_db["accounts"][0]["databases"] = json!(["alice_wp", "wordpress"]);
+        let (_, inv) = parse_source_inventory(&kept_db).unwrap();
+        assert!(check_inventory(&inv).is_ok());
+        for bad in ["bob-wp", "mysql", "_wp"] {
+            let mut bad_db = reply.clone();
+            bad_db["accounts"][0]["databases"] = json!([bad]);
+            let (_, inv) = parse_source_inventory(&bad_db).unwrap();
+            assert!(check_inventory(&inv).is_err(), "{bad}");
+        }
         assert_eq!(
             read_inventory_reply(
                 &json!({ "status": 401, "contentType": "application/json", "body": "{}" })

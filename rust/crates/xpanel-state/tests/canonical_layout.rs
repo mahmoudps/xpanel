@@ -1271,3 +1271,137 @@ fn records_live_in_the_scope_of_their_owner_and_go_with_it() {
             .is_file()
     );
 }
+
+#[test]
+fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let opts = MutationOptions::default();
+    let list = store
+        .create_feature_list(
+            &NewFeatureList {
+                name: "default".to_owned(),
+                owner_id: None,
+                disabled: Vec::new(),
+            },
+            &opts,
+        )
+        .unwrap();
+    let plan = store
+        .create_plan(
+            &NewPlan {
+                name: "starter".to_owned(),
+                owner_id: None,
+                feature_list_id: list.id.clone(),
+                resources: default_plan_resources(),
+                caps: default_plan_caps(),
+                dedicated_ip: false,
+                shell: ShellAccess::None,
+                default_mailbox_quota_mb: Limit::Bounded(1024),
+                enforce_bandwidth: None,
+                updated_at: None,
+                updated_by: None,
+            },
+            &opts,
+        )
+        .unwrap();
+    let account = |username: &str| {
+        store
+            .create_account(
+                &NewAccount {
+                    username: username.to_owned(),
+                    primary_domain: format!("{username}.example.com"),
+                    plan_id: plan.id.clone(),
+                    owner_id: None,
+                    contact_email: format!("{username}@example.com"),
+                    ipv4: Some("192.0.2.10".to_owned()),
+                    ipv6: None,
+                    extra_ips: None,
+                    shell: ShellAccess::None,
+                    home_base: None,
+                    php: default_php(),
+                },
+                &opts,
+            )
+            .unwrap()
+            .0
+    };
+    let (alice, bob) = (account("alice"), account("bob"));
+
+    // The panel's own names carry the prefix; a name from a source is held as it was written.
+    assert!(
+        store
+            .create_database(&alice.id, "wordpress", &opts)
+            .is_err()
+    );
+    let kept = store.keep_database(&alice.id, "psrc1_Shop", &opts).unwrap();
+    assert!(
+        tmp.path()
+            .join("accounts/alice/databases/mariadb/psrc1_Shop.json")
+            .is_file()
+    );
+    assert_eq!(
+        store.list_databases(Some(&alice.id)).unwrap()[0].name,
+        "psrc1_Shop"
+    );
+    store.keep_database(&alice.id, "alice_own", &opts).unwrap();
+    // One name is one database on the server, whoever asks and however it is made.
+    for (who, name) in [(&bob.id, "psrc1_Shop"), (&alice.id, "psrc1_Shop")] {
+        let err = store.keep_database(who, name, &opts).unwrap_err();
+        assert_eq!(err.code, xpanel_core::ErrorCode::Conflict, "{name}");
+    }
+    // Another account's username and its `<username>_` names are that account's alone.
+    for name in ["bob", "bob_shop", "mysql", "shop-db", "_x"] {
+        assert!(
+            store.keep_database(&alice.id, name, &opts).is_err(),
+            "{name}"
+        );
+    }
+    store.keep_database(&bob.id, "bob_shop", &opts).unwrap();
+
+    let user = |account_id: &str, name: &str| NewDatabaseUser {
+        account_id: account_id.to_owned(),
+        name: name.to_owned(),
+        auth_string: "*AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+        auth_plugin: None,
+        initial_grant: None,
+    };
+    let kept_user = store
+        .keep_database_user(&user(&alice.id, "psrc1_shopuser"), &opts)
+        .unwrap();
+    assert_eq!(kept_user.name, "psrc1_shopuser");
+    assert!(
+        tmp.path()
+            .join("accounts/alice/databases/mariadb/users/psrc1_shopuser.json")
+            .is_file()
+    );
+    assert_eq!(
+        store
+            .create_database_user(&user(&alice.id, "wp"), &opts)
+            .unwrap()
+            .name,
+        "alice_wp"
+    );
+    for (who, name) in [
+        (&bob.id, "psrc1_shopuser"),
+        (&alice.id, "root"),
+        (&alice.id, "bob_app"),
+        (&alice.id, "xpsso-0000001800-0a0a"),
+    ] {
+        assert!(
+            store.keep_database_user(&user(who, name), &opts).is_err(),
+            "{name}"
+        );
+    }
+    assert_eq!(store.list_database_users(Some(&alice.id)).unwrap().len(), 2);
+
+    // A rename is the panel's: the new name carries the prefix.
+    assert!(store.rename_database(&kept.id, "shop2", &opts).is_err());
+    assert_eq!(
+        store
+            .rename_database(&kept.id, "alice_shop", &opts)
+            .unwrap()
+            .name,
+        "alice_shop"
+    );
+}

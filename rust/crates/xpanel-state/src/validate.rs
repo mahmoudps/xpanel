@@ -20,6 +20,11 @@ pub const DOMAIN_MAX: usize = 253;
 pub const DOMAIN_LABEL_MAX: usize = 63;
 pub const DB_NAME_MAX: usize = 64;
 pub const DB_USER_MAX: usize = 32;
+const MARIADB_SYSTEM_SCHEMAS: [&str; 4] =
+    ["mysql", "information_schema", "performance_schema", "sys"];
+/// `root` and `mysql` sign in over the socket, `PUBLIC` is the role of everyone, and the event
+/// scheduler shows under its own name in the process list.
+const MARIADB_OWN_USERS: [&str; 4] = ["root", "mysql", "public", "event_scheduler"];
 pub const EMAIL_LOCAL_MAX: usize = 64;
 pub const EMAIL_MAX: usize = 254;
 pub const MAX_CUSTOM_INCLUDE_CHARS: usize = 64 * 1024;
@@ -1061,30 +1066,63 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
             "database name suffix may contain only letters, digits and _, starting with a letter or digit",
         ));
     }
-    let full = format!("{user}_{suffix}");
-    let grant_len = full.len() + full.bytes().filter(|&b| b == b'_').count();
+    assert_mariadb_name(&format!("{user}_{suffix}"))
+}
+
+/// A MariaDB database name the panel can hold: letters, digits and `_` after a letter or digit,
+/// within MariaDB's length with each `_` counted twice (GRANT stores it escaped), and no system
+/// schema. A name made in the panel also carries its account's prefix (`assert_db_name_owned`);
+/// a name that came with an import, a transfer or a map of the server is held as it was written.
+pub fn assert_mariadb_name(name: &str) -> Result<String> {
+    let b = name.as_bytes();
+    if b.is_empty()
+        || !b[0].is_ascii_alphanumeric()
+        || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    {
+        return Err(validation(
+            "database name may contain only letters, digits and _, starting with a letter or digit",
+        ));
+    }
+    let grant_len = name.len() + b.iter().filter(|&&c| c == b'_').count();
     if grant_len > DB_NAME_MAX {
         return Err(validation(format!(
             "database name exceeds {DB_NAME_MAX} characters when underscores are escaped"
         )));
     }
-    if matches!(
-        full.as_str(),
-        "mysql" | "information_schema" | "performance_schema" | "sys"
-    ) {
-        return Err(validation(format!("\"{full}\" is a MariaDB system schema")));
+    if MARIADB_SYSTEM_SCHEMAS
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name))
+    {
+        return Err(validation(format!("\"{name}\" is a MariaDB system schema")));
     }
-    Ok(full)
+    Ok(name.to_owned())
 }
 
-pub fn db_user_name(username: &str, suffix: &str) -> Result<String> {
-    let full = assert_db_name_owned(username, &format!("{username}_{suffix}"))?;
-    if full.len() > DB_USER_MAX {
+/// A MariaDB user name the panel can hold: a database name's letters within the user length,
+/// and none of MariaDB's own accounts (`mariadb.sys` has a dot, so it is no name here).
+pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
+    let name = assert_mariadb_name(name)?;
+    if name.len() > DB_USER_MAX {
         return Err(validation(format!(
             "database user name exceeds {DB_USER_MAX} characters"
         )));
     }
-    Ok(full)
+    if MARIADB_OWN_USERS
+        .iter()
+        .any(|u| u.eq_ignore_ascii_case(&name))
+    {
+        return Err(validation(format!(
+            "{name} is an account of MariaDB itself"
+        )));
+    }
+    Ok(name)
+}
+
+pub fn db_user_name(username: &str, suffix: &str) -> Result<String> {
+    assert_mariadb_user_name(&assert_db_name_owned(
+        username,
+        &format!("{username}_{suffix}"),
+    )?)
 }
 
 pub fn assert_db_privileges(privs: &[String]) -> Result<Vec<String>> {
@@ -2266,7 +2304,7 @@ pub fn validate_database_file(d: &Database, account: &StoredAccount) -> Result<D
         id: assert_id(&d.id, "id")?,
         account_id,
         engine: DatabaseEngine::Mariadb,
-        name: assert_db_name_owned(&account.username, &d.name)?,
+        name: assert_mariadb_name(&d.name)?,
         owner: None,
         trashed_at: match &d.trashed_at {
             Some(ts) => Some(parse_iso_utc(ts, "trashedAt")?),
@@ -2284,8 +2322,7 @@ pub fn validate_database_user_file(
     if account_id != account.id {
         return Err(validation("database user accountId mismatch"));
     }
-    let owned = assert_db_name_owned(&account.username, &u.name)?;
-    let name = db_user_name(&account.username, &owned[account.username.len() + 1..])?;
+    let name = assert_mariadb_user_name(&u.name)?;
     let (auth_plugin, auth_string) = assert_db_auth(Some(&u.auth_plugin), &u.auth_string)?;
     let mut grants = Vec::with_capacity(u.grants.len());
     for g in &u.grants {
@@ -4263,6 +4300,37 @@ mod tests {
     use xpanel_core::ShellAccess;
 
     #[test]
+    fn a_mariadb_name_needs_no_account_prefix_but_stays_out_of_mariadb_s_own() {
+        for kept in ["wordpress", "psrc1_shop", "WP_Main", "9lives", "a"] {
+            assert_eq!(assert_mariadb_name(kept).unwrap(), kept);
+            assert_eq!(assert_mariadb_user_name(kept).unwrap(), kept);
+        }
+        for bad in [
+            "",
+            "_x",
+            "shop-db",
+            "a.b",
+            "a b",
+            "xpsso-1-ab",
+            "mysql",
+            "SYS",
+        ] {
+            assert!(assert_mariadb_name(bad).is_err(), "{bad}");
+            assert!(assert_mariadb_user_name(bad).is_err(), "{bad}");
+        }
+        // 64 characters with each `_` counted twice; a user name ends at 32.
+        assert!(assert_mariadb_name(&"a".repeat(64)).is_ok());
+        assert!(assert_mariadb_name(&"a".repeat(65)).is_err());
+        assert!(assert_mariadb_name(&format!("a_{}", "b".repeat(61))).is_ok());
+        assert!(assert_mariadb_name(&format!("a_{}", "b".repeat(62))).is_err());
+        assert!(assert_mariadb_user_name(&"a".repeat(32)).is_ok());
+        assert!(assert_mariadb_user_name(&"a".repeat(33)).is_err());
+        for own in ["root", "PUBLIC", "event_scheduler"] {
+            assert!(assert_mariadb_user_name(own).is_err(), "{own}");
+        }
+    }
+
+    #[test]
     fn database_names_keep_capitals_except_in_postgresql() {
         assert_eq!(
             assert_db_name_owned("alice", "alice_ShopDB").unwrap(),
@@ -4270,6 +4338,7 @@ mod tests {
         );
         assert!(assert_db_name_owned("alice", "alice__x").is_err());
         assert!(assert_db_name_owned("alice", "alice_-x").is_err());
+        assert!(assert_db_name_owned("alice", "wordpress").is_err());
         assert!(assert_postgresql_name("alice", "alice_ShopDB").is_err());
         assert_eq!(
             assert_postgresql_role_name("alice", "alice_shop").unwrap(),
