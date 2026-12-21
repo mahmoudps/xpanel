@@ -144,6 +144,7 @@ export interface TransferSessionEntry {
     readonly resolutions: Readonly<Record<string, TransferResolution>>
     readonly progress?: Readonly<Record<string, TransferAccountProgress>>
     readonly results?: Readonly<Record<string, TransferAccountResult>>
+    readonly log?: readonly { readonly at: string; readonly event: string; readonly detail: string }[]
   }
   readonly revision: string
   readonly digest: string | null
@@ -364,7 +365,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
           )}
           {row.phpFallback.length > 0 && (
             <p className="text-[12px] text-muted">
-              {bi(locale, 'Default PHP replaces', 'يحلّ PHP الافتراضي محل')} <Bdi className="font-mono">{row.phpFallback.join(', ')}</Bdi>
+              {bi(locale, 'Nearest installed PHP replaces', 'يحلّ أقرب إصدار PHP مثبّت محل')} <Bdi className="font-mono">{row.phpFallback.join(', ')}</Bdi>
             </p>
           )}
         </div>

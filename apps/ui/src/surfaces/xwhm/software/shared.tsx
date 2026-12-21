@@ -155,6 +155,7 @@ export function stateTone(state: string | null | undefined): StatusTone {
       return 'ok'
     case 'partial':
     case 'security':
+    case 'security-only':
     case 'grants-differ':
     case 'saved-only':
     case 'server-only':

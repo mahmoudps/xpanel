@@ -63,9 +63,10 @@ The pasted root API token stays for sources that are not linked.
 3. **Plan**: conflicts in one table. Policies apply to every row (rename with a suffix, skip, map plan to …, new uid),
    and a row can override. Plans and packages missing here are copied or mapped.
 4. **Pre-flight**: blocking problems first, then warnings, each with the fix. Blocking: free space on the
-   filesystem that holds `/home` and the database data directory below the selected disk total plus 10 %; a PHP
-   version an account uses that is not installed here; an incompatible major version; no free IP for an account that
-   needs a dedicated one. Warnings: DNS of a domain not served by either server, TTL above 1 h, mail held at the source.
+   filesystem that holds `/home` and the database data directory below the selected disk total plus 10 %; an
+   incompatible major version; no free IP for an account that needs a dedicated one. Warnings: DNS of a domain not
+   served by either server, TTL above 1 h, mail held at the source, a PHP version an account uses that is not
+   installed here (section 16 says what the transfer does about it).
 5. **Run**: per-account table with phase, bytes copied, elapsed time and ETA; a log per account; stop after the
    current accounts. Defaults are the cPanel ones: live transfer on (the source keeps serving and proxies until DNS
    follows), DNS zones rewritten to this server's addresses.
@@ -183,7 +184,7 @@ Built and covered by feature tests in `rust/crates/xpanel-api/tests/phase4b_cont
 - Session from a node: discovery, selection of one, several or all accounts ("Select the whole server"), conflicts
   answered one by one or together (`resolve-many`, applied atomically), the review digest.
 - Pre-flight, run again at start: free space for `/home` and the staging folder (added together on one mount), PHP
-  versions the product supports, the xPanel major version. An unreadable fact is a warning, never a pass.
+  versions (a notice, section 16), the xPanel major version. An unreadable fact is a warning, never a pass.
 - Run: per-account phases published live, a `verifying` phase after the restore, per-run and per-account audit
   entries, retry of the accounts not moved after a failure or stop. A live move does not cut over a failed check.
 - Verification: files, databases, mailboxes and DNS zones against what was copied, and the primary domain requested
@@ -281,9 +282,9 @@ sections of section 7 came on 2026-12-20.
   `action: "sync"`, the current `expectedRevision` and `reviewedPartial: true` only for that reviewed record.
   This retries from the last successful cutoff. It does not mark the interrupted attempt successful.
 - A PHP version keeps working: each domain runs the PHP version it ran on the source when this server has PHP-FPM
-  for it. A version this server does not run is named in the review with its domains ("install PHP 8.1 under
-  Software, PHP before importing"); an import that goes ahead runs those domains on the default version and lists
-  them under `phpFallback` in the result.
+  for it. A version this server does not run is named in the review with its domains; an import that goes ahead
+  runs those domains on the nearest installed version and lists them under `phpFallback` in the result
+  (section 16).
 - Every archive that is ready and has no conflict can be imported with one plan in one action; each import is its own
   request, and a refusal is reported without stopping the others.
 - The plan can be "the plan the archive names": the plan of that name here, or a new plan made from the archive's
@@ -745,3 +746,76 @@ unknown outcome.
 - After it, going back means reinstalling the old panel and restoring its own backups from
   `/var/xpanel-conversion/accounts/`; the confirmation says so in those words. Where the server is a virtual machine,
   the survey recommends a snapshot first, and the lab qualification of every panel uses one.
+
+## 16. PHP versions of a moved server (2026-12-21)
+
+A moved or converted server comes out with every site on the PHP version it ran. Where that version cannot exist on
+the new system the work goes on, the site runs on the nearest version, and the review and the log say so.
+
+### 16.1 What each system can install
+
+`XpanelOsProfile::php_versions` lists the versions the system's package source builds (`docs/INSTALL.md`, PHP
+versions): 5.6 and 7.0 to 8.6 on the Debian family, 7.4 to 8.6 on Enterprise Linux. `GET /api/server/php/manage`
+reports them as `installable` (not installed yet) and `buildable` (all of them, each with its upstream lifecycle).
+A version in neither list and not installed is not built for this system.
+
+### 16.2 The rule for a site
+
+| The source version is | The site runs on | What the operator reads |
+|---|---|---|
+| installed here | that version | nothing |
+| not installed, built for this system | that version, once it is installed (16.3); until then the nearest installed | "PHP 7.2 is not installed here and this system can install it" |
+| not built for this system | the nearest installed version at or above it, else the highest installed below it | "PHP 5.6 is not built for this system, so old.example would run on PHP 7.4, the nearest version installed here" |
+| not named by the source | the server default | "the source names no PHP version for old.example: each would run on PHP 8.3, the default here" |
+| named, with the host's PHP unreadable | the server default for an import; the source's own version for a transfer | "the installed PHP versions could not be read, so old.example would run on PHP 8.3, the default here" |
+
+A source that names no version and a version missing here are different lines of the review (`php-version-unknown`
+against `php-version-installable` and `php-version-not-built`; `php-versions-unread` for the unread host), so a
+reader that passes no version shows as that, never as a clean import. One function decides
+(`xpanel_os::validate::nearest_php_version`), for archive imports (`cpanel_imports::php_for`) and for transfers
+between xPanel servers (`transfer_runs::moved_php`).
+
+### 16.3 Who installs a missing version
+
+- **A transfer session** (sections 4 to 7) installs each version its selected accounts use, this host lacks and this
+  system builds, before the first account is imported (`transfer_runs::install_php_versions`). It applies the same
+  reviewed change as **Software, PHP** (`POST /host/php/manage/apply`, `install-version`) and waits for its job. Each
+  outcome is a `php` line in the session log, shown on the transfer progress panel: installed, not built for this
+  system, or could not be installed with the version the sites run on instead. No outcome fails the transfer, and
+  the pre-flight names a missing version as a warning (`php_install` or `php_not_built`), never as a blocking
+  problem.
+- **An archive import** (sections 10 to 14) reviews one archive and installs nothing itself. Its plan carries
+  `phpInstallable`, the versions the archive needs that this system can install, and its review lines carry the code
+  `php-version-installable` or `php-version-not-built`. An operator installs under **Software, PHP** first, or
+  imports and accepts the nearest version.
+- **Server settings from a cPanel source** (section 12): a default PHP version this system can install stays
+  blocked until it is installed under **Software, PHP**; one this system does not build leaves the default here
+  as it is, and the row says so.
+- **The in-place conversion** (section 15) has the same function to call with the versions its survey found, before
+  it imports the captured accounts; the call belongs to the conversion's own change.
+
+### 16.4 What is checked for old and new versions
+
+- The FPM pool and master files the product renders use only directives PHP-FPM 5.6 knows; a test renders them for
+  5.6, 7.0, 7.4, 8.5 and 8.6.
+- The account probe script keeps to syntax PHP 5.6 reads.
+- opcache is tuned on the PHP-FPM command line, so the same unit serves a version that packages opcache and one that
+  builds it in. The Software, PHP page lists a built-in module as loaded, with no package to install.
+
+### 16.5 Not verified yet, and the checks the lab run makes
+
+Package names were read from the repositories; no version outside 7.4 to 8.4 was installed by the product yet. The
+lab release checks, on Ubuntu 24.04 with PHP 5.6 and on Enterprise Linux 9 with PHP 8.6:
+
+1. `xwhmapi` or **Software, PHP**: install the version; the job succeeds and `dpkg -l` or `rpm -qa` shows every
+   package of `php_packages` for it.
+2. Assign a site to it: `systemctl is-active xpanel-php-fpm-<user>-<version>.service` answers `active`, and
+   `php-fpm --test` on the rendered files passes.
+3. `curl` a page that prints `PHP_VERSION` and `extension_loaded('json')`, `('Zend OPcache')`, `('zip')`,
+   `('mysqli')` on that site.
+4. The account probe on that pool answers (PHP 5.6 reads the script).
+5. On Enterprise Linux 9, ask for PHP 5.6: the answer is the refusal of 16.1, and nothing is installed.
+6. A transfer of an account that uses a version missing on the target: the session log holds the `php` line, the
+   version is installed and the site answers on it; the same with a version the target cannot build, where the site
+   answers on the nearest version.
+7. phpMyAdmin still opens with PHP 8.5 or 8.6 installed beside an older version.

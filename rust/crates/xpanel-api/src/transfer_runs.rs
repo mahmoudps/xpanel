@@ -38,6 +38,8 @@ const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 const POLL: Duration = Duration::from_secs(3);
 /// Packaging a large home and copying it can take long; each wait has its own bound.
 const STEP_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
+/// One PHP version installs in minutes; past this the move goes on without it.
+const PHP_INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const DB_NAME_MAX: usize = 64;
 const DB_USER_MAX: usize = 80;
 
@@ -414,7 +416,14 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
         },
         &opts,
     )?;
-    let summary = match build(store, &account, b, source, &dropped) {
+    let summary = match build(
+        store,
+        &account,
+        b,
+        source,
+        &dropped,
+        &params["_observedPhp"],
+    ) {
         Ok(s) => s,
         Err(mut e) => {
             // Nothing reached the host yet: taking the saved account back undoes the import.
@@ -438,12 +447,29 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
     }))
 }
 
+/// A moved site's PHP settings: its own on the version it ran, or on the nearest installed
+/// one when this host lacks that version. Settings that do not parse, or a version nothing
+/// here can stand in for, give the server default.
+fn moved_php(source: &Value, observed_php: &Value, fallback: &PhpSettings) -> PhpSettings {
+    let Ok(own) = serde_json::from_value::<PhpSettings>(source.clone()) else {
+        return fallback.clone();
+    };
+    let wanted = own.version.clone();
+    let settled = crate::server_php::settle_version(own, observed_php, &wanted);
+    if xpanel_os::validate::is_php_version(&settled.version) {
+        settled
+    } else {
+        fallback.clone()
+    }
+}
+
 fn build(
     store: &StateStore,
     account: &xpanel_state::StoredAccount,
     b: &Value,
     source: &str,
     dropped: &BTreeSet<String>,
+    observed_php: &Value,
 ) -> Result<Value> {
     let opts = MutationOptions::default();
     let (aid, home, target) = (
@@ -464,12 +490,7 @@ fn build(
         template.as_deref(),
     )?;
     let fallback = default_php_settings(store);
-    let php = |v: &Value| -> PhpSettings {
-        serde_json::from_value::<PhpSettings>(v.clone())
-            .ok()
-            .filter(|p| xpanel_os::validate::is_php_version(&p.version))
-            .unwrap_or_else(|| fallback.clone())
-    };
+    let php = |v: &Value| -> PhpSettings { moved_php(v, observed_php, &fallback) };
     let doc_root = |d: &Value| -> Result<String> {
         let rel = relative_to_home(d["docRoot"].as_str().unwrap_or_default(), source_home)?;
         xpanel_os::validate::validate_doc_root(&home, &rel)
@@ -1062,6 +1083,98 @@ async fn host_task_watched(
     }
 }
 
+/// Installs each wanted PHP version this host lacks and this system builds, through the change
+/// the Software, PHP page applies, and returns one line per version for the caller's log. No
+/// outcome here is an error: a site whose version did not arrive runs on the nearest installed
+/// one, and the line says so.
+pub(crate) async fn install_php_versions(
+    state: &AppState,
+    caller: &CallerContext,
+    wanted: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for version in wanted {
+        // Read again for each version: an install changes the revision the next one is bound to.
+        let observed = state
+            .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
+            .await
+            .unwrap_or(Value::Null);
+        if observed["state"] != "read" {
+            lines.push(
+                "the installed PHP versions could not be read, so none was installed; each site runs on the nearest installed version".to_owned(),
+            );
+            break;
+        }
+        if crate::server_php::fpm_installed(&observed, version) {
+            continue;
+        }
+        let on = crate::server_php::runs_on(&observed, version);
+        if !crate::server_php::installable(&observed, version) {
+            lines.push(match on {
+                Some(on) => format!(
+                    "PHP {version} is not built for this system; its sites run on PHP {on}"
+                ),
+                None => format!(
+                    "PHP {version} is not built for this system and no PHP-FPM is installed here for its sites"
+                ),
+            });
+            continue;
+        }
+        let installed = async {
+            let started = state
+                .forward_agent_json(
+                    Some(caller),
+                    Method::POST,
+                    "/host/php/manage/apply",
+                    Some(json!({
+                        "expectedRevision": observed["revision"],
+                        "version": version,
+                        "operation": "install-version",
+                    })),
+                )
+                .await?;
+            let id = started["job"]["id"]
+                .as_str()
+                .ok_or_else(|| api(precondition("the host did not return an install job")))?
+                .to_owned();
+            let deadline = tokio::time::Instant::now() + PHP_INSTALL_TIMEOUT;
+            loop {
+                let read = state
+                    .db_op(Some(caller), "jobs.get", json!({ "id": id }))
+                    .await?;
+                match read["job"]["status"].as_str() {
+                    Some("succeeded") => return Ok(()),
+                    Some("failed" | "cancelled") => {
+                        return Err(api(precondition(format!("install job {id} failed"))));
+                    }
+                    _ if tokio::time::Instant::now() > deadline => {
+                        return Err(api(precondition(format!(
+                            "install job {id} did not finish in time"
+                        ))));
+                    }
+                    _ => tokio::time::sleep(POLL).await,
+                }
+            }
+        }
+        .await;
+        lines.push(match (installed, on) {
+            (Ok(()), _) => format!("PHP {version} was installed for the sites that use it"),
+            (Err(e), on) => {
+                let why: String = e.message.chars().take(200).collect();
+                match on {
+                    Some(on) => format!(
+                        "PHP {version} could not be installed ({why}); its sites run on PHP {on}"
+                    ),
+                    None => format!(
+                        "PHP {version} could not be installed ({why}) and no PHP-FPM is installed here for its sites"
+                    ),
+                }
+            }
+        });
+    }
+    lines
+}
+
 fn package_path(username: &str, id: Option<&str>) -> String {
     let base = format!("/api/transfers/source/accounts/{username}/package");
     id.map_or(base.clone(), |id| format!("{base}/{id}"))
@@ -1237,6 +1350,26 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
                 .ok_or_else(|| api(precondition("the transfer source is not connected")))?,
         };
         let review = sessions::build_review(&session);
+        // The PHP versions the accounts still to move use arrive before the first account.
+        let wanted: BTreeSet<String> = session
+            .inventory
+            .iter()
+            .flat_map(|i| &i.accounts)
+            .filter(|a| {
+                review.accounts.iter().any(|r| r.source == a.username)
+                    && session
+                        .progress
+                        .get(&a.username)
+                        .is_none_or(|p| p.phase != "done")
+            })
+            .flat_map(|a| a.php_versions.iter().cloned())
+            .collect();
+        for line in install_php_versions(state, caller, &wanted).await {
+            let _ = change(store, id, |s| {
+                log(s, "php", line);
+                Ok(())
+            });
+        }
         // Two accounts at a time: the next one is packaged and copied while one is built here.
         // Building, restoring and cutting over stay one at a time, behind `build`.
         let build = tokio::sync::Mutex::new(());
@@ -1697,6 +1830,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_moved_site_keeps_its_php_settings_on_its_version_or_the_nearest_installed() {
+        let fallback = PhpSettings {
+            version: "8.3".to_owned(),
+            handler: xpanel_core::PhpHandler::Fpm,
+            fpm: crate::server_php::built_in_pool(),
+            ini: std::collections::BTreeMap::new(),
+        };
+        let host = json!({ "state": "read", "installable": [], "versions": [
+            { "version": "7.4", "fpmInstalled": true }, { "version": "8.3", "fpmInstalled": true } ] });
+        let source = |version: &str| {
+            let mut own = fallback.clone();
+            own.version = version.to_owned();
+            own.ini.insert("memory_limit".to_owned(), "512M".to_owned());
+            serde_json::to_value(own).unwrap()
+        };
+        let moved = moved_php(&source("5.6"), &host, &fallback);
+        assert_eq!(moved.version, "7.4");
+        assert_eq!(moved.ini["memory_limit"], "512M");
+        assert_eq!(moved_php(&source("7.4"), &host, &fallback).version, "7.4");
+        assert_eq!(moved_php(&source("8.6"), &host, &fallback).version, "8.3");
+        // A version no system builds still lands on an installed one.
+        assert_eq!(moved_php(&source("5.3"), &host, &fallback).version, "7.4");
+        // Unread host: the source's own version when the product knows it, else the default.
+        assert_eq!(
+            moved_php(&source("8.1"), &json!(null), &fallback).version,
+            "8.1"
+        );
+        assert_eq!(moved_php(&source("5.3"), &json!(null), &fallback), fallback);
+        // Settings that do not parse give the default.
+        assert_eq!(
+            moved_php(&json!({ "version": "8.1" }), &host, &fallback),
+            fallback
+        );
+    }
 
     const TOKEN: &str = "xp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     const PKG: &str = "0b0e6f53-2f7e-4c5e-9a43-9e1c7c2b1f00";

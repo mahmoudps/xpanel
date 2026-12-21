@@ -20,8 +20,10 @@ const STAGING: &str = "/var/lib/xpanel/transfers";
 pub(crate) struct Facts {
     /// Mounted filesystems as `(mount, available bytes)`; `None` when they could not be read.
     pub filesystems: Option<Vec<(String, u64)>>,
-    /// Installed PHP versions; `None` when they could not be read.
+    /// PHP versions with PHP-FPM installed; `None` when they could not be read.
     pub php: Option<BTreeSet<String>>,
+    /// PHP versions this system's package source builds that are not installed yet.
+    pub php_installable: BTreeSet<String>,
     pub local_version: String,
     /// Available in the saved allocation pool. Host interface binding is not observed here.
     pub dedicated_ipv4: Option<usize>,
@@ -174,12 +176,12 @@ pub(crate) fn evaluate(session: &Session, review: &Review, facts: &Facts) -> Val
             }
         }
     }
-    // A version xPanel does not offer falls back to the default (the review names it); one it
-    // offers must be installed here, or the site would not run.
+    // No PHP version stops a move. The run installs each missing version this system builds
+    // before the first account; one it cannot have leaves its sites on the nearest installed
+    // version, and the line names it.
     let wanted_php: BTreeSet<&str> = accounts
         .iter()
         .flat_map(|a| a.php_versions.iter().map(String::as_str))
-        .filter(|v| xpanel_os::validate::is_php_version(v))
         .collect();
     match &facts.php {
         None if !wanted_php.is_empty() => warnings.push(problem(
@@ -194,13 +196,32 @@ pub(crate) fn evaluate(session: &Session, review: &Review, facts: &Facts) -> Val
                     .filter(|a| a.php_versions.iter().any(|p| p == v))
                     .map(|a| a.username.as_str())
                     .collect();
-                blocking.push(problem(
-                    "php_missing",
-                    format!(
-                        "PHP {v} is not installed here; used by {}",
-                        users.join(", ")
-                    ),
-                    "install it under Software, PHP versions",
+                let users = users.join(", ");
+                if facts.php_installable.contains(*v) {
+                    warnings.push(problem(
+                        "php_install",
+                        format!(
+                            "PHP {v} is not installed here; the transfer installs it before the accounts; used by {users}"
+                        ),
+                        "nothing to do; to install it now use Software, PHP versions",
+                    ));
+                    continue;
+                }
+                let on = xpanel_os::validate::nearest_php_version(
+                    v,
+                    installed.iter().map(String::as_str),
+                );
+                warnings.push(problem(
+                    "php_not_built",
+                    match on {
+                        Some(on) => format!(
+                            "PHP {v} is not built for this system; sites of {users} will run on PHP {on}, the nearest version installed here"
+                        ),
+                        None => format!(
+                            "PHP {v} is not built for this system and no PHP is installed here; sites of {users} will not run PHP"
+                        ),
+                    },
+                    "test those sites after the transfer",
                 ));
             }
         }
@@ -253,15 +274,21 @@ pub(crate) async fn check(state: &AppState, caller: &CallerContext, session: &Se
         .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
         .await
         .ok()
-        .filter(|p| p["state"] == "read")
-        .map(|p| {
-            p["versions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v["version"].as_str().map(str::to_owned))
-                .collect()
-        });
+        .filter(|p| p["state"] == "read");
+    let php_installable = php
+        .iter()
+        .flat_map(|p| p["installable"].as_array().into_iter().flatten())
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let php = php.map(|p| {
+        p["versions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["fpmInstalled"] == true)
+            .filter_map(|v| v["version"].as_str().map(str::to_owned))
+            .collect()
+    });
     let review = crate::transfer_sessions::build_review(session);
     let mut shared_only_plans = BTreeSet::new();
     let dedicated_ipv4 = if review
@@ -296,6 +323,7 @@ pub(crate) async fn check(state: &AppState, caller: &CallerContext, session: &Se
     let facts = Facts {
         filesystems,
         php,
+        php_installable,
         dedicated_ipv4,
         shared_only_plans,
         local_version: xpanel_os::panel_release::version(),
@@ -360,6 +388,70 @@ mod tests {
         let unavailable = evaluate(&session, &review, &facts);
         assert_eq!(unavailable["blocking"][0]["code"], "dedicated_ipv4");
         assert_eq!(unavailable["warnings"][0]["code"], "dns_unverified");
+    }
+
+    #[test]
+    fn a_missing_php_version_is_a_notice_that_says_what_happens_never_a_block() {
+        let account = |name: &str, php: &[&str]| {
+            serde_json::json!({ "username": name, "uid": 20000, "primaryDomain": format!("{name}.test"),
+                "domains": [format!("{name}.test")], "plan": "Pro", "diskBytes": 1,
+                "databases": [], "mailboxes": 0, "phpVersions": php })
+        };
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id": "s", "actor": "root", "createdAt": "", "updatedAt": "", "state": "reviewed",
+            "auth": { "kind": "api-token", "url": "https://source.test:2087", "tokenId": "t", "tlsFingerprint": null },
+            "source": null, "inventory": { "accounts": [
+                account("bob", &["8.3", "7.2"]), account("carol", &["5.6", "8.6"])], "plans": [{ "name": "Pro" }] },
+            "local": { "usernames": [], "domains": [], "uids": [], "plans": ["Pro"] },
+            "selection": { "accounts": ["bob", "carol"], "plans": [] },
+            "conflicts": [], "resolutions": {}, "reviewDigest": null, "log": [], "error": null,
+        }))
+        .unwrap();
+        let set = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
+        let mut facts = Facts {
+            filesystems: Some(vec![("/".to_owned(), 1 << 40)]),
+            local_version: env!("CARGO_PKG_VERSION").to_owned(),
+            php: Some(set(&["7.4", "8.3"])),
+            php_installable: set(&["7.2", "8.4"]),
+            ..Facts::default()
+        };
+        let run = |facts: &Facts| {
+            evaluate(
+                &session,
+                &crate::transfer_sessions::build_review(&session),
+                facts,
+            )
+        };
+        let out = run(&facts);
+        assert_eq!(out["blocking"], serde_json::json!([]), "{out}");
+        let line = |code: &str, start: &str| {
+            out["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["code"] == code && w["message"].as_str().unwrap().starts_with(start))
+                .unwrap_or_else(|| panic!("{code} {start}: {out}"))["message"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            line("php_install", "PHP 7.2 "),
+            "PHP 7.2 is not installed here; the transfer installs it before the accounts; used by bob"
+        );
+        assert!(line("php_not_built", "PHP 5.6 ").contains("sites of carol will run on PHP 7.4"));
+        assert!(line("php_not_built", "PHP 8.6 ").contains("sites of carol will run on PHP 8.3"));
+
+        facts.php = None;
+        let unread = run(&facts);
+        assert_eq!(unread["blocking"], serde_json::json!([]));
+        assert!(
+            unread["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["code"] == "php_unverified")
+        );
     }
 
     #[test]

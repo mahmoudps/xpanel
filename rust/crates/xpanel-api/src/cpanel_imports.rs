@@ -805,10 +805,8 @@ pub(crate) async fn inspect(state: AppState, caller: CallerContext, id: String) 
     // after that could end a run started since, such as an import begun as the review appears.
     let settled = tokio::task::spawn_blocking(move || match answer {
         Ok(mut read) => {
-            if observed["state"] == "read" {
-                let default = default_php_settings(&store).version;
-                php_warnings(&mut read, &observed, &default);
-            }
+            let default = default_php_settings(&store).version;
+            php_warnings(&mut read, &observed, &default);
             let found = conflicts(&store, &read["plan"]);
             let saved = update(&store, &id_c, |rec| {
                 if read["sha256"] != rec["sha256"] || read["bytes"] != rec["bytes"] {
@@ -1186,17 +1184,19 @@ fn list_ref(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
 
-/// The source's PHP version for a domain when this host runs PHP-FPM for it, else the default.
+/// The settings of a domain whose source ran `wanted`: that version when this host has
+/// PHP-FPM for it, else the nearest installed one; the server default only when the source
+/// names no version.
 fn php_for(
     store: &StateStore,
     observed: &Value,
     wanted: Option<&str>,
 ) -> xpanel_state::PhpSettings {
-    let mut php = default_php_settings(store);
-    if let Some(v) = wanted.filter(|v| crate::server_php::fpm_installed(observed, v)) {
-        v.clone_into(&mut php.version);
+    let php = default_php_settings(store);
+    match wanted {
+        Some(v) => crate::server_php::settle_version(php, observed, v),
+        None => php,
     }
-    php
 }
 
 /// Each PHP version the archive's domains use that this host does not run, with its domains.
@@ -1212,14 +1212,71 @@ fn php_missing(domains: &Value, observed: &Value) -> BTreeMap<String, Vec<String
     out
 }
 
-/// Review lines for the PHP versions the import would replace with this server's default.
+/// Review lines for the PHP version each site would run on when it is not the one its source
+/// ran, and `plan.phpInstallable`: the missing versions this system can install, which a server
+/// transfer installs before its accounts. A source that names no version, a host that could
+/// not be read and a version missing here are three different lines.
 fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
-    for (v, names) in php_missing(&read["plan"]["domains"], observed) {
-        let message = format!(
-            "PHP {v} is not installed here, so {} would run on PHP {default}; install PHP {v} under Software, PHP before importing",
-            names.join(", ")
-        );
-        let code = "php-version-missing";
+    let host_read = observed["state"] == "read";
+    let mut unnamed = Vec::new();
+    let mut unchecked = Vec::new();
+    for d in list_ref(&read["plan"]["domains"]) {
+        let Some(name) = d["name"].as_str() else {
+            continue;
+        };
+        match d["phpVersion"].as_str() {
+            // An alias serves its parent's site.
+            None if d["kind"] != "alias" => unnamed.push(name),
+            Some(_) if !host_read => unchecked.push(name),
+            _ => {}
+        }
+    }
+    let mut lines = Vec::new();
+    if !unnamed.is_empty() {
+        lines.push((
+            "php-version-unknown",
+            format!(
+                "the source names no PHP version for {}: each would run on PHP {default}, the default here",
+                unnamed.join(", ")
+            ),
+        ));
+    }
+    if !unchecked.is_empty() {
+        lines.push((
+            "php-versions-unread",
+            format!(
+                "the installed PHP versions could not be read, so {} would run on PHP {default}, the default here",
+                unchecked.join(", ")
+            ),
+        ));
+    }
+    let mut installable = Vec::new();
+    let missing = if host_read {
+        php_missing(&read["plan"]["domains"], observed)
+    } else {
+        BTreeMap::new()
+    };
+    for (v, names) in missing {
+        let on = crate::server_php::runs_on(observed, &v).unwrap_or(default);
+        let sites = names.join(", ");
+        lines.push(if crate::server_php::installable(observed, &v) {
+            installable.push(v.clone());
+            (
+                "php-version-installable",
+                format!(
+                    "PHP {v} is not installed here and this system can install it: a server transfer installs it before the accounts; for this import alone install it under Software, PHP first, or {sites} would run on PHP {on}"
+                ),
+            )
+        } else {
+            (
+                "php-version-not-built",
+                format!(
+                    "PHP {v} is not built for this system, so {sites} would run on PHP {on}, the nearest version installed here"
+                ),
+            )
+        });
+    }
+    for (code, message) in lines {
         if let Some(a) = read["plan"]["warnings"].as_array_mut() {
             a.push(json!({ "code": code, "message": message }));
         }
@@ -1227,6 +1284,7 @@ fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
             a.push(json!({ "tag": "partial", "code": code, "message": message }));
         }
     }
+    read["plan"]["phpInstallable"] = json!(installable);
 }
 
 fn build(
@@ -2086,23 +2144,92 @@ mod tests {
 
     #[test]
     fn a_php_version_this_host_does_not_run_is_named_in_the_review() {
-        let observed = json!({ "state": "read", "versions": [
+        let observed = json!({ "state": "read", "installable": ["7.2", "8.1", "8.4"], "versions": [
+            { "version": "7.4", "fpmInstalled": true },
             { "version": "8.1", "fpmInstalled": false }, { "version": "8.3", "fpmInstalled": true } ] });
         let mut read = json!({ "unmapped": [], "plan": { "warnings": [], "domains": [
             { "name": "a.example", "phpVersion": "8.1" }, { "name": "b.example", "phpVersion": "8.1" },
-            { "name": "c.example", "phpVersion": "8.3" }, { "name": "d.example" } ] } });
+            { "name": "c.example", "phpVersion": "8.3" }, { "name": "d.example" },
+            { "name": "old.example", "phpVersion": "5.6" }, { "name": "new.example", "phpVersion": "8.6" } ] } });
         php_warnings(&mut read, &observed, "8.3");
         assert_eq!(read["unmapped"][0]["tag"], "partial");
         let plan = &read["plan"];
+        // what a server transfer installs before its accounts
+        assert_eq!(plan["phpInstallable"], json!(["8.1"]));
         let w = plan["warnings"].as_array().unwrap();
-        assert_eq!(w.len(), 1, "{w:?}");
-        assert_eq!(w[0]["code"], "php-version-missing");
+        let line = |version: &str| {
+            w.iter()
+                .find(|x| {
+                    x["message"]
+                        .as_str()
+                        .is_some_and(|m| m.starts_with(&format!("PHP {version} ")))
+                })
+                .unwrap_or_else(|| panic!("{version}: {w:?}"))
+        };
+        assert_eq!(w.len(), 4, "{w:?}");
+        assert_eq!(line("8.1")["code"], "php-version-installable");
         assert!(
-            w[0]["message"]
+            line("8.1")["message"]
                 .as_str()
                 .unwrap()
-                .contains("a.example, b.example would run on PHP 8.3")
+                .ends_with("or a.example, b.example would run on PHP 8.3")
         );
-        assert_eq!(php_missing(&plan["domains"], &json!(null)).len(), 2);
+        // not built here: the nearest version above, else the highest below, never the default
+        assert_eq!(line("5.6")["code"], "php-version-not-built");
+        assert_eq!(
+            line("5.6")["message"],
+            "PHP 5.6 is not built for this system, so old.example would run on PHP 7.4, the nearest version installed here"
+        );
+        assert!(
+            line("8.6")["message"]
+                .as_str()
+                .unwrap()
+                .contains("new.example would run on PHP 8.3")
+        );
+        assert_eq!(php_missing(&plan["domains"], &json!(null)).len(), 4);
+    }
+
+    #[test]
+    fn a_source_that_names_no_php_version_is_told_apart_from_a_version_missing_here() {
+        // The lab case: every site of the source runs PHP 8.5 and this host has 8.3 only.
+        let host = json!({ "state": "read", "installable": ["8.4", "8.5"], "versions": [
+            { "version": "8.3", "fpmInstalled": true } ] });
+        let domains = json!([
+            { "name": "named.example", "kind": "primary", "phpVersion": "8.5" },
+            { "name": "unnamed.example", "kind": "addon" },
+            { "name": "www.unnamed.example", "kind": "alias" } ]);
+        let review = |observed: &Value| {
+            let mut read =
+                json!({ "unmapped": [], "plan": { "warnings": [], "domains": domains } });
+            php_warnings(&mut read, observed, "8.3");
+            read
+        };
+        let read = review(&host);
+        let w = read["plan"]["warnings"].as_array().unwrap();
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(w[0]["code"], "php-version-unknown");
+        assert_eq!(
+            w[0]["message"],
+            "the source names no PHP version for unnamed.example: each would run on PHP 8.3, the default here"
+        );
+        assert_eq!(w[1]["code"], "php-version-installable");
+        assert!(
+            w[1]["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("or named.example would run on PHP 8.3")
+        );
+        assert_eq!(read["plan"]["phpInstallable"], json!(["8.5"]));
+        assert_eq!(read["unmapped"].as_array().unwrap().len(), 2);
+        // An unread host is said as such: no version is called missing or installable.
+        let read = review(&json!(null));
+        let codes: Vec<&str> = read["plan"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x["code"].as_str())
+            .collect();
+        assert_eq!(codes, ["php-version-unknown", "php-versions-unread"]);
+        assert_eq!(read["plan"]["phpInstallable"], json!([]));
     }
 }

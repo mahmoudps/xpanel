@@ -1259,7 +1259,13 @@ const HOST_SERVICES: &[(&str, &str, &[&str])] = &[
     ("ssh", "ssh", &["ssh.service", "sshd.service"]),
 ];
 
-const SUPPORTED_PHP_VERSIONS: &[&str] = &["8.5", "8.4", "8.3", "8.2", "8.1", "8.0", "7.4"];
+/// Every PHP version a host may run, newest first.
+fn php_versions_newest_first() -> impl Iterator<Item = &'static str> {
+    xpanel_os::validate::SUPPORTED_PHP_VERSIONS
+        .iter()
+        .rev()
+        .copied()
+}
 
 pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<HostServiceStatus>> {
     let service_futs = HOST_SERVICES.iter().map(|&(id, label, units)| async move {
@@ -1392,7 +1398,7 @@ async fn read_fpm_version_rows(executor: &LinuxHostExecutor) -> Vec<HostServiceS
     }
 
     let mut out = Vec::new();
-    for &ver in SUPPORTED_PHP_VERSIONS {
+    for ver in php_versions_newest_first() {
         let compact = ver.replace('.', "");
         let distro_units = [
             format!("php{ver}-fpm.service"),
@@ -1762,7 +1768,7 @@ pub async fn read_account_usage(
     let mut process_count: Option<u64> = None;
 
     if is_valid_username(username) && is_account_home(home, username) {
-        for ver in SUPPORTED_PHP_VERSIONS {
+        for ver in php_versions_newest_first() {
             let unit = format!("xpanel-php-fpm-{username}-{ver}.service");
             if let Ok(res) = executor
                 .run_command(&[
@@ -2337,7 +2343,7 @@ mod tests {
             let (a, b) = p.split_once('*').unwrap();
             n.len() >= a.len() + b.len() && n.starts_with(a) && n.ends_with(b)
         };
-        for ver in SUPPORTED_PHP_VERSIONS {
+        for ver in php_versions_newest_first() {
             let compact = ver.replace('.', "");
             for unit in [
                 format!("php{ver}-fpm.service"),

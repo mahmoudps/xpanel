@@ -181,7 +181,11 @@ fn server_items(
             Some(v) if row["state"] == "change" && !crate::server_php::fpm_installed(observed, &v) => {
                 blocked(
                     row,
-                    msgid("this server has no PHP-FPM for that version; install it under Software, PHP first"),
+                    if crate::server_php::installable(observed, &v) {
+                        msgid("this server has no PHP-FPM for that version; install it under Software, PHP first")
+                    } else {
+                        msgid("that PHP version is not built for this system; the default here stays")
+                    },
                 )
             }
             Some(_) => row,

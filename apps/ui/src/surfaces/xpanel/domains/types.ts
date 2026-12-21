@@ -1,3 +1,4 @@
+import type { PhpVersionChoice } from '../../../lib/php-versions.ts'
 import type { RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 
 export interface WorkspacePageProps {
@@ -102,6 +103,7 @@ export interface DomainWorkspaceResponse {
   }
   readonly revision: string
   readonly domains: readonly DomainItem[]
+  readonly phpVersions?: readonly PhpVersionChoice[]
   readonly limits: {
     readonly addonDomains: LimitValue
     readonly aliasDomains: LimitValue
