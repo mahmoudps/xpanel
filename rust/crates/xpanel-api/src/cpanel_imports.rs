@@ -1075,6 +1075,16 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     }))
 }
 
+/// Where the source sent every request of a planned domain; the state checks the address and
+/// the status as it saves the domain.
+fn planned_redirect(domain: &Value) -> Option<DomainRedirect> {
+    let r = &domain["redirect"];
+    Some(DomainRedirect {
+        to: r["to"].as_str()?.to_owned(),
+        code: u16::try_from(r["code"].as_u64()?).ok()?,
+    })
+}
+
 /// The plan the archive names: the plan of that name here, or a new one with the archive's disk,
 /// bandwidth and counts over this server's defaults. Returns its id and whether it was made now.
 fn source_plan(
@@ -1313,14 +1323,6 @@ fn build(
         let rel = d["docRoot"].as_str().unwrap_or_default();
         xpanel_os::validate::validate_doc_root(&home, rel)
     };
-    // Where the source sent every request of a domain; the state checks it as it saves the domain.
-    let redirect = |d: &Value| {
-        let r = &d["redirect"];
-        Some(DomainRedirect {
-            to: r["to"].as_str()?.to_owned(),
-            code: u16::try_from(r["code"].as_u64()?).ok()?,
-        })
-    };
     let mut domains: HashMap<String, (String, String)> = store
         .list_domains(Some(&aid))?
         .into_iter()
@@ -1336,7 +1338,7 @@ fn build(
             &DomainPatch {
                 doc_root: Some(root.clone()),
                 wildcard: Some(p["wildcard"] == true),
-                redirect: redirect(p).map(Some),
+                redirect: planned_redirect(p).map(Some),
                 suspended: (p["suspended"] == true).then_some(true),
                 ..DomainPatch::default()
             },
@@ -1366,7 +1368,7 @@ fn build(
                 doc_root: root,
                 site_type: SiteType::Php,
                 upstream: None,
-                redirect: redirect(&d),
+                redirect: planned_redirect(&d),
                 php: php_for(store, observed, d["phpVersion"].as_str()),
                 wildcard: d["wildcard"] == true,
                 certificate_id: None,
@@ -2119,6 +2121,23 @@ mod tests {
             certificate_choices(&plan),
             [json!({ "index": 0, "domain": "shop.example" })]
         );
+    }
+
+    #[test]
+    fn a_planned_redirect_is_the_address_and_status_the_reader_wrote() {
+        let to = planned_redirect(&json!({
+            "name": "go.example", "redirect": { "to": "https://a.example/x", "code": 302 },
+        }))
+        .unwrap();
+        assert_eq!((to.to.as_str(), to.code), ("https://a.example/x", 302));
+        for domain in [
+            json!({ "name": "a.example" }),
+            json!({ "name": "a.example", "redirect": null }),
+            json!({ "name": "a.example", "redirect": { "to": "https://a.example", "code": 70000 } }),
+            json!({ "name": "a.example", "redirect": { "code": 301 } }),
+        ] {
+            assert!(planned_redirect(&domain).is_none(), "{domain}");
+        }
     }
 
     #[test]

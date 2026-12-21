@@ -1222,8 +1222,14 @@ fn on_home(
         && s.responder_files.len() < MAX_RESPONDER_FILES
     {
         // cPanel's autoresponders are read into the plan; their files stay in the home.
-        let mut bytes = Vec::new();
-        body.read_to_end(&mut bytes).map_err(unreadable)?;
+        let bytes = match replaced.take() {
+            Some(bytes) => bytes,
+            None => {
+                let mut bytes = Vec::new();
+                body.read_to_end(&mut bytes).map_err(unreadable)?;
+                bytes
+            }
+        };
         if let Ok(text) = std::str::from_utf8(&bytes) {
             s.responder_files.insert(name.to_owned(), text.to_owned());
         }
@@ -5283,5 +5289,177 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         assert!(!tar_compared(&run(2, end.to_owned()), &home));
         mode("modes/shut", 0o700);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// An account with one site and no database, so staging it writes no dump.
+    fn site_with(mut extra: Vec<Item<'_>>) -> Vec<u8> {
+        let mut items = vec![
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/userdata/main", MAIN),
+            Item::File("cpmove-bob/userdata/bob.example", UD),
+            Item::Dir("cpmove-bob/homedir"),
+            Item::File("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
+        ];
+        items.append(&mut extra);
+        archive(&items)
+    }
+
+    #[test]
+    fn a_cpanel_autoresponder_is_read_from_its_files_which_stay_in_the_home() {
+        let data = site_with(vec![
+            Item::File(
+                "cpmove-bob/va/bob.example",
+                b"info@bob.example: \"|/usr/local/cpanel/bin/autorespond info@bob.example /home/bob/.autorespond\"\nsales@bob.example: \"|/usr/local/cpanel/bin/autorespond sales@bob.example /home/bob/.autorespond\"\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/.autorespond/info@bob.example",
+                b"From: \"Bob\" <info@bob.example>\nSubject: Away: %subject%\nContent-type: text/html; charset=utf-8\n\n<p>Back soon</p>\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/.autorespond/info@bob.example.json",
+                b"{\"start\":1800000000,\"stop\":1800086400,\"interval\":8}",
+            ),
+        ]);
+        let (plan, home, _) = staged_home(&data, &[], false).unwrap();
+        assert_eq!(
+            plan["autoresponders"],
+            json!([{
+                "address": "info@bob.example", "enabled": true, "subject": "Away: %subject%",
+                "body": "", "htmlBody": "<p>Back soon</p>\n",
+                "startDate": "2027-01-15T08:00:00.000Z", "endDate": "2027-01-16T08:00:00.000Z",
+                "replyIntervalHours": 8,
+            }])
+        );
+        // cPanel's own files are read in passing and stay where they were.
+        assert!(home[".autorespond/info@bob.example"].starts_with(b"From: "));
+        assert!(home.contains_key(".autorespond/info@bob.example.json"));
+        let said = |code: &str, part: &str| {
+            plan["warnings"].as_array().unwrap().iter().any(|w| {
+                w["code"] == code && w["message"].as_str().is_some_and(|m| m.contains(part))
+            })
+        };
+        assert!(said("autoresponder-tags-kept", "info@bob.example"));
+        assert!(said(
+            "autoresponder-not-imported",
+            "sales@bob.example has no message"
+        ));
+    }
+
+    #[test]
+    fn a_suspended_cpanel_account_arrives_suspended_and_its_cron_names_the_new_home() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", b"USER=bob\nDNS=bob.example\nSUSPENDED=1\n"),
+            Item::File("cpmove-bob/userdata/main", b"---\nmain_domain: bob.example\n"),
+            Item::File("cpmove-bob/userdata/bob.example", UD),
+            Item::File(
+                "cpmove-bob/cron/bob",
+                b"0 3 * * * /usr/local/bin/ea-php82 /home/bob/public_html/cron.php\n15 4 * * * /home/bob/bin/run.sh >> /home/bobcat/log 2>&1\n",
+            ),
+            Item::Dir("cpmove-bob/homedir"),
+        ]);
+        let read =
+            read_archive(data.as_slice(), Some("bobby"), Limits::default(), None, NOW).unwrap();
+        let plan = &read.plan;
+        assert_eq!(plan["account"]["suspended"], true);
+        assert_eq!(
+            plan["cronJobs"],
+            json!([
+                { "schedule": "0 3 * * *", "command": "/usr/local/bin/ea-php82 /home/bobby/public_html/cron.php" },
+                { "schedule": "15 4 * * *", "command": "/home/bobby/bin/run.sh >> /home/bobcat/log 2>&1" },
+            ])
+        );
+        for code in ["cron-source-program", "cron-paused", "account-suspended"] {
+            assert!(
+                read.unmapped
+                    .iter()
+                    .any(|u| u["tag"] == "paused" && u["code"] == code),
+                "{code} in {:?}",
+                read.unmapped
+            );
+        }
+        let live = read_archive(sample(&[]).as_slice(), None, Limits::default(), None, NOW).unwrap();
+        assert_eq!(live.plan["account"]["suspended"], false);
+        assert!(!codes(&live.plan).contains(&"account-suspended".to_owned()));
+    }
+
+    #[test]
+    fn php_settings_of_htaccess_files_reach_the_user_ini_of_each_folder_once() {
+        let data = site_with(vec![
+            Item::File("cpmove-bob/homedir/public_html/.user.ini", b"memory_limit = 64M\n"),
+            Item::File(
+                "cpmove-bob/homedir/public_html/.htaccess",
+                b"php_value memory_limit 256M\nphp_flag display_errors Off\nphp_admin_value open_basedir /tmp\nOptions -Indexes\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/public_html/shop/.htaccess",
+                b"<IfModule mod_php7.c>\nphp_value upload_max_filesize 8M\n</IfModule>\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/public_html/app/.htaccess",
+                b"php_value max_execution_time 90\r\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/public_html/odd/.htaccess",
+                b"<IfModule mod_x.c>\nphp_value a 1\n",
+            ),
+            Item::File("cpmove-bob/homedir/public_html/kept/.user.ini", b"; mine\n"),
+            Item::File("cpmove-bob/homedir/tools/.htaccess", b"php_flag log_errors on\n"),
+        ]);
+        const NOTE: &str =
+            "; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\n";
+        // The staged home holds each path once: `staged_home` refuses a second entry.
+        let (plan, home, _) = staged_home(&data, &[], false).unwrap();
+        let text = |path: &str| String::from_utf8(home[path].clone()).unwrap();
+        assert_eq!(
+            text("public_html/.htaccess"),
+            "<IfModule mod_php.c>\nphp_value memory_limit 256M\nphp_flag display_errors Off\nphp_admin_value open_basedir /tmp\n</IfModule>\nOptions -Indexes\n"
+        );
+        // The folder's own value stays.
+        assert_eq!(
+            text("public_html/.user.ini"),
+            format!("memory_limit = 64M\n{NOTE}display_errors = Off\n")
+        );
+        // Lines a PHP module guard holds, and a file whose sections do not pair up, stay.
+        assert_eq!(
+            text("public_html/shop/.htaccess"),
+            "<IfModule mod_php7.c>\nphp_value upload_max_filesize 8M\n</IfModule>\n"
+        );
+        assert!(!home.contains_key("public_html/shop/.user.ini"));
+        assert_eq!(
+            text("public_html/odd/.htaccess"),
+            "<IfModule mod_x.c>\nphp_value a 1\n"
+        );
+        assert!(!home.contains_key("public_html/odd/.user.ini"));
+        assert_eq!(
+            text("public_html/app/.htaccess"),
+            "<IfModule mod_php.c>\r\nphp_value max_execution_time 90\r\n</IfModule>\r\n"
+        );
+        assert_eq!(
+            text("public_html/app/.user.ini"),
+            format!("{NOTE}max_execution_time = 90\n")
+        );
+        assert_eq!(text("public_html/kept/.user.ini"), "; mine\n");
+        assert_eq!(text("tools/.user.ini"), format!("{NOTE}log_errors = On\n"));
+        let said = |code: &str, part: &str| {
+            plan["warnings"].as_array().unwrap().iter().any(|w| {
+                w["code"] == code && w["message"].as_str().is_some_and(|m| m.contains(part))
+            })
+        };
+        assert!(said(
+            "htaccess-php-settings",
+            "public_html/.htaccess, public_html/app/.htaccess, tools/.htaccess"
+        ));
+        assert!(said("htaccess-php-unread", "public_html/odd/.htaccess"));
+        assert!(said(
+            "php-settings-not-carried",
+            "php_admin_value open_basedir (public_html/.htaccess)"
+        ));
+        assert!(said("php-settings-above-site", "tools/.user.ini"));
+
+        // A sync holds only what changed: it adds no `.user.ini` the import did not have.
+        let (_, home, _) = staged_home(&data, &[], true).unwrap();
+        assert!(home.contains_key("public_html/.user.ini"));
+        assert!(!home.contains_key("public_html/app/.user.ini"));
+        assert!(!home.contains_key("tools/.user.ini"));
     }
 }

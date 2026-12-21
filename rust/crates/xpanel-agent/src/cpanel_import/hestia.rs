@@ -509,7 +509,9 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             .get("FTP_PATH")
             .map_or(Vec::new(), |p| p.split(':').collect());
         for (i, user) in users.iter().enumerate() {
-            let name = user.strip_prefix(&format!("{source}_")).unwrap_or(user);
+            let name = user
+                .strip_prefix(&format!("{}_", source.to_ascii_lowercase()))
+                .unwrap_or(user);
             let login = format!("{name}@{d}");
             s.warn(
                 "ftp-account-renamed",
@@ -948,5 +950,178 @@ mod tests {
         assert_eq!(streamed["mail/bob.example/info/cur/1"], b"Subject: hi\n");
         assert_eq!(streamed[".bashrc"], b"export EDITOR=vi\n");
         assert!(streamed.contains_key("web/bob.example/public_html/same.php"));
+    }
+
+    /// What HestiaCP writes that the first lab round lost: a name this server gives nobody, the
+    /// PHP version behind a pool template, a redirect, a suspended account, site and mailbox,
+    /// and yescrypt hashes.
+    #[test]
+    fn a_hestia_account_keeps_its_php_redirect_suspension_and_a_name_this_server_gives() {
+        let yes = "$y$j9T$abcdefgh$0123456789012345678901234567890123456789012";
+        let sha = format!("$6$salt${}", "c".repeat(86));
+        let user_conf = format!(
+            "NAME='Edge'\nPACKAGE='default'\nCONTACT='e@edge.example'\nMD5='{sha}'\nSUSPENDED='yes'\n"
+        );
+        let accounts = format!(
+            "ACCOUNT='info' ALIAS='' AUTOREPLY='yes' FWD='' MD5='{{SHA512-CRYPT}}{sha}' QUOTA='10' SUSPENDED='yes'\nACCOUNT='desk' ALIAS='' AUTOREPLY='no' FWD='' MD5='{yes}' QUOTA='10' SUSPENDED='no'\n"
+        );
+        let shop = format!(
+            "DOMAIN='shop.example' IP='192.0.2.7' ALIAS='www.shop.example' FTP_USER='hEdge-Long_Login-0123456789-Zz_up' FTP_MD5='{yes}' FTP_PATH='' BACKEND='default' REDIRECT='edge.example/new' REDIRECT_CODE='302' SUSPENDED='no'\n"
+        );
+        let archive = tar_of(&[
+            Item::File(
+                "./pam/passwd",
+                b"hEdge-Long_Login-0123456789-Zz:x:1001:1001::/home/hEdge-Long_Login-0123456789-Zz:/bin/bash\n",
+            ),
+            Item::File("./hestia/user.conf", user_conf.as_bytes()),
+            Item::File(
+                "./web/edge.example/hestia/web.conf",
+                b"DOMAIN='edge.example' IP='192.0.2.7' ALIAS='www.edge.example' BACKEND='default' REDIRECT='www.edge.example' REDIRECT_CODE='301' SUSPENDED='no'\n",
+            ),
+            Item::File(
+                "./web/edge.example/conf/apache2.conf",
+                b"<VirtualHost 192.0.2.7:8080>\n  <FilesMatch \\.php$>\n    SetHandler \"proxy:unix:/run/php/php8.3-fpm-edge.example.sock|fcgi://localhost\"\n  </FilesMatch>\n</VirtualHost>\n",
+            ),
+            Item::File("./web/shop.example/hestia/web.conf", shop.as_bytes()),
+            Item::File(
+                "./web/shop.example/conf/nginx.conf",
+                b"server {\n  fastcgi_pass unix:/run/php/php7.4-fpm-shop.example.sock;\n}\n",
+            ),
+            Item::File(
+                "./web/off.example/hestia/web.conf",
+                b"DOMAIN='off.example' IP='192.0.2.7' ALIAS='' BACKEND='PHP-8_2' SUSPENDED='yes'\n",
+            ),
+            Item::File("./mail/edge.example/hestia/mail.conf", b"DOMAIN='edge.example'\n"),
+            Item::File("./mail/edge.example/hestia/edge.example.conf", accounts.as_bytes()),
+            Item::File(
+                "./cron/cron.conf",
+                b"JOB='1' MIN='0' HOUR='3' DAY='*' MONTH='*' WDAY='*' CMD='/home/hEdge-Long_Login-0123456789-Zz/bin/run' SUSPENDED='no'\n",
+            ),
+        ]);
+        let read = plan_of(&archive).unwrap();
+        let plan = &read.plan;
+        assert_eq!(plan["sourceUsername"], "hEdge-Long_Login-0123456789-Zz");
+        assert_eq!(plan["account"]["username"], "hedgelonglogin01");
+        assert_eq!(plan["cronJobs"][0]["command"], "/home/hedgelonglogin01/bin/run");
+        // The whole account is off, so no site is marked on its own.
+        assert_eq!(plan["account"]["suspended"], true);
+        assert_eq!(plan["account"]["passwordResetRequired"], false);
+        assert_eq!(
+            plan["account"]["authString"],
+            format!("{{SHA512-CRYPT}}{sha}")
+        );
+        let domain = |name: &str| {
+            plan["domains"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["name"] == name)
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+        assert_eq!(domain("edge.example")["phpVersion"], "8.3");
+        assert_eq!(domain("shop.example")["phpVersion"], "7.4");
+        assert_eq!(domain("off.example")["phpVersion"], "8.2");
+        assert!(domain("edge.example")["redirect"].is_null());
+        assert_eq!(
+            domain("shop.example")["redirect"],
+            serde_json::json!({ "to": "http://edge.example/new", "code": 302 })
+        );
+        assert_eq!(domain("off.example")["suspended"], false);
+        // A suspended mailbox arrives without its password; yescrypt is named, not kept.
+        let reset = |address: &str| {
+            plan["mailboxes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["address"] == address)
+                .unwrap()["passwordResetRequired"]
+                .clone()
+        };
+        assert_eq!((reset("info@edge.example"), reset("desk@edge.example")), (true.into(), true.into()));
+        // The FTP login loses the account's name whatever its capitals.
+        assert_eq!(plan["ftpAccounts"][0]["login"], "up@shop.example");
+        assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], true);
+        let notes: Vec<(&str, &str)> = plan["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w["code"].as_str().unwrap(), w["message"].as_str().unwrap()))
+            .collect();
+        let said = |code: &str, part: &str| notes.iter().any(|(c, m)| *c == code && m.contains(part));
+        assert!(said("account-renamed", "hedgelonglogin01"), "{notes:?}");
+        assert!(said("account-suspended", ""), "{notes:?}");
+        assert!(!said("site-suspended", ""), "{notes:?}");
+        assert!(said("redirect-not-imported", "edge.example redirected to www.edge.example"));
+        assert!(said("redirect-path-not-kept", "shop.example sends every request to http://edge.example/new"));
+        assert!(said("mailbox-suspended", "info@edge.example"));
+        assert!(said("autoresponder-not-imported", "info@edge.example has no message"));
+        assert!(said("password-not-kept", "mailboxes whose password hash (yescrypt)"));
+        assert!(said("password-not-kept", "FTP accounts whose password hash (yescrypt)"));
+        assert!(!said("password-not-kept", "the account password"), "{notes:?}");
+        let tagged = |tag: &str, code: &str| {
+            read.unmapped
+                .iter()
+                .any(|u| u["tag"] == tag && u["code"] == code)
+        };
+        assert!(tagged("paused", "account-suspended"), "{:?}", read.unmapped);
+        assert!(tagged("changed", "account-renamed"), "{:?}", read.unmapped);
+    }
+
+    #[test]
+    fn a_hestia_site_switched_off_on_its_own_arrives_suspended() {
+        let archive = tar_of(&[
+            Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+            Item::File("./hestia/user.conf", b"PACKAGE='default'\nSUSPENDED='no'\n"),
+            Item::File(
+                "./web/bob.example/hestia/web.conf",
+                b"DOMAIN='bob.example' ALIAS='' BACKEND='PHP-8_2' SUSPENDED='no'\n",
+            ),
+            Item::File(
+                "./web/off.example/hestia/web.conf",
+                b"DOMAIN='off.example' ALIAS='' BACKEND='PHP-8_2' SUSPENDED='yes'\n",
+            ),
+        ]);
+        let read = plan_of(&archive).unwrap();
+        let plan = &read.plan;
+        assert_eq!(plan["account"]["suspended"], false);
+        let off: Vec<(&str, bool)> = plan["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["name"].as_str().unwrap(), d["suspended"] == true))
+            .collect();
+        assert_eq!(off, [("bob.example", false), ("off.example", true)]);
+        assert!(codes(plan).contains(&"site-suspended".to_owned()));
+        assert!(!codes(plan).contains(&"account-suspended".to_owned()));
+    }
+
+    /// Every panel's home passes the same door: PHP lines Apache does not know here are guarded.
+    #[test]
+    fn php_lines_in_a_hestia_sites_htaccess_are_guarded_and_reach_its_user_ini() {
+        let site = tar_of(&[
+            Item::Dir("./public_html"),
+            Item::File("./public_html/.htaccess", b"php_value memory_limit 256M\n"),
+        ]);
+        let archive = tar_of(&[
+            Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+            Item::File("./hestia/user.conf", b"PACKAGE='default'\n"),
+            Item::File(
+                "./web/bob.example/hestia/web.conf",
+                b"DOMAIN='bob.example' ALIAS='' BACKEND='PHP-8_2' SUSPENDED='no'\n",
+            ),
+            Item::File("./web/bob.example/domain_data.tar.gz", &gz(&site)),
+        ]);
+        let (read, home) = staged(&archive);
+        let text = |path: &str| String::from_utf8(home[path].clone()).unwrap();
+        assert_eq!(
+            text("web/bob.example/public_html/.htaccess"),
+            "<IfModule mod_php.c>\nphp_value memory_limit 256M\n</IfModule>\n"
+        );
+        assert!(
+            text("web/bob.example/public_html/.user.ini").ends_with("\nmemory_limit = 256M\n")
+        );
+        let c = codes(&read.plan);
+        assert!(c.contains(&"htaccess-php-settings".to_owned()), "{c:?}");
+        assert!(!c.contains(&"php-settings-above-site".to_owned()), "{c:?}");
     }
 }
