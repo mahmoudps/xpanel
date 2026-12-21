@@ -1174,7 +1174,7 @@ fn maildir_on_disk(rel: &str) -> String {
 }
 
 /// `name` in IMAP modified UTF-7 (RFC 3501 5.1.3).
-fn modified_utf7(name: &str) -> String {
+pub(crate) fn modified_utf7(name: &str) -> String {
     use base64::Engine as _;
     fn shift(out: &mut String, wide: &mut Vec<u8>) {
         if !wide.is_empty() {
@@ -1205,7 +1205,7 @@ fn modified_utf7(name: &str) -> String {
 }
 
 /// The text of a name in IMAP modified UTF-7, or None when Dovecot would not read it as one.
-fn modified_utf7_text(name: &str) -> Option<String> {
+pub(crate) fn modified_utf7_text(name: &str) -> Option<String> {
     use base64::Engine as _;
     let mut out = String::new();
     let mut rest = name;
@@ -1266,7 +1266,7 @@ fn subscriptions_on_disk(
 
 /// Each name of a `subscriptions` text in IMAP modified UTF-7. Dovecot separates the levels of a
 /// name with a tab and escapes a control character, which is kept as it is.
-fn subscribed_on_disk(text: &str) -> String {
+pub(crate) fn subscribed_on_disk(text: &str) -> String {
     let name = |level: &str| {
         if level.bytes().any(|b| b < 0x20 || b == 0x7f) || modified_utf7_text(level).is_some() {
             level.to_owned()

@@ -40,6 +40,15 @@ fn main() -> ExitCode {
                 }
             };
         }
+        // Restructures one account of an in-place migration where it lies; the engine's parts
+        // run it with a job file.
+        Some("inplace-adopt") => {
+            let rest: Vec<String> = std::env::args_os()
+                .skip(2)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            return xpanel_agent::inplace_adopt::cli(&rest);
+        }
         // Prints the script a transfer runs on a source panel, with no server running.
         Some("panel-stream-script") => {
             print!("{}", xpanel_agent::cpanel_fetch::panel_stream_script());

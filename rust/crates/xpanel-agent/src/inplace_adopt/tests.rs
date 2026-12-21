@@ -1,0 +1,829 @@
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs;
+use std::io;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde_json::{Value, json};
+use xpanel_lifecycle::inplace::model::{Host, Output, Undo};
+use xpanel_lifecycle::inplace::parts::Adoption;
+
+use super::*;
+use crate::cpanel_import::{modified_utf7, subscribed_on_disk};
+use crate::test_dir::TestDir;
+
+const RUN: &str = "6f1c2a52-8f8e-4d55-9a57-0d7c1a0f4b11";
+/// Who owns a file of the fake server unless a change gave it to another.
+const SOURCE: (u32, u32) = (1001, 1001);
+const QUARANTINE: &str = "var/lib/xpanel-inplace/quarantine";
+
+/// A server below a temporary folder: real files, owners kept beside them, programs answered from
+/// a script, filesystems overridden by path.
+struct Fake {
+    dir: TestDir,
+    calls: RefCell<Vec<(Vec<String>, String)>>,
+    answers: RefCell<Vec<(String, VecDeque<Output>)>>,
+    /// By inode, so an owner follows its file through a rename.
+    owners: RefCell<HashMap<u64, (u32, u32)>>,
+    devices: Vec<(PathBuf, u64)>,
+}
+
+impl Fake {
+    fn new() -> Self {
+        let fake = Fake {
+            dir: TestDir::new("inplace-adopt"),
+            calls: RefCell::default(),
+            answers: RefCell::default(),
+            owners: RefCell::default(),
+            devices: Vec::new(),
+        };
+        fake.write(
+            "etc/passwd",
+            "root:x:0:0:root:/root:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\nother:x:1002:1002::/home/other:/bin/bash\n",
+        );
+        fake.write("etc/group", "root:x:0:\nbob:x:1001:\nother:x:1002:\n");
+        fake
+    }
+
+    fn at(&self, rel: &str) -> PathBuf {
+        self.dir.join(rel.trim_start_matches('/'))
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.at(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.at(rel)).unwrap()
+    }
+
+    /// Answers each run whose program and input hold `needle` with `outputs` in turn, the last
+    /// one again and again.
+    fn answer(&self, needle: &str, outputs: &[(i32, &str)]) {
+        self.answers.borrow_mut().push((
+            needle.to_owned(),
+            outputs
+                .iter()
+                .map(|(status, text)| Output {
+                    status: *status,
+                    stdout: if *status == 0 {
+                        text.as_bytes().to_vec()
+                    } else {
+                        Vec::new()
+                    },
+                    stderr: if *status == 0 {
+                        Vec::new()
+                    } else {
+                        text.as_bytes().to_vec()
+                    },
+                })
+                .collect(),
+        ));
+    }
+
+    fn inputs(&self) -> Vec<String> {
+        self.calls
+            .borrow()
+            .iter()
+            .map(|(_, input)| input.clone())
+            .collect()
+    }
+
+    fn owner(&self, rel: &str) -> (u32, u32) {
+        let m = self.stat(&self.at(rel)).unwrap();
+        (m.uid, m.gid)
+    }
+
+    fn table(&self, file: &str, edit: impl Fn(&mut Vec<Vec<String>>)) {
+        let text = self.read(file);
+        let mut rows: Vec<Vec<String>> = text
+            .lines()
+            .map(|l| l.split(':').map(str::to_owned).collect())
+            .collect();
+        edit(&mut rows);
+        let out: String = rows.iter().map(|r| format!("{}\n", r.join(":"))).collect();
+        self.write(file, &out);
+    }
+}
+
+impl Host for Fake {
+    fn root(&self) -> &Path {
+        &self.dir
+    }
+
+    fn run(&self, argv: &[&str], input: Option<&[u8]>) -> io::Result<Output> {
+        let input = String::from_utf8_lossy(input.unwrap_or_default()).into_owned();
+        self.calls.borrow_mut().push((
+            argv.iter().map(|a| (*a).to_owned()).collect(),
+            input.clone(),
+        ));
+        let rename = |rows: &mut Vec<Vec<String>>, from: &str, to: &str| {
+            for row in rows.iter_mut().filter(|r| r[0] == from) {
+                row[0] = to.to_owned();
+            }
+        };
+        match argv {
+            ["/usr/sbin/usermod", "-l", new, old] => {
+                self.table("etc/passwd", |rows| rename(rows, old, new));
+            }
+            ["/usr/sbin/groupmod", "-n", new, old] => {
+                self.table("etc/group", |rows| rename(rows, old, new));
+            }
+            ["/usr/sbin/groupadd", "-g", gid, name] => self.table("etc/group", |rows| {
+                rows.push(vec![
+                    (*name).to_owned(),
+                    "x".into(),
+                    (*gid).to_owned(),
+                    String::new(),
+                ]);
+            }),
+            ["/usr/bin/pkill", ..] => {
+                return Ok(Output {
+                    status: 1,
+                    ..Output::default()
+                });
+            }
+            _ => {}
+        }
+        let said = format!("{}\n{input}", argv.join(" "));
+        let mut answers = self.answers.borrow_mut();
+        Ok(answers
+            .iter_mut()
+            .find(|(needle, _)| said.contains(needle.as_str()))
+            .and_then(|(_, outputs)| {
+                if outputs.len() > 1 {
+                    outputs.pop_front()
+                } else {
+                    outputs.front().cloned()
+                }
+            })
+            .unwrap_or_default())
+    }
+}
+
+impl Ops for Fake {
+    fn stat(&self, path: &Path) -> io::Result<Meta> {
+        let m = fs::symlink_metadata(path)?;
+        let (uid, gid) = self
+            .owners
+            .borrow()
+            .get(&m.ino())
+            .copied()
+            .unwrap_or(SOURCE);
+        let dev = self
+            .devices
+            .iter()
+            .filter(|(p, _)| path.starts_with(p))
+            .max_by_key(|(p, _)| p.as_os_str().len())
+            .map_or(m.dev(), |(_, dev)| *dev);
+        Ok(Meta {
+            uid,
+            gid,
+            mode: m.mode(),
+            dev,
+            nlink: m.nlink(),
+            size: m.size(),
+        })
+    }
+
+    fn lchown(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+        let ino = fs::symlink_metadata(path)?.ino();
+        self.owners.borrow_mut().insert(ino, (uid, gid));
+        Ok(())
+    }
+}
+
+fn work() -> String {
+    format!("/var/lib/xpanel-inplace/work/{RUN}/bob")
+}
+
+/// The job of account `bob`, adopted as `user` with `home`, and its plan with `adopt`.
+fn job(fake: &Fake, panel: &str, user: &str, home: &str, adopt: Value) -> Job {
+    let plan = format!("{}/plan/plan.json", work());
+    fake.write(&plan, &json!({ "adopt": adopt }).to_string());
+    let job = json!({
+        "plan": plan,
+        "run": RUN,
+        "panel": panel,
+        "account": "bob",
+        "user": user,
+        "uid": 20001,
+        "gid": 20001,
+        "home": home,
+        "snapshot": format!("/var/backups/xpanel-inplace/{RUN}/accounts/bob"),
+        "work": work(),
+    });
+    fake.write("job.json", &job.to_string());
+    load_job(fake, Path::new("/job.json")).unwrap()
+}
+
+fn changes(fake: &Fake, job: &Job) -> Vec<Adoption> {
+    serde_json::from_value(list(fake, job).unwrap()["changes"].clone()).unwrap()
+}
+
+fn run_all(fake: &Fake, job: &Job) -> Vec<Adoption> {
+    let changes = changes(fake, job);
+    for change in &changes {
+        run_change(fake, job, &change.name).unwrap();
+    }
+    changes
+}
+
+/// What the engine and this program do to put a run's changes back, newest first: the renames
+/// back and the adoption's own undo. Identity files and owners come from the snapshot.
+fn undo_all(fake: &Fake, job: &Job, changes: &[Adoption]) {
+    for change in changes.iter().rev() {
+        match &change.undo {
+            Undo::Rename { from, to } if fake.path(to).exists() => {
+                fs::rename(fake.path(to), fake.path(from)).unwrap();
+            }
+            Undo::Adoption { .. } => {
+                undo_change(fake, job, &change.name).unwrap();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every entry below `dir`, relative to it: folders, files with their bytes, links with their
+/// targets.
+fn tree(dir: &Path) -> BTreeMap<String, String> {
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let m = fs::symlink_metadata(&path).unwrap();
+            if m.file_type().is_symlink() {
+                out.insert(
+                    rel,
+                    format!("link {}", fs::read_link(&path).unwrap().display()),
+                );
+            } else if m.is_dir() {
+                out.insert(rel, "folder".into());
+                walk(base, &path, out);
+            } else {
+                out.insert(
+                    rel,
+                    format!(
+                        "file {}",
+                        String::from_utf8_lossy(&fs::read(&path).unwrap())
+                    ),
+                );
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+fn home_world(fake: &Fake) {
+    fake.write("home/bob/public_html/index.php", "<?php echo 1;");
+    fake.write(
+        "home/bob/public_html/wp-config.php",
+        "define('DB_NAME', 'bob_wp');",
+    );
+    fake.write("home/bob/.cpanel/datastore/cache", "old panel cache");
+    fake.write("home/bob/old-name.txt", "renamed by the reader");
+    fake.write(
+        "home/bob/etc/php.ini",
+        "include_path=/home/bob/php:/home/bobby/php\n",
+    );
+    fake.write("home/bob/theirs.txt", "another user's file");
+    fake.write(
+        "home/bob/shared.txt",
+        "another user's file in the account's group",
+    );
+    fake.write("srv/outside/secret.txt", "outside the home");
+    symlink(
+        fake.at("srv/outside"),
+        fake.at("home/bob/public_html/outside"),
+    )
+    .unwrap();
+    fake.write(
+        &format!("{}/plan/wp-config.php", work()),
+        "define('DB_NAME', 'bob2_wp');",
+    );
+    fake.lchown(&fake.at("home/bob/theirs.txt"), 1002, 1002)
+        .unwrap();
+    fake.lchown(&fake.at("home/bob/shared.txt"), 1002, 1001)
+        .unwrap();
+}
+
+fn home_adopt() -> Value {
+    json!({
+        "home": "/home/bob",
+        "homeTarget": "/home/bob2",
+        "owners": { "uid": 1001, "gid": 1001 },
+        "edits": [
+            { "action": "rewrite", "path": "/home/bob/public_html/wp-config.php",
+              "sidecar": format!("{}/plan/wp-config.php", work()) },
+            { "action": "trash", "path": "/home/bob/.cpanel" },
+            { "action": "rename", "path": "/home/bob/old-name.txt", "to": "/home/bob/new-name.txt" },
+            { "action": "skip", "path": "/home/bob/.cagefs" }
+        ],
+        "textRewrites": ["/home/bob/etc/php.ini"]
+    })
+}
+
+#[test]
+fn an_account_is_renamed_renumbered_and_edited_with_every_other_byte_kept() {
+    let fake = Fake::new();
+    home_world(&fake);
+    let config = fake.at("home/bob/public_html/wp-config.php");
+    let written = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&config)
+        .unwrap()
+        .set_modified(written)
+        .unwrap();
+    let before = tree(&fake.at("home/bob"));
+    let job = job(&fake, "cpanel", "bob2", "/home/bob2", home_adopt());
+
+    let changes = run_all(&fake, &job);
+
+    let undos: Vec<&Undo> = changes.iter().map(|c| &c.undo).collect();
+    assert!(matches!(undos[0], Undo::Restore { paths } if paths.len() == 4));
+    assert_eq!(
+        undos[1],
+        &Undo::Rename {
+            from: "/home/bob".into(),
+            to: "/home/bob2".into()
+        }
+    );
+    assert_eq!(
+        undos[2],
+        &Undo::Owners {
+            paths: vec!["/home/bob2".into()]
+        }
+    );
+    assert!(
+        fake.read("etc/passwd")
+            .contains("\nbob2:x:20001:20001::/home/bob2:/bin/bash\n")
+    );
+    assert!(fake.read("etc/group").contains("\nbob2:x:20001:\n"));
+    let argv: Vec<String> = fake
+        .calls
+        .borrow()
+        .iter()
+        .map(|(a, _)| a.join(" "))
+        .collect();
+    assert!(argv.contains(&"/usr/sbin/usermod -l bob2 bob".to_owned()));
+    assert!(argv.contains(&"/usr/sbin/groupmod -n bob2 bob".to_owned()));
+    assert!(!argv.iter().any(|a| a.contains("usermod -u")));
+
+    // Every byte stays but the edits: the rewrite, the home path, the rename and the Trash.
+    let mut expected = before.clone();
+    expected.insert(
+        "public_html/wp-config.php".into(),
+        "file define('DB_NAME', 'bob2_wp');".into(),
+    );
+    expected.insert(
+        "etc/php.ini".into(),
+        "file include_path=/home/bob2/php:/home/bobby/php\n".into(),
+    );
+    let moved = expected.remove("old-name.txt").unwrap();
+    expected.insert("new-name.txt".into(), moved);
+    let trash = fs::read_dir(fake.at("home/bob2/.trash"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned());
+    let (mut item, mut meta) = (String::new(), String::new());
+    for name in trash {
+        if name.ends_with(".item") {
+            item = name
+        } else {
+            meta = name
+        }
+    }
+    for (rel, kind) in before.iter().filter(|(rel, _)| rel.starts_with(".cpanel")) {
+        expected.remove(rel);
+        expected.insert(
+            rel.replacen(".cpanel", &format!(".trash/{item}"), 1),
+            kind.clone(),
+        );
+    }
+    expected.insert(".trash".into(), "folder".into());
+    let mut after = tree(&fake.at("home/bob2"));
+    let meta_text = after.remove(&format!(".trash/{meta}")).unwrap();
+    assert!(meta_text.contains("\"originalPath\":\".cpanel\""));
+    assert_eq!(after, expected);
+    assert!(!fake.at("home/bob").exists());
+
+    // The rewrite kept its mtime; its old bytes are in the snapshot, readable by root only.
+    let config = fake.at("home/bob2/public_html/wp-config.php");
+    assert_eq!(fs::metadata(&config).unwrap().modified().unwrap(), written);
+    let saved = fake.at(&format!(
+        "var/backups/xpanel-inplace/{RUN}/accounts/bob/files/home/bob2/public_html/wp-config.php"
+    ));
+    assert_eq!(
+        fs::read_to_string(&saved).unwrap(),
+        "define('DB_NAME', 'bob_wp');"
+    );
+    assert_eq!(
+        fs::metadata(&saved).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // The old uid is the new one everywhere below the home; another user's file stays theirs,
+    // and the account's own group follows it; nothing behind the link out of the home changed.
+    assert_eq!(
+        fake.owner("home/bob2/public_html/index.php"),
+        (20001, 20001)
+    );
+    assert_eq!(fake.owner("home/bob2"), (20001, 20001));
+    assert_eq!(fake.owner("home/bob2/theirs.txt"), (1002, 1002));
+    assert_eq!(fake.owner("home/bob2/shared.txt"), (1002, 20001));
+    assert_eq!(fake.owner("srv/outside/secret.txt"), SOURCE);
+    assert_eq!(fake.read("srv/outside/secret.txt"), "outside the home");
+
+    // A resumed run makes every change again and changes nothing more.
+    let calls = fake.calls.borrow().len();
+    for change in &changes {
+        run_change(&fake, &job, &change.name).unwrap();
+    }
+    assert_eq!(tree(&fake.at("home/bob2")).len(), after.len() + 1);
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        "define('DB_NAME', 'bob2_wp');"
+    );
+    assert!(
+        fake.calls.borrow()[calls..]
+            .iter()
+            .all(|(a, _)| !a[0].contains("usermod"))
+    );
+    // The list is decided once.
+    assert_eq!(list(&fake, &job).unwrap(), list(&fake, &job).unwrap());
+}
+
+#[test]
+fn the_adoption_s_own_undo_puts_every_edit_back() {
+    let fake = Fake::new();
+    home_world(&fake);
+    let before = tree(&fake.at("home/bob"));
+    let job = job(&fake, "cpanel", "bob2", "/home/bob2", home_adopt());
+    let changes = run_all(&fake, &job);
+    undo_all(&fake, &job, &changes);
+    assert_eq!(tree(&fake.at("home/bob")), before);
+    let identity = changes.iter().find(|c| c.name == "identity").unwrap();
+    assert_eq!(
+        undo_change(&fake, &job, &identity.name).unwrap_err().code,
+        ErrorCode::Validation
+    );
+}
+
+#[test]
+fn a_home_on_another_filesystem_than_its_target_is_refused_before_any_change() {
+    let mut fake = Fake::new();
+    fake.write("var/www/vhosts/bob/httpdocs/index.php", "<?php echo 1;");
+    fake.devices.push((fake.at("var/www"), 7));
+    let before = tree(&fake.dir);
+    let job = job(
+        &fake,
+        "plesk",
+        "bob2",
+        "/home/bob2",
+        json!({ "home": "/var/www/vhosts/bob", "owners": { "uid": 1001, "gid": 1001 } }),
+    );
+    let before = {
+        let mut b = before;
+        b.extend(
+            tree(&fake.dir)
+                .into_iter()
+                .filter(|(k, _)| k.starts_with("var/lib") || k == "job.json"),
+        );
+        b
+    };
+    let err = list(&fake, &job).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PreconditionFailed);
+    assert!(
+        err.message.contains("different filesystems"),
+        "{}",
+        err.message
+    );
+    assert_eq!(tree(&fake.dir), before);
+    assert!(fake.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_maildir_moves_home_with_its_arabic_folder_in_modified_utf7_and_its_uids_kept() {
+    let fake = Fake::new();
+    fake.write("home/bob/public_html/index.php", "<?php echo 1;");
+    let maildir = "var/qmail/mailnames/a.test/info/Maildir";
+    let files = [
+        ("cur/1:2,S", "message one"),
+        ("new/2", "message two"),
+        (".مرحبا/cur/3:2,S", "message three"),
+        (".مرحبا/dovecot.index.cache", "cache"),
+        (".Sent/cur/4:2,S", "message four"),
+        ("dovecot-uidlist", "3 V1700000000 N5\n"),
+        ("dovecot-uidvalidity.6553f100", ""),
+        ("dovecot-keywords", "0 $Forwarded\n"),
+        ("dovecot.index", "index"),
+        ("dovecot.index.log", "log"),
+        ("maildirsize", "0S\n"),
+        ("subscriptions", "Sent\nمرحبا\n"),
+    ];
+    for (rel, text) in files {
+        fake.write(&format!("{maildir}/{rel}"), text);
+    }
+    fs::create_dir_all(fake.at(&format!("{maildir}/tmp"))).unwrap();
+    fs::set_permissions(
+        fake.at(&format!("{maildir}/cur")),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let before = tree(&fake.at(maildir));
+    let job = job(
+        &fake,
+        "plesk",
+        "bob",
+        "/home/bob",
+        json!({
+            "home": "/home/bob",
+            "owners": { "uid": 1001, "gid": 1001 },
+            "maildirs": [{ "address": "info@a.test", "path": format!("/{maildir}") }]
+        }),
+    );
+
+    let changes = run_all(&fake, &job);
+
+    let target = fake.at("home/bob/mail/a.test/info");
+    let arabic = format!(".{}", modified_utf7("مرحبا"));
+    assert_eq!(arabic, ".&BkUGMQYtBigGJw-");
+    assert_eq!(
+        fs::read_to_string(target.join(&arabic).join("cur/3:2,S")).unwrap(),
+        "message three"
+    );
+    assert!(!target.join(".مرحبا").exists());
+    assert_eq!(
+        fs::read_to_string(target.join("subscriptions")).unwrap(),
+        subscribed_on_disk("Sent\nمرحبا\n")
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("subscriptions")).unwrap(),
+        format!("Sent\n{}\n", &arabic[1..])
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("dovecot-uidlist")).unwrap(),
+        "3 V1700000000 N5\n"
+    );
+    assert!(target.join("dovecot-uidvalidity.6553f100").exists());
+    assert!(target.join("dovecot-keywords").exists());
+    for rebuilt in ["dovecot.index", "dovecot.index.log", "maildirsize"] {
+        assert!(!target.join(rebuilt).exists(), "{rebuilt}");
+        assert!(
+            fake.at(&format!(
+                "{QUARANTINE}/{RUN}/home/bob/mail/a.test/info/{rebuilt}"
+            ))
+            .exists()
+        );
+    }
+    assert!(
+        fake.at(&format!(
+            "{QUARANTINE}/{RUN}/home/bob/mail/a.test/info/.مرحبا/dovecot.index.cache"
+        ))
+        .exists()
+    );
+    assert!(!fake.at(maildir).exists());
+    assert_eq!(
+        fs::metadata(target.join("cur"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fake.owner("home/bob/mail/a.test/info/cur/1:2,S"),
+        (20001, 20001)
+    );
+    assert_eq!(fake.owner("home/bob/mail"), (20001, 20001));
+    assert!(changes.iter().any(|c| matches!(&c.undo, Undo::Rename { from, to }
+        if from == Path::new(&format!("/{maildir}")) && to == Path::new("/home/bob/mail/a.test/info"))));
+
+    // Put back: the Maildir lies where it was, with its UTF-8 folder, indexes and modes.
+    undo_all(&fake, &job, &changes);
+    assert_eq!(tree(&fake.at(maildir)), before);
+    assert_eq!(
+        fs::metadata(fake.at(&format!("{maildir}/cur")))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    assert!(!fake.at("home/bob/mail").exists());
+}
+
+/// One database `bob_wp` with two tables, one named with a backtick, a view, a procedure, a
+/// trigger and a grant, moved to `bob2_wp`.
+fn database_world(fake: &Fake) -> Job {
+    fake.write("usr/bin/mariadb", "");
+    fake.write("home/bob/public_html/index.php", "<?php echo 1;");
+    fake.answer(
+        "DEFAULT_CHARACTER_SET_NAME",
+        &[(
+            0,
+            "schema\tutf8mb4\tutf8mb4_unicode_ci\n\
+                table\twp_posts\tBASE TABLE\t16384\t3\n\
+                table\twe`ird\tBASE TABLE\t100\t1\n\
+                table\tv_posts\tVIEW\t0\t0\n\
+                routine\tPROCEDURE\tcount_posts\n\
+                trigger\tbump\n\
+                grantee\tbob_wp\tlocalhost\n",
+        )],
+    );
+    fake.answer(
+        "SHOW CREATE",
+        &[(0, "v_posts\tCREATE ALGORITHM=UNDEFINED DEFINER=`bob`@`localhost` SQL SECURITY DEFINER VIEW `v_posts` AS select `bob_wp`.`wp_posts`.`ID` AS `ID` from `bob_wp`.`wp_posts`\tutf8mb4\tutf8mb4_unicode_ci\n\
+                count_posts\tSTRICT_TRANS_TABLES\tCREATE DEFINER=`bob`@`localhost` PROCEDURE `count_posts`()\\nBEGIN\\n  SELECT COUNT(*) FROM wp_posts;\\nEND\tutf8mb4\tutf8mb4_unicode_ci\tutf8mb4_unicode_ci\n\
+                bump\tSTRICT_TRANS_TABLES\tCREATE DEFINER=`bob`@`localhost` TRIGGER `bump` BEFORE INSERT ON `wp_posts` FOR EACH ROW SET NEW.ID = NEW.ID\tutf8mb4\tutf8mb4_unicode_ci\tutf8mb4_unicode_ci\t2026-01-01\n")],
+    );
+    fake.answer(
+        "SHOW GRANTS",
+        &[(0, "GRANT USAGE ON *.* TO `bob_wp`@`localhost`\nGRANT ALL PRIVILEGES ON `bob\\\\_wp`.* TO `bob_wp`@`localhost`\n")],
+    );
+    fake.answer("SELECT COUNT(*) FROM `bob_wp`.", &[(0, "3\n1\n")]);
+    fake.answer(
+        "TABLE_SCHEMA = 'bob2_wp' AND TABLE_TYPE <> 'VIEW';",
+        &[(0, "2\n3\n1\n")],
+    );
+    job(
+        fake,
+        "cpanel",
+        "bob",
+        "/home/bob",
+        json!({
+            "home": "/home/bob",
+            "owners": { "uid": 1001, "gid": 1001 },
+            "databases": [{ "name": "bob_wp", "engine": "mariadb", "newName": "bob2_wp" }]
+        }),
+    )
+}
+
+const FRESH: &str = "schema\tbob_wp\ntable\tbob_wp\twe`ird\ntable\tbob_wp\twp_posts\n";
+const MOVED: &str =
+    "schema\tbob_wp\nschema\tbob2_wp\ntable\tbob2_wp\twe`ird\ntable\tbob2_wp\twp_posts\n";
+const BACK: &str =
+    "schema\tbob_wp\nschema\tbob2_wp\ntable\tbob_wp\twe`ird\ntable\tbob_wp\twp_posts\n";
+const STATE: &str = "TABLE_TYPE <> 'VIEW' ORDER BY TABLE_NAME";
+
+/// The index of the first client input after `from` that holds `needle`.
+fn after(inputs: &[String], from: usize, needle: &str) -> usize {
+    inputs[from..]
+        .iter()
+        .position(|i| i.contains(needle))
+        .map(|at| at + from)
+        .unwrap_or_else(|| panic!("no input holds {needle:?} after {from}: {inputs:#?}"))
+}
+
+#[test]
+fn a_database_moves_by_rename_table_in_order_and_its_undo_is_journaled() {
+    let fake = Fake::new();
+    let job = database_world(&fake);
+    fake.answer(STATE, &[(0, FRESH), (0, MOVED)]);
+    let changes = changes(&fake, &job);
+    let database = changes
+        .iter()
+        .find(|c| c.name == "database bob_wp")
+        .unwrap();
+    let Undo::Database {
+        from,
+        to,
+        tables,
+        definitions,
+        grants,
+    } = &database.undo
+    else {
+        panic!("{:?}", database.undo);
+    };
+    assert_eq!((from.as_str(), to.as_str()), ("bob_wp", "bob2_wp"));
+    assert_eq!(tables, &["wp_posts", "we`ird"]);
+    assert_eq!(definitions.len(), 3);
+    assert!(
+        definitions[0]
+            .starts_with("CREATE DEFINER=`bob`@`localhost` PROCEDURE `count_posts`()\nBEGIN")
+    );
+    assert!(definitions[1].starts_with("CREATE ALGORITHM=UNDEFINED DEFINER=`bob`@`localhost`"));
+    assert!(definitions[2].contains("TRIGGER `bump`"));
+    assert_eq!(
+        grants,
+        &["GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`localhost`"]
+    );
+    let listed = fake.calls.borrow().len();
+
+    run_change(&fake, &job, &database.name).unwrap();
+
+    let inputs = fake.inputs();
+    let mut at = after(&inputs, listed, "DEFAULT_CHARACTER_SET_NAME");
+    for needle in [
+        "SELECT COUNT(*) FROM `bob_wp`.`wp_posts`;\nSELECT COUNT(*) FROM `bob_wp`.`we``ird`;",
+        "CREATE DATABASE IF NOT EXISTS `bob2_wp` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;",
+        "CREATE USER IF NOT EXISTS 'bob2_wp.definer'@'localhost'",
+        "DROP TRIGGER IF EXISTS `bob_wp`.`bump`;",
+        "RENAME TABLE `bob_wp`.`we``ird` TO `bob2_wp`.`we``ird`, `bob_wp`.`wp_posts` TO `bob2_wp`.`wp_posts`;",
+        "USE `bob2_wp`;\nDELIMITER $xpanel_inplace$\nDROP PROCEDURE IF EXISTS `count_posts`$xpanel_inplace$\nCREATE DEFINER=`bob2_wp.definer`@`localhost` PROCEDURE",
+        "CREATE OR REPLACE ALGORITHM=UNDEFINED DEFINER=`bob2_wp.definer`@`localhost` SQL SECURITY DEFINER VIEW `v_posts` AS select `bob2_wp`.`wp_posts`.`ID` AS `ID` from `bob2_wp`.`wp_posts`",
+        "CREATE DEFINER=`bob2_wp.definer`@`localhost` TRIGGER `bump`",
+        "GRANT ALL PRIVILEGES ON `bob2\\_wp`.* TO `bob_wp`@`localhost`;\nDELETE FROM mysql.db WHERE Db IN ('bob_wp', 'bob\\\\_wp') AND User = 'bob_wp' AND Host = 'localhost';",
+        "SELECT COUNT(*) FROM `bob2_wp`.`wp_posts`;",
+        "DROP DATABASE IF EXISTS `bob_wp`;",
+    ] {
+        at = after(&inputs, at, needle);
+    }
+    assert!(
+        inputs
+            .iter()
+            .all(|i| !i.contains("mysqldump") && !i.contains("DROP DATABASE IF EXISTS `bob2_wp`"))
+    );
+
+    // Run again once the old database is gone, it changes nothing.
+    fake.answers
+        .borrow_mut()
+        .retain(|(needle, _)| needle != STATE);
+    fake.answer(STATE, &[(0, "schema\tbob2_wp\ntable\tbob2_wp\twe`ird\n")]);
+    let done = fake.calls.borrow().len();
+    run_change(&fake, &job, &database.name).unwrap();
+    assert_eq!(fake.calls.borrow().len(), done + 1);
+}
+
+#[test]
+fn a_failed_database_move_is_put_back_in_reverse_order() {
+    let fake = Fake::new();
+    let job = database_world(&fake);
+    fake.answer(STATE, &[(0, FRESH), (0, MOVED), (0, BACK)]);
+    fake.answer(
+        "CREATE OR REPLACE ALGORITHM=UNDEFINED DEFINER=`bob2_wp.definer`",
+        &[(1, "ERROR 1146 (42S02): Table doesn't exist")],
+    );
+    let listed = {
+        changes(&fake, &job);
+        fake.calls.borrow().len()
+    };
+
+    let err = run_change(&fake, &job, "database bob_wp").unwrap_err();
+    assert!(err.message.contains("ERROR 1146"), "{}", err.message);
+
+    let inputs = fake.inputs();
+    let failed = after(
+        &inputs,
+        listed,
+        "CREATE OR REPLACE ALGORITHM=UNDEFINED DEFINER=`bob2_wp.definer`",
+    );
+    let mut at = failed;
+    for needle in [
+        "CREATE DATABASE IF NOT EXISTS `bob_wp` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;",
+        "DROP TRIGGER IF EXISTS `bob2_wp`.`bump`;",
+        "RENAME TABLE `bob2_wp`.`wp_posts` TO `bob_wp`.`wp_posts`, `bob2_wp`.`we``ird` TO `bob_wp`.`we``ird`;",
+        "USE `bob_wp`;\nDELIMITER $xpanel_inplace$\nDROP PROCEDURE IF EXISTS `count_posts`$xpanel_inplace$\nCREATE DEFINER=`bob`@`localhost` PROCEDURE",
+        "CREATE OR REPLACE ALGORITHM=UNDEFINED DEFINER=`bob`@`localhost`",
+        "CREATE DEFINER=`bob`@`localhost` TRIGGER `bump`",
+        "GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`localhost`;\nDELETE FROM mysql.db WHERE Db IN ('bob2_wp', 'bob2\\\\_wp') AND User = 'bob_wp' AND Host = 'localhost';",
+        "DROP DATABASE IF EXISTS `bob2_wp`;\nDROP USER IF EXISTS 'bob2_wp.definer'@'localhost';",
+    ] {
+        at = after(&inputs, at, needle);
+    }
+    assert!(
+        inputs
+            .iter()
+            .all(|i| !i.contains("DROP DATABASE IF EXISTS `bob_wp`"))
+    );
+    // The user's grant had not moved yet; only the new database's definer was granted.
+    assert!(
+        inputs[..failed]
+            .iter()
+            .all(|i| !i.contains("ON `bob2\\_wp`.* TO `bob_wp`"))
+    );
+}
+
+#[test]
+fn a_database_that_changed_since_the_plan_is_not_moved() {
+    let fake = Fake::new();
+    let job = database_world(&fake);
+    fake.answer(STATE, &[(0, FRESH)]);
+    changes(&fake, &job);
+    fake.answers
+        .borrow_mut()
+        .retain(|(n, _)| n != "DEFAULT_CHARACTER_SET_NAME");
+    fake.answer(
+        "DEFAULT_CHARACTER_SET_NAME",
+        &[(0, "schema\tutf8mb4\tutf8mb4_unicode_ci\ntable\twp_posts\tBASE TABLE\t16384\t3\ntable\twe`ird\tBASE TABLE\t100\t1\ntable\tnew_table\tBASE TABLE\t0\t0\ntable\tv_posts\tVIEW\t0\t0\nroutine\tPROCEDURE\tcount_posts\ntrigger\tbump\ngrantee\tbob_wp\tlocalhost\n")],
+    );
+    let err = run_change(&fake, &job, "database bob_wp").unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert!(
+        fake.inputs()
+            .iter()
+            .all(|i| !i.contains("CREATE DATABASE") && !i.contains("RENAME TABLE"))
+    );
+}
