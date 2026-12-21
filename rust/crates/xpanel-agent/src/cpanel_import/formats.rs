@@ -1072,9 +1072,9 @@ pub(super) enum Login {
     Ftp,
 }
 
-/// A stored password hash in the form this server keeps it. A hash it does not check (yescrypt,
-/// MD5-crypt, bcrypt at a cost over its limit) is named in the review once: that login needs a
-/// new password.
+/// A stored password hash in the form this server keeps it. A hash it does not check (MD5-crypt,
+/// scrypt, bcrypt or yescrypt at a cost over its limit) is named in the review once: that login
+/// needs a new password.
 pub(super) fn kept_hash(s: &mut ReadState, login: Login, field: &str) -> Option<String> {
     let field = field.trim();
     let kept = crypt_hash(field);
@@ -1975,8 +1975,14 @@ pub(super) mod tests {
             Some(format!("{{SHA512-CRYPT}}{sha}"))
         );
         let yes = "$y$j9T$abcdefgh$0123456789012345678901234567890123456789012";
+        assert_eq!(
+            kept_hash(&mut s, Login::Account, yes),
+            Some(format!("{{CRYPT}}{yes}"))
+        );
+        // 1 GiB of memory per check: more than a sign-in spends.
+        let slow = yes.replace("$j9T$", "$jFT$");
         for login in [Login::Ftp, Login::Ftp, Login::Mailbox, Login::Account] {
-            assert_eq!(kept_hash(&mut s, login, yes), None);
+            assert_eq!(kept_hash(&mut s, login, &slow), None);
         }
         assert_eq!(kept_hash(&mut s, Login::Ftp, " "), None);
         let notes = messages(&s);

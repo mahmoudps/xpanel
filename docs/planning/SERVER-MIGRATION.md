@@ -391,7 +391,7 @@ a grant to a remote host is listed. Cron jobs arrive paused, as from cPanel.
 | Panel | Moves | Does not move |
 |---|---|---|
 | DirectAdmin (`user.<reseller>.<user>.tar.gz` or `.tar.zst`) | account, package name, limits and contact from `backup/user.conf`; domains, subdomains and alias pointers; the home (`backup/home.tar.gz` and `domains/`); databases, their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of the account's first PHP slot (the `PATH` DirectAdmin writes into `crontab.conf`); forwarders and the catch-all; zones; certificates; cron | the second PHP slot's version, which only the source server's settings name (those domains run on the default version and the review names them); pointers that redirect (listed as redirects to add); autoresponders and vacation messages; DKIM keys, which the backup does not hold (new ones are made) |
-| HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); cron; the rest of the home (`user_dir/`) | PostgreSQL databases; bcrypt mail passwords (the usual HestiaCP scheme); suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
+| HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); the account's and the FTP accounts' passwords (yescrypt or `$6$`); cron; the rest of the home (`user_dir/`) | PostgreSQL databases; suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
 | Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail and quotas; forwarders; zones; certificates | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; FTP and web users; scheduled tasks; plan limits; mailing lists; symmetric or plain passwords |
 | CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the owner's panel password when it is a bcrypt hash this server checks (`userPassword`, kept as `{BLF-CRYPT}`); the whole site folder; databases with users and hashes; the main domain's mailboxes with mail; domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs, the site's suspension, the mailboxes of child domains and DKIM keys, which the backup does not hold; what each database user is granted (every user it names gets all privileges on its databases, and the review names them: `grants-not-in-backup`); routines and events, which its dumps leave out; Sieve scripts (`filters-not-imported` names the mailboxes); mailbox quotas; bcrypt mail passwords; the owner's key to the old panel's API (`token`), which is never read. One notice (`not-in-backup`) names what this backup could have held and does not; a transfer over SSH carries all of it but the DKIM keys and quotas (14.5) |
 
@@ -747,20 +747,28 @@ The same plan fields carry these for every panel; a reader fills them from what 
   that is still refused. The same source name gives the same name on every read; the review names both
   (`account-renamed`). Whether the name is free is checked where the account is made.
 - **Password hashes.** One rule, `xpanel_os::service_password`, says which stored hash is kept, for the reader that
-  writes the plan and the API that saves it: SHA-512-crypt (`$6$`, 1000 to 100000 rounds) and bcrypt (`$2a$`,
-  `$2b$`, `$2y$`, cost 4 to 13), with or without a `{SCHEME}` prefix. Dovecot, Pure-FTPd and the panel sign-in
-  check both. A hash of another scheme (yescrypt of a current Debian or Ubuntu, scrypt, MD5-crypt, Argon2) is not
-  kept and the review names the scheme once per kind of login (`password-not-kept`). A password Plesk wrote plain
+  writes the plan and the API that saves it: SHA-512-crypt (`$6$`, 1000 to 100000 rounds), bcrypt (`$2a$`,
+  `$2b$`, `$2y$`, cost 4 to 13) and yescrypt (`$y$`, kept as `{CRYPT}$y$…`), with or without a `{SCHEME}` prefix.
+  Dovecot, Pure-FTPd and the panel sign-in check all three. A hash of another scheme (scrypt, MD5-crypt, Argon2),
+  or one whose cost a sign-in does not spend, is not kept, and the review names the scheme once per kind of login
+  (`password-not-kept`). A password Plesk wrote plain
   (the system user, a mailbox, an FTP account, as it already was for a database user) is hashed while it is read;
   only the hash is in the plan. The account then signs in with the Plesk system user's password
   (`account-password-kept`). A mailbox suspended at the source arrives without its password: no mailbox is
   suspended on its own here, so nobody signs in until a password is set (`mailbox-suspended`).
 - **A kept bcrypt panel password.** `moved_password_hashes` took only SHA-512-crypt. So a CyberPanel owner's bcrypt
   hash (`userPassword`) was refused after the account was made, and the review still said the password was kept.
-  Migration `0013_moved_password_schemes_contract.sql` lets the table hold `{BLF-CRYPT}` too. The first sign-in that
-  matches stores the password as argon2id, as for SHA-512-crypt. HestiaCP keeps the system user's yescrypt hash for
-  the account and its FTP logins (`hestia/user.conf` `MD5`, `pam/shadow`, `FTP_MD5`). Nothing here checks yescrypt,
-  so those logins need new passwords, and the review says so.
+  Migration `0013_moved_password_schemes_contract.sql` lets the table hold `{BLF-CRYPT}` and `{CRYPT}$y$` too. The
+  first sign-in that matches stores the password as argon2id, as for SHA-512-crypt.
+- **yescrypt.** HestiaCP keeps the system user's hash for the account and its FTP logins (`hestia/user.conf` `MD5`,
+  `FTP_MD5`), yescrypt on a current Debian or Ubuntu. These logins now keep their passwords. Every supported system
+  has libxcrypt, so Dovecot's `{CRYPT}` and Pure-FTPd's crypt(3) check `$y$`. The Pure-FTPd passwd file gets the
+  hash without its `{CRYPT}` prefix. The panel sign-in, xMail and Web Disk check it with the `yescrypt` crate.
+  They check it only in yescrypt's own mode with one lane and no added time, using at most 64 MiB, as much as the
+  panel's own argon2id. A hash with a higher cost is not kept, and the review names it.
+- **A login whose kept password is not saved.** The account's login and its kept password are saved in one write. If
+  that write fails, the import fails, and the partial account is removed. The import record says why. No account is
+  left with a password nobody knows and no reset asked for.
 - **PHP version of a HestiaCP site.** `BACKEND` names a pool template, often `default`. The version is then read
   from the PHP-FPM socket the site's own `conf/apache2.conf` or `conf/nginx.conf` names (`php8.3-fpm-…sock`).
 - **Wildcards.** A HestiaCP alias `*.<domain>` and a Plesk site `*.<domain>` set `wildcard` on that domain. A Plesk

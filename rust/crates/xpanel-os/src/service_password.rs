@@ -1,7 +1,8 @@
 //! Mail, FTP and Web Disk passwords: the hash this server stores for one, and the hashes of
 //! another panel it keeps on import. SHA-512-crypt is the one scheme every supported Dovecot and
 //! Pure-FTPd reads (EL 9's Dovecot is built without libsodium, so not ARGON2ID); both also read
-//! bcrypt, which HestiaCP and CyberPanel store.
+//! bcrypt, which HestiaCP and CyberPanel store, and yescrypt through the system's crypt(3)
+//! (libxcrypt), which a current Debian or Ubuntu gives its system users.
 
 use rand::RngExt;
 use sha2::{Digest, Sha512};
@@ -184,9 +185,43 @@ pub fn bcrypt_cost(hash: &str) -> Option<u32> {
     ((4..=BCRYPT_MAX_COST).contains(&cost) && body.len() == 53 && crypt64(body)).then_some(cost)
 }
 
-/// A password hash another panel stored, in the form this server keeps it: `{SHA512-CRYPT}$6$…`
-/// or `{BLF-CRYPT}$2y$…`. The source may name the scheme before the hash; `{CRYPT}` is crypt(3),
-/// whose hash names its own scheme. None for a scheme or a cost this server does not check.
+/// The most memory a yescrypt check takes within a sign-in: as much as this server's own argon2id.
+const YESCRYPT_MAX_BYTES: u64 = 64 << 20;
+
+/// The parameters of a `$y$` hash this server checks within a sign-in: yescrypt's own mode with
+/// one lane and no added time, using at most [`YESCRYPT_MAX_BYTES`] (`128 * N * r` bytes).
+fn yescrypt_params(hash: &str) -> Option<yescrypt::Params> {
+    let mut fields = hash.strip_prefix("$y$")?.split('$');
+    let (params, salt, body) = (fields.next()?, fields.next()?, fields.next()?);
+    let shaped = fields.next().is_none()
+        && (1..=64).contains(&salt.len())
+        && body.len() == 43
+        && crypt64(params)
+        && crypt64(salt)
+        && crypt64(body);
+    let parsed: yescrypt::Params = params.parse().ok().filter(|_| shaped)?;
+    let plain = yescrypt::Params::new(yescrypt::Mode::default(), parsed.n(), parsed.r(), 1).ok()?;
+    let bytes = 128u64
+        .checked_mul(parsed.n())?
+        .checked_mul(u64::from(parsed.r()))?;
+    (parsed == plain && bytes <= YESCRYPT_MAX_BYTES).then_some(parsed)
+}
+
+/// Whether `password` matches a `$y$` hash within the bounds a sign-in checks. It takes tens of
+/// milliseconds by design, so an async caller runs it on a blocking thread.
+pub fn yescrypt_matches(password: &str, hash: &str) -> bool {
+    use yescrypt::PasswordVerifier as _;
+    yescrypt_params(hash).is_some_and(|params| {
+        yescrypt::Yescrypt::from(params)
+            .verify_password(password.as_bytes(), hash)
+            .is_ok()
+    })
+}
+
+/// A password hash another panel stored, in the form this server keeps it: `{SHA512-CRYPT}$6$…`,
+/// `{BLF-CRYPT}$2y$…` or `{CRYPT}$y$…`. The source may name the scheme before the hash; `{CRYPT}`
+/// is crypt(3), whose hash names its own scheme. None for a scheme or a cost this server does not
+/// check.
 pub fn kept(field: &str) -> Option<String> {
     let field = field.trim();
     let (scheme, hash) = match field.strip_prefix('{') {
@@ -200,7 +235,11 @@ pub fn kept(field: &str) -> Option<String> {
     if named("SHA512-CRYPT") && sha512_crypt_parts(hash).is_some() {
         return Some(format!("{{SHA512-CRYPT}}{hash}"));
     }
-    (named("BLF-CRYPT") && bcrypt_cost(hash).is_some()).then(|| format!("{{BLF-CRYPT}}{hash}"))
+    if named("BLF-CRYPT") && bcrypt_cost(hash).is_some() {
+        return Some(format!("{{BLF-CRYPT}}{hash}"));
+    }
+    // Dovecot has no yescrypt scheme of its own: `{CRYPT}` hands the hash to crypt(3).
+    (named("CRYPT") && yescrypt_params(hash).is_some()).then(|| format!("{{CRYPT}}{hash}"))
 }
 
 /// Whether `hash` is in the form [`kept`] gives: an import stores only such a hash.
@@ -268,7 +307,10 @@ mod tests {
             (blf.replace("$2y$05$", "$2y$14$"), None),
             (sha.replace("$6$", "$6$rounds=200000$"), None),
             ("$2y$05$short".to_owned(), None),
-            (format!("$y$j9T$abcdefgh${}", "c".repeat(43)), None),
+            (
+                format!("$y$j9T$abcdefgh${}", "c".repeat(43)),
+                Some(format!("{{CRYPT}}$y$j9T$abcdefgh${}", "c".repeat(43))),
+            ),
             ("{MD5-CRYPT}$1$salt$hash".to_owned(), None),
             ("{PLAIN}secret".to_owned(), None),
             (String::new(), None),
@@ -280,5 +322,42 @@ mod tests {
         assert_eq!(scheme_name("$y$j9T$x$y"), "yescrypt");
         assert_eq!(scheme_name("{CRYPT}$2b$12$x"), "bcrypt");
         assert_eq!(scheme_name("!!"), "unknown scheme");
+    }
+
+    #[test]
+    fn a_yescrypt_hash_is_kept_and_checked_within_a_sign_in_bound() {
+        // `crypt("Mail-pass-1", "$y$j9T$F5Jx5fExrKuPp53xLKQ..1$")` of libxcrypt 4.4, the form a
+        // current Debian or Ubuntu stores (N = 4096, r = 32, 16 MiB).
+        let hash = "$y$j9T$F5Jx5fExrKuPp53xLKQ..1$7DWmJtjfBG58zn9OC2M9B8fPcd4sY5rStvrU4gwfvgB";
+        let crypt = format!("{{CRYPT}}{hash}");
+        assert_eq!(kept(hash).as_deref(), Some(crypt.as_str()));
+        assert_eq!(
+            kept(&format!("{{crypt}}{hash}")).as_deref(),
+            Some(crypt.as_str())
+        );
+        assert_eq!(kept(&format!("{{SHA512-CRYPT}}{hash}")), None);
+        assert!(movable(&crypt));
+        assert!(!movable(hash));
+        assert!(yescrypt_matches("Mail-pass-1", hash));
+        assert!(!yescrypt_matches("Mail-pass-2", hash));
+
+        // Parameters a sign-in does not spend: more than 64 MiB, a second lane, added time.
+        let with = |params: yescrypt::Params| hash.replacen("j9T", &params.to_string(), 1);
+        let mode = yescrypt::Mode::default();
+        let largest = yescrypt::Params::new(mode, 1 << 14, 32, 1).unwrap();
+        assert!(yescrypt_params(&with(largest)).is_some());
+        for hostile in [
+            yescrypt::Params::new(mode, 1 << 15, 32, 1).unwrap(),
+            yescrypt::Params::new(mode, 1 << 18, 32, 1).unwrap(),
+            yescrypt::Params::new(mode, 4096, 32, 2).unwrap(),
+            yescrypt::Params::new_with_all_params(mode, 4096, 32, 1, 1, 0).unwrap(),
+            yescrypt::Params::new(yescrypt::Mode::Classic, 4096, 32, 1).unwrap(),
+        ] {
+            let field = with(hostile);
+            assert_eq!(kept(&field), None, "{field}");
+            assert!(!yescrypt_matches("Mail-pass-1", &field), "{field}");
+        }
+        assert_eq!(kept(&hash.replacen("$7DW", "$7D", 1)), None);
+        assert_eq!(kept(&format!("{hash}$extra")), None);
     }
 }

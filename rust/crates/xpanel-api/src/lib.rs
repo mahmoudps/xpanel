@@ -2886,9 +2886,10 @@ impl AppState {
                         .get("_movedPasswordHash")
                         .and_then(Value::as_str)
                         .map(str::to_owned);
+                    let keeps_password = moved.is_some();
                     let made = tokio::task::spawn_blocking(move || {
                         if find_principal_by_username(&db, &uname)?.is_none() {
-                            let p = xpanel_db::repos::principals::create_principal(
+                            xpanel_db::repos::principals::create_principal(
                                 &db,
                                 &CreatePrincipalInput {
                                     id: None,
@@ -2898,19 +2899,32 @@ impl AppState {
                                     force_password_change: Some(force == Some(true)),
                                     account_id: Some(aid),
                                     disabled: false,
+                                    moved_password_hash: moved,
                                 },
                             )?;
-                            if let Some(h) = moved {
-                                xpanel_db::repos::principals::set_moved_password_hash(
-                                    &db, &p.id, &h,
-                                )?;
-                            }
                         }
                         Ok::<_, XpanelError>(())
                     })
                     .await;
-                    if let Ok(Err(e)) = made {
-                        tracing::warn!(op, error = %e.message, "the account's panel login was not saved");
+                    match made {
+                        Ok(Ok(())) => {}
+                        // The review promised the old password, and without its login nobody
+                        // signs in: the import fails, and the route removes the partial account.
+                        _ if keeps_password => {
+                            let mut err = ApiError::unchanged(
+                                ErrorCode::ServiceUnavailable,
+                                "the account's panel login was not saved",
+                            );
+                            err.detail
+                                .insert("stateChanged".to_owned(), Value::Bool(true));
+                            return Err(err);
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(op, error = %e.message, "the account's panel login was not saved");
+                        }
+                        Err(_) => {
+                            tracing::warn!(op, "the account's panel login was not saved");
+                        }
                     }
                 }
             }

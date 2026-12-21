@@ -438,7 +438,7 @@ fn all_migrations_apply_cleanly_and_idempotently_on_fresh_db() {
 }
 
 #[test]
-fn a_moved_password_survives_the_rebuild_that_lets_it_be_bcrypt() {
+fn a_moved_password_survives_the_rebuild_that_lets_it_be_bcrypt_or_yescrypt() {
     let all = xpanel_db::embedded_migrations().expect("embedded migrations");
     let at = all
         .iter()
@@ -483,10 +483,15 @@ fn a_moved_password_survives_the_rebuild_that_lets_it_be_bcrypt() {
         .expect("the SHA-512-crypt row is kept");
     assert_eq!(kept, sha);
     keep(&conn, &bob, &bcrypt).expect("a bcrypt hash after 0013");
+    let dave = principal(&conn, "dave");
+    let yescrypt = format!("{{CRYPT}}$y$j9T$F5Jx5fExrKuPp53xLKQ..1${}", "c".repeat(43));
+    keep(&conn, &dave, &yescrypt).expect("a yescrypt hash after 0013");
     let refused = [
         format!("{{BLF-CRYPT}}$2b$12${}", "b".repeat(52)),
         format!("{{BLF-CRYPT}}$2x$12${}", "b".repeat(53)),
         format!("{{MD5-CRYPT}}$1$saltsalt${}", "c".repeat(60)),
+        format!("{{CRYPT}}$6$saltsalt${}", "a".repeat(86)),
+        format!("{{CRYPT}}$y${}", "c".repeat(170)),
     ];
     for (i, hash) in refused.iter().enumerate() {
         let carol = principal(&conn, &format!("carol{i}"));
@@ -499,7 +504,7 @@ fn a_moved_password_survives_the_rebuild_that_lets_it_be_bcrypt() {
             r.get(0)
         })
         .expect("count");
-    assert_eq!(rows, 1, "a principal's moved hash goes with it");
+    assert_eq!(rows, 2, "a principal's moved hash goes with it");
 }
 
 #[test]
