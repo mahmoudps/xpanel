@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage, msgid};
 use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
-use xpanel_os::{XpanelOsProfile, profile_for_supported_os};
+use xpanel_os::{PackageRole, XpanelOsProfile, profile_for_supported_os};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{host_gated, xpanel_err};
@@ -402,8 +402,9 @@ const CATALOG: &[Component] = &[
         "security",
         "ModSecurity",
         "Web application firewall engine for nginx. It starts in detection mode; rule sets load from the firewall page.",
-        &["libnginx-mod-http-modsecurity", "modsecurity-crs"],
-        Some(&["nginx-mod-modsecurity"]),
+        // Named by the system profile's ModSecurity role (`catalog_rows`).
+        &[],
+        None,
         100,
         10
     ),
@@ -832,7 +833,7 @@ const SYSTEM_PROTECTED: &[&str] = &[
 fn protected(profile: &XpanelOsProfile) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = SYSTEM_PROTECTED.iter().map(|s| (*s).to_owned()).collect();
     let own = profile.packages.iter();
-    let own = own.filter(|(role, _)| **role != xpanel_os::PackageRole::Modsecurity);
+    let own = own.filter(|(role, _)| **role != PackageRole::Modsecurity);
     names.extend(own.flat_map(|(_, packages)| packages.clone()));
     names.extend(profile.bootstrap_packages.iter().cloned());
     for v in SUPPORTED_PHP_VERSIONS {
@@ -873,7 +874,8 @@ pub(crate) fn installed_php_versions(
         .collect()
 }
 
-fn catalog_rows(family: OsFamily, php_versions: &[String]) -> Vec<Row> {
+fn catalog_rows(profile: &XpanelOsProfile, php_versions: &[String]) -> Vec<Row> {
+    let family = profile.family;
     let mut rows: Vec<Row> = CATALOG
         .iter()
         .map(|c| Row {
@@ -883,9 +885,15 @@ fn catalog_rows(family: OsFamily, php_versions: &[String]) -> Vec<Row> {
             name: c.name.to_owned(),
             description: c.description,
             php_version: None,
-            packages: match family {
-                OsFamily::Debian => Some(owned(c.debian)),
-                OsFamily::Rhel => c.rhel.map(owned),
+            // A system whose archive builds no nginx connector has no ModSecurity role: not offered.
+            packages: if c.id == MODSECURITY {
+                Some(profile.role_packages(PackageRole::Modsecurity).to_vec())
+                    .filter(|names| !names.is_empty())
+            } else {
+                match family {
+                    OsFamily::Debian => Some(owned(c.debian)),
+                    OsFamily::Rhel => c.rhel.map(owned),
+                }
             },
             memory_mb: c.memory_mb,
             disk_mb: c.disk_mb,
@@ -951,7 +959,7 @@ pub(crate) fn packages_revision(family: OsFamily, installed: &BTreeMap<String, S
 }
 
 fn center_components(
-    family: OsFamily,
+    profile: &XpanelOsProfile,
     page: Option<&str>,
     installed: Option<&BTreeMap<String, String>>,
     php: &[String],
@@ -964,7 +972,7 @@ fn center_components(
     } else {
         owned(SUPPORTED_PHP_VERSIONS)
     };
-    catalog_rows(family, &versions)
+    catalog_rows(profile, &versions)
         .iter()
         .filter(|r| page.is_none_or(|p| p.is_empty() || r.page == p))
         .filter(|r| {
@@ -989,7 +997,7 @@ pub async fn center_view(state: &AgentAppState, page: Option<&str>) -> Result<Va
     let php = installed
         .map(|i| installed_php_versions(i, family))
         .unwrap_or_default();
-    let components = center_components(family, page, installed, &php, &active);
+    let components = center_components(&profile(state)?, page, installed, &php, &active);
     Ok(json!({
         "state": if installed.is_some() { "read" } else { "unavailable" },
         "page": page.unwrap_or("catalog"), "observedAt": observed_at,
@@ -1006,7 +1014,8 @@ struct CenterChange {
     estimate: (u32, u32),
 }
 
-fn read_change(body: &Value, family: OsFamily, php: &[String]) -> Result<CenterChange> {
+fn read_change(body: &Value, profile: &XpanelOsProfile, php: &[String]) -> Result<CenterChange> {
+    let family = profile.family;
     let action = match body.get("action").and_then(Value::as_str) {
         Some("install") => "install",
         Some("remove") => "remove",
@@ -1024,7 +1033,7 @@ fn read_change(body: &Value, family: OsFamily, php: &[String]) -> Result<CenterC
             "choose 1 to 16 different components",
         ));
     }
-    let rows = catalog_rows(family, php);
+    let rows = catalog_rows(profile, php);
     let mut names = Vec::new();
     let mut estimate = (0, 0);
     for id in &ids {
@@ -1034,7 +1043,7 @@ fn read_change(body: &Value, family: OsFamily, php: &[String]) -> Result<CenterC
             .ok_or_else(|| xpanel_err(ErrorCode::Validation, format!("unknown component {id}")))?;
         let pkgs = row.packages.clone().ok_or_else(|| {
             host_gated(format!(
-                "{} has no reviewed package for this OS family",
+                "{} has no reviewed package for this system",
                 row.name
             ))
         })?;
@@ -1087,8 +1096,9 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
         return Err(stale(&revision));
     }
     let php = installed_php_versions(&installed, family);
-    let change = read_change(body, family, &php)?;
-    let protected = protected(&profile(state)?);
+    let os = profile(state)?;
+    let change = read_change(body, &os, &php)?;
+    let protected = protected(&os);
     let mut blockers = Vec::new();
     if change.action == "remove" {
         for n in &change.names {
@@ -1097,8 +1107,7 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
             }
         }
         // nginx would not start again: its configuration still names the module's directives.
-        let nginx =
-            std::fs::read_to_string(format!("{}/nginx.conf", profile(state)?.paths.nginx_root));
+        let nginx = std::fs::read_to_string(format!("{}/nginx.conf", os.paths.nginx_root));
         if change.ids.iter().any(|id| id == MODSECURITY)
             && nginx.is_ok_and(|text| crate::waf::nginx_uses_rules(&text))
         {
@@ -2014,6 +2023,27 @@ pub async fn php_apply(state: &AgentAppState, body: &Value, actor: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xpanel_os::{SupportedOs, SupportedOsId};
+
+    fn os(id: SupportedOsId, version: &str) -> XpanelOsProfile {
+        let family = if id == SupportedOsId::Ubuntu {
+            OsFamily::Debian
+        } else {
+            OsFamily::Rhel
+        };
+        profile_for_supported_os(&SupportedOs {
+            id,
+            family,
+            version_id: version.to_owned(),
+            major: version.split('.').next().unwrap().parse().unwrap(),
+            codename: String::new(),
+        })
+        .unwrap()
+    }
+
+    fn noble() -> XpanelOsProfile {
+        os(SupportedOsId::Ubuntu, "24.04")
+    }
 
     #[test]
     fn podman_brings_newuidmap_for_rootless_account_containers_on_debian() {
@@ -2096,7 +2126,7 @@ mod tests {
                 "action": "install", "componentIds": ["zip-tools"], "packageNames": selection
             })
         };
-        let subset = read_change(&request(json!(["unzip"])), OsFamily::Debian, &[]).unwrap();
+        let subset = read_change(&request(json!(["unzip"])), &noble(), &[]).unwrap();
         assert_eq!(subset.names, ["unzip"]);
         for invalid in [
             json!([]),
@@ -2107,17 +2137,14 @@ mod tests {
             json!(["zip", 7]),
             json!(["--purge"]),
         ] {
-            assert!(read_change(&request(invalid), OsFamily::Debian, &[]).is_err());
+            assert!(read_change(&request(invalid), &noble(), &[]).is_err());
         }
         let mut body = request(json!(["zip"]));
         body["action"] = json!("remove");
-        assert_eq!(
-            read_change(&body, OsFamily::Debian, &[]).unwrap().names,
-            ["zip"]
-        );
+        assert_eq!(read_change(&body, &noble(), &[]).unwrap().names, ["zip"]);
         for ids in [json!(["zip-tools", "git"]), json!(["zip-tools", null])] {
             body["componentIds"] = ids;
-            assert!(read_change(&body, OsFamily::Debian, &[]).is_err());
+            assert!(read_change(&body, &noble(), &[]).is_err());
         }
     }
 
@@ -2128,7 +2155,7 @@ mod tests {
             ("zip-tools".to_owned(), job.clone()),
             ("php83-redis".to_owned(), job.clone()),
         ]);
-        let rows = center_components(OsFamily::Debian, None, None, &[], &active);
+        let rows = center_components(&noble(), None, None, &[], &active);
         assert_eq!(rows.len(), 2);
         for row in &rows {
             assert_eq!(row["state"], "unavailable");
@@ -2136,15 +2163,15 @@ mod tests {
             assert_eq!(row["needsReview"], false);
             assert_eq!(row["activeJob"], job);
         }
-        let modules = center_components(OsFamily::Debian, Some("module"), None, &[], &active);
+        let modules = center_components(&noble(), Some("module"), None, &[], &active);
         assert_eq!(modules.len(), 1);
         assert_eq!(modules[0]["id"], "php83-redis");
-        assert!(center_components(OsFamily::Debian, None, None, &[], &HashMap::new()).is_empty());
+        assert!(center_components(&noble(), None, None, &[], &HashMap::new()).is_empty());
     }
 
     #[test]
     fn center_reports_only_observed_versions_and_requests_package_progress() {
-        let row = catalog_rows(OsFamily::Debian, &[])
+        let row = catalog_rows(&noble(), &[])
             .into_iter()
             .find(|r| r.id == "zip-tools")
             .unwrap();
@@ -2197,26 +2224,19 @@ mod tests {
 
     #[test]
     fn the_catalog_protects_the_panel_stack_and_has_valid_names() {
-        let os = xpanel_os::SupportedOs {
-            family: OsFamily::Debian,
-            id: xpanel_os::SupportedOsId::Ubuntu,
-            version_id: "24.04".to_owned(),
-            major: 24,
-            codename: "noble".to_owned(),
-        };
-        let p = profile_for_supported_os(&os).unwrap();
+        let p = noble();
         let set = protected(&p);
         assert!(set.contains("php8.3-fpm"));
         assert!(set.contains("systemd"));
         assert!(!set.contains("modsecurity-crs"));
-        for row in catalog_rows(OsFamily::Debian, &["8.3".to_owned()]) {
+        for row in catalog_rows(&p, &["8.3".to_owned()]) {
             for n in row.packages.unwrap() {
                 assert!(valid_package_name(OsFamily::Debian, &n), "{n}");
             }
         }
         let change = read_change(
             &json!({ "action": "install", "componentIds": ["zip-tools", "php83-redis"] }),
-            OsFamily::Debian,
+            &p,
             &["8.3".to_owned()],
         )
         .unwrap();
@@ -2224,7 +2244,7 @@ mod tests {
         assert!(
             read_change(
                 &json!({ "action": "install", "componentIds": ["evil"] }),
-                OsFamily::Debian,
+                &p,
                 &[]
             )
             .is_err()
@@ -2232,10 +2252,51 @@ mod tests {
         assert!(
             read_change(
                 &json!({ "action": "purge", "componentIds": ["git"] }),
-                OsFamily::Debian,
+                &p,
                 &[]
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn modsecurity_takes_its_packages_from_the_system_profile() {
+        let modsecurity = |p: &XpanelOsProfile| {
+            catalog_rows(p, &[])
+                .into_iter()
+                .find(|r| r.id == MODSECURITY)
+                .unwrap()
+                .packages
+        };
+        assert_eq!(
+            modsecurity(&noble()).unwrap(),
+            ["libnginx-mod-http-modsecurity", "modsecurity-crs"]
+        );
+        assert_eq!(
+            modsecurity(&os(SupportedOsId::Rocky, "9.5")).unwrap(),
+            ["nginx-mod-modsecurity"]
+        );
+        // Jammy builds no libnginx-mod-http-modsecurity: the row is listed but not installable.
+        let jammy = os(SupportedOsId::Ubuntu, "22.04");
+        assert_eq!(modsecurity(&jammy), None);
+        let inventory = BTreeMap::from([("git".to_owned(), "1:2.34".to_owned())]);
+        let row = center_components(&jammy, None, Some(&inventory), &[], &HashMap::new())
+            .into_iter()
+            .find(|r| r["id"] == MODSECURITY)
+            .unwrap();
+        assert_eq!(row["state"], "unavailable");
+        assert_eq!(row["packages"], json!([]));
+        let refusal = read_change(
+            &json!({ "action": "install", "componentIds": [MODSECURITY] }),
+            &jammy,
+            &[],
+        )
+        .err()
+        .unwrap();
+        assert_eq!(refusal.code, ErrorCode::EngineUnavailable);
+        assert_eq!(
+            refusal.message,
+            "ModSecurity has no reviewed package for this system"
         );
     }
 

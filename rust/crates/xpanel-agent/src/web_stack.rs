@@ -435,7 +435,10 @@ pub fn plan(sel: &Selection, profile: &XpanelOsProfile) -> Result<Plan> {
     for extra in &sel.extra_packages {
         match extra.as_str() {
             "nginx-edge" => role(PackageRole::Nginx, &mut names),
-            "modsecurity" => role(PackageRole::Modsecurity, &mut names),
+            "modsecurity" => {
+                xpanel_os::assert_modsecurity_packaged(profile)?;
+                role(PackageRole::Modsecurity, &mut names);
+            }
             _ => role(PackageRole::Openlitespeed, &mut names),
         }
     }
@@ -875,6 +878,20 @@ mod tests {
             runtime_binaries(&sel, &ubuntu).unwrap(),
             [("8.4".to_owned(), "/usr/bin/php8.4".to_owned())]
         );
+    }
+
+    #[test]
+    fn jammy_refuses_the_modsecurity_stack_its_archive_does_not_build() {
+        let jammy = os(SupportedOsId::Ubuntu, "22.04");
+        let hardened = parse_selection(&json!({}), "apache-itk-hardened").unwrap();
+        let refusal = plan(&hardened, &jammy).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::EngineUnavailable);
+        assert_eq!(
+            refusal.message,
+            "ModSecurity for nginx is not packaged for Ubuntu 22.04"
+        );
+        let plain = parse_selection(&json!({}), "apache-itk-fpm").unwrap();
+        assert!(plan(&plain, &jammy).is_ok());
     }
 
     #[test]
