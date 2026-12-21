@@ -141,16 +141,23 @@ function inspectViewport() {
       }).map(el => el.tagName + '.' + el.classList[0]).slice(-6)
     : []
   // Columns of cards end together: a column that stops far above its neighbour leaves dead space
-  // that a card below the grid should fill. Measured on wide screens, per grid of cards.
+  // that a card below the grid should fill. Measured on wide screens, per grid or flex row of cards.
   const deadSpace = []
   if (innerWidth >= 1024) {
     for (const grid of visible('*')) {
       const style = getComputedStyle(grid)
-      if (style.display !== 'grid') continue
-      const tracks = style.gridTemplateColumns.split(' ').map(parseFloat).filter(n => n > 0)
-      if (tracks.length < 2) continue
       const items = [...grid.children].filter(isVisible)
-      if (!items.some(child => child.matches('.ds-card') || child.querySelector(':scope > .ds-card'))) continue
+      let tracks
+      if (style.display === 'grid') {
+        tracks = style.gridTemplateColumns.split(' ').map(parseFloat).filter(n => n > 0)
+      } else if (style.display === 'flex' && style.flexDirection === 'row' && style.flexWrap === 'nowrap') {
+        // Packed columns: each child is a column of cards.
+        tracks = items.map(child => child.getBoundingClientRect().width)
+      } else continue
+      if (tracks.length < 2) continue
+      // A card of either theme: the standard one, a tools-grid panel or a tool group.
+      const card = '.ds-card, .tg-panel, .tg-group'
+      if (!items.some(child => child.matches(card) || child.querySelector(`:scope > :is(${card})`))) continue
       const box = grid.getBoundingClientRect()
       const gap = parseFloat(style.columnGap) || 0
       let start = doc.dir === 'rtl' ? box.right : box.left
@@ -162,7 +169,7 @@ function inspectViewport() {
           const r = child.getBoundingClientRect()
           if (Math.min(r.right, right) - Math.max(r.left, left) < width / 2) continue
           // A wrapper stretched to the row ends where its last box ends.
-          const end = child.matches('.ds-card') ? r.bottom
+          const end = child.matches(card) ? r.bottom
             : Math.max(...[...child.children].filter(isVisible).map(c => c.getBoundingClientRect().bottom), r.top)
           bottom = Math.max(bottom ?? end, end)
         }

@@ -1,17 +1,18 @@
-import { ChevronDown, LayoutGrid, LogOut, Menu, Moon, Search, Sun, UserRound, X } from 'lucide-react'
+import { ChevronDown, Languages, LayoutGrid, LogOut, Menu, Moon, Search, Sun, UserRound, X } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { ActionMenu } from '../../components/ActionMenu.tsx'
 import { Bdi } from '../../components/Bdi.tsx'
 import { CommandPalette } from '../../components/CommandPalette.tsx'
 import { surfaceIcon, useSurfaceName } from '../../components/surface-brand.ts'
-import { NavigationDrawer, useNavigationDrawer } from '../../components/NavigationDrawer.tsx'
+import { NavigationDrawer, useNarrowLayout, useNavigationDrawer } from '../../components/NavigationDrawer.tsx'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { passwordSettingsRoute } from '../../lib/password-settings.ts'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { RouteSectionDef } from '../../lib/types.ts'
 import { getSurfaceManifest } from '../../surfaces/manifests.ts'
 import AdminHome from '../../surfaces/xwhm/AdminHome.tsx'
+import { HeaderAlerts } from '../../surfaces/alerting/HeaderAlerts.tsx'
 import type { UiThemeId } from '../registry.ts'
 import { AccountInfo } from './AccountInfo.tsx'
 import { OVERVIEW_VIEW, TOOLS_HOME_LINK, TOOLS_HOME_ROUTES } from './catalog.ts'
@@ -49,6 +50,10 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
   const { open: navOpen, setOpen: setNavOpen, trigger } = useNavigationDrawer()
   const nextLanguage = locale === 'en' ? 'ar' : 'en'
   const canSwitchLanguage = offeredLocales.some(item => item.tag === nextLanguage)
+  const languageName = locale === 'en' ? 'العربية' : 'English'
+  // A phone's header keeps room for the alerts: language and theme move into the account menu.
+  const compactHeader = useNarrowLayout()
+  const switchTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark')
   const [paletteOpen, setPaletteOpen] = useState(false)
 
   const authorizedSections = useMemo<RouteSectionDef[]>(() => (
@@ -118,25 +123,28 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
             <span className="tg-live__dot" aria-hidden="true" />
             <span className="tg-visually-hidden">{wsLabel}</span>
           </span>
-          {canSwitchLanguage && (
+          <HeaderAlerts className="tg-icon-button" />
+          {canSwitchLanguage && !compactHeader && (
             <button
               type="button"
               className="tg-text-button"
               onClick={() => setLanguage(nextLanguage)}
-              aria-label={`${locale === 'en' ? 'العربية' : 'English'} — ${t('shell.switchLanguage')}`}
+              aria-label={`${languageName} — ${t('shell.switchLanguage')}`}
             >
-              {locale === 'en' ? 'العربية' : 'English'}
+              {languageName}
             </button>
           )}
-          <button
-            type="button"
-            className="tg-icon-button"
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            aria-label={t('shell.switchTheme')}
-            title={theme === 'dark' ? t('shell.themeLight') : t('shell.themeDark')}
-          >
-            {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-          </button>
+          {!compactHeader && (
+            <button
+              type="button"
+              className="tg-icon-button"
+              onClick={switchTheme}
+              aria-label={t('shell.switchTheme')}
+              title={theme === 'dark' ? t('shell.themeLight') : t('shell.themeDark')}
+            >
+              {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+            </button>
+          )}
           <ActionMenu
             label={t('shell.accountMenu')}
             trigger={(
@@ -147,6 +155,18 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
               </button>
             )}
             items={[
+              ...(compactHeader && canSwitchLanguage ? [{
+                id: 'language',
+                label: languageName,
+                icon: <Languages className="size-4" />,
+                onSelect: () => setLanguage(nextLanguage),
+              }] : []),
+              ...(compactHeader ? [{
+                id: 'theme',
+                label: theme === 'dark' ? t('shell.themeLight') : t('shell.themeDark'),
+                icon: theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />,
+                onSelect: switchTheme,
+              }] : []),
               ...(passwordRoute ? [{
                 id: 'password',
                 label: t('toolsGrid.tools.passwordSecurity'),

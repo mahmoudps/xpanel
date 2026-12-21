@@ -104,8 +104,11 @@ export function useMotionAfterFirstPaint(): 'on' | undefined {
 // Ordered shortest-column packing: each item, in priority order, goes into the column that is
 // currently shortest (ties go to the inline-start column). The first row holds the first items,
 // no column keeps a hole, and no item is stretched.
-export function packColumns<T>(items: readonly T[], heights: readonly number[], columns: number, gap: number): T[][] {
+// `reserved` is the height already taken at the top of the last column (the home's information panels).
+export function packColumns<T>(items: readonly T[], heights: readonly number[], columns: number, gap: number, reserved = 0): T[][] {
   const lanes = Array.from({ length: Math.max(1, Math.floor(columns)) }, () => ({ items: [] as T[], used: 0 }))
+  const last = lanes[lanes.length - 1]
+  if (last && reserved > 0) last.used = reserved + gap
   items.forEach((item, index) => {
     // Strict `<` keeps the earliest lane on a tie.
     const lane = lanes.reduce((best, next) => (next.used < best.used ? next : best))

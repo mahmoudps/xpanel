@@ -1565,5 +1565,24 @@
       "saved": "Quiet hours saved",
       "saveFailed": "Quiet hours could not be saved"
     }
+  },
+  "headerAlerts": {
+    "title": "Alerts",
+    "button": "Alerts needing attention: {count}",
+    "buttonNone": "Alerts: none need attention",
+    "buttonUnread": "Alerts: could not be read",
+    "open": "Open alerts ({count})",
+    "openEmpty": "No open alerts.",
+    "openAll": "Open the alerts page",
+    "failed": "Failed operations ({count})",
+    "failedEmpty": "No unread failed operations.",
+    "markAllRead": "Mark all read",
+    "auditLog": "Open the audit log"
+  },
+  "adminHome": {
+    "favourites": "Favourites",
+    "favouritesHint": "Pin the pages you open most.",
+    "favouritePages": "Favourite pages",
+    "applications": "Registered applications"
   }
 }

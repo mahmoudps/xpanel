@@ -8,15 +8,21 @@ import { columnCount, filterToolGroups, initialClosedGroups, packColumns, useMot
 
 const COLLAPSED_STORAGE_PREFIX = 'xpanel_tools_grid_collapsed:'
 
-// Keep in step with tools-grid.css: list columns are at least 280px wide with a 16px gap.
+// Keep in step with tools-grid.css: list columns are at least 280px wide, tile columns hold two
+// 200px tiles, both with a 16px gap.
 const LIST_COLUMN_MIN = 280
+const TILE_COLUMN_MIN = 440
+// The information panels sit at the top of the last column and are packed around like a group.
+const ASIDE_PACK_ID = ':aside'
 const GROUP_GAP = 16
 // Before a group is measured: heading row plus one 44px row per open tool.
 const GROUP_HEAD_ESTIMATE = 56
 const TOOL_ROW_ESTIMATE = 44
 
-// Packs the list layout's groups into columns by their measured heights, before paint.
-function usePackedColumns(groups: readonly ResolvedGroup[], isOpen: (group: ResolvedGroup) => boolean, enabled: boolean) {
+// Packs the groups into columns by their measured heights, before paint, so no column ends far
+// above another. Without a minimum width (tiles with no information panels) there is one column.
+function usePackedColumns(groups: readonly ResolvedGroup[], isOpen: (group: ResolvedGroup) => boolean, minWidth: number | null) {
+  const enabled = minWidth !== null
   const containerRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map())
@@ -51,8 +57,8 @@ function usePackedColumns(groups: readonly ResolvedGroup[], isOpen: (group: Reso
     if (!enabled) return [groups]
     const estimate = (group: ResolvedGroup) => GROUP_HEAD_ESTIMATE + (isOpen(group) ? TOOL_ROW_ESTIMATE * group.tools.length : 0)
     const sizes = groups.map(group => heights.get(group.id) ?? estimate(group))
-    return packColumns(groups, sizes, columnCount(width, LIST_COLUMN_MIN, GROUP_GAP), GROUP_GAP)
-  }, [enabled, groups, heights, width, isOpen])
+    return packColumns(groups, sizes, columnCount(width, minWidth, GROUP_GAP), GROUP_GAP, heights.get(ASIDE_PACK_ID) ?? 0)
+  }, [enabled, minWidth, groups, heights, width, isOpen])
 
   return { containerRef, columns }
 }
@@ -82,7 +88,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export interface ToolsHomeProps {
   readonly title: string
-  // The right-hand information column; it stacks under the tools on narrow screens.
+  // The information panels: on top of the last column, or under the tools when one column fits.
   readonly aside?: ReactNode
   // What the administrator keeps at hand, above the tools.
   readonly lead?: ReactNode
@@ -117,7 +123,10 @@ export function ToolsHome({ title, aside, lead, layout = 'tiles' }: ToolsHomePro
 
   const visible = useMemo(() => filterToolGroups(groups, query), [groups, query])
   const isOpen = useCallback((group: ResolvedGroup) => searching || !collapsed.has(group.id), [searching, collapsed])
-  const { containerRef, columns } = usePackedColumns(visible, isOpen, layout === 'list')
+  const { containerRef, columns } = usePackedColumns(visible, isOpen,
+    layout === 'list' ? LIST_COLUMN_MIN : aside ? TILE_COLUMN_MIN : null)
+  const asideInColumns = Boolean(aside) && columns.length > 1 && visible.length > 0
+  const asideBlock = aside ? <div className="tg-home__aside" data-pack-id={ASIDE_PACK_ID}>{aside}</div> : null
   // A toggled group can move to another column and remount; its heading button gets focus back.
   const focusedToggle = useRef<{ readonly id: string, readonly node: HTMLElement } | null>(null)
   useLayoutEffect(() => {
@@ -175,7 +184,7 @@ export function ToolsHome({ title, aside, lead, layout = 'tiles' }: ToolsHomePro
 
   return (
     <div className="tg-home">
-      <div className={aside ? 'tg-home__layout tg-home__layout--aside' : 'tg-home__layout'}>
+      <div className="tg-home__layout">
         <div className="tg-home__tools">
           <div className="tg-home__head">
             <div className="tg-home__heading">
@@ -242,6 +251,7 @@ export function ToolsHome({ title, aside, lead, layout = 'tiles' }: ToolsHomePro
             <div ref={containerRef} className="tg-groups" data-layout={layout} data-motion={motion}>
               {columns.map((column, index) => (
                 <div key={index} className="tg-groups__column">
+                  {asideInColumns && index === columns.length - 1 ? asideBlock : null}
                   {column.map((group) => {
                     const open = isOpen(group)
                     const panelId = `tg-group-${group.id}`
@@ -301,7 +311,7 @@ export function ToolsHome({ title, aside, lead, layout = 'tiles' }: ToolsHomePro
           )}
         </div>
 
-        {aside ? <div className="tg-home__aside">{aside}</div> : null}
+        {asideInColumns ? null : asideBlock}
       </div>
     </div>
   )

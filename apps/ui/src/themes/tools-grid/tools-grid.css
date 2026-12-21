@@ -711,15 +711,12 @@
 
 .tg-groups {
   display: flex;
-  flex-direction: column;
+  align-items: flex-start;
   gap: var(--ds-space-16);
 }
 
-/* Columns come from ToolsHome's ordered shortest-column packing (280px minimum, 16px gap). */
-.tg-groups[data-layout="list"] {
-  flex-direction: row;
-  align-items: flex-start;
-}
+/* Columns come from ToolsHome's ordered shortest-column packing (280px list or 440px tile
+   minimum, 16px gap); the information panels head the last column. */
 
 .tg-groups__column {
   display: flex;
@@ -930,9 +927,8 @@
 }
 
 .tg-home__lead {
+  /* One band per panel, never columns: panels of unequal height side by side leave a hole. */
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
-  align-items: start;
   gap: var(--ds-space-16);
   margin-block-end: var(--ds-space-16);
 }
@@ -1224,16 +1220,6 @@ html[data-ui-theme="tools-grid"] .ds-drawer {
   html[data-ui-theme="tools-grid"] .ds-bulk-bar {
     opacity: 0;
     translate: 0 calc(var(--ds-space-4) * -1);
-  }
-}
-
-@media (min-width: 1100px) {
-  .tg-home__layout--aside {
-    grid-template-columns: minmax(0, 1fr) 320px;
-  }
-
-  .tg-home__aside .tg-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

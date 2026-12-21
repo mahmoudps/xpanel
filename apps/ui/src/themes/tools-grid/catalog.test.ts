@@ -112,6 +112,12 @@ describe('packColumns', () => {
     expect(packColumns(['a', 'b', 'c'], [50, 50, 50], 2, 16)).toEqual([['a', 'c'], ['b']])
     expect(packColumns(['a', 'b'], [50, 50], 0, 16)).toEqual([['a', 'b']])
   })
+
+  it('fills the last column under the space reserved at its top', () => {
+    // 400px of information panels: the first groups go beside them, the last one under them.
+    expect(packColumns(['a', 'b', 'c', 'd'], [200, 200, 100, 100], 2, 16, 400))
+      .toEqual([['a', 'b', 'c'], ['d']])
+  })
 })
 
 describe('columnCount', () => {

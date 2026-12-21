@@ -1,35 +1,4 @@
-import {
-  Activity,
-  ArchiveRestore,
-  BarChart3,
-  Boxes,
-  CalendarDays,
-  ChevronDown,
-  Code,
-  Database,
-  FolderOpen,
-  Globe,
-  HardDrive,
-  Inbox,
-  LayoutDashboard,
-  ListFilter,
-  LogOut,
-  Mail,
-  Menu,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Search,
-  Server,
-  ServerCog,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sun,
-  UserCog,
-  Users,
-  Wrench,
-  X,
-} from 'lucide-react'
+import { Activity, ArchiveRestore, BarChart3, Boxes, CalendarDays, ChevronDown, Code, Database, FolderOpen, Globe, HardDrive, Inbox, Languages, LayoutDashboard, ListFilter, LogOut, Mail, Menu, Moon, PanelLeftClose, PanelLeftOpen, Search, Server, ServerCog, ShieldCheck, SlidersHorizontal, Sun, UserCog, Users, Wrench, X } from 'lucide-react'
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useAuth } from '../lib/auth-context.tsx'
@@ -37,6 +6,7 @@ import { passwordSettingsRoute } from '../lib/password-settings.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import type { RouteSectionDef } from '../lib/types.ts'
 import { getDefaultHomeRoute, getSurfaceManifest } from '../surfaces/manifests.ts'
+import { HeaderAlerts } from '../surfaces/alerting/HeaderAlerts.tsx'
 import { ActionMenu } from './ActionMenu.tsx'
 import { Bdi, IsolatedText } from './Bdi.tsx'
 import { Button } from './Button.tsx'
@@ -99,6 +69,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
   const collapsed = railCollapsed && !mobile
   const nextLanguage = locale === 'en' ? 'ar' : 'en'
   const language = offeredLocales.find(item => item.tag === nextLanguage)
+  const switchTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const navigation = useRef<HTMLElement>(null)
@@ -339,7 +310,10 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
               <span className="sr-only xl:not-sr-only">{wsLabel}</span>
             </span>
 
-            {language && (
+            <HeaderAlerts className="ds-btn ds-btn--ghost ds-btn--sm ds-btn--icon" />
+
+            {/* A phone's header keeps room for the alerts: language and theme are in the account menu. */}
+            {language && !mobile && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -352,16 +326,18 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
               </Button>
             )}
 
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              aria-label={t('shell.switchTheme')}
-              title={theme === 'dark' ? t('shell.themeLight') : t('shell.themeDark')}
-            >
-              {theme === 'dark' ? <Sun className="size-4" aria-hidden="true" /> : <Moon className="size-4" aria-hidden="true" />}
-            </Button>
+            {!mobile && (
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                onClick={switchTheme}
+                aria-label={t('shell.switchTheme')}
+                title={theme === 'dark' ? t('shell.themeLight') : t('shell.themeDark')}
+              >
+                {theme === 'dark' ? <Sun className="size-4" aria-hidden="true" /> : <Moon className="size-4" aria-hidden="true" />}
+              </Button>
+            )}
 
             <ActionMenu
               label={t('shell.accountMenu')}
@@ -382,6 +358,18 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
                 </Button>
               }
               items={[
+                ...(mobile && language ? [{
+                  id: 'language',
+                  label: language.nativeName,
+                  icon: <Languages className="size-4" />,
+                  onSelect: () => setLanguage(nextLanguage),
+                }] : []),
+                ...(mobile ? [{
+                  id: 'theme',
+                  label: theme === 'dark' ? t('shell.themeLight') : t('shell.themeDark'),
+                  icon: theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />,
+                  onSelect: switchTheme,
+                }] : []),
                 {
                   id: 'density',
                   label: density === 'compact' ? t('shell.densityComfortable') : t('shell.densityCompact'),
