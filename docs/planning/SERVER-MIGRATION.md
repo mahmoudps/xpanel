@@ -1268,17 +1268,24 @@ once. `status`, `plan` and `detect` take no lock.
    spools, the certificates and the list of enabled and active units; a dump of the panel's own database (`psa`,
    `cyberpanel`, DirectAdmin's and cPanel's records are files); the package files of every package the cutover
    removes, fetched from the system's sources (`apt-get download`, `dnf download`), so a rollback reinstalls them
-   with no network; the owner and group of every adopted tree. `manifest.sha256` lists each file; the phase ends by
+   with no network; the owner and group of every adopted tree, and of every file a source uid owns on any local
+   filesystem outside the homes (cron spools, `/var/mail`, session folders: every source uid changes, since all lie
+   below xPanel's range); each customer text file the restructure rewrites; the panel's webmail database (Roundcube,
+   CyberPanel's `wm_*` tables). `manifest.sha256` lists each file; the phase ends by
    reading every file back against it.
 2. **Stage**, while the old panel keeps serving. The release is extracted and verified, and the installer's own dry
-   run accepts it with the options it will get. Each account is read by the panel readers of sections 12 to 14 from
-   the live tree, as an archive of it would be read, into the plan an import takes; a refusal of the reader is the
-   run's refusal. The package transaction is simulated (removal of the old panel's packages, install of xPanel's).
-   Where the servers xPanel configures are already installed (HestiaCP and a server with no panel use the system's
-   own nginx, Apache, Exim, Dovecot and BIND), the rendered settings are checked by those programs in a staging
-   folder (`nginx -t -c`, `apachectl -t -f`, `exim -bV -C`, `doveconf -n -c`, `named-checkzone`) before anything
-   live changes; elsewhere the same checks run in phase 3 after the packages are in place and before any service
-   starts, and a failure there is a rollback.
+   run accepts it with the options it will get. Each account is read by the panel readers of sections 12 to 14 into the plan an import
+   takes: the settings part of the panel stream (records only, no database dumps, no content; Plesk's from
+   `pleskbackup -c`) is built in the snapshot folder, the homes are walked where they lie, and database facts are
+   read live (`information_schema`, `SHOW GRANTS`, `SHOW CREATE`). A refusal of the reader is the run's refusal. The package transaction is simulated (removal of the old panel's packages, install of xPanel's).
+   xPanel runs nginx (with Apache mpm-itk or OpenLiteSpeed), Postfix with OpenDKIM, Dovecot, PowerDNS with the BIND
+   backend and Pure-FTPd: Exim, BIND `named`, vsftpd, ProFTPD and qmail are replaced, never adopted. Where the
+   program xPanel configures is already installed (nginx and Dovecot on HestiaCP, Postfix, Dovecot and PowerDNS on
+   CyberPanel), the rendered settings are checked by it in a staging folder (`nginx -t -c`, `apachectl -t -f`,
+   `postfix check`, `doveconf -n -c`, `named-checkzone`) before anything live changes; elsewhere the same checks run
+   in phase 3 after the packages are in place and before any service starts, and a failure there is a rollback.
+   Every pair a rename will join (homes, mail roots, log folders, backup archives) is checked to be on one
+   filesystem; one that is not is a refusal in the plan, since a rename across filesystems is a copy.
 3. **Cutover**, the only phase that stops a site. Every site, mailbox and database is probed (the `before` pass).
    The panel's monitor, its daemons and its web, mail, FTP and scheduler units stop and are disabled. The panel's own
    folders move into `/var/lib/xpanel-inplace/quarantine/<run>/` (a rename; on another filesystem a folder
@@ -1301,7 +1308,11 @@ once. `status`, `plan` and `detect` take no lock.
    mailbox, database, database user, grant, domain or limit not carried is critical. A
    critical failure rolls back (18.5) unless `--no-auto-rollback`, and the report names each failure.
 5. **Cleanup**, on request or with `--cleanup-after-verify` once phase 4 passed. Removes the quarantine folders, the
-   cached packages, the old panel's package sources, cron lines and units, and its own databases. It never touches a
+   cached packages, the old panel's package sources (never MariaDB's: HestiaCP, CyberPanel and cPanel run a MariaDB
+   newer than the system's, from its own source, and the server keeps it), cron lines and units, and its own
+   databases (a webmail database only once its contacts, identities and settings are carried; each database is
+   checked against the accounts' databases first). It never removes a backup archive (they are listed) and never a
+   source mail root before verification passed. It never touches a
    path below an adopted home, a mail folder, an account's database, an active certificate or xPanel's own files:
    each path it would remove is checked against those lists first, and one that falls inside them stops it. The
    final verification runs right after (`final` pass) and its result is the run's.
@@ -1309,12 +1320,24 @@ once. `status`, `plan` and `detect` take no lock.
 ### 18.4 Adoption, not copy
 
 - **Files.** An account's home becomes the xPanel account's home by a rename on the same filesystem
-  (`/home/<user>` stays where it is; a Plesk `/var/www/vhosts/<domain>` moves to `/home/<user>`). The readers'
+  (`/home/<user>` stays where it is; a Plesk `/var/www/vhosts/<domain>` or CyberPanel `/home/<domain>` becomes
+  `<home base>/<user>`, with the account's home base set to the folder on the same filesystem, such as
+  `/var/www/vhosts`). The readers'
   changes (an `.htaccess` that answers 500 here, a Maildir folder name, a link into the old home, the old panel's
   leftovers to the account's Trash) are applied in place, each one small. Owner and group are set to the new
-  account's user; the snapshot keeps the old ones. A home on another filesystem than `/home` is a refusal in the
-  plan, never a copy.
-- **Mail.** Maildirs are renamed into the account's `mail/<domain>/<local>/`; message files keep their names.
+  account's user; the snapshot keeps the old ones. A home is refused only when no target folder on its own filesystem exists, never
+  copied. Each account gets a new uid and gid in xPanel's range: the login and group are renamed where xPanel's
+  naming rules need it, `/etc/passwd` and `/etc/group` take the new ids (never `usermod -u`, which changes only the
+  home), and every file of the old uid on every local filesystem is given to the new one with `chown --from`, so
+  other owners inside a tree stay. A renamed home's old path is rewritten in the customer's text files that hold it
+  (application settings such as `wp-config.php`, `.user.ini`), each kept in the snapshot.
+  The full map of what each panel holds and where it goes is [IN-PLACE-RESTRUCTURE.md](IN-PLACE-RESTRUCTURE.md),
+  with its gaps and the order of the steps.
+- **Mail.** Maildirs are renamed into the account's `mail/<domain>/<local>/` (the inner `Maildir` of CyberPanel's
+  `/home/vmail`, Plesk's `/var/qmail/mailnames`, DirectAdmin's `imap/` and cPanel's default inbox included); message
+  files keep their names. Folders named in UTF-8 are renamed to their modified UTF-7 names and `subscriptions` is
+  rewritten. `dovecot-uidlist`, `dovecot-uidvalidity*` and `dovecot-keywords` stay, so mail clients keep their cached
+  message ids and labels; the indexes, `maildirsize` and `dovecot-quota` go to the quarantine and Dovecot rebuilds them.
 - **No copy of data.** Decision 2026-12-21: the files and the databases are already on the server, so the
   migration takes no backup of them; it restructures them where they lie into xPanel's layout, losing nothing, and
   removes the old panel's leftovers once everything is proven to work. The snapshot holds settings, identity files,
@@ -1325,13 +1348,18 @@ once. `status`, `plan` and `detect` take no lock.
   table moves with `RENAME TABLE old.t TO new.t` (a change of the data dictionary, no copy of rows), views,
   routines, triggers and events are created again from their `SHOW CREATE` text under the new name, the grants
   follow, the counts of tables and rows are compared, and only then is the empty old database dropped. A failure
-  on the way renames the tables back. When the cutover replaces the packages, the new server must be the
+  on the way renames the tables back, and the finished step records what undoes it (the old name, the tables, the
+  `SHOW CREATE` texts and the grants), so a rollback restores the old database. The users' hosts other than
+  localhost become the account's remote database access entries before the grants are reconciled, since the
+  reconciler revokes any host the state lacks. When the cutover replaces the packages, the new server must be the
   same major and minor version or newer, and it opens the same data folder; newer runs `mariadb-upgrade` in place.
   No dump is taken: a server may have no backup and no room for a second copy (owner, 2026-12-21). A rollback
   therefore never downgrades the database server: it keeps the newer server and the old panel connects to it, and
   the plan says so. Another engine (MySQL 8, whose data folder MariaDB cannot open) is a refusal that names the
   server-to-server move, which needs no room on this server. Database users keep their hashes and plugins.
-- **Passwords** stay as their hashes where `HashScheme::kept`; every other one is named and set again.
+- **Passwords** stay as their hashes where `HashScheme::kept`; every other one is named and set again. Plesk stores
+  mailbox passwords only encrypted with the server's key (no hash on disk), so they fall in the second group unless
+  the owner decides otherwise (IN-PLACE-RESTRUCTURE.md, G11).
 
 ### 18.5 Rollback
 
