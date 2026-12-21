@@ -162,9 +162,6 @@ fn parse_meta(xml: &str) -> Result<Meta> {
 #[serde(default)]
 struct Stream {
     suspended: bool,
-    /// Whether the dumps hold routines and events: an older panel builds its dump command
-    /// where the stream cannot add them.
-    routines: bool,
     /// The crontab of the site's system user.
     cron: String,
     ftp: Vec<FtpUser>,
@@ -365,7 +362,7 @@ fn backup_db_users(
     m: &Meta,
     db_map: &BTreeMap<String, String>,
 ) -> (Vec<Value>, Vec<String>) {
-    let mut remote = BTreeSet::new();
+    let mut remote = super::formats::RemoteHosts::new();
     let mut grouped: BTreeMap<String, (Vec<String>, Option<String>, super::formats::DbGrants)> =
         BTreeMap::new();
     for (db, users) in &m.databases {
@@ -393,7 +390,7 @@ fn backup_db_users(
             names.push(user);
         }
     }
-    remote_notice(s, &remote);
+    let remote = remote_notice(s, &remote);
     if !names.is_empty() {
         s.warn(
             "grants-not-in-backup",
@@ -404,7 +401,7 @@ fn backup_db_users(
             None,
         );
     }
-    (db_users, remote.into_iter().collect())
+    (db_users, remote)
 }
 
 /// The stored passwords of `meta.xml` as cPanel's `mysql.sql-auth.json` holds them, which the
@@ -744,13 +741,6 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
                     None,
                 );
             }
-            if !x.routines && !databases.is_empty() {
-                s.warn(
-                    "routines-not-dumped",
-                    "this CyberPanel version dumps a database without its routines and events; recreate those the site uses after the import",
-                    None,
-                );
-            }
             let ftp = ftp_accounts(s, &m, &own, &mut mailboxes, x);
             let mail = mail_routing(s, &own, &mailboxes, x);
             (ftp, mail)
@@ -758,6 +748,7 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
         None => {
             // What this backup could have held and has no place for; a kind the site cannot
             // have (mail of child domains without one, grants without a database) is not named.
+            // Each dump says itself what it was made without.
             let lacks = match (m.children.is_empty(), databases.is_empty()) {
                 (true, true) => {
                     "this CyberPanel backup holds no forwarders, FTP accounts or cron jobs and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
@@ -766,10 +757,10 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
                     "this CyberPanel backup holds no forwarders, FTP accounts, cron jobs or mailboxes of child domains and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
                 }
                 (true, false) => {
-                    "this CyberPanel backup holds no forwarders, FTP accounts, cron jobs, database grants, routines or events and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
+                    "this CyberPanel backup holds no forwarders, FTP accounts, cron jobs or database grants and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
                 }
                 (false, false) => {
-                    "this CyberPanel backup holds no forwarders, FTP accounts, cron jobs, mailboxes of child domains, database grants, routines or events and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
+                    "this CyberPanel backup holds no forwarders, FTP accounts, cron jobs, mailboxes of child domains or database grants and not the site's suspension; recreate them after the import, or transfer the site from its server over SSH"
                 }
             };
             s.warn("not-in-backup", lacks, None);
@@ -859,7 +850,10 @@ mod tests {
             Item::File("./vmail/info/sieve/rules.sieve", b"keep;"),
             Item::File("./vmail/info/sieve/.dovecot.svbin", b"x"),
             Item::File("./vmail/info/notes", b"x"),
-            Item::File("./shope_wp.sql", b"CREATE TABLE t (id int);\n"),
+            Item::File(
+                "./shope_wp.sql",
+                b"-- MariaDB dump 10.19  Distrib 10.11.20-MariaDB\nCREATE TABLE t (id int);\n",
+            ),
             Item::File("./shope_wp.backup.json", b"{}"),
             Item::File("./vhost.conf", b"x"),
             Item::File("./meta.xml", META.as_bytes()),
@@ -936,6 +930,7 @@ mod tests {
             "not-in-backup",
             "grants-not-in-backup",
             "filters-not-imported",
+            "database-objects-not-dumped",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }
@@ -943,9 +938,15 @@ mod tests {
         // mailbox whose Sieve script stays behind.
         assert!(privileges(&plan["dbUsers"][0]).contains(&"DROP"));
         assert!(message(plan, "grants-not-in-backup").contains(": shope_wp get all privileges"));
-        assert!(message(plan, "not-in-backup").contains(
-            "cron jobs, mailboxes of child domains, database grants, routines or events and not"
-        ));
+        assert!(
+            message(plan, "not-in-backup")
+                .contains("cron jobs, mailboxes of child domains or database grants and not")
+        );
+        // The panel's dump command passes neither --routines nor --events.
+        assert_eq!(
+            message(plan, "database-objects-not-dumped"),
+            "shope_wp: the source dumped it without its functions, procedures and events; if it had any, create them again here"
+        );
         assert!(
             message(plan, "filters-not-imported")
                 .starts_with("Sieve scripts of info@shop.example ")
@@ -1009,7 +1010,6 @@ mod tests {
         ]));
         // The server grants the one user what a backup assumes: all privileges on its database.
         let records = json!({
-            "routines": true,
             "grants": "GRANT USAGE ON *.* TO `shope_wp`@`localhost` IDENTIFIED BY PASSWORD '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19';\nGRANT ALL PRIVILEGES ON `shope\\_wp`.* TO `shope_wp`@`localhost`;\n",
         });
         // The panel's records first, in no order of their own, then the two folders as tar
@@ -1103,7 +1103,7 @@ mod tests {
              GRANT SELECT ON `shope\\_wp`.* TO `shope_ro`@`localhost`;\n"
         );
         let records = json!({
-            "suspended": true, "routines": true,
+            "suspended": true,
             "cron": "*/15 * * * * /usr/bin/php /home/shop.example/public_html/cron.php\n",
             "ftp": [
                 { "user": "admin_uploads", "dir": "/home/shop.example/public_html/uploads", "password": sha, "active": true },
@@ -1126,7 +1126,10 @@ mod tests {
         let meta = live_meta();
         let stream = gz(&tar_of(&[
             Item::Dir("./"),
-            Item::File("./shope_wp.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
+            Item::File(
+                "./shope_wp.sql.gz",
+                &gz(b"-- MariaDB dump 10.19\n-- Dumping events for database 'shope_wp'\n-- Dumping routines for database 'shope_wp'\n"),
+            ),
             Item::File("./stream.json", records.to_string().as_bytes()),
             Item::File("./meta.xml", meta.as_bytes()),
             Item::Dir("public_html"),
@@ -1245,7 +1248,7 @@ mod tests {
         for code in [
             "not-in-backup",
             "grants-not-in-backup",
-            "routines-not-dumped",
+            "database-objects-not-dumped",
         ] {
             assert!(!c.contains(&code.to_owned()), "{code} in {c:?}");
         }
@@ -1258,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_says_when_its_dumps_lack_routines_and_an_unreadable_one_is_refused() {
+    fn a_stream_without_grants_gives_no_privilege_and_an_unreadable_one_is_refused() {
         let archive = |records: &[u8]| {
             gz(&tar_of(&[
                 Item::File("./shope_wp.sql", b"CREATE TABLE t (id int);\n"),
@@ -1268,7 +1271,6 @@ mod tests {
         };
         let plan = plan_of(&archive(b"{}")).unwrap().plan;
         let c = codes(&plan);
-        assert!(c.contains(&"routines-not-dumped".to_owned()), "{c:?}");
         // Records without grants give no user a privilege it may not have had.
         assert_eq!(plan["dbUsers"], json!([]));
         assert!(!c.contains(&"grants-not-in-backup".to_owned()), "{c:?}");

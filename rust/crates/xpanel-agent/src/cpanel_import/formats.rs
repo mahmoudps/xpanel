@@ -31,6 +31,13 @@ use crate::error::xpanel_err;
 /// A database user's grants: each database with its privileges.
 pub(super) type DbGrants = Vec<(String, Vec<String>)>;
 
+/// The hosts other than this server that the source granted database users from, each with
+/// those users' source names.
+pub(super) type RemoteHosts = BTreeMap<String, BTreeSet<String>>;
+
+/// MariaDB's host pattern for any host, which this server never grants.
+pub(super) const ANY_HOST: &str = "%";
+
 /// The panels whose account backups this import reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
@@ -1027,19 +1034,29 @@ pub(super) fn db_user(
     Some(user)
 }
 
-/// Hosts a database user connects from, checked; remote ones are collected for the review.
+/// Hosts a database user connects from, checked; each host but this server is collected with
+/// the user for the review. Any host (`%`) takes this server in, so it keeps `localhost`.
 pub(super) fn db_hosts(
     s: &mut ReadState,
     who: &str,
     raw: &[String],
-    remote: &mut BTreeSet<String>,
+    remote: &mut RemoteHosts,
 ) -> Vec<String> {
     let mut hosts = Vec::new();
-    for h in raw {
-        match xpanel_os::db::assert_db_host(h.trim()) {
+    for h in raw.iter().map(|h| h.trim()) {
+        let checked = if h == ANY_HOST {
+            Ok("localhost".to_owned())
+        } else {
+            xpanel_os::db::assert_db_host(h)
+        };
+        match checked {
             Ok(host) => {
-                if !super::LOCAL_HOSTS.contains(&host.as_str()) {
-                    remote.insert(host.clone());
+                if h == ANY_HOST || !super::LOCAL_HOSTS.contains(&host.as_str()) {
+                    let key = if h == ANY_HOST { h } else { &host };
+                    remote
+                        .entry(key.to_owned())
+                        .or_default()
+                        .insert(who.to_owned());
                 }
                 if !hosts.contains(&host) {
                     hosts.push(host);
@@ -1060,15 +1077,32 @@ pub(super) fn db_hosts(
     hosts
 }
 
-pub(super) fn remote_notice(s: &mut ReadState, remote: &BTreeSet<String>) {
-    if !remote.is_empty() {
-        let list: Vec<&str> = remote.iter().take(20).map(String::as_str).collect();
-        s.warn(
-            "remote-mysql-hosts",
-            format!("remote MySQL access from {} needs review", list.join(", ")),
-            None,
-        );
+/// Names each host of `remote` with its users: a database user is granted here from this server
+/// and from the account's Remote database access list, which an import leaves as it is. The
+/// hosts that list could hold are returned.
+pub(super) fn remote_notice(s: &mut ReadState, remote: &RemoteHosts) -> Vec<String> {
+    if remote.is_empty() {
+        return Vec::new();
     }
+    let named: Vec<String> = remote
+        .iter()
+        .map(|(host, users)| {
+            let users: Vec<&str> = users.iter().map(String::as_str).collect();
+            format!("{host} ({})", users.join(", "))
+        })
+        .collect();
+    let list = clip(&named.join("; "), 1000);
+    let message = if remote.contains_key(ANY_HOST) {
+        format!(
+            "remote MySQL access is not imported: {list}; this server refuses any host (%), so add each address a site still needs under Remote database access"
+        )
+    } else {
+        format!(
+            "remote MySQL access is not imported: {list}; add each address a site still needs under Remote database access"
+        )
+    };
+    s.warn("remote-mysql-hosts", message, None);
+    remote.keys().filter(|h| *h != ANY_HOST).cloned().collect()
 }
 
 /// Whose stored password a reader is keeping.

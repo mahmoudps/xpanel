@@ -394,14 +394,14 @@ so it reaches the same file in the home here; it is checked like any relative li
 Passwords move only where this server reads the hash as it is: SHA-512-crypt for mailboxes and FTP, and
 `mysql_native_password` for database users. Any other scheme (bcrypt, MD5-crypt, a Plesk symmetric or plain
 password) gets a new password and the review names it. Every source address in a database grant becomes `localhost`;
-a grant to a remote host is listed. Cron jobs arrive paused, as from cPanel.
+the review names each other host with its users (`remote-mysql-hosts`). Cron jobs arrive paused, as from cPanel.
 
 | Panel | Moves | Does not move |
 |---|---|---|
 | DirectAdmin (`user.<reseller>.<user>.tar.gz` or `.tar.zst`) | account, package name, limits and contact from `backup/user.conf`; domains, subdomains and alias pointers; the home (`backup/home.tar.gz` and `domains/`); databases, their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of the account's first PHP slot (the `PATH` DirectAdmin writes into `crontab.conf`); forwarders and the catch-all; zones; certificates; cron | the second PHP slot's version, which only the source server's settings name (those domains run on the default version and the review names them); pointers that redirect (listed as redirects to add); autoresponders and vacation messages; DKIM keys, which the backup does not hold (new ones are made) |
 | HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); the account's and the FTP accounts' passwords (yescrypt or `$6$`); cron; the rest of the home (`user_dir/`) | PostgreSQL databases; suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
 | Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail and quotas; forwarders; zones; certificates | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; FTP and web users; scheduled tasks; plan limits; mailing lists; symmetric or plain passwords |
-| CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the owner's panel password when it is a bcrypt hash this server checks (`userPassword`, kept as `{BLF-CRYPT}`); the whole site folder; databases with users and hashes; the main domain's mailboxes with mail; domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs, the site's suspension, the mailboxes of child domains and DKIM keys, which the backup does not hold; what each database user is granted (every user it names gets all privileges on its databases, and the review names them: `grants-not-in-backup`); routines and events, which its dumps leave out; Sieve scripts (`filters-not-imported` names the mailboxes); mailbox quotas; bcrypt mail passwords; the owner's key to the old panel's API (`token`), which is never read. One notice (`not-in-backup`) names what this backup could have held and does not; a transfer over SSH carries all of it but the DKIM keys and quotas (14.5) |
+| CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the owner's panel password when it is a bcrypt hash this server checks (`userPassword`, kept as `{BLF-CRYPT}`); the whole site folder; databases with users and hashes; the main domain's mailboxes with mail; domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs, the site's suspension, the mailboxes of child domains and DKIM keys, which the backup does not hold; what each database user is granted (every user it names gets all privileges on its databases, and the review names them: `grants-not-in-backup`); routines and events, which its dumps leave out (`database-objects-not-dumped` names each dump); Sieve scripts (`filters-not-imported` names the mailboxes); mailbox quotas; bcrypt mail passwords; the owner's key to the old panel's API (`token`), which is never read. One notice (`not-in-backup`) names what this backup could have held and does not; a transfer over SSH carries all of it but the DKIM keys and quotas (14.5) |
 
 Each reader also lists the old panel's leftovers in the plan's `cleanup` (`kind` `file` or `dns-record`, `target`
 a home path or `<name> <type>`, an English `reason`, `selected: true`), for the review to offer removing after the
@@ -597,7 +597,8 @@ its dump function creates the panel's dump options file (`/home/cyberpanel/.my.c
 Nothing else is written on the source.
 
 The readers stay the single place that knows each panel's layout. The HestiaCP reader puts `home/` where it puts
-the entries of its nested archives. The Plesk reader takes `home/`, `mail/<domain>/<mailbox>/Maildir` and
+the entries of its nested archives, and reads each database user's grants and stored password from
+`hestia/grants.sql` and `hestia/grants-auth.json`, as the cPanel reader reads `mysql.sql`. The Plesk reader takes `home/`, `mail/<domain>/<mailbox>/Maildir` and
 `databases/<db>.sql.gz` with the code of its content archives, and a sync leaves the `.htaccess` of a protected
 folder alone when the source did not change it. The CyberPanel stream is the folder layout of its backup with the
 two additions below. HestiaCP's own backup exclusions (`backup-excludes.conf`) do not apply: a transfer takes the
@@ -608,9 +609,9 @@ no place for.
 
 | Kind | HestiaCP backup | HestiaCP stream | Plesk backup | Plesk stream | CyberPanel backup | CyberPanel stream |
 |---|---|---|---|---|---|---|
-| Routines and events in the dumps | yes (`--routines --events` in `func/db.sh`) | yes | not measured | yes | no | yes |
-| What each database user is granted, and from where | no: one user per database | yes (`hestia/grants.sql`, `hestia/grants-auth.json`); not read yet | yes, in the description (`role`, `privilege`, `allowed-host`); not read yet | the same description | the accounts and their hosts, without privileges | yes (`grants` of `stream.json`) |
-| A database user made beside the panel | no | yes; not read yet | not measured | not measured | yes, without its privileges | yes |
+| Routines and events in the dumps | yes (`--routines --events` in `func/db.sh`) | yes | routines only (18.0.83) | yes | no | yes |
+| What each database user is granted, and from where | one user per database, with its hosts (`db/<db>/conf/<db>.mysql.<user>`) | yes (`hestia/grants.sql`, `hestia/grants-auth.json`) | yes, in the description (`role`, `privilege`, `allowed-host`) | the same description | the accounts and their hosts, without privileges | yes (`grants` of `stream.json`) |
+| A database user made beside the panel | no | yes | not measured | not measured | yes, without its privileges | yes |
 | Forwarders | yes | yes | yes | yes | no | yes, with the catch-all |
 | FTP accounts | yes | yes | yes (`ftpuser`); not read yet | the same | no | yes |
 | Cron jobs | yes | yes | yes (`scheduled-task`); not read yet | the same | no | yes |
@@ -619,12 +620,11 @@ no place for.
 | Sieve scripts | not measured | not measured | not measured | not measured | as files; not translated | as files; not translated |
 
 "Not read yet" names what the archive holds and the reader of that panel does not take: the HestiaCP reader gives
-each database user all privileges from `localhost`, and the Plesk reader takes a database user's name and password
-only and leaves FTP users and scheduled tasks to the operator.
+each database user all privileges from `localhost`, and the Plesk reader takes a database user's name, password
+and privileges only and leaves FTP users and scheduled tasks to the operator.
 
 `stream.json` of a CyberPanel stream holds, from the panel's own records and the servers behind it: `suspended`
-(the website's own state), `routines` (whether the dump command took the two options; an older panel builds it
-elsewhere, and the review then says the dumps lack them), `cron` (the crontab of the site's system user), `ftp`
+(the website's own state), `cron` (the crontab of the site's system user), `ftp`
 (user, folder, stored password and whether the account is active), `forwardings` (one row per destination;
 `@<domain>` is the catch-all, which the panel keeps in the same table), `pipes` and `patterns` (named in the
 review, never run), `emails` (the mailboxes of the child domains with their stored passwords) and `grants`. The
@@ -680,6 +680,27 @@ then backed up with the panel's own tool and imported. What the readers and the 
   at once when the dump created no such object. A collation this server lacks (`utf8mb4_uca1400_*` of MariaDB 11,
   `utf8mb4_0900_*` of MySQL 8) is mapped to the nearest one it has, only when it lacks it; the review says so
   (`database-collations`, `database-definers`). Data rows are never edited.
+- **What a dump was made without.** mysqldump writes `-- Dumping routines for database` with `--routines` and
+  `-- Dumping events for database` with `--events`, even for a database that has none. A dump that opens with
+  mysqldump's header and lacks one of them was made without it, and the review names the database and what it
+  lacks (`database-objects-not-dumped`). CyberPanel's backup lacks both and Plesk's lacks events (18.0.83);
+  cPanel's and HestiaCP's hold both. A dump without comments says nothing. This replaces the `routines` record
+  of a CyberPanel stream, whose older panels build the dump command where the stream cannot add the options.
+- **Plesk database privileges.** The description marks each privilege of a database user `granted="true"` or
+  not, and a user now gets only those: a read-only user stays read-only. A user described without `<privileges>`
+  still gets all of them. A privilege this server grants on no database (`File`) is named (`grant-dropped`).
+- **Where a database user signs in from.** Every reader reads each user's hosts: Plesk's `allowed-host`, the
+  host of each HestiaCP grant (a backup's `db/<db>/conf/`, a stream's `hestia/grants.sql`), cPanel's and
+  CyberPanel's grants and DirectAdmin's `accesshosts`. A HestiaCP backup without that file gets the hosts
+  HestiaCP grants: any host and localhost. Here a user is granted from `localhost`, and the remote hosts of
+  an account are one list for all its users (Remote database access), so an import adds none. Any host (`%`)
+  includes this server, so a user granted only that keeps `localhost`. The review names every other host with
+  its users, `%` too, which this server never grants (`remote-mysql-hosts`). A host that is not an address,
+  such as a DNS name, is named as not allowed (`grant-dropped`).
+- **Scheduled events.** An event fires only while MariaDB's event scheduler is on, and it is off unless the
+  server's configuration turns it on. The review reads the scheduler. When a dump creates an event and the
+  scheduler is off, it names those databases and where to turn it on: `event_scheduler = ON` under `[mysqld]`
+  on the Configuration file tab of Database servers (`database-events-off`). The import never changes it.
 - **The source address.** `account.sourceIps` lists every address of the source: the one its account file names
   and, for cPanel, the public ones in `ips/related_ips` (a server behind an address mapping keeps the private
   address in the account file and the public one in its zones). An A record that equals any of them names the

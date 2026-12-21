@@ -28,8 +28,9 @@ use xpanel_core::Result;
 
 use super::formats::{
     AccountFacts, Entry, Login, Responder, Walk, account_json, add_domain, add_responder,
-    add_wildcard, db_user, forwarders_json, home_rel, join, kept_hash, name_account, parent_of,
-    password_notices, php_of, set_redirect, under, unpacked, zone_from_records,
+    add_wildcard, db_hosts, db_user, forwarders_json, home_rel, join, kept_hash, name_account,
+    parent_of, password_notices, php_of, remote_notice, set_redirect, under, unpacked,
+    zone_from_records,
 };
 use super::{
     Kind, Planned, ReadResult, ReadState, build_databases, build_mailboxes, clip, invalid,
@@ -85,8 +86,17 @@ struct Pdir {
 
 type Records = Vec<(String, String, String, Option<String>)>;
 
-/// The users of a database: each login with its password hash.
-type DbUsers = Vec<(String, Option<String>)>;
+/// A user of a database as the backup describes it.
+struct DbUser {
+    name: String,
+    /// Its password, hashed.
+    hash: Option<String>,
+    /// What it is granted there; None when the backup names nothing (Plesk before roles gave a
+    /// user all of it).
+    privileges: Option<Vec<String>>,
+    /// Where it signs in from (`allowed-host`); this server alone when the backup names none.
+    hosts: Vec<String>,
+}
 
 #[derive(Default)]
 struct Site {
@@ -141,7 +151,7 @@ struct Subscription {
     ip: Option<String>,
     aliases: Vec<Alias>,
     sites: Vec<Site>,
-    databases: Vec<(String, String, DbUsers)>,
+    databases: Vec<(String, String, Vec<DbUser>)>,
     ftp: Vec<FtpUser>,
     tasks: Vec<Task>,
 }
@@ -299,6 +309,17 @@ fn database_hash(n: Option<Node<'_, '_>>) -> Option<String> {
         Some("plain") => xpanel_os::db::mysql_native_password_hash(&body_text(n)?).ok(),
         _ => stored_hash(Some(n)),
     }
+}
+
+/// The privileges `<privileges>` of a database user marks granted.
+fn granted(u: Node<'_, '_>) -> Option<Vec<String>> {
+    let list = kid(u, &["privileges"])?;
+    Some(
+        kids(list, "privilege")
+            .filter(|p| p.attribute("granted") == Some("true"))
+            .filter_map(|p| attr(p, "name"))
+            .collect(),
+    )
 }
 
 /// The archive paths a cid names: the folder of the XML, the cid's `path`, its content files.
@@ -558,7 +579,17 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                     p.content.insert(path, Content::Dump(name.clone()));
                 }
                 let users = kids(db, "dbuser")
-                    .filter_map(|u| Some((attr(u, "name")?, database_hash(kid(u, &["password"])))))
+                    .filter_map(|u| {
+                        let hosts = kid(u, &["acl"])
+                            .into_iter()
+                            .flat_map(|acl| kids(acl, "allowed-host"));
+                        Some(DbUser {
+                            name: attr(u, "name")?,
+                            hash: database_hash(kid(u, &["password"])),
+                            privileges: granted(u),
+                            hosts: hosts.filter_map(body_text).collect(),
+                        })
+                    })
                     .collect();
                 sub.databases.push((name, kind, users));
             }
@@ -1289,23 +1320,60 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         }
     }
     let (databases, db_map) = build_databases(s);
-    let mut grouped: BTreeMap<String, (Option<String>, super::formats::DbGrants)> = BTreeMap::new();
+    let mut grouped: BTreeMap<String, (Vec<String>, Option<String>, super::formats::DbGrants)> =
+        BTreeMap::new();
     for (name, _, users) in &sub.databases {
         let Some(mapped) = db_map.get(name) else {
             continue;
         };
-        for (user, hash) in users {
+        for DbUser {
+            name: user,
+            hash,
+            privileges,
+            hosts,
+        } in users
+        {
             let entry = grouped.entry(user.clone()).or_default();
-            entry.0 = entry.0.take().or_else(|| hash.clone());
-            entry.1.push((mapped.clone(), vec!["ALL".to_owned()]));
+            entry.0.extend(hosts.iter().cloned());
+            entry.1 = entry.1.take().or_else(|| hash.clone());
+            let Some(privileges) = privileges else {
+                entry.2.push((mapped.clone(), vec!["ALL".to_owned()]));
+                continue;
+            };
+            let mut kept = Vec::new();
+            for p in privileges {
+                match xpanel_os::db::normalize_privileges(Some(std::slice::from_ref(p))) {
+                    Ok(list) => kept.extend(list.into_iter().map(str::to_owned)),
+                    Err(_) => s.warn(
+                        "grant-dropped",
+                        format!(
+                            "privilege {} for {} is not allowed",
+                            clip(p, 60),
+                            clip(user, 80)
+                        ),
+                        None,
+                    ),
+                }
+            }
+            if !kept.is_empty() {
+                entry.2.push((mapped.clone(), kept));
+            }
         }
     }
-    let db_users: Vec<Value> = grouped
-        .into_iter()
-        .filter_map(|(user, (hash, grants))| {
-            db_user(s, &user, &["localhost".to_owned()], grants, hash.as_deref())
-        })
-        .collect();
+    let mut remote = super::formats::RemoteHosts::new();
+    let mut db_users = Vec::new();
+    for (user, (hosts, hash, grants)) in grouped {
+        let hosts = if hosts.is_empty() {
+            vec!["localhost".to_owned()]
+        } else {
+            db_hosts(s, &user, &hosts, &mut remote)
+        };
+        if hosts.is_empty() {
+            continue;
+        }
+        db_users.extend(db_user(s, &user, &hosts, grants, hash.as_deref()));
+    }
+    let remote = remote_notice(s, &remote);
 
     let all: Vec<&Site> = std::iter::once(&sub.site).chain(sub.sites.iter()).collect();
     let mut zones = Vec::new();
@@ -1479,7 +1547,7 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         domains,
         databases,
         db_users,
-        remote: Vec::new(),
+        remote,
         zones,
         mailboxes,
         ftp_accounts,
@@ -2149,6 +2217,85 @@ mod tests {
             !streamed
                 .keys()
                 .any(|k| k.contains("qmail") || k.starts_with("logs"))
+        );
+    }
+
+    #[test]
+    fn a_database_user_keeps_the_privileges_and_names_the_hosts_plesk_grants_it() {
+        let read_only = r#"<dbuser name="shop_ro" role="readOnly"><password type="plain">other</password>
+<acl><allowed-host>%</allowed-host><allowed-host>203.0.113.7</allowed-host><allowed-host>db.example</allowed-host></acl><privileges>
+  <privilege name="File" granted="true"/><privilege name="Select" granted="true"/>
+  <privilege name="Insert" granted="false"/><privilege name="Show View" granted="true"/>
+</privileges></dbuser>"#;
+        let xml = described(true).replace(
+            "</dbuser></database>",
+            &format!("</dbuser>{read_only}</database>"),
+        );
+        // Plesk's own dump holds the routines and leaves the events out.
+        let sql = b"-- MariaDB dump 10.19  Distrib 10.11.14-MariaDB\n--\n-- Dumping routines for database 'shop_db'\n--\n";
+        let user_data = zst(&tar_of(&[Item::File(
+            "httpdocs/index.php",
+            b"<?php echo 1;",
+        )]));
+        let mail = zst(&tar_of(&[Item::File(
+            "info/Maildir/cur/1",
+            b"Subject: one\n",
+        )]));
+        let backup = tar_of(&[
+            Item::File("backup_user-data_1.tzst", &user_data),
+            Item::File("backup_pd_1.tzst", &passwords()),
+            Item::File("backup_domainmail_1.tzst", &mail),
+            Item::File("databases/shop_db_1/backup_sqldump_1.tzst", &zst(sql)),
+            Item::File("backup_info_1.xml", xml.as_bytes()),
+        ]);
+        let plan = plan_of(&backup).unwrap().plan;
+        let db = &plan["databases"][0]["name"];
+        let grants = |name: &str| {
+            let users = plan["dbUsers"].as_array().unwrap();
+            users.iter().find(|u| u["sourceName"] == name).unwrap()["grants"].clone()
+        };
+        assert_eq!(
+            grants("shop_ro"),
+            json!([{ "database": db, "privileges": ["SELECT", "SHOW VIEW"] }])
+        );
+        // A user the backup names no privileges for has them all, as before Plesk had roles.
+        assert_eq!(
+            grants("shop_user")[0]["privileges"]
+                .as_array()
+                .map(Vec::len),
+            Some(xpanel_os::db::MARIADB_PRIVILEGES.len())
+        );
+        let said = |code: &str| {
+            let w = plan["warnings"].as_array().unwrap();
+            w.iter()
+                .filter(|w| w["code"] == code)
+                .map(|w| w["message"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let dropped = said("grant-dropped");
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        assert_eq!(dropped[0], "privilege File for shop_ro is not allowed");
+        assert!(dropped[1].starts_with("host db.example for shop_ro is not allowed: "));
+        // Each host the source granted from is named with its user; this server grants each
+        // user from localhost, and the account's remote hosts are the operator's to add.
+        let host_of = |name: &str| {
+            let users = plan["dbUsers"].as_array().unwrap();
+            users.iter().find(|u| u["sourceName"] == name).unwrap()["hosts"].clone()
+        };
+        assert_eq!(host_of("shop_ro"), json!(["localhost", "203.0.113.7"]));
+        assert_eq!(host_of("shop_user"), json!(["localhost"]));
+        assert_eq!(plan["remoteDbHosts"], json!(["203.0.113.7"]));
+        assert_eq!(
+            said("remote-mysql-hosts"),
+            [
+                "remote MySQL access is not imported: % (shop_ro); 203.0.113.7 (shop_ro); this server refuses any host (%), so add each address a site still needs under Remote database access"
+            ]
+        );
+        assert_eq!(
+            said("database-objects-not-dumped"),
+            [
+                "shop_db: the source dumped it without its events; if it had any, create them again here"
+            ]
         );
     }
 

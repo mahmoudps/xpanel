@@ -440,7 +440,6 @@ cron = subprocess.run(['crontab', '-l', '-u', website.externalApp], capture_outp
 with open(out + '/stream.json', 'w') as f:
     json.dump({
         'suspended': website.state == 0,
-        'routines': build is not None,
         'cron': cron.stdout if cron.returncode == 0 else '',
         'ftp': [{'user': u.user, 'dir': u.dir, 'password': u.password, 'active': str(u.status) == '1'}
                 for u in FtpUsers.objects.filter(domain=website)],
