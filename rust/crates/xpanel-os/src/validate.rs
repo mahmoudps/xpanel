@@ -22,7 +22,33 @@ pub const MANAGEMENT_PUBLIC_PORTS: &[u16] = &[2083, 2087, 2096];
 pub const MANAGEMENT_BACKEND_PORTS: &[u16] = &[12083, 12087, 12096];
 pub const DAV_PUBLIC_PORTS: &[u16] = &[2078, 2080];
 pub const XPANEL_FPM_SOCKET_DIR: &str = "/run/xpanel-fpm";
-pub const SUPPORTED_PHP_VERSIONS: &[&str] = &["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"];
+/// Every PHP version a package source the product uses builds for some system, oldest first.
+/// What one system can install is `XpanelOsProfile::php_versions`.
+pub const SUPPORTED_PHP_VERSIONS: &[&str] = &[
+    "5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6",
+];
+/// The versions the panel runs its own PHP tools on (phpMyAdmin, phpPgAdmin): the range their
+/// packaged releases support, whatever else the host has for sites.
+pub const PANEL_TOOL_PHP_VERSIONS: &[&str] = &["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"];
+/// The versions OpenLiteSpeed's own PHP is offered for.
+pub const LSPHP_VERSIONS: &[&str] = &["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"];
+/// Upstream support of each version: the last day of active support and of security fixes
+/// (php.net, Supported Versions).
+const PHP_SUPPORT_ENDS: &[(&str, &str, &str)] = &[
+    ("5.6", "2017-01-19", "2018-12-31"),
+    ("7.0", "2018-01-04", "2019-01-10"),
+    ("7.1", "2018-12-01", "2019-12-01"),
+    ("7.2", "2019-11-30", "2020-11-30"),
+    ("7.3", "2020-12-06", "2021-12-06"),
+    ("7.4", "2021-11-28", "2022-11-28"),
+    ("8.0", "2022-11-26", "2023-11-26"),
+    ("8.1", "2023-11-25", "2025-12-31"),
+    ("8.2", "2024-12-31", "2026-12-31"),
+    ("8.3", "2025-12-31", "2027-12-31"),
+    ("8.4", "2026-12-31", "2028-12-31"),
+    ("8.5", "2027-12-31", "2029-12-31"),
+    ("8.6", "2028-12-31", "2030-12-31"),
+];
 pub const APACHE_SERVER_LIMIT_MAX: u32 = 20_000;
 pub const NOFILE_MAX: u32 = 1_048_576;
 pub const NGINX_WORKER_PROCESSES_MAX: u32 = 1024;
@@ -2309,6 +2335,75 @@ pub fn assert_php_version(v: &str) -> Result<&'static str> {
         })
 }
 
+/// `(major, minor)` of a version written as `8.3`, for ordering versions by number.
+pub fn php_version_number(v: &str) -> Option<(u8, u8)> {
+    let (major, minor) = v.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+/// Whether a PHP version builds a module in, so that the module has no package of its own:
+/// `json` from PHP 8.0, `opcache` from 8.5.
+pub fn php_module_built_in(version: &str, module: &str) -> bool {
+    let number = php_version_number(version).unwrap_or_default();
+    match module {
+        "json" => number >= (8, 0),
+        "opcache" => number >= (8, 5),
+        _ => false,
+    }
+}
+
+/// Remi's package suffix of the zip module: a PECL build below PHP 8.6, part of PHP from 8.6.
+pub fn remi_zip_module(version: &str) -> &'static str {
+    if php_version_number(version).unwrap_or_default() >= (8, 6) {
+        "zip"
+    } else {
+        "pecl-zip"
+    }
+}
+
+/// Where a version stands upstream on `today` (`YYYY-MM-DD`): `active`, `security-only` or
+/// `end-of-life`, with the two dates. `None` for a version the product does not know.
+pub fn php_lifecycle(version: &str, today: &str) -> Option<serde_json::Value> {
+    let (_, active_until, security_until) =
+        PHP_SUPPORT_ENDS.iter().find(|(v, _, _)| *v == version)?;
+    let state = if today <= *active_until {
+        "active"
+    } else if today <= *security_until {
+        "security-only"
+    } else {
+        "end-of-life"
+    };
+    Some(serde_json::json!({
+        "state": state, "activeUntil": active_until, "securityUntil": security_until,
+    }))
+}
+
+/// Every known PHP version with where it stands upstream on `today`, oldest first.
+pub fn php_versions_with_lifecycle(today: &str) -> Vec<serde_json::Value> {
+    SUPPORTED_PHP_VERSIONS
+        .iter()
+        .map(|v| serde_json::json!({ "version": v, "lifecycle": php_lifecycle(v, today) }))
+        .collect()
+}
+
+/// The version a site that asks for `wanted` runs on when only `installed` exist: `wanted`
+/// itself, else the nearest one above it, else the highest one below it.
+pub fn nearest_php_version<'a>(
+    wanted: &str,
+    installed: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let want = php_version_number(wanted)?;
+    let mut all: Vec<((u8, u8), &str)> = installed
+        .into_iter()
+        .filter_map(|v| Some((php_version_number(v)?, v)))
+        .collect();
+    all.sort();
+    all.iter()
+        .find(|(n, _)| *n >= want)
+        .or(all.last())
+        .map(|(_, v)| *v)
+}
+
 pub fn assert_php_version_loose(v: &str) -> Result<&str> {
     static RE: OnceLock<Regex> = OnceLock::new();
     if RE
@@ -3268,5 +3363,51 @@ mod tests {
         assert!(db_name("alice", "_x").is_err());
         assert!(db_name("alice", "Shop-DB").is_err());
         assert!(db_grant_pattern("Alice_shop").is_err());
+    }
+
+    #[test]
+    fn a_php_version_is_marked_by_where_it_stands_upstream_on_the_day() {
+        for v in SUPPORTED_PHP_VERSIONS {
+            assert!(php_lifecycle(v, "2026-12-21").is_some(), "{v}");
+        }
+        let state = |v: &str, day: &str| php_lifecycle(v, day).unwrap()["state"].clone();
+        assert_eq!(state("5.6", "2026-12-21"), "end-of-life");
+        assert_eq!(state("8.1", "2026-12-21"), "end-of-life");
+        assert_eq!(state("8.2", "2026-12-21"), "security-only");
+        assert_eq!(state("8.2", "2027-01-01"), "end-of-life");
+        assert_eq!(state("8.4", "2026-12-31"), "active");
+        assert_eq!(state("8.4", "2027-01-01"), "security-only");
+        assert_eq!(state("8.6", "2026-12-21"), "active");
+        assert_eq!(
+            php_lifecycle("8.3", "2026-12-21").unwrap()["securityUntil"],
+            "2027-12-31"
+        );
+        assert!(php_lifecycle("9.0", "2026-12-21").is_none());
+        let listed = php_versions_with_lifecycle("2026-12-21");
+        assert_eq!(listed.len(), SUPPORTED_PHP_VERSIONS.len());
+        assert_eq!(listed[0]["version"], "5.6");
+        assert_eq!(listed[0]["lifecycle"]["state"], "end-of-life");
+    }
+
+    #[test]
+    fn a_missing_php_version_runs_on_the_nearest_one_above_then_below() {
+        let installed = ["7.4", "8.1", "8.3"];
+        let on = |wanted: &str| nearest_php_version(wanted, installed);
+        assert_eq!(on("8.1"), Some("8.1"));
+        assert_eq!(on("5.6"), Some("7.4"));
+        assert_eq!(on("8.0"), Some("8.1"));
+        assert_eq!(on("8.2"), Some("8.3"));
+        assert_eq!(on("8.6"), Some("8.3"));
+        // ordered by number, not as text
+        assert_eq!(nearest_php_version("8.9", ["8.10", "8.2"]), Some("8.10"));
+        assert_eq!(nearest_php_version("8.3", []), None);
+        assert_eq!(nearest_php_version("latest", installed), None);
+    }
+
+    #[test]
+    fn the_panel_tools_and_lsphp_ranges_are_known_versions() {
+        for v in PANEL_TOOL_PHP_VERSIONS.iter().chain(LSPHP_VERSIONS) {
+            assert!(is_php_version(v), "{v}");
+        }
     }
 }

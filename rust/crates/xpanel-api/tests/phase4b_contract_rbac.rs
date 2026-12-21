@@ -327,6 +327,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || (head.starts_with("GET /accounts/") && head.contains("/postgresql "))
                     || head.contains(" /host/databases/")
                     || head.contains(" /host/php/")
+                    || head.starts_with("GET /host/php-installed ")
                     || head.contains(" /backups/runs ")
                     || head.contains(" /host/software/")
                     || (head.starts_with("POST /accounts/") && head.contains("/backups"))
@@ -503,6 +504,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     let body = if head.starts_with("POST /host/databases/ownership/inspect ") {
                         // The server holds alice_legacy and a user granted on it with bare underscores.
                         r#"{"databases":["alice_legacy"],"users":[{"name":"alice_lu","authPlugin":"mysql_native_password","authString":"*0123456789ABCDEF0123456789ABCDEF01234567","grants":{"alice_legacy":["SELECT","INSERT"]}}]}"#
+                    } else if head.starts_with("GET /host/php-installed ") {
+                        r#"{"versions":["8.2","8.3"]}"#
                     } else if head.starts_with("GET /host/php/manage ") {
                         // The host has PHP-FPM 8.3 and 8.2; 8.1 is only the CLI.
                         r#"{"state":"read","revision":"host-php-rev","versions":[{"version":"8.1","fpmInstalled":false},{"version":"8.2","fpmInstalled":true},{"version":"8.3","fpmInstalled":true}],"actions":{"manage":true}}"#
@@ -4500,6 +4503,70 @@ async fn mfa_runtime_mode_env_policy_and_no_request_bypass() {
     )
     .await;
     assert_eq!(setup_dis_st, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn an_account_is_offered_and_can_choose_only_the_php_versions_this_host_runs() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
+    let domain = fix.base_state.store.list_domains(Some(&alice.id)).unwrap()[0].clone();
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+
+    let (st, workspace) = authed_request(
+        &router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/domains",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let offered: Vec<&str> = workspace["phpVersions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["version"].as_str())
+        .collect();
+    assert_eq!(offered, ["8.2", "8.3"], "the host has PHP-FPM for these");
+    assert!(workspace["phpVersions"][0]["lifecycle"]["state"].is_string());
+
+    let path = format!("/api/domains/{}", domain.id);
+    let change = |version: &str| {
+        let mut php = serde_json::to_value(&domain.php).unwrap();
+        php["version"] = json!(version);
+        Some(json!({ "php": php }))
+    };
+    let (st, refused) = authed_request(
+        &router,
+        EntryPoint::Xpanel,
+        Method::PATCH,
+        &path,
+        &cookie,
+        Some(&csrf),
+        change("8.1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        "this PHP version has no PHP-FPM on the server"
+    );
+    let (st, saved) = authed_request(
+        &router,
+        EntryPoint::Xpanel,
+        Method::PATCH,
+        &path,
+        &cookie,
+        Some(&csrf),
+        change("8.2"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    assert_eq!(saved["domain"]["php"]["version"], "8.2");
 }
 
 #[tokio::test]
@@ -24422,7 +24489,7 @@ fn transfer_source_inventory() -> Value {
               "databases": ["alice_wp"], "mailboxes": 1, "phpVersions": ["8.3"] },
             { "username": "carol", "uid": 1002, "primaryDomain": "carol.example.org",
               "domains": ["carol.example.org", "shop.carol.example.org"], "plan": "Gold",
-              "diskBytes": 200, "databases": ["carol_shop"], "mailboxes": 2, "phpVersions": ["5.6"] },
+              "diskBytes": 200, "databases": ["carol_shop"], "mailboxes": 2, "phpVersions": ["5.3"] },
         ],
         "plans": [{ "name": "Gold" }],
     })
@@ -25831,7 +25898,7 @@ async fn transfer_sessions_discover_select_resolve_and_review_as_root_only() {
     assert_eq!(reviewed["review"]["accounts"][0]["target"], json!("carol"));
     assert_eq!(
         reviewed["review"]["accounts"][0]["phpFallback"],
-        json!(["5.6"])
+        json!(["5.3"])
     );
     assert_eq!(
         reviewed["review"]["plans"],

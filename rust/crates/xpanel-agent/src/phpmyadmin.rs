@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use xpanel_core::{ErrorCode, OsFamily, Result};
 use xpanel_os::types::XpanelOsProfile;
-use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
+use xpanel_os::validate::PANEL_TOOL_PHP_VERSIONS;
 
 use crate::crypto_util::{base64url_encode, hex_encode, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
@@ -88,7 +88,7 @@ pub fn parse_access(raw: &Value) -> Option<Access> {
     let php_ok = access
         .php_version
         .as_deref()
-        .is_none_or(|v| SUPPORTED_PHP_VERSIONS.contains(&v));
+        .is_none_or(|v| PANEL_TOOL_PHP_VERSIONS.contains(&v));
     let auth_ok = access.basic_auth.as_ref().is_none_or(|a| {
         valid_auth_user(&a.user)
             && a.hash.starts_with("$6$")
@@ -128,9 +128,10 @@ pub fn installed(family: OsFamily) -> bool {
     Path::new(&format!("{}/index.php", root_dir(family))).is_file()
 }
 
-/// The PHP versions with an FPM binary on this host, newest last.
+/// The PHP versions the panel's tools run on that have an FPM binary on this host, newest
+/// last. A site may run an older or newer PHP; phpMyAdmin stays inside the range it supports.
 pub fn php_versions(profile: &XpanelOsProfile) -> Vec<String> {
-    SUPPORTED_PHP_VERSIONS
+    PANEL_TOOL_PHP_VERSIONS
         .iter()
         .filter(|v| {
             profile

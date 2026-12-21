@@ -2353,9 +2353,10 @@ async fn domains_list(
         state
             .assert_account_features(&caller, &account, &["domains"])
             .await?;
-        let ws = state
+        let mut ws = state
             .store_read("domains.workspace", json!({ "accountId": account.id }))
             .await?;
+        crate::server_php::offer_versions(&state, &mut ws).await;
         return Ok(json_response(ws));
     }
     let query = ensure_allowed_single_query(
@@ -2379,9 +2380,10 @@ async fn domains_list(
         let account = state
             .assert_can_access_account(&caller, account_id, "domains.list", false)
             .await?;
-        let ws = state
+        let mut ws = state
             .store_read("domains.workspace", json!({ "accountId": account.id }))
             .await?;
+        crate::server_php::offer_versions(&state, &mut ws).await;
         return Ok(json_response(ws));
     }
     let account_id = if let Some(id) = query.get("accountId") {

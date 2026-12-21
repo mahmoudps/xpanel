@@ -225,6 +225,117 @@ mod tests {
         }
     }
 
+    fn profile_of(
+        family: OsFamily,
+        id: SupportedOsId,
+        version: &str,
+        major: u16,
+    ) -> XpanelOsProfile {
+        profile_for_supported_os(&SupportedOs {
+            family,
+            id,
+            version_id: version.to_string(),
+            major,
+            codename: if family == OsFamily::Debian {
+                "noble".to_string()
+            } else {
+                String::new()
+            },
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn each_system_lists_the_php_versions_its_package_source_builds() {
+        let ubuntu = profile_of(OsFamily::Debian, SupportedOsId::Ubuntu, "24.04", 24);
+        let rocky = profile_of(OsFamily::Rhel, SupportedOsId::Rocky, "9.5", 9);
+        assert_eq!(ubuntu.php_versions().first(), Some(&"5.6"));
+        assert_eq!(ubuntu.php_versions().last(), Some(&"8.6"));
+        assert_eq!(ubuntu.php_versions().len(), 13);
+        assert_eq!(rocky.php_versions().first(), Some(&"7.4"));
+        assert_eq!(rocky.php_versions().last(), Some(&"8.6"));
+        assert_eq!(rocky.php_versions().len(), 8);
+
+        // Every listed version has a package set, an FPM unit and a pool folder.
+        for p in [&ubuntu, &rocky] {
+            for v in p.php_versions() {
+                assert!(!p.php_packages(v).unwrap().is_empty(), "{v}");
+                assert!(p.php_fpm_service(v).is_ok(), "{v}");
+                assert!(p.php_fpm_pool_dir(v).is_ok(), "{v}");
+            }
+        }
+
+        // A version the system does not build is refused in words an operator reads.
+        let refusal = rocky.php_packages("5.6").unwrap_err();
+        assert_eq!(
+            refusal.message,
+            "PHP 5.6 is not built for this system: its package source builds PHP 7.4 to 8.6"
+        );
+        assert!(php_install_plan(&rocky, &["7.3".to_string()]).is_err());
+        assert!(php_install_plan(&ubuntu, &["5.6".to_string()]).is_ok());
+        assert!(ubuntu.php_packages("9.0").is_err());
+
+        // The release names a feature for each version this system builds, no other.
+        let features = |p: &XpanelOsProfile| -> Vec<String> {
+            release_features(p)
+                .unwrap()
+                .into_iter()
+                .filter_map(|f| f.id.strip_prefix("php-").map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(features(&rocky), rocky.php_versions());
+        assert_eq!(features(&ubuntu), ubuntu.php_versions());
+    }
+
+    #[test]
+    fn php_package_sets_follow_what_each_version_builds_in() {
+        let ubuntu = profile_of(OsFamily::Debian, SupportedOsId::Ubuntu, "24.04", 24);
+        let rocky = profile_of(OsFamily::Rhel, SupportedOsId::Rocky, "9.5", 9);
+        let has = |p: &XpanelOsProfile, v: &str, name: &str| {
+            p.php_packages(v).unwrap().iter().any(|n| n == name)
+        };
+        // json is its own package below 8.0, opcache below 8.5.
+        for v in ["5.6", "7.0", "7.4"] {
+            assert!(has(&ubuntu, v, &format!("php{v}-json")), "{v}");
+            assert!(has(&ubuntu, v, &format!("php{v}-opcache")), "{v}");
+            assert!(has(&ubuntu, v, &format!("php{v}-fpm")), "{v}");
+        }
+        for v in ["8.0", "8.4"] {
+            assert!(!has(&ubuntu, v, &format!("php{v}-json")), "{v}");
+            assert!(has(&ubuntu, v, &format!("php{v}-opcache")), "{v}");
+        }
+        for v in ["8.5", "8.6"] {
+            assert!(!has(&ubuntu, v, &format!("php{v}-json")), "{v}");
+            assert!(!has(&ubuntu, v, &format!("php{v}-opcache")), "{v}");
+            assert!(has(&ubuntu, v, &format!("php{v}-zip")), "{v}");
+        }
+        assert!(has(&rocky, "7.4", "php74-php-json"));
+        assert!(has(&rocky, "7.4", "php74-php-opcache"));
+        assert!(has(&rocky, "7.4", "php74-php-pecl-zip"));
+        assert!(!has(&rocky, "8.4", "php84-php-json"));
+        assert!(has(&rocky, "8.4", "php84-php-opcache"));
+        assert!(!has(&rocky, "8.5", "php85-php-opcache"));
+        assert!(has(&rocky, "8.5", "php85-php-pecl-zip"));
+        assert!(!has(&rocky, "8.6", "php86-php-opcache"));
+        assert!(!has(&rocky, "8.6", "php86-php-pecl-zip"));
+        assert!(has(&rocky, "8.6", "php86-php-zip"));
+        assert_eq!(
+            rocky.php_fpm_binary("8.6").unwrap(),
+            "/opt/remi/php86/root/usr/sbin/php-fpm"
+        );
+        assert_eq!(
+            ubuntu.php_fpm_binary("5.6").unwrap(),
+            "/usr/sbin/php-fpm5.6"
+        );
+
+        // OpenLiteSpeed's PHP keeps its own range.
+        assert!(ubuntu.lsphp_packages("8.3").is_ok());
+        assert_eq!(
+            ubuntu.lsphp_packages("5.6").unwrap_err().message,
+            "OpenLiteSpeed's PHP is offered for PHP 7.4 to 8.4, not 5.6"
+        );
+    }
+
     #[test]
     fn web_render_trait_produces_engine_configs() {
         let os = SupportedOs {

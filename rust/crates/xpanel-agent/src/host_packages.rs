@@ -1349,7 +1349,7 @@ fn extension_package(family: OsFamily, version: &str, key: &str) -> String {
         OsFamily::Rhel => {
             let remi = match key {
                 "mysql" => "mysqlnd",
-                "zip" => "pecl-zip",
+                "zip" => xpanel_os::validate::remi_zip_module(version),
                 "redis" => "pecl-redis5",
                 "imagick" => "pecl-imagick-im7",
                 "xdebug" => "pecl-xdebug3",
@@ -1459,12 +1459,14 @@ pub(crate) fn extension_rows(
         }
     }
     for (module, key) in CURATED_PHP_EXTENSIONS {
+        // A module the version builds in has no package to offer and is always loaded.
+        let built_in = xpanel_os::validate::php_module_built_in(version, module);
         rows.entry(module.to_owned())
             .or_insert_with(|| PhpExtension {
                 module: module.to_owned(),
-                package: Some(key),
-                installed: packages.contains(&extension_package(family, version, key)),
-                enabled: false,
+                package: (!built_in).then_some(key),
+                installed: built_in || packages.contains(&extension_package(family, version, key)),
+                enabled: built_in,
                 file: None,
             });
     }
@@ -1547,19 +1549,36 @@ fn pool_reload_argv(version: &str) -> Vec<String> {
     ])
 }
 
+/// `GET /host/php-installed`: the versions this host has a PHP-FPM binary for, oldest first.
+pub fn fpm_versions(state: &AgentAppState) -> Result<Vec<&'static str>> {
+    let profile = profile(state)?;
+    Ok(profile
+        .php_versions()
+        .iter()
+        .copied()
+        .filter(|v| {
+            profile
+                .php_fpm_binary(v)
+                .is_ok_and(|bin| std::path::Path::new(&bin).exists())
+        })
+        .collect())
+}
+
 /// `GET /host/php/manage`: installed versions, their packages and what can be installed.
 pub async fn php_manage_view(state: &AgentAppState) -> Result<Value> {
     let family = state.os.family;
     let Ok(installed) = installed_packages(&state.executor, family).await else {
         return Ok(json!({
             "state": "unavailable", "revision": Value::Null, "family": family_name(family),
-            "versions": [], "installable": [],
+            "versions": [], "installable": [], "buildable": [],
             "capabilities": { "install": false, "remove": false, "extensions": false },
             "actions": { "manage": false },
         }));
     };
     let profile = profile(state)?;
     let fpm = installed_php_versions(&installed, family);
+    let observed_at = now_iso_millis_utc();
+    let today = &observed_at[..10];
     let versions: Vec<Value> = SUPPORTED_PHP_VERSIONS
         .iter()
         .filter_map(|v| {
@@ -1576,20 +1595,27 @@ pub async fn php_manage_view(state: &AgentAppState) -> Result<Value> {
                     "version": v, "packages": packages, "fpmInstalled": fpm.iter().any(|f| f == v),
                     "fpmBinary": profile.php_fpm_binary(v).unwrap_or_default(),
                     "extensions": extensions,
-                    "lifecycle": { "state": "active", "activeUntil": Value::Null, "securityUntil": Value::Null },
+                    "lifecycle": xpanel_os::validate::php_lifecycle(v, today),
                 })
             })
         })
         .collect();
-    let installable: Vec<&str> = SUPPORTED_PHP_VERSIONS
+    // Only what this system's package source builds can be installed here.
+    let installable: Vec<&str> = profile
+        .php_versions()
         .iter()
         .copied()
         .filter(|v| !fpm.iter().any(|f| f == v))
         .collect();
+    let buildable: Vec<Value> = profile
+        .php_versions()
+        .iter()
+        .map(|v| json!({ "version": v, "lifecycle": xpanel_os::validate::php_lifecycle(v, today) }))
+        .collect();
     Ok(json!({
-        "state": "read", "family": family_name(family), "observedAt": now_iso_millis_utc(),
+        "state": "read", "family": family_name(family), "observedAt": observed_at,
         "revision": sha256_hex(format!("php-manage:{}", json!(versions)).as_bytes()),
-        "versions": versions, "installable": installable,
+        "versions": versions, "installable": installable, "buildable": buildable,
         "capabilities": { "install": true, "remove": true, "extensions": true },
         "actions": { "manage": true },
     }))
@@ -1996,6 +2022,35 @@ mod tests {
             assert!(podman.debian.contains(&pkg), "{pkg}");
         }
         assert_eq!(podman.rhel, Some(&["podman"][..]));
+    }
+
+    #[test]
+    fn a_module_the_php_version_builds_in_is_loaded_and_has_no_package() {
+        let row = |version: &str, module: &str| {
+            extension_rows(OsFamily::Debian, version, &[], &[], &[])
+                .into_iter()
+                .find(|r| r.module == module)
+                .unwrap()
+        };
+        let built_in = row("8.5", "opcache");
+        assert!(built_in.installed && built_in.enabled && built_in.package.is_none());
+        let packaged = row("8.4", "opcache");
+        assert!(!packaged.installed && !packaged.enabled);
+        assert_eq!(packaged.package, Some("opcache"));
+        assert_eq!(row("5.6", "opcache").package, Some("opcache"));
+        // Remi folds zip into PHP from 8.6.
+        assert_eq!(
+            extension_package(OsFamily::Rhel, "8.5", "zip"),
+            "php85-php-pecl-zip"
+        );
+        assert_eq!(
+            extension_package(OsFamily::Rhel, "8.6", "zip"),
+            "php86-php-zip"
+        );
+        assert_eq!(
+            extension_package(OsFamily::Debian, "8.6", "zip"),
+            "php8.6-zip"
+        );
     }
 
     #[test]

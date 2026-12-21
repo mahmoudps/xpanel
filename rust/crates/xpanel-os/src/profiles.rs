@@ -11,15 +11,18 @@ use crate::types::{
     SystemdVerb, XpanelOsProfile,
 };
 use crate::validate::{
-    SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR, assert_absolute_path, assert_package_name,
-    assert_php_version, assert_php_version_list, assert_safe_argv, assert_system_user,
-    assert_trusted_package_url, assert_unit_name, php_compact,
+    LSPHP_VERSIONS, SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR, assert_absolute_path,
+    assert_package_name, assert_php_version, assert_php_version_list, assert_safe_argv,
+    assert_system_user, assert_trusted_package_url, assert_unit_name, php_compact,
+    php_module_built_in, remi_zip_module,
 };
 use crate::{InstallBundle, InstallOptions, OsRelease, RenderedFile, SupportedOs, SupportedOsId};
 
 pub const ONDREJ_PHP_PPA: &str = "ppa:ondrej/php";
 const EPEL_BASE: &str = "https://dl.fedoraproject.org/pub/epel";
 const REMI_BASE: &str = "https://rpms.remirepo.net/enterprise";
+/// The oldest PHP the Remi repository builds for Enterprise Linux 9 and later.
+const REMI_OLDEST_PHP: &str = "7.4";
 const DPKG_LOCK_TIMEOUT_SEC: u32 = 600;
 pub const DISTRO_DAEMONS_OFF: &[&str] = &["lighttpd"];
 
@@ -453,29 +456,67 @@ impl XpanelOsProfile {
         self.packages.get(&role).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    pub fn php_packages(&self, version: &str) -> Result<Vec<String>> {
+    /// The PHP versions this system's package source builds, oldest first: every known version
+    /// on the Debian family, PHP 7.4 and later on Enterprise Linux.
+    pub fn php_versions(&self) -> &'static [&'static str] {
+        let first = match self.family {
+            OsFamily::Debian => 0,
+            OsFamily::Rhel => SUPPORTED_PHP_VERSIONS
+                .iter()
+                .position(|v| *v == REMI_OLDEST_PHP)
+                .unwrap_or(0),
+        };
+        &SUPPORTED_PHP_VERSIONS[first..]
+    }
+
+    /// A version this system can install, or the refusal an operator reads.
+    pub fn php_version_built_here(&self, version: &str) -> Result<&'static str> {
         let ver = assert_php_version(version)?;
+        let built = self.php_versions();
+        if built.contains(&ver) {
+            return Ok(ver);
+        }
+        Err(XpanelError::new(
+            ErrorCode::Validation,
+            format!(
+                "PHP {ver} is not built for this system: its package source builds PHP {} to {}",
+                built.first().copied().unwrap_or_default(),
+                built.last().copied().unwrap_or_default()
+            ),
+        ))
+    }
+
+    /// The packages of one version. `json` is its own package below PHP 8.0 and `opcache` below
+    /// 8.5; later versions build them in. On Enterprise Linux `zip` is `pecl-zip` below 8.6.
+    pub fn php_packages(&self, version: &str) -> Result<Vec<String>> {
+        let ver = self.php_version_built_here(version)?;
+        let module = |m: &&'static str| -> Option<&'static str> {
+            match *m {
+                m if php_module_built_in(ver, m) => None,
+                "pecl-zip" => Some(remi_zip_module(ver)),
+                m => Some(m),
+            }
+        };
+        let json = (!php_module_built_in(ver, "json")).then_some("json");
         match self.family {
             OsFamily::Debian => {
                 let mut pkgs: Vec<String> = APT_PHP_MODULES
                     .iter()
+                    .filter_map(module)
                     .map(|m| format!("php{ver}-{m}"))
                     .collect();
                 pkgs.push("php-pear".to_string());
-                if ver == "7.4" {
-                    pkgs.push("php7.4-json".to_string());
-                }
+                pkgs.extend(json.map(|m| format!("php{ver}-{m}")));
                 Ok(pkgs)
             }
             OsFamily::Rhel => {
                 let scl = format!("php{}", php_compact(ver)?);
                 let mut pkgs: Vec<String> = DNF_PHP_MODULES
                     .iter()
+                    .filter_map(module)
                     .map(|m| format!("{scl}-php-{m}"))
                     .collect();
-                if scl == "php74" {
-                    pkgs.push("php74-php-json".to_string());
-                }
+                pkgs.extend(json.map(|m| format!("{scl}-php-{m}")));
                 Ok(pkgs)
             }
         }
@@ -530,6 +571,16 @@ impl XpanelOsProfile {
     }
 
     pub fn lsphp_packages(&self, version: &str) -> Result<Vec<String>> {
+        if !LSPHP_VERSIONS.contains(&version) {
+            return Err(XpanelError::new(
+                ErrorCode::Validation,
+                format!(
+                    "OpenLiteSpeed's PHP is offered for PHP {} to {}, not {version}",
+                    LSPHP_VERSIONS[0],
+                    LSPHP_VERSIONS[LSPHP_VERSIONS.len() - 1]
+                ),
+            ));
+        }
         let c = php_compact(version)?;
         Ok(match self.family {
             OsFamily::Debian => vec![
@@ -1503,7 +1554,7 @@ pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
             daemons_off: Vec::new(),
         },
     ];
-    for &version in SUPPORTED_PHP_VERSIONS {
+    for &version in p.php_versions() {
         let pkgs = p.php_packages(version)?;
         let selected_by = pkgs.iter().take(1).cloned().collect();
         out.push(ReleaseFeature {

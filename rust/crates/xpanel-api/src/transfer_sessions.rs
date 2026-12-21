@@ -243,7 +243,8 @@ pub(crate) struct ReviewAccount {
     pub disk_bytes: u64,
     /// Imports always allocate a fresh uid, slice and vhosts here.
     pub uid: &'static str,
-    /// Source PHP versions this server does not ship; those sites get the default version.
+    /// Source PHP versions no package source builds; those sites run on the nearest installed
+    /// version. A version that is only missing here is the preflight's to name.
     pub php_fallback: Vec<String>,
     pub dedicated_ipv4: Option<bool>,
     pub primary_zone_ttl: Option<u32>,
@@ -1732,7 +1733,7 @@ mod tests {
             disk_bytes: 1000,
             databases: vec![format!("{name}_wp")],
             mailboxes: 2,
-            php_versions: vec!["8.3".into(), "5.6".into()],
+            php_versions: vec!["8.3".into(), "5.3".into()],
             dedicated_ipv4: Some(false),
             primary_zone_ttl: Some(300),
         }
@@ -1900,7 +1901,7 @@ mod tests {
             Some(review_digest(&r).as_str())
         );
         assert_eq!(r.accounts[0].target, "bob");
-        assert_eq!(r.accounts[0].php_fallback, ["5.6"]);
+        assert_eq!(r.accounts[0].php_fallback, ["5.3"]);
         assert_eq!(r.plans[0].action, "create");
         let cancelled = transition(&reviewed, Event::Cancel, NOW).unwrap();
         assert_eq!(cancelled.state, "cancelled");

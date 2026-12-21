@@ -2435,6 +2435,45 @@ listener xpanel-backend {{
     }
 
     #[test]
+    fn fpm_files_render_for_the_oldest_and_newest_php_with_directives_each_one_knows() {
+        // Each of these stops an older php-fpm at start: 7.3 added the first, 8.x the rest.
+        let newer_only = [
+            "decorate_workers_output",
+            "log_limit",
+            "log_buffering",
+            "process.dumpable",
+            "pm.max_spawn_rate",
+            "pm.status_listen",
+        ];
+        for version in ["5.6", "7.0", "7.4", "8.5", "8.6"] {
+            let mut php = domain(
+                "d1",
+                "example.com",
+                DomainKind::Primary,
+                "/home/alice/x",
+                version,
+            )
+            .php;
+            php.handler = PhpHandler::Fpm;
+            let pool = render_fpm_pool(&alice(), &php, &debian(), &FpmPoolOptions::default())
+                .unwrap()
+                .content;
+            let master = render_fpm_master(&alice(), version, &debian())
+                .unwrap()
+                .content;
+            assert!(pool.contains(&format!("PHP {version} pool")), "{pool}");
+            for directive in newer_only {
+                assert!(!pool.contains(directive), "{version}: {directive}");
+                assert!(!master.contains(directive), "{version}: {directive}");
+            }
+            // opcache is built in from 8.5 and a package before; no rendered file loads it.
+            assert!(!pool.contains("zend_extension"), "{version}");
+            assert!(!master.contains("zend_extension"), "{version}");
+        }
+        assert!(render_fpm_master(&alice(), "9.0", &debian()).is_err());
+    }
+
+    #[test]
     fn the_renderers_refuse_the_apache_engine_and_apache_handlers() {
         let os = debian();
         let apache = settings(Engine::Apache);

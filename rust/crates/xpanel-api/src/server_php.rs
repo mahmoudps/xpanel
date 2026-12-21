@@ -11,8 +11,8 @@ use xpanel_core::{ErrorCode, PhpHandler, Result, SiteType, XpanelError};
 use xpanel_os::validate::{PHP_EXCEPTION_FUNCTIONS, assert_php_version, sanitize_php_ini};
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
-    DomainPatch, FpmSettings, MutationOptions, PhpFunctionException, ServerSettings, StateStore,
-    now_iso_utc,
+    DomainPatch, FpmSettings, MutationOptions, PhpFunctionException, PhpSettings, ServerSettings,
+    StateStore, now_iso_utc,
 };
 
 const EXCEPTIONS_NAMESPACE: &str = "php-exceptions";
@@ -90,6 +90,91 @@ pub(crate) fn fpm_installed(observed: &Value, version: &str) -> bool {
             rows.iter()
                 .any(|r| r["version"] == json!(version) && r["fpmInstalled"] == json!(true))
         })
+}
+
+/// The versions this host runs PHP-FPM for, as the agent observed them.
+fn fpm_versions(observed: &Value) -> impl Iterator<Item = &str> {
+    let rows = observed["versions"].as_array().into_iter().flatten();
+    rows.filter(move |r| observed["state"] == json!("read") && r["fpmInstalled"] == json!(true))
+        .filter_map(|r| r["version"].as_str())
+}
+
+/// The installed version a site that asks for `wanted` runs on here: `wanted` itself, else the
+/// nearest one above it, else the highest one below it. `None` while the host is unread or has
+/// no PHP-FPM at all.
+pub(crate) fn runs_on<'a>(observed: &'a Value, wanted: &str) -> Option<&'a str> {
+    xpanel_os::validate::nearest_php_version(wanted, fpm_versions(observed))
+}
+
+/// This system's package source builds the version and the host does not have it yet.
+pub(crate) fn installable(observed: &Value, version: &str) -> bool {
+    observed["state"] == json!("read")
+        && observed["installable"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(version)))
+}
+
+/// The versions this host runs PHP-FPM for, read by the API itself: every account sees them
+/// in its selector. `None` when the host could not be read.
+pub(crate) async fn installed_versions(state: &crate::AppState) -> Option<Vec<String>> {
+    let read = state
+        .forward_agent_json(None, axum::http::Method::GET, "/host/php-installed", None)
+        .await
+        .ok()?;
+    serde_json::from_value(read["versions"].clone()).ok()
+}
+
+/// Puts `phpVersions` on a domain workspace: the installed versions, each with its upstream
+/// support state. Nothing is offered while the host is unread.
+pub(crate) async fn offer_versions(state: &crate::AppState, workspace: &mut Value) {
+    let installed = installed_versions(state).await.unwrap_or_default();
+    let today = crate::session::now_iso_utc();
+    let offered: Vec<Value> = xpanel_os::validate::php_versions_with_lifecycle(&today[..10])
+        .into_iter()
+        .filter(|row| installed.iter().any(|v| row["version"] == json!(v)))
+        .collect();
+    workspace["phpVersions"] = json!(offered);
+}
+
+/// A site is put only on a version in `installed`, the host's list as `installed_versions`
+/// read it for this request.
+pub(crate) fn assert_installed(installed: &Value, version: &str) -> Result<()> {
+    let Some(list) = installed.as_array() else {
+        return Err(err(
+            ErrorCode::ServiceUnavailable,
+            "the installed PHP versions could not be read",
+        ));
+    };
+    if list.iter().any(|v| v.as_str() == Some(version)) {
+        return Ok(());
+    }
+    Err(err(
+        ErrorCode::Validation,
+        "this PHP version has no PHP-FPM on the server",
+    ))
+}
+
+/// The PHP settings a create request names, its version checked against the host's list;
+/// `None` when the request names none.
+pub(crate) fn named_settings(body: &Value, installed: &Value) -> Result<Option<PhpSettings>> {
+    let Some(php) = body
+        .get("php")
+        .and_then(|v| serde_json::from_value::<PhpSettings>(v.clone()).ok())
+    else {
+        return Ok(None);
+    };
+    assert_installed(installed, &php.version)?;
+    Ok(Some(php))
+}
+
+/// The settings a moved or imported site gets for the version its source ran: that version
+/// when the host has it, else the nearest installed one, never silently the server default.
+/// With the host unread the settings stay as given.
+pub(crate) fn settle_version(mut php: PhpSettings, observed: &Value, wanted: &str) -> PhpSettings {
+    if let Some(v) = runs_on(observed, wanted) {
+        v.clone_into(&mut php.version);
+    }
+    php
 }
 
 fn bound_to_host(obj: &Map<String, Value>, observed: &Value) -> Result<()> {
@@ -711,4 +796,53 @@ pub fn account_ini_apply(
     }
     let saved = account_php_domain(store, account_id, Some(&domain.id))?;
     Ok(applied(account_ini_view(&saved, &shared)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> Value {
+        json!({ "state": "read", "installable": ["7.2", "8.4"], "versions": [
+            { "version": "7.4", "fpmInstalled": true },
+            { "version": "8.1", "fpmInstalled": false },
+            { "version": "8.3", "fpmInstalled": true } ] })
+    }
+
+    #[test]
+    fn a_site_runs_on_its_version_or_the_nearest_installed_one() {
+        let h = host();
+        assert_eq!(runs_on(&h, "8.3"), Some("8.3"));
+        // packages without PHP-FPM do not run a site
+        assert_eq!(runs_on(&h, "8.1"), Some("8.3"));
+        assert_eq!(runs_on(&h, "5.6"), Some("7.4"));
+        assert_eq!(runs_on(&h, "8.6"), Some("8.3"));
+        assert_eq!(runs_on(&json!(null), "8.3"), None);
+        assert_eq!(
+            runs_on(&json!({ "state": "unavailable", "versions": [] }), "8.3"),
+            None
+        );
+        assert!(installable(&h, "7.2") && !installable(&h, "5.6") && !installable(&h, "8.3"));
+        assert!(!installable(&json!(null), "7.2"));
+        assert!(assert_installed(&json!(["7.4", "8.3"]), "8.3").is_ok());
+        let missing = assert_installed(&json!(["7.4", "8.3"]), "5.6").unwrap_err();
+        assert_eq!(missing.code, ErrorCode::Validation);
+        let unread = assert_installed(&json!(null), "8.3").unwrap_err();
+        assert_eq!(unread.code, ErrorCode::ServiceUnavailable);
+    }
+
+    #[test]
+    fn settled_settings_keep_everything_but_the_version() {
+        let given = PhpSettings {
+            version: "8.3".to_owned(),
+            handler: PhpHandler::Fpm,
+            fpm: built_in_pool(),
+            ini: BTreeMap::from([("memory_limit".to_owned(), "256M".to_owned())]),
+        };
+        let settled = settle_version(given.clone(), &host(), "5.6");
+        assert_eq!(settled.version, "7.4");
+        assert_eq!(settled.ini, given.ini);
+        // an unread host changes nothing
+        assert_eq!(settle_version(given.clone(), &json!(null), "5.6"), given);
+    }
 }

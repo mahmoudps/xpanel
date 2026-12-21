@@ -359,6 +359,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
                 .put(host_databases_handler)
                 .delete(host_databases_handler),
         )
+        .route("/host/php-installed", get(host_php_installed_handler))
         .route(
             "/host/php/{*rest}",
             get(host_php_handler)
@@ -5293,6 +5294,23 @@ async fn host_databases_handler(
         Ok(json_response(StatusCode::OK, &out))
     })
     .await
+}
+
+async fn host_php_installed_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    // Every account sees these versions in its selector, and the API reads them with no caller
+    // to check the version a site asks for, so the service check is the boundary.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
+    let versions =
+        crate::host_packages::fpm_versions(&state).map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "versions": versions }),
+    ))
 }
 
 async fn host_php_handler(

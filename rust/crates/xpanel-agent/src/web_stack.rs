@@ -376,7 +376,15 @@ pub fn plan(sel: &Selection, profile: &XpanelOsProfile) -> Result<Plan> {
             names.extend(profile.php_packages(v)?);
             let compact = v.replace('.', "");
             for ext in &sel.php_extensions {
-                match (fpm_extension_package(family, ext), family) {
+                // Built into this version: nothing to install.
+                if xpanel_os::validate::php_module_built_in(v, ext) {
+                    continue;
+                }
+                let package = fpm_extension_package(family, ext).map(|s| match s {
+                    "pecl-zip" => xpanel_os::validate::remi_zip_module(v),
+                    other => other,
+                });
+                match (package, family) {
                     (Some(s), OsFamily::Debian) => {
                         names.insert(format!("php{v}-{s}"));
                     }
@@ -525,7 +533,7 @@ pub async fn view(state: &AgentAppState) -> Result<Value> {
         "observedAt": now_iso_millis_utc(), "family": family_name(family), "engine": engine,
         "isolationPolicy": "mpm_itk",
         "profiles": PROFILES.iter().map(profile_view).collect::<Vec<_>>(),
-        "availableModules": MODULES, "availablePhpVersions": SUPPORTED_PHP_VERSIONS,
+        "availableModules": MODULES, "availablePhpVersions": profile.php_versions(),
         "availablePhpExtensions": PHP_EXTENSIONS,
     });
     let installed = match installed_packages(&state.executor, family).await {

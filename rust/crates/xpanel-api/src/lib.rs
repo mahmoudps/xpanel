@@ -2593,6 +2593,14 @@ impl AppState {
             .get("body")
             .cloned()
             .unwrap_or_else(|| params.clone());
+        // A request that names a site's PHP version is checked against what this host runs.
+        if matches!(op, "accounts.create" | "domains.create" | "domains.update")
+            && body.get("php").is_some_and(|p| p.get("version").is_some())
+            && let Some(obj) = params.as_object_mut()
+        {
+            let installed = crate::server_php::installed_versions(self).await;
+            obj.insert("_installedPhp".to_owned(), json!(installed));
+        }
         match op {
             "account.preferences.update" => {
                 let current_pw = body
@@ -2786,8 +2794,15 @@ impl AppState {
             "transfers.accounts.import" => {
                 // The panel login is never transferred: the owner sets a new one for the account.
                 let hashed = hash_password_argon2id(&crate::auth::random_token_b64url(32)).await?;
+                // A site whose PHP version this host lacks runs on the nearest installed one;
+                // with the host unread each site keeps the version its source ran.
+                let observed = self
+                    .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
+                    .await
+                    .unwrap_or(Value::Null);
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert("_initialPasswordHash".to_owned(), Value::String(hashed));
+                    obj.insert("_observedPhp".to_owned(), observed);
                 }
             }
             "transfers.cpanel_imports.import" => {
@@ -6535,9 +6550,7 @@ fn dispatch_store_mutate(
                 .get("shell")
                 .and_then(|v| serde_json::from_value::<ShellAccess>(v.clone()).ok())
                 .unwrap_or(ShellAccess::None);
-            let php = body
-                .get("php")
-                .and_then(|v| serde_json::from_value::<PhpSettings>(v.clone()).ok())
+            let php = server_php::named_settings(body, &params["_installedPhp"])?
                 .unwrap_or_else(|| default_php_settings(store));
             let input = NewAccount {
                 username,
@@ -7307,6 +7320,8 @@ fn dispatch_store_mutate(
             if let Some(u) = &upstream {
                 domain_ops::check_site_upstream(store, &acc.id, u)?;
             }
+            let php = server_php::named_settings(body, &params["_installedPhp"])?
+                .unwrap_or_else(|| default_php_settings(store));
             let dom = store.create_domain(
                 &NewDomain {
                     account_id: acc.id,
@@ -7319,10 +7334,7 @@ fn dispatch_store_mutate(
                     redirect: body
                         .get("redirect")
                         .and_then(|v| serde_json::from_value(v.clone()).ok()),
-                    php: body
-                        .get("php")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
-                        .unwrap_or_else(|| default_php_settings(store)),
+                    php,
                     wildcard: body
                         .get("wildcard")
                         .and_then(Value::as_bool)
@@ -7381,6 +7393,12 @@ fn dispatch_store_mutate(
             })?;
             if let Some(Some(u)) = &patch.upstream {
                 domain_ops::check_site_upstream(store, &current.account_id, u)?;
+            }
+            // Saving other PHP settings of a site whose version was removed since stays possible.
+            if let Some(php) = &patch.php
+                && php.version != current.php.version
+            {
+                server_php::assert_installed(&params["_installedPhp"], &php.version)?;
             }
             let dom = store.update_domain(did, &patch, &opts)?;
             let mut out = domain_workspace_view(store, &dom.account_id)?;
