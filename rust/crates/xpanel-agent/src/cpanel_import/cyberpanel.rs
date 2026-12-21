@@ -425,6 +425,13 @@ fn db_auth(m: &Meta) -> String {
     Value::Object(users).to_string()
 }
 
+/// What the stream's forwardings give one mail domain.
+#[derive(Default)]
+struct Routing {
+    forwarders: Vec<(String, Vec<String>)>,
+    catch_all: Vec<String>,
+}
+
 /// The stream's forwardings as each mail domain's forwarders and default address. A row from an
 /// address back to itself keeps a copy in that mailbox, as a forwarder of a mailbox always does
 /// here.
@@ -434,7 +441,7 @@ fn mail_routing(
     mailboxes: &[Value],
     x: &Stream,
 ) -> Vec<Value> {
-    let mut domains: BTreeMap<String, (Vec<(String, Vec<String>)>, Vec<String>)> = BTreeMap::new();
+    let mut domains: BTreeMap<String, Routing> = BTreeMap::new();
     let mut copied = BTreeSet::new();
     let mut forwarded = BTreeSet::new();
     for (source, to) in &x.forwardings {
@@ -450,13 +457,13 @@ fn mail_routing(
             );
             continue;
         };
-        let (forwarders, catch_all) = domains.entry(domain.to_owned()).or_default();
+        let routing = domains.entry(domain.to_owned()).or_default();
         if local.is_empty() {
-            catch_all.push(to);
+            routing.catch_all.push(to);
         } else if to == source {
             copied.insert(source);
         } else {
-            forwarders.push((local.to_owned(), vec![to]));
+            routing.forwarders.push((local.to_owned(), vec![to]));
             forwarded.insert(source);
         }
     }
@@ -498,8 +505,8 @@ fn mail_routing(
     }
     domains
         .into_iter()
-        .map(|(domain, (forwarders, catch_all))| {
-            let default = match catch_all.first() {
+        .map(|(domain, routing)| {
+            let default = match routing.catch_all.first() {
                 Some(c) if is_address(c) => json!({ "kind": "forward", "to": [c] }),
                 Some(c) => {
                     s.warn("default-address-skipped", format!("default address for {domain} ({}) is not imported; unknown recipients are rejected", clip(c, 100)), None);
@@ -507,7 +514,7 @@ fn mail_routing(
                 }
                 None => json!({ "kind": "reject" }),
             };
-            forwarders_json(s, &domain, forwarders, default)
+            forwarders_json(s, &domain, routing.forwarders, default)
         })
         .collect()
 }
