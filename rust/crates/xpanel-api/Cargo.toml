@@ -46,6 +46,7 @@ xpanel-mcp.workspace = true
 xpanel-assistant.workspace = true
 xpanel-core.workspace = true
 xpanel-db.workspace = true
+xpanel-lifecycle.workspace = true
 xpanel-os.workspace = true
 xpanel-peer-identity.workspace = true
 xpanel-state.workspace = true

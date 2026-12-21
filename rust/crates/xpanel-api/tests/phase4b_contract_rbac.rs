@@ -804,6 +804,12 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         && head.contains(r#""cleanup":["#)
                     {
                         r#"{"home":{"files":2,"compared":true},"cleanupTrashId":"ba6f5f00-3c88-49e5-bcd3-536deae92ea0","certificates":[]}"#
+                    } else if head.starts_with("POST /transfers/cpanel-imports/")
+                        && let Ok(answer) =
+                            fs::read_to_string(drop_log.with_file_name("cpanel-restore-answer"))
+                    {
+                        // A test's own restore result, such as certificates it installed.
+                        Box::leak(answer.into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/") {
                         r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[],"dkimKept":["bobshop.example.test"]}"#
                     } else if head.starts_with("GET /accounts/alice/git ") {
@@ -18754,6 +18760,357 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
     assert_eq!(ws["cpanelImports"], json!([]));
     assert!(store.get_account("bobimp").unwrap().is_some());
+}
+
+/// The account's plan fields a reader adds beside the archive's sites, mail and databases.
+fn carried_plan(plan: &mut Value) {
+    let acc = &mut plan["account"];
+    acc["owner"] = json!("movedres");
+    acc["shell"] = json!("/bin/bash");
+    acc["caps"]["mailboxes"] = json!(30);
+    acc["limits"] = json!([
+        { "sourceName": "MAXPOP", "sourceValue": "30", "xpanelName": "mailboxes" },
+        { "sourceName": "MAX_EMAILACCT_QUOTA", "sourceValue": "512", "xpanelName": null },
+    ]);
+    acc["features"] = json!([
+        { "sourceName": "webdisk", "enabled": false, "xpanelName": "web-disk" },
+        { "sourceName": "zoneedit", "enabled": false, "xpanelName": null },
+    ]);
+    plan["remoteDbHosts"] = json!(["203.0.113.7", "%", "192.0.2.5", "db.example.test"]);
+    plan["certificates"] =
+        json!([{ "domain": "bobshop.example.test", "acme": true, "hasKey": true }]);
+    let records = plan["dnsZones"][0]["records"].as_array_mut().unwrap();
+    records.extend([
+        json!({ "name": "*", "type": "A", "content": "192.0.2.5", "ttl": 300 }),
+        json!({ "name": "_443._tcp", "type": "TLSA", "content": "3 1 1 ab12cd34", "ttl": 300 }),
+        json!({ "name": "host", "type": "PTR", "content": "bobshop.example.test.", "ttl": 300 }),
+        json!({ "name": "@", "type": "HINFO", "content": "\"PC\" \"Linux\"", "ttl": 300 }),
+    ]);
+    let primary = plan["domains"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|d| d["name"] == "bobshop.example.test")
+        .unwrap();
+    primary["phpIni"] = json!({ "memory_limit": "256M", "disable_functions": "exec" });
+    primary["nginxInclude"] = json!("location /old { return 410; }");
+    plan["spam"] = json!({ "enabled": true, "rejectScore": 10 });
+    plan["cronMailto"] = json!("ops@bobshop.example.test");
+    plan["mailFilters"] = json!([
+        { "mailbox": "info@bobshop.example.test", "format": "cpanel", "name": "Invoices",
+          "enabled": true,
+          "rules": [{ "part": "$header_subject:", "match": "begins", "val": "Invoice*", "opt": "or" }],
+          "actions": [{ "action": "save", "dest": "/home/bob/mail/bobshop.example.test/info/.Invoices" }] },
+        { "mailbox": null, "format": "cpanel", "name": "Run",
+          "rules": [{ "part": "$header_from:", "match": "contains", "val": "x" }],
+          "actions": [{ "action": "pipe", "dest": "/home/bob/run.sh" }] },
+    ]);
+    plan["mailingLists"] = json!([
+        { "address": "team@bobshop.example.test", "members": ["info@bobshop.example.test", "guest@example.org"] },
+    ]);
+    plan["webmail"] = json!([
+        { "mailbox": "info@bobshop.example.test", "contactCount": 1,
+          "contacts": "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ann\r\nEMAIL:ann@example.org\r\nEND:VCARD\r\n",
+          "identities": [{ "email": "info@bobshop.example.test", "displayName": "Info" }],
+          "settings": { "timezone": "UTC" } },
+    ]);
+    plan["dnssec"] = json!([{ "zone": "bobshop.example.test", "signed": true }]);
+    plan["gitRepositories"] = json!([{ "path": "repositories/app" }, { "path": "../etc" }]);
+}
+
+#[tokio::test]
+async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_settings_with_a_mapping()
+{
+    use base64::Engine as _;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let archive = cpanel_archive();
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (rc.unwrap(), rx);
+    let call = |method: Method, path: String, body: Option<Value>| {
+        let (whm, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
+        async move {
+            authed_request(
+                &whm,
+                EntryPoint::Xwhm,
+                method,
+                &path,
+                &cookie,
+                csrf.as_deref(),
+                body,
+            )
+            .await
+        }
+    };
+    let create = json!({ "filename": "cpmove-bob.tar.gz", "bytes": archive.len(), "targetUsername": "bobimp" });
+    let (st, init) = call(
+        Method::POST,
+        "/api/transfers/cpanel-imports".into(),
+        Some(create),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{init}");
+    let id = init["cpanelImport"]["id"].as_str().unwrap().to_owned();
+    let item = format!("/api/transfers/cpanel-imports/{id}");
+    let data = base64::engine::general_purpose::STANDARD.encode(&archive);
+    let (st, put) = call(
+        Method::PUT,
+        item.clone(),
+        Some(json!({ "offset": 0, "data": data })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{put}");
+    let wait_for = |want: &'static str| async move {
+        for _ in 0..200 {
+            let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
+            let rec = ws["cpanelImports"][0].clone();
+            if rec["state"] == want || rec["state"] == "failed" {
+                return rec;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("the import never reached {want}");
+    };
+    assert_eq!(wait_for("review").await["state"], "review");
+
+    // The reader's fields for everything beside sites, mail and databases.
+    let doc_path = fix
+        ._sandbox
+        .root
+        .join("server/transfers/cpanel-imports.json");
+    let mut doc = saved_json(&fix, "server/transfers/cpanel-imports.json");
+    carried_plan(&mut doc["imports"][0]["plan"]);
+    fs::write(&doc_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let review = wait_for("review").await;
+    let cert_id = "6a1f3c2e-8d4b-4f7a-9c1e-2b3d4e5f6a7b";
+    fs::write(
+        fix._sandbox.root.join("cpanel-restore-answer"),
+        json!({
+            "home": { "files": 2, "compared": true },
+            "databases": [{ "name": "bobimp_wp" }],
+            "certificates": [{ "domain": "bobshop.example.test", "certificate": {
+                "id": cert_id, "names": ["bobshop.example.test", "www.bobshop.example.test"],
+                "notAfter": "2027-03-01T00:00:00Z" } }],
+            "dkimKept": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (st, started) = call(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{started}");
+    let done = wait_for("imported").await;
+    assert_eq!(done["state"], "imported", "{done}");
+
+    let store = &fix.base_state.store;
+    let acc = store.get_account("bobimp").unwrap().unwrap();
+    let row = |kind: &str, subject: &str| {
+        done["result"]["mapping"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == kind && r["subject"] == subject)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {kind} row for {subject}: {done}"))
+    };
+    let code = |r: &Value| {
+        r["note"]
+            .as_str()
+            .unwrap_or_default()
+            .split(':')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+
+    // Owner: a reseller of the old owner's name, without privileges.
+    let reseller = store.get_reseller_by_username("movedres").unwrap().unwrap();
+    assert_eq!(acc.owner_id.as_deref(), Some(reseller.id.as_str()));
+    assert!(reseller.acl.is_empty());
+    assert_eq!(code(&row("owner", "movedres")), "reseller-created");
+    // Shell: bash runs jailed under the plan made from the archive.
+    let plan = store.get_plan(&acc.plan_id).unwrap().unwrap();
+    assert_eq!(plan.shell, xpanel_core::ShellAccess::Jailed);
+    assert_eq!(acc.shell, xpanel_core::ShellAccess::Jailed);
+    assert_eq!(row("shell", "bob")["state"], "converted");
+    // Limits and features: the counts on the plan, the switched-off features in its list.
+    assert_eq!(plan.caps.mailboxes, Limit::Bounded(30));
+    assert_eq!(row("limit", "MAXPOP")["state"], "same");
+    assert_eq!(row("limit", "MAX_EMAILACCT_QUOTA")["state"], "not-carried");
+    let list = store
+        .list_feature_lists(None)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.id == plan.feature_list_id)
+        .unwrap();
+    assert_eq!(list.disabled, ["web-disk"]);
+    assert_eq!(row("feature", "webdisk")["xpanel"], "web-disk off");
+    assert_eq!(row("feature", "zoneedit")["state"], "not-carried");
+    // Remote database hosts: addresses kept, the old server's address is this one's, never `%`.
+    let hosts: Vec<String> = acc
+        .database_remote_access
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.host)
+        .collect();
+    assert_eq!(hosts, ["203.0.113.7".to_owned(), acc.ipv4.clone()]);
+    assert_eq!(code(&row("database-user", "%")), "remote-mysql-any-host");
+    assert_eq!(
+        code(&row("database-user", "db.example.test")),
+        "remote-mysql-host-unusable"
+    );
+    // Certificate: an ACME one renews here.
+    let cert = store
+        .list_certificates(Some(&acc.id))
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == cert_id)
+        .unwrap();
+    assert_eq!(cert.source, xpanel_state::CertificateSource::Acme);
+    assert!(cert.auto_renew);
+    assert_eq!(
+        code(&row("certificate", "bobshop.example.test")),
+        "certificate-renews"
+    );
+    // DNS: the wildcard, TLSA and PTR records as the zone editor writes them; HINFO is named.
+    let zone = store.get_zone("bobshop.example.test").unwrap().unwrap();
+    let has = |name: &str, kind: &str, content: &str| {
+        zone.records.iter().any(|r| {
+            r.name == name
+                && serde_json::to_value(r.r#type).unwrap() == kind
+                && r.content == content
+        })
+    };
+    assert!(has("*", "A", &acc.ipv4), "{zone:?}");
+    assert!(has("_443._tcp", "TLSA", "3 1 1 AB12CD34"), "{zone:?}");
+    assert!(has("host", "PTR", "bobshop.example.test."), "{zone:?}");
+    assert!(!zone.records.iter().any(|r| r.content.contains("Linux")));
+    assert_eq!(
+        code(&row("zone", "bobshop.example.test @ HINFO")),
+        "dns-record-skipped"
+    );
+    assert!(
+        done["result"]["mapping"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "zone"
+                && r["subject"] == "bobshop.example.test"
+                && code(r) == "dnssec-keys-not-imported"),
+        "{done}"
+    );
+    // Site settings: an allowed PHP setting is set; the web server text is named and kept.
+    let primary = store
+        .list_domains(Some(&acc.id))
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "bobshop.example.test")
+        .unwrap();
+    assert_eq!(
+        primary.php.ini.get("memory_limit").map(String::as_str),
+        Some("256M")
+    );
+    assert!(!primary.php.ini.contains_key("disable_functions"));
+    assert_eq!(
+        row("php-setting", "bobshop.example.test disable_functions")["state"],
+        "not-carried"
+    );
+    assert_eq!(
+        done["result"]["webConfigNotImported"][0]["text"],
+        "location /old { return 410; }"
+    );
+    assert_eq!(
+        code(&row("web-config", "bobshop.example.test nginx")),
+        "web-config-not-imported"
+    );
+    // Mail: the spam policy, cron's address, the translated filter, the list.
+    let routing = store.get_mail_routing().unwrap().unwrap();
+    let spam = routing
+        .spam_policies
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| p["accountId"] == acc.id)
+        .unwrap();
+    assert_eq!(spam["rejectScore"], 10.0);
+    let filter = routing
+        .filters
+        .iter()
+        .find(|f| f["accountId"] == acc.id)
+        .unwrap();
+    assert_eq!(filter["mailbox"], "info@bobshop.example.test");
+    assert_eq!(filter["conditions"][0]["comparator"], "matches");
+    assert_eq!(filter["conditions"][0]["value"], "Invoice\\**");
+    assert_eq!(
+        filter["actions"][0],
+        json!({ "type": "fileinto", "target": "Invoices" })
+    );
+    assert_eq!(
+        routing
+            .filters
+            .iter()
+            .filter(|f| f["accountId"] == acc.id)
+            .count(),
+        1
+    );
+    assert_eq!(
+        code(&row("mail-filter", "account Run")),
+        "filter-not-imported"
+    );
+    assert_eq!(done["result"]["mailFiltersNotImported"][0]["name"], "Run");
+    let list = routing
+        .mailing_lists
+        .unwrap_or_default()
+        .into_iter()
+        .find(|l| l["accountId"] == acc.id)
+        .unwrap();
+    assert_eq!(list["address"], "team@bobshop.example.test");
+    assert_eq!(
+        saved_json(&fix, &format!("server/cron/mailto/{}.json", acc.id))["mailto"],
+        "ops@bobshop.example.test"
+    );
+    // Webmail: contacts and the identity go to the mailbox through the host; settings are named.
+    let log = agent_log(&fix);
+    assert!(
+        log.contains(
+            r#"POST /mail/op/webmail.contacts.import HTTP/1.1 {"body":{"vcard":"BEGIN:VCARD"#
+        ),
+        "{log}"
+    );
+    assert!(log.contains(r#"POST /mail/op/webmail.identities.create HTTP/1.1 {"body":{"displayName":"Info","email":"info@bobshop.example.test"}"#), "{log}");
+    assert_eq!(
+        row(
+            "webmail",
+            "info@bobshop.example.test identity info@bobshop.example.test"
+        )["state"],
+        "same"
+    );
+    assert_eq!(
+        code(&row("webmail", "info@bobshop.example.test settings")),
+        "webmail-settings-not-carried"
+    );
+    // Git: a repository of the home is listed; a path outside it is named.
+    let git = saved_json(
+        &fix,
+        &xpanel_state::paths::account_setting(
+            &acc.username,
+            xpanel_state::paths::AccountSetting::Git,
+        ),
+    );
+    assert_eq!(git["repositories"][0]["path"], "repositories/app", "{git}");
+    assert_eq!(code(&row("app", "git ../etc")), "git-not-listed");
+    // Every row names the account and one of the three states.
+    for r in done["result"]["mapping"].as_array().unwrap() {
+        assert_eq!(r["account"], "bobimp");
+        assert!(
+            ["same", "converted", "not-carried"].contains(&r["state"].as_str().unwrap()),
+            "{r}"
+        );
+    }
 }
 
 #[tokio::test]

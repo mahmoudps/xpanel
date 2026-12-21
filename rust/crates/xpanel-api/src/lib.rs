@@ -4338,6 +4338,30 @@ fn owned_cron_job_id<'a>(store: &StateStore, params: &'a Value) -> xpanel_core::
     }
 }
 
+/// The address cron mails an account's job output to: one email address, or null for none.
+pub(crate) fn cron_mailto_value(v: Option<&Value>) -> xpanel_core::Result<Value> {
+    let invalid = |msg: &str| XpanelError::new(ErrorCode::Validation, msg);
+    match v {
+        None | Some(Value::Null) => Ok(Value::Null),
+        Some(Value::String(m)) if m.trim().is_empty() => Ok(Value::Null),
+        Some(Value::String(m)) => {
+            let m = m.trim();
+            let ok = m.len() <= 254
+                && m.split_once('@').is_some_and(|(l, d)| {
+                    !l.is_empty()
+                        && !d.contains('@')
+                        && d.contains('.')
+                        && !m.chars().any(|c| c.is_whitespace() || c.is_control())
+                });
+            if !ok {
+                return Err(invalid("mailto must be a valid single email address"));
+            }
+            Ok(json!(m))
+        }
+        Some(_) => Err(invalid("mailto must be an email address or null")),
+    }
+}
+
 fn req_str_param<'a>(val: &'a Value, key: &str, msg: &str) -> xpanel_core::Result<&'a str> {
     val.get(key)
         .and_then(Value::as_str)
@@ -6304,12 +6328,14 @@ fn mutation_applies_to_host(op: &str) -> bool {
     !PANEL_ONLY_PREFIXES.iter().any(|p| op.starts_with(p)) && !PANEL_ONLY_OPS.contains(&op)
 }
 
-/// Records certificate material the agent checked and wrote under `certificate.id`: an upload,
-/// never renewed, read from the paths the web and mail configuration use.
+/// Records certificate material the agent checked and wrote under `certificate.id`, read from
+/// the paths the web and mail configuration use. An upload is never renewed; one an ACME issuer
+/// signed at the source keeps renewing here, as AutoSSL renews an ACME lineage in place.
 fn save_uploaded_certificate(
     store: &StateStore,
     account_id: Option<&str>,
     params: &Value,
+    acme: bool,
     opts: &MutationOptions,
 ) -> xpanel_core::Result<StoredCertificate> {
     let missing = || {
@@ -6333,13 +6359,24 @@ fn save_uploaded_certificate(
         &NewCertificate {
             id: Some(id.to_owned()),
             account_id: account_id.map(str::to_owned),
+            source: if acme {
+                CertificateSource::Acme
+            } else {
+                CertificateSource::Upload
+            },
+            // A wildcard name is issued only over DNS.
+            challenge: acme.then(|| {
+                if names.iter().any(|n| n.starts_with("*.")) {
+                    xpanel_state::AcmeChallenge::Dns01
+                } else {
+                    xpanel_state::AcmeChallenge::Http01
+                }
+            }),
             names,
-            source: CertificateSource::Upload,
-            challenge: None,
             not_before: opt_str_param(cert, "notBefore"),
             not_after: req_str_param(cert, "notAfter", "the agent did not report the expiry")?
                 .to_owned(),
-            auto_renew: false,
+            auto_renew: acme,
             cert_path,
             key_path,
             chain_path: None,
@@ -8619,7 +8656,7 @@ fn dispatch_store_mutate(
                 .into_iter()
                 .find(|d| d.name.eq_ignore_ascii_case(domain_name))
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
-            let saved = save_uploaded_certificate(store, Some(aid), params, &opts)?;
+            let saved = save_uploaded_certificate(store, Some(aid), params, false, &opts)?;
             let domain = store.update_domain(
                 &domain.id,
                 &DomainPatch {
@@ -8676,7 +8713,7 @@ fn dispatch_store_mutate(
         }
         "server.ssl.service_certificate" => {
             let saved =
-                save_uploaded_certificate(store, None, params, &MutationOptions::default())?;
+                save_uploaded_certificate(store, None, params, false, &MutationOptions::default())?;
             let hostname = store.get_server_settings()?.map(|s| s.settings.hostname);
             let certs: Vec<xpanel_os::types::Certificate> = store
                 .list_certificates(None)?
@@ -8768,29 +8805,13 @@ fn dispatch_store_mutate(
                     "the cron email settings changed; reload before saving",
                 ));
             }
-            let invalid = |msg: &str| XpanelError::new(ErrorCode::Validation, msg);
-            let mailto = match body.get("mailto") {
-                None | Some(Value::Null) => Value::Null,
-                Some(Value::String(m)) if m.trim().is_empty() => Value::Null,
-                Some(Value::String(m)) => {
-                    let m = m.trim();
-                    let ok = m.len() <= 254
-                        && m.split_once('@').is_some_and(|(l, d)| {
-                            !l.is_empty()
-                                && !d.contains('@')
-                                && d.contains('.')
-                                && !m.chars().any(|c| c.is_whitespace() || c.is_control())
-                        });
-                    if !ok {
-                        return Err(invalid("mailto must be a valid single email address"));
-                    }
-                    json!(m)
-                }
-                Some(_) => return Err(invalid("mailto must be an email address or null")),
-            };
+            let mailto = cron_mailto_value(body.get("mailto"))?;
             let mode = body.get("mode").and_then(Value::as_str).unwrap_or("");
             if !["failures", "always", "never"].contains(&mode) {
-                return Err(invalid("mode must be failures, always, or never"));
+                return Err(XpanelError::new(
+                    ErrorCode::Validation,
+                    "mode must be failures, always, or never",
+                ));
             }
             let next = json!({ "mailto": mailto, "mode": mode, "updatedAt": now_iso_utc() });
             store.server_settings().write_json(&rel, &next)?;

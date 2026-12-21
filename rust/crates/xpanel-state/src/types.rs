@@ -1262,6 +1262,11 @@ pub enum DnsRecordType {
     Ns,
     Srv,
     Caa,
+    Ptr,
+    Ds,
+    Tlsa,
+    Sshfp,
+    Naptr,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
