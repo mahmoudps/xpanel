@@ -1041,6 +1041,10 @@ const ERROR_CONSTRUCTORS: &str = "xpanel_err|xpanel_err_detail|unchanged|unavail
     precondition|precondition_failed|not_found|conflict|bad|err|host_gated|with_reason|field_error|\
     unverified|rejected|in_use|bootstrap_refused|with_detail";
 
+/// The start of an import review warning up to its message: `.warn(code, ` or
+/// `.warn_once(key, code, `, the code a lowercase literal such as `"grant-dropped"`.
+const WARNING_CALL: &str = r#"\.warn(?:_once)?\([^;]*?"[a-z][a-z0-9-]*"\s*,\s*"#;
+
 /// A Rust string literal's text: its escapes resolved and its line continuations joined.
 fn rust_literal_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -1072,10 +1076,12 @@ fn rust_literal_text(raw: &str) -> String {
     out
 }
 
-/// The English error messages of `source` (outside its tests) that have no shipped Arabic: the
-/// literal message of each error constructor that reads as words, not a code or a template.
+/// The English error and review warning messages of `source` (outside its tests) that have no
+/// shipped Arabic: the literal message of each error constructor or warning that reads as words,
+/// not a code or a template.
 pub fn untranslated_error_messages(source: &str) -> Vec<String> {
     static ERRORS: OnceLock<Regex> = OnceLock::new();
+    static WARNINGS: OnceLock<Regex> = OnceLock::new();
     let re = ERRORS.get_or_init(|| {
         Regex::new(&format!(
             r#"(?s)(?:(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?|\b(?:e|err)\.message\s*=\s*)"((?:[^"\\]|\\.)*)""#,
@@ -1083,10 +1089,18 @@ pub fn untranslated_error_messages(source: &str) -> Vec<String> {
         ))
         .expect("valid error message regex")
     });
+    // The message is the literal the path argument follows.
+    let warnings = WARNINGS.get_or_init(|| {
+        Regex::new(&format!(
+            r#"(?s){WARNING_CALL}"((?:[^"\\]|\\.)*)"\s*,\s*(?:None|Some)\b"#
+        ))
+        .expect("valid warning message regex")
+    });
     let code = source
         .find("#[cfg(test)]")
         .map_or(source, |at| &source[..at]);
     re.captures_iter(code)
+        .chain(warnings.captures_iter(code))
         .map(|c| rust_literal_text(&c[1]))
         .filter(|m| {
             m.contains(' ')
@@ -1099,11 +1113,12 @@ pub fn untranslated_error_messages(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The patterns of the messages `source` builds with `format!` in an error constructor (outside
-/// its tests) that have no shipped Arabic, written as the pattern catalog keys them: `{name}` for
-/// a named value, `{v1}`, `{v2}`… for positional ones.
+/// The patterns of the messages `source` builds with `format!` in an error constructor or a
+/// review warning (outside its tests) that have no shipped Arabic, written as the pattern catalog
+/// keys them: `{name}` for a named value, `{v1}`, `{v2}`… for positional ones.
 pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
     static FORMATS: OnceLock<Regex> = OnceLock::new();
+    static WARNINGS: OnceLock<Regex> = OnceLock::new();
     static ARGUMENT: OnceLock<Regex> = OnceLock::new();
     static WORD: OnceLock<Regex> = OnceLock::new();
     let re = FORMATS.get_or_init(|| {
@@ -1112,6 +1127,12 @@ pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
             ERROR_CONSTRUCTORS
         ))
         .expect("valid format message regex")
+    });
+    let warnings = WARNINGS.get_or_init(|| {
+        Regex::new(&format!(
+            r#"(?s){WARNING_CALL}&?format!\(\s*"((?:[^"\\]|\\.)*)""#
+        ))
+        .expect("valid warning format regex")
     });
     let argument = ARGUMENT.get_or_init(|| {
         Regex::new(r"\{([A-Za-z_][A-Za-z0-9_]*|\d*)(?::[^}]*)?\}").expect("valid argument regex")
@@ -1122,6 +1143,7 @@ pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
         .map_or(source, |at| &source[..at]);
     let (_, patterns) = embedded_ar_patterns();
     re.captures_iter(code)
+        .chain(warnings.captures_iter(code))
         .map(|c| c[1].to_owned())
         // Escaped braces and escapes are not read as patterns.
         .filter(|raw| !raw.contains("{{") && !raw.contains("}}") && !raw.contains('\\'))
@@ -1144,9 +1166,13 @@ pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
                 .count()
                 >= 2
         })
+        // The names of the values are the code's own: a pattern answers its words whatever they are.
         .filter(|key| {
+            let shape = |text: &str| placeholder_re().replace_all(text, "{}").into_owned();
             !embedded_ar_catalog().contains_key(key)
-                && !patterns.iter().any(|(_, p)| p.english == *key)
+                && !patterns
+                    .iter()
+                    .any(|(_, p)| shape(&p.english) == shape(key))
         })
         .collect()
 }
@@ -1608,6 +1634,19 @@ mod error_message_tests {
         );
         assert!(untranslated_error_messages("unchanged(C, \"READ_ONLY\")").is_empty());
         assert!(untranslated_error_messages("unchanged(C, \"bad {name} given\")").is_empty());
+    }
+
+    #[test]
+    fn a_review_warning_is_read_from_its_call() {
+        let source = "fn f(s: &mut S) {\n    s.warn(\"grant-dropped\", \"a grant; not kept\", None);\n    s.warn_once(\"psql\", \"pg-unsupported\", \"no pg here\", Some(p));\n    s.warn_once(&format!(\"top:{}\", t), \"unsupported-item\", format!(\"{} has no shipped words yet\", t), None);\n    s.warn(code, message, None);\n}";
+        assert_eq!(
+            untranslated_error_messages(source),
+            ["a grant; not kept", "no pg here"]
+        );
+        assert_eq!(
+            untranslated_error_patterns(source),
+            ["{v1} has no shipped words yet"]
+        );
     }
 
     #[test]

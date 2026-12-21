@@ -260,6 +260,12 @@ pub async fn names_held(exec: &LinuxHostExecutor) -> Result<(Vec<String>, Vec<St
     Ok(held_names(&rows))
 }
 
+/// Whether MariaDB's event scheduler runs, so that a scheduled event fires.
+pub async fn event_scheduler_on(exec: &LinuxHostExecutor) -> Result<bool> {
+    let out = exec.run_mariadb("SELECT @@GLOBAL.event_scheduler;").await?;
+    Ok(out.trim().eq_ignore_ascii_case("ON"))
+}
+
 fn held_names(rows: &str) -> (Vec<String>, Vec<String>) {
     let of = |kind: &str| {
         rows.lines()

@@ -791,6 +791,8 @@ struct SqlRef {
     archive_path: String,
     size: u64,
     sha256: String,
+    /// The dump creates scheduled events, which fire only while the event scheduler is on.
+    events: bool,
 }
 
 #[derive(Default)]
@@ -1680,6 +1682,8 @@ struct DumpScan {
     /// The comments `--routines` and `--events` write even for a database that has none.
     routines: bool,
     events: bool,
+    /// A `CREATE EVENT`, as mysqldump writes it (`/*!50106 CREATE*/ ... EVENT ... ON SCHEDULE`).
+    scheduled: bool,
 }
 
 impl DumpScan {
@@ -1699,6 +1703,9 @@ impl DumpScan {
         self.header |= line.starts_with(b"-- MySQL dump ") || line.starts_with(b"-- MariaDB dump ");
         self.routines |= line.starts_with(b"-- Dumping routines for database ");
         self.events |= line.starts_with(b"-- Dumping events for database ");
+        self.scheduled |= (line.starts_with(b"/*!50106 CREATE") || line.starts_with(b"CREATE "))
+            && has(b" EVENT ")
+            && has(b" ON SCHEDULE ");
     }
 
     fn feed(&mut self, mut chunk: &[u8]) {
@@ -1790,6 +1797,7 @@ fn stage_dump(
             archive_path: path.to_owned(),
             size: total,
             sha256: hex_lower(&hash.finalize()),
+            events: scan.scheduled,
         },
     );
     Ok(())
@@ -2432,7 +2440,11 @@ fn build_databases(s: &mut ReadState) -> (Vec<Value>, BTreeMap<String, String>) 
             continue;
         }
         map.insert(src.clone(), name.clone());
-        out.push(json!({ "sourceName": src, "name": name, "sql": { "archivePath": sql.archive_path, "size": sql.size, "sha256": sql.sha256 } }));
+        let mut db = json!({ "sourceName": src, "name": name, "sql": { "archivePath": sql.archive_path, "size": sql.size, "sha256": sql.sha256 } });
+        if sql.events {
+            db["events"] = json!(true);
+        }
+        out.push(db);
     }
     (out, map)
 }
@@ -2455,7 +2467,7 @@ fn build_db_users(
     // (name, sourceName, hosts, [(database, privileges)])
     let mut users: Vec<PlanDbUser> = Vec::new();
     let mut names: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut remote = BTreeSet::new();
+    let mut remote = formats::RemoteHosts::new();
     for g in &grants.grants {
         let who = clip(&g.user, 80);
         if g.user == s.source_user {
@@ -2543,20 +2555,9 @@ fn build_db_users(
         } else {
             g.host.as_str()
         };
-        let host = match xpanel_os::db::assert_db_host(host_name) {
-            Ok(h) => h,
-            Err(e) => {
-                s.warn(
-                    "grant-dropped",
-                    format!(
-                        "host {} for {who} is not allowed: {}",
-                        clip(&g.host, 80),
-                        clip(&e.message, 200)
-                    ),
-                    None,
-                );
-                continue;
-            }
+        let Some(host) = formats::db_hosts(s, &g.user, &[host_name.to_owned()], &mut remote).pop()
+        else {
+            continue;
         };
         if !names.contains_key(&g.user) {
             let mapped = map_prefixed(s, &g.user, "database-user", xpanel_core::rules::DB_USER_MAX);
@@ -2565,9 +2566,6 @@ fn build_db_users(
         let Some(Some(name)) = names.get(&g.user).cloned() else {
             continue;
         };
-        if !LOCAL_HOSTS.contains(&host.as_str()) {
-            remote.insert(host.clone());
-        }
         let idx = match users.iter().position(|u| u.0 == name) {
             Some(i) => i,
             None => {
@@ -2584,14 +2582,7 @@ fn build_db_users(
             None => u.3.push((db, privileges)),
         }
     }
-    if !remote.is_empty() {
-        let list: Vec<&str> = remote.iter().take(20).map(String::as_str).collect();
-        s.warn(
-            "remote-mysql-hosts",
-            format!("remote MySQL access from {} needs review", list.join(", ")),
-            None,
-        );
-    }
+    let remote = formats::remote_notice(s, &remote);
     let auth = s.db_auth.as_deref().map(db_user_hashes).unwrap_or_default();
     let out = users
         .into_iter()
@@ -2613,7 +2604,7 @@ fn build_db_users(
             user
         })
         .collect();
-    (out, remote.into_iter().collect())
+    (out, remote)
 }
 
 /// The stored password of each source database user, from `mysql.sql-auth.json`
@@ -4553,6 +4544,29 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
     }
 
     #[test]
+    fn a_dump_that_creates_an_event_is_told_apart() {
+        let scheduled = |dump: &[u8]| {
+            let mut s = DumpScan::default();
+            s.feed(dump);
+            s.feed(b"\n");
+            s.scheduled
+        };
+        // mysqldump's form, with and without a definer it could cover, and a hand-written one.
+        assert!(scheduled(b"DELIMITER ;;\n/*!50106 CREATE*/ /*!50117 DEFINER=`shop`@`localhost`*/ /*!50106 EVENT `e_purge` ON SCHEDULE EVERY 1 DAY STARTS '2026-12-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE DO DELETE FROM audit */ ;;\n"));
+        assert!(scheduled(b"/*!50106 CREATE DEFINER=`x`@`%` EVENT `e` ON SCHEDULE AT CURRENT_TIMESTAMP DO SELECT 1 */ ;;\n"));
+        assert!(scheduled(
+            b"CREATE EVENT e ON SCHEDULE EVERY 1 HOUR DO DELETE FROM t;\n"
+        ));
+        // The empty section of a database without events, and an event's words in a row.
+        assert!(!scheduled(
+            b"--\n-- Dumping events for database 'shop'\n--\n"
+        ));
+        assert!(!scheduled(
+            b"INSERT INTO notes VALUES ('CREATE EVENT e ON SCHEDULE EVERY 1 DAY');\n"
+        ));
+    }
+
+    #[test]
     fn a_home_packed_as_its_own_tar_is_read_as_the_account_home() {
         let home = plain_tar(&[
             Item::Dir("./"),
@@ -4800,6 +4814,9 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         ] {
             assert!(c.iter().any(|x| x == expected), "{expected} in {c:?}");
         }
+        assert!(read.unmapped.iter().any(|u| u["code"] == "remote-mysql-hosts"
+            && u["message"]
+                == "remote MySQL access is not imported: 192.0.2.9 (bob_wpuser); add each address a site still needs under Remote database access"));
         assert!(
             read.unmapped
                 .iter()

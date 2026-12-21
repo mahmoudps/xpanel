@@ -362,7 +362,7 @@ fn backup_db_users(
     m: &Meta,
     db_map: &BTreeMap<String, String>,
 ) -> (Vec<Value>, Vec<String>) {
-    let mut remote = BTreeSet::new();
+    let mut remote = super::formats::RemoteHosts::new();
     let mut grouped: BTreeMap<String, (Vec<String>, Option<String>, super::formats::DbGrants)> =
         BTreeMap::new();
     for (db, users) in &m.databases {
@@ -390,7 +390,7 @@ fn backup_db_users(
             names.push(user);
         }
     }
-    remote_notice(s, &remote);
+    let remote = remote_notice(s, &remote);
     if !names.is_empty() {
         s.warn(
             "grants-not-in-backup",
@@ -401,7 +401,7 @@ fn backup_db_users(
             None,
         );
     }
-    (db_users, remote.into_iter().collect())
+    (db_users, remote)
 }
 
 /// The stored passwords of `meta.xml` as cPanel's `mysql.sql-auth.json` holds them, which the

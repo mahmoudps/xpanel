@@ -4,7 +4,8 @@
 //! `mail/<domain>/accounts` is `~/mail/<domain>`, `user_dir/<name>` is `~/<name>`, and
 //! `db/<db>/<db>.mysql.sql.*` is a dump; `dns/<domain>/hestia/<domain>.conf` holds the records.
 //! A stream from a live server keeps the records and the dumps at these places and sends the
-//! home itself as `home/`, in place of the nested archives.
+//! home itself as `home/`, in place of the nested archives, with what MariaDB grants each
+//! database user in `hestia/grants.sql` and their stored passwords in `hestia/grants-auth.json`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -14,12 +15,13 @@ use xpanel_core::Result;
 
 use super::formats::{
     AccountFacts, Entry, Login, Responder, Walk, account_json, add_domain, add_responder,
-    add_wildcard, caps_of, db_user, forwarders_json, home_rel, join, kept_hash, name_account,
-    parent_of, password_notices, php_of, quoted_pairs, set_redirect, under,
+    add_wildcard, caps_of, db_hosts, db_user, forwarders_json, home_rel, join, kept_hash,
+    name_account, parent_of, password_notices, php_of, quoted_pairs, remote_notice, set_redirect,
+    under,
 };
 use super::{
-    Kind, MB, PlanDomain, Planned, ReadResult, ReadState, build_databases, build_mailboxes, clip,
-    invalid, is_address, is_domain,
+    Kind, MB, PlanDomain, Planned, ReadResult, ReadState, build_databases, build_db_users,
+    build_mailboxes, clip, invalid, is_address, is_domain,
 };
 
 type Record = BTreeMap<String, String>;
@@ -32,6 +34,8 @@ struct Hestia {
     accounts: BTreeMap<String, Vec<Record>>,
     dkim: BTreeMap<String, String>,
     dbs: BTreeMap<String, Record>,
+    /// The hosts each database user is granted from, as a backup's `db/<db>/conf/` lists them.
+    db_hosts: BTreeMap<String, Vec<String>>,
     certs: BTreeMap<String, String>,
     chains: BTreeMap<String, String>,
     cron: Option<String>,
@@ -40,6 +44,40 @@ struct Hestia {
     php: BTreeMap<String, String>,
     /// Each mailbox's autoreply text, by domain and local part.
     autoreply: BTreeMap<(String, String), String>,
+}
+
+/// The users of a backup's databases: each database's own user, granted all of it from the hosts
+/// the backup lists, or where none are listed from those HestiaCP grants (`func/db.sh`): any
+/// host and localhost.
+fn backup_db_users(
+    s: &mut ReadState,
+    h: &Hestia,
+    db_map: &BTreeMap<String, String>,
+) -> (Vec<Value>, Vec<String>) {
+    let mut grouped: BTreeMap<String, (Option<String>, super::formats::DbGrants)> = BTreeMap::new();
+    for (dir, conf) in &h.dbs {
+        if conf.get("TYPE").is_some_and(|t| t != "mysql") {
+            continue;
+        }
+        let (Some(db), Some(user)) = (db_map.get(dir), conf.get("DBUSER")) else {
+            continue;
+        };
+        let entry = grouped.entry(user.clone()).or_default();
+        entry.0 = entry.0.take().or_else(|| conf.get("MD5").cloned());
+        entry.1.push((db.clone(), vec!["ALL".to_owned()]));
+    }
+    let panel = [super::formats::ANY_HOST.to_owned(), "localhost".to_owned()];
+    let mut remote = super::formats::RemoteHosts::new();
+    let mut db_users = Vec::new();
+    for (user, (hash, grants)) in grouped {
+        let granted = h.db_hosts.get(&user).map_or(&panel[..], Vec::as_slice);
+        let hosts = db_hosts(s, &user, granted, &mut remote);
+        if hosts.is_empty() {
+            continue;
+        }
+        db_users.extend(db_user(s, &user, &hosts, grants, hash.as_deref()));
+    }
+    (db_users, remote_notice(s, &remote))
 }
 
 fn nested_name(name: &str, stem: &str) -> bool {
@@ -226,6 +264,26 @@ fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) ->
                 ),
             }
         }
+        // `SHOW GRANTS` of the database's own user, one statement a line: `<db>.mysql.<user>`.
+        ["db", db, "conf", name] if name.starts_with(&format!("{db}.mysql.")) => {
+            if let Some(t) = w.text(body, super::META_CAP, path)? {
+                let sql: String = t.lines().map(|l| format!("{l};\n")).collect();
+                for g in super::parse_grants(&sql).grants {
+                    let hosts = h.db_hosts.entry(g.user).or_default();
+                    if !hosts.contains(&g.host) {
+                        hosts.push(g.host);
+                    }
+                }
+            }
+        }
+        ["hestia", "grants.sql"] => {
+            let grants = w.text(body, super::GRANTS_CAP, path)?;
+            w.s.grants = grants;
+        }
+        ["hestia", "grants-auth.json"] => {
+            let auth = w.text(body, super::GRANTS_CAP, path)?;
+            w.s.db_auth = auth;
+        }
         // The server's own templates, vhost files, copies of records read above, and logs.
         ["hestia" | "vesta" | "pam" | "cron" | ".zstd", ..]
         | ["web" | "mail" | "db" | "dns", ..] => {}
@@ -399,24 +457,11 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     );
 
     let (databases, db_map) = build_databases(s);
-    let mut grouped: BTreeMap<String, (Option<String>, super::formats::DbGrants)> = BTreeMap::new();
-    for (dir, conf) in &h.dbs {
-        if conf.get("TYPE").is_some_and(|t| t != "mysql") {
-            continue;
-        }
-        let (Some(db), Some(user)) = (db_map.get(dir), conf.get("DBUSER")) else {
-            continue;
-        };
-        let entry = grouped.entry(user.clone()).or_default();
-        entry.0 = entry.0.take().or_else(|| conf.get("MD5").cloned());
-        entry.1.push((db.clone(), vec!["ALL".to_owned()]));
-    }
-    let db_users: Vec<Value> = grouped
-        .into_iter()
-        .filter_map(|(user, (hash, grants))| {
-            db_user(s, &user, &["localhost".to_owned()], grants, hash.as_deref())
-        })
-        .collect();
+    let (db_users, remote) = if s.grants.is_some() {
+        build_db_users(s, &db_map)
+    } else {
+        backup_db_users(s, &h, &db_map)
+    };
 
     let mut zones = Vec::new();
     for (d, records) in &h.dns {
@@ -635,7 +680,7 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         domains,
         databases,
         db_users,
-        remote: Vec::new(),
+        remote,
         zones,
         mailboxes,
         ftp_accounts,
@@ -734,6 +779,8 @@ mod tests {
             Item::File("./mail/bob.example/accounts.tar.gz", &gz(&mail)),
             Item::File("./db/bob_wp/hestia/db.conf", b"DB='bob_wp' DBUSER='bob_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql' CHARSET='utf8mb4'\n"),
             Item::File("./db/bob_wp/bob_wp.mysql.sql.zst", &zst(b"CREATE TABLE t (id int);\n")),
+            // `SHOW GRANTS` as HestiaCP writes it, a user granted from localhost and one address.
+            Item::File("./db/bob_wp/conf/bob_wp.mysql.bob_wp", b"GRANT USAGE ON *.* TO `bob_wp`@`localhost` IDENTIFIED BY PASSWORD '*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9'\nGRANT ALL PRIVILEGES ON `bob\\\\_wp`.* TO `bob_wp`@`localhost`\nGRANT USAGE ON *.* TO `bob_wp`@`198.51.100.4` IDENTIFIED BY PASSWORD '*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9'\nGRANT ALL PRIVILEGES ON `bob\\\\_wp`.* TO `bob_wp`@`198.51.100.4`\n"),
             Item::File("./dns/bob.example/hestia/bob.example.conf", zone),
             Item::File("./cron/cron.conf", b"JOB='1' MIN='*/5' HOUR='*' DAY='*' MONTH='*' WDAY='*' CMD='php /home/bob/web/bob.example/public_html/cron.php %dots% x' SUSPENDED='no'\n"),
             Item::File("./user_dir/.bashrc.tar.zst", &zst(&bashrc)),
@@ -782,6 +829,21 @@ mod tests {
         let u = &plan["dbUsers"][0];
         assert_eq!(u["authString"], "*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9");
         assert_eq!(u["grants"][0]["database"], "bob_wp");
+        assert_eq!(u["hosts"], serde_json::json!(["localhost", "198.51.100.4"]));
+        assert_eq!(plan["remoteDbHosts"], serde_json::json!(["198.51.100.4"]));
+        let remote: Vec<&serde_json::Value> = plan["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "remote-mysql-hosts")
+            .map(|w| &w["message"])
+            .collect();
+        assert_eq!(
+            remote,
+            [
+                "remote MySQL access is not imported: 198.51.100.4 (bob_wp); add each address a site still needs under Remote database access"
+            ]
+        );
         let m = plan["mailboxes"].as_array().unwrap();
         let info = m
             .iter()
@@ -866,6 +928,57 @@ mod tests {
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }
+    }
+
+    #[test]
+    fn a_stream_keeps_each_database_user_mariadb_grants_and_names_its_hosts() {
+        let grants = b"GRANT USAGE ON *.* TO `bob_ro`@`localhost` IDENTIFIED BY PASSWORD '*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9';\nGRANT SELECT ON `bob\\_wp`.* TO `bob_ro`@`localhost`;\nGRANT USAGE ON *.* TO `bob_wp`@`%`;\nGRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`%`;\nGRANT USAGE ON *.* TO `bob_wp`@`localhost`;\nGRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`localhost`;\n";
+        let auth = br#"{"bob_ro":{"localhost":{"auth_plugin":"mysql_native_password","pass_hash":"*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9"}}}"#;
+        let stream = tar_of(&[
+            Item::Dir("./"),
+            Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+            Item::File("./hestia/user.conf", b"NAME='Bob'\nPACKAGE='default'\nCONTACT='bob@bob.example'\n"),
+            Item::File("./hestia/grants.sql", grants),
+            Item::File("./hestia/grants-auth.json", auth),
+            Item::File("./web/bob.example/hestia/web.conf", b"DOMAIN='bob.example' IP='192.0.2.7' ALIAS='' CUSTOM_DOCROOT='' BACKEND='PHP-8_2' SUSPENDED='no'\n"),
+            Item::File("./db/bob_wp/hestia/db.conf", b"DB='bob_wp' DBUSER='bob_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql' CHARSET='utf8mb4'\n"),
+            Item::File("./db/bob_wp/bob_wp.mysql.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
+            Item::Dir("home"),
+        ]);
+        let plan = plan_of(&gz(&stream)).unwrap().plan;
+        let user = |name: &str| {
+            let users = plan["dbUsers"].as_array().unwrap();
+            users
+                .iter()
+                .find(|u| u["sourceName"] == name)
+                .unwrap()
+                .clone()
+        };
+        // A user made beside the panel arrives with what MariaDB grants it, not all of it.
+        let ro = user("bob_ro");
+        assert_eq!(
+            ro["grants"],
+            serde_json::json!([{ "database": "bob_wp", "privileges": ["SELECT"] }])
+        );
+        assert_eq!(
+            ro["authString"],
+            "*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9"
+        );
+        assert_eq!(user("bob_wp")["hosts"], serde_json::json!(["localhost"]));
+        assert_eq!(plan["remoteDbHosts"], serde_json::json!([]));
+        let remote: Vec<&serde_json::Value> = plan["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "remote-mysql-hosts")
+            .map(|w| &w["message"])
+            .collect();
+        assert_eq!(
+            remote,
+            [
+                "remote MySQL access is not imported: % (bob_wp); this server refuses any host (%), so add each address a site still needs under Remote database access"
+            ]
+        );
     }
 
     #[test]

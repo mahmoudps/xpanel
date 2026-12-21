@@ -440,7 +440,7 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     );
 
     let (databases, db_map) = build_databases(s);
-    let mut remote = BTreeSet::new();
+    let mut remote = super::formats::RemoteHosts::new();
     let mut grouped: BTreeMap<String, (Vec<String>, Option<String>, super::formats::DbGrants)> =
         BTreeMap::new();
     for (db, text) in &h.confs {
@@ -473,7 +473,7 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             db_users.push(u);
         }
     }
-    remote_notice(s, &remote);
+    let remote = remote_notice(s, &remote);
 
     let zones = build_zones(s, &own);
 
@@ -589,7 +589,7 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         domains,
         databases,
         db_users,
-        remote: remote.into_iter().collect(),
+        remote,
         zones,
         mailboxes,
         ftp_accounts,

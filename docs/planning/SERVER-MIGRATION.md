@@ -386,7 +386,7 @@ home is not created.
 Passwords move only where this server reads the hash as it is: SHA-512-crypt for mailboxes and FTP, and
 `mysql_native_password` for database users. Any other scheme (bcrypt, MD5-crypt, a Plesk symmetric or plain
 password) gets a new password and the review names it. Every source address in a database grant becomes `localhost`;
-a grant to a remote host is listed. Cron jobs arrive paused, as from cPanel.
+the review names each other host with its users (`remote-mysql-hosts`). Cron jobs arrive paused, as from cPanel.
 
 | Panel | Moves | Does not move |
 |---|---|---|
@@ -588,7 +588,8 @@ its dump function creates the panel's dump options file (`/home/cyberpanel/.my.c
 Nothing else is written on the source.
 
 The readers stay the single place that knows each panel's layout. The HestiaCP reader puts `home/` where it puts
-the entries of its nested archives. The Plesk reader takes `home/`, `mail/<domain>/<mailbox>/Maildir` and
+the entries of its nested archives, and reads each database user's grants and stored password from
+`hestia/grants.sql` and `hestia/grants-auth.json`, as the cPanel reader reads `mysql.sql`. The Plesk reader takes `home/`, `mail/<domain>/<mailbox>/Maildir` and
 `databases/<db>.sql.gz` with the code of its content archives, and a sync leaves the `.htaccess` of a protected
 folder alone when the source did not change it. The CyberPanel stream is the folder layout of its backup with the
 two additions below. HestiaCP's own backup exclusions (`backup-excludes.conf`) do not apply: a transfer takes the
@@ -600,8 +601,8 @@ no place for.
 | Kind | HestiaCP backup | HestiaCP stream | Plesk backup | Plesk stream | CyberPanel backup | CyberPanel stream |
 |---|---|---|---|---|---|---|
 | Routines and events in the dumps | yes (`--routines --events` in `func/db.sh`) | yes | routines only (18.0.83) | yes | no | yes |
-| What each database user is granted, and from where | no: one user per database | yes (`hestia/grants.sql`, `hestia/grants-auth.json`); not read yet | yes, in the description (`role`, `privilege`, `allowed-host`); the privileges are read, the hosts not yet | the same description | the accounts and their hosts, without privileges | yes (`grants` of `stream.json`) |
-| A database user made beside the panel | no | yes; not read yet | not measured | not measured | yes, without its privileges | yes |
+| What each database user is granted, and from where | one user per database, with its hosts (`db/<db>/conf/<db>.mysql.<user>`) | yes (`hestia/grants.sql`, `hestia/grants-auth.json`) | yes, in the description (`role`, `privilege`, `allowed-host`) | the same description | the accounts and their hosts, without privileges | yes (`grants` of `stream.json`) |
+| A database user made beside the panel | no | yes | not measured | not measured | yes, without its privileges | yes |
 | Forwarders | yes | yes | yes | yes | no | yes, with the catch-all |
 | FTP accounts | yes | yes | yes (`ftpuser`); not read yet | the same | no | yes |
 | Cron jobs | yes | yes | yes (`scheduled-task`); not read yet | the same | no | yes |
@@ -679,6 +680,18 @@ then backed up with the panel's own tool and imported. What the readers and the 
 - **Plesk database privileges.** The description marks each privilege of a database user `granted="true"` or
   not, and a user now gets only those: a read-only user stays read-only. A user described without `<privileges>`
   still gets all of them. A privilege this server grants on no database (`File`) is named (`grant-dropped`).
+- **Where a database user signs in from.** Every reader reads each user's hosts: Plesk's `allowed-host`, the
+  host of each HestiaCP grant (a backup's `db/<db>/conf/`, a stream's `hestia/grants.sql`), cPanel's and
+  CyberPanel's grants and DirectAdmin's `accesshosts`. A HestiaCP backup without that file gets the hosts
+  HestiaCP grants: any host and localhost. Here a user is granted from `localhost`, and the remote hosts of
+  an account are one list for all its users (Remote database access), so an import adds none. Any host (`%`)
+  includes this server, so a user granted only that keeps `localhost`. The review names every other host with
+  its users, `%` too, which this server never grants (`remote-mysql-hosts`). A host that is not an address,
+  such as a DNS name, is named as not allowed (`grant-dropped`).
+- **Scheduled events.** An event fires only while MariaDB's event scheduler is on, and it is off unless the
+  server's configuration turns it on. The review reads the scheduler. When a dump creates an event and the
+  scheduler is off, it names those databases and where to turn it on: `event_scheduler = ON` under `[mysqld]`
+  on the Configuration file tab of Database servers (`database-events-off`). The import never changes it.
 - **The source address.** `account.sourceIps` lists every address of the source: the one its account file names
   and, for cPanel, the public ones in `ips/related_ips` (a server behind an address mapping keeps the private
   address in the account file and the public one in its zones). An A record that equals any of them names the

@@ -56,6 +56,8 @@ pub struct ServerNames {
     pub users: BTreeSet<String>,
     /// False when MariaDB did not answer, so what it holds is not known.
     pub mariadb_read: bool,
+    /// MariaDB's event scheduler is on, so an imported event fires.
+    pub events_run: bool,
 }
 
 impl ServerNames {
@@ -70,9 +72,13 @@ impl ServerNames {
             databases: snap.databases.iter().map(|d| lower(&d.name)).collect(),
             users: snap.database_users.iter().map(|u| lower(&u.name)).collect(),
             mariadb_read: false,
+            events_run: false,
         };
-        if let Ok((databases, users)) = crate::mariadb_ops::names_held(executor).await {
+        let names = crate::mariadb_ops::names_held(executor).await;
+        let scheduler = crate::mariadb_ops::event_scheduler_on(executor).await;
+        if let (Ok((databases, users)), Ok(on)) = (names, scheduler) {
             out.mariadb_read = true;
+            out.events_run = on;
             out.databases.extend(databases.iter().map(|n| lower(n)));
             out.users.extend(users.iter().map(|n| lower(n)));
         }
@@ -200,7 +206,33 @@ pub(super) fn settle(read: &mut ReadResult, server: &ServerNames) -> Result<()> 
             warnings.push(note);
         }
     }
+    scheduler_notice(read, server);
     Ok(())
+}
+
+/// Names the databases whose scheduled events would not fire here, and where to turn the event
+/// scheduler on. The import never changes that server setting itself.
+fn scheduler_notice(read: &mut ReadResult, server: &ServerNames) {
+    let scheduled: Vec<&str> = read.plan["databases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["events"] == true)
+        .filter_map(|d| d["name"].as_str())
+        .collect();
+    if server.events_run || scheduled.is_empty() {
+        return;
+    }
+    let message = format!(
+        "{}: their scheduled events are imported but do not run, since this server's event scheduler is off; to run them, add event_scheduler = ON under [mysqld] on the Configuration file tab of Database servers and save the file",
+        clip(&scheduled.join(", "), 400)
+    );
+    let code = "database-events-off";
+    read.unmapped
+        .push(json!({ "tag": "partial", "code": code, "message": message }));
+    if let Some(warnings) = read.plan["warnings"].as_array_mut() {
+        warnings.push(json!({ "code": code, "message": message }));
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +246,7 @@ mod tests {
             databases: set(databases),
             users: set(users),
             mariadb_read: true,
+            events_run: true,
         }
     }
 
@@ -233,6 +266,29 @@ mod tests {
             dkim: BTreeMap::new(),
             user_ini: Vec::new(),
         }
+    }
+
+    #[test]
+    fn imported_events_name_where_to_turn_the_scheduler_on_while_it_is_off() {
+        let mut r = read(&["psrc1_shop", "psrc1_logs"], &[]);
+        r.plan["databases"][0]["events"] = json!(true);
+        let mut off = server(&[], &[], &[]);
+        off.events_run = false;
+        settle(&mut r, &off).unwrap();
+        assert_eq!(codes(&r), ["database-events-off"]);
+        assert_eq!(
+            r.plan["warnings"][0]["message"],
+            "psrc1_shop: their scheduled events are imported but do not run, since this server's event scheduler is off; to run them, add event_scheduler = ON under [mysqld] on the Configuration file tab of Database servers and save the file"
+        );
+        assert_eq!(r.unmapped[0]["tag"], "partial");
+        // With the scheduler on, or without events, there is nothing to say.
+        let mut r = read(&["psrc1_shop"], &[]);
+        r.plan["databases"][0]["events"] = json!(true);
+        settle(&mut r, &server(&[], &[], &[])).unwrap();
+        assert!(codes(&r).is_empty());
+        let mut r = read(&["psrc1_shop"], &[]);
+        settle(&mut r, &off).unwrap();
+        assert!(codes(&r).is_empty());
     }
 
     fn codes(read: &ReadResult) -> Vec<&str> {
