@@ -123,7 +123,7 @@ With a release in hand, installation takes these steps:
 4. Provision the root identity, start `xpanel-lifecycle.socket`, `xpanel-agent.service`, and `xpanel-api.service`, sign in to xWHM, change the password, and complete first-run setup.
 5. Finalize the installation with `xpanel-ctl install --apply --yes` (which `scripts/install.sh` also runs when artifact flags are supplied) and verify `xpanel-ctl doctor`.
 
-[docs/INSTALL.md](docs/INSTALL.md) is the complete guide, including release verification, DNS, firewall ports and the management TLS step.
+[docs/INSTALL.md](docs/INSTALL.md) is the complete guide, including release verification, DNS, firewall ports and the management TLS step. A server that already runs cPanel, Plesk, HestiaCP or CyberPanel is converted in place with `scripts/convert-server.sh`: [docs/CONVERT.md](docs/CONVERT.md).
 
 ## Upgrade and rollback
 
