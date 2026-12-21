@@ -85,7 +85,8 @@ fn parse(args: &[String]) -> Result<Args> {
         return Err(usage("too many arguments"));
     }
     let allowed: &[&str] = match a.command.as_str() {
-        "help" | "detect" | "plan" | "status" | "verify" | "rollback" => &["json"],
+        "help" | "detect" | "status" | "verify" | "rollback" => &["json"],
+        "plan" => &["json", "installer"],
         "apply" => &[
             "json",
             "run-id",
@@ -379,7 +380,7 @@ pub fn run(
         }
         "plan" => {
             let detection = parts.detect(host)?;
-            let p = json!(parts.plan(host, &detection)?);
+            let p = json!(parts.plan(host, &detection, &a.installer_args)?);
             let text = pretty(&p);
             Ok((
                 outcome(

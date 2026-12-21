@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{
     Account, Check, Detection, Host, Mapping, Notice, Panel, PanelFacts, Pass, Plan, Undo,
 };
-use crate::error::{LifecycleError, Result};
+use crate::error::Result;
 
 /// The run a part works for. Folders are server paths (resolve them with [`Host::path`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,13 +48,25 @@ pub trait Parts {
     fn detect(&self, host: &dyn Host) -> Result<Detection>;
 
     /// The whole plan, changing nothing; a refusal in it ends the run before the snapshot.
-    fn plan(&self, host: &dyn Host, detection: &Detection) -> Result<Plan>;
+    /// `installer_args` are the options the installer will get (`--engine=` decides what stays).
+    fn plan(
+        &self,
+        host: &dyn Host,
+        detection: &Detection,
+        installer_args: &[String],
+    ) -> Result<Plan>;
 
     fn facts(&self, panel: Panel) -> Result<&'static PanelFacts>;
 
     /// While the old panel serves: reads every account as an import would, simulates the package
     /// transaction and runs the installer's own dry run. A refusal is an error.
-    fn stage(&self, host: &dyn Host, run: &RunCtx, plan: &Plan) -> Result<Vec<Notice>>;
+    fn stage(
+        &self,
+        host: &dyn Host,
+        run: &RunCtx,
+        plan: &Plan,
+        installer_args: &[String],
+    ) -> Result<Vec<Notice>>;
 
     /// Probes every site, mailbox, database, zone and portal. A probe fills `before` in the
     /// `Before` pass and `after` in the others; the engine compares the passes.
@@ -97,56 +109,6 @@ pub trait Parts {
 }
 
 /// The parts this release is built with.
-pub fn live_parts() -> Box<dyn Parts> {
-    Box::new(NotBuilt)
-}
-
-/// Stands for the detectors, checks and adoption until they are built into the release.
-struct NotBuilt;
-
-fn not_built() -> LifecycleError {
-    LifecycleError::prerequisite(
-        "INPLACE_PARTS_NOT_BUILT",
-        "the in-place parts are not built into this release",
-    )
-}
-
-impl Parts for NotBuilt {
-    fn detect(&self, _: &dyn Host) -> Result<Detection> {
-        Err(not_built())
-    }
-    fn plan(&self, _: &dyn Host, _: &Detection) -> Result<Plan> {
-        Err(not_built())
-    }
-    fn facts(&self, _: Panel) -> Result<&'static PanelFacts> {
-        Err(not_built())
-    }
-    fn stage(&self, _: &dyn Host, _: &RunCtx, _: &Plan) -> Result<Vec<Notice>> {
-        Err(not_built())
-    }
-    fn probe(&self, _: &dyn Host, _: &Plan, _: Pass) -> Result<Vec<Check>> {
-        Err(not_built())
-    }
-    fn mapping(&self, _: &dyn Host, _: &Plan) -> Result<Vec<Mapping>> {
-        Err(not_built())
-    }
-    fn install(&self, _: &dyn Host, _: &RunCtx, _: &Plan, _: &[String]) -> Result<()> {
-        Err(not_built())
-    }
-    fn adoption(&self, _: &dyn Host, _: &RunCtx, _: &Plan, _: &Account) -> Result<Vec<Adoption>> {
-        Err(not_built())
-    }
-    fn adopt(
-        &self,
-        _: &dyn Host,
-        _: &RunCtx,
-        _: &Plan,
-        _: &Account,
-        _: &Adoption,
-    ) -> Result<Vec<Notice>> {
-        Err(not_built())
-    }
-    fn unadopt(&self, _: &dyn Host, _: &RunCtx, _: &str, _: &str) -> Result<()> {
-        Err(not_built())
-    }
+pub fn live_parts() -> Result<Box<dyn Parts>> {
+    Ok(Box::new(super::live::Live::of_running_program()?))
 }

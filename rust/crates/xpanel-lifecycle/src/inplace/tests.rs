@@ -513,13 +513,13 @@ impl Parts for Fake {
     fn detect(&self, _: &dyn Host) -> Result<Detection> {
         Ok(self.plan.detection.clone())
     }
-    fn plan(&self, _: &dyn Host, _: &Detection) -> Result<Plan> {
+    fn plan(&self, _: &dyn Host, _: &Detection, _: &[String]) -> Result<Plan> {
         Ok(self.plan.clone())
     }
     fn facts(&self, _: Panel) -> Result<&'static PanelFacts> {
         Ok(&FACTS)
     }
-    fn stage(&self, _: &dyn Host, run: &RunCtx, _: &Plan) -> Result<Vec<Notice>> {
+    fn stage(&self, _: &dyn Host, run: &RunCtx, _: &Plan, _: &[String]) -> Result<Vec<Notice>> {
         self.log
             .borrow_mut()
             .push(format!("stage dry-run={}", run.dry_run));

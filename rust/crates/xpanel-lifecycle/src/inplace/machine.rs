@@ -826,7 +826,12 @@ impl<'a> Engine<'a> {
         self.enter(Phase::Stage)?;
         self.step(Phase::Stage, "stage", &Undo::None, || {
             private_dir(self.host, &self.ctx.work)?;
-            let notices = self.parts.stage(self.host, &self.ctx, &self.run.plan)?;
+            let notices = self.parts.stage(
+                self.host,
+                &self.ctx,
+                &self.run.plan,
+                &self.run.options.installer_args,
+            )?;
             to_json(&notices).map(Some)
         })?;
         for account in &self.run.plan.inventory.accounts {
@@ -1055,7 +1060,7 @@ fn start(
         ));
     }
     let detection = parts.detect(host)?;
-    let plan = parts.plan(host, &detection)?;
+    let plan = parts.plan(host, &detection, &req.installer_args)?;
     let (_, digest) = plan_json(&plan)?;
     let id = uuid::Uuid::new_v4().to_string();
     let at = now();
@@ -1132,7 +1137,7 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
         ));
     }
     let detection = parts.detect(host)?;
-    let plan = parts.plan(host, &detection)?;
+    let plan = parts.plan(host, &detection, &req.installer_args)?;
     if !plan.refusals.is_empty() {
         return Ok(json!({ "plan": plan, "refused": true, "actions": [] }));
     }
@@ -1149,7 +1154,7 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
     private_dir(host, Path::new(JOURNAL_DIR))?;
     private_dir(host, &ctx.work)?;
     let _work = DryWork(host.path(&ctx.work));
-    let notices = parts.stage(host, &ctx, &plan)?;
+    let notices = parts.stage(host, &ctx, &plan, &req.installer_args)?;
     let adoptions = plan
         .inventory
         .accounts

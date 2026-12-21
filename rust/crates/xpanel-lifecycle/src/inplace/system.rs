@@ -512,15 +512,7 @@ pub fn run_ok(host: &dyn Host, argv: &[&str]) -> Result<Output> {
     if out.ok() {
         return Ok(out);
     }
-    let said = String::from_utf8_lossy(&out.stderr);
-    let said: String = said
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("no output")
-        .chars()
-        .take(300)
-        .collect();
+    let said = last_line(&out.stderr);
     let command = argv[..argv.len().min(2)].join(" ");
     Err(LifecycleError::prerequisite(
         "INPLACE_COMMAND_FAILED",
@@ -529,6 +521,18 @@ pub fn run_ok(host: &dyn Host, argv: &[&str]) -> Result<Output> {
             status = out.status
         ),
     ))
+}
+
+/// A program's last words: its last line of output that is not blank, at most 300 characters.
+pub fn last_line(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no output")
+        .chars()
+        .take(300)
+        .collect()
 }
 
 /// A unit's state as `systemctl show` gives it, recorded in the snapshot's `units.json`.
@@ -699,6 +703,53 @@ impl Packager {
             argv.push(name);
         }
         run_ok(host, &argv).map(|_| ())
+    }
+
+    /// What removing `names` would take with it besides them, changing nothing: apt's simulated
+    /// removal, or the installed packages rpm names as needing one of them (dnf would remove those
+    /// too).
+    pub fn removal_takes(self, host: &dyn Host, names: &[String]) -> Result<Vec<String>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut argv: Vec<&str> = match self {
+            Packager::Apt => vec!["apt-get", "-s", "-q", "remove"],
+            Packager::Dnf => vec!["rpm", "-e", "--test"],
+        };
+        for name in names {
+            valid_package(name)?;
+            argv.push(name);
+        }
+        let out = run(host, &argv)?;
+        let text = String::from_utf8_lossy(match self {
+            Packager::Apt => &out.stdout,
+            Packager::Dnf => &out.stderr,
+        });
+        let mut taken: Vec<String> = text
+            .lines()
+            .filter_map(|line| match self {
+                Packager::Apt => line.strip_prefix("Remv ")?.split(' ').next(),
+                Packager::Dnf => line
+                    .split_once("is needed by (installed) ")?
+                    .1
+                    .split(' ')
+                    .next(),
+            })
+            .filter(|p| !names.iter().any(|n| n == p))
+            .map(str::to_owned)
+            .collect();
+        taken.sort();
+        taken.dedup();
+        if self == Packager::Apt && !out.ok() {
+            return Err(LifecycleError::prerequisite(
+                "INPLACE_REMOVAL_SIMULATION",
+                format!(
+                    "the simulated removal of the old panel's packages failed: {}",
+                    last_line(&out.stderr)
+                ),
+            ));
+        }
+        Ok(taken)
     }
 
     /// Installs package files (server paths) again, older versions included, keeping the settings

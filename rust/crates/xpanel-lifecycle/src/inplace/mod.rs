@@ -5,6 +5,7 @@ pub mod checks;
 pub mod cleanup;
 pub mod cli;
 pub mod journal;
+pub mod live;
 pub mod lock;
 pub mod machine;
 pub mod model;
