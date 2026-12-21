@@ -1872,6 +1872,10 @@ mod tests {
             Item::File("info/Maildir/.Sent/cur/2", b"Subject: two\n"),
             // Plesk's Dovecot keeps folder names in UTF-8.
             Item::File("info/Maildir/.أرشيف/cur/4", b"Subject: four\n"),
+            Item::File(
+                "info/Maildir/subscriptions",
+                "V\t2\n\nأرشيف\nSent\n".as_bytes(),
+            ),
             Item::File("sales/Maildir/new/3", b"Subject: three\n"),
         ]));
         let pd = zst(&tar_of(&[
@@ -1905,6 +1909,10 @@ mod tests {
         assert_eq!(
             text("mail/shop.example/info/.&BiMGMQY0BkoGQQ-/cur/4"),
             "Subject: four\n"
+        );
+        assert_eq!(
+            text("mail/shop.example/info/subscriptions"),
+            "V\t2\n\n&BiMGMQY0BkoGQQ-\nSent\n"
         );
         assert!(
             !home

@@ -806,7 +806,9 @@ The same plan fields carry these for every panel; a reader fills them from what 
   for `أرشيف`), as cPanel's, HestiaCP's and CyberPanel's Dovecot do. Plesk's keeps names in UTF-8
   (`mailbox_list_utf8`), so an Arabic folder arrived as `.أرشيف`: Dovecot listed it but could not open it, and its
   messages were out of reach. The restore now writes a folder name that is not valid modified UTF-7 in that form,
-  for every panel; a name already in it stays as it is. A plain `&` becomes `&-` by the same rule.
+  for every panel; a name already in it stays as it is. A plain `&` becomes `&-` by the same rule. The mailbox's
+  `subscriptions` file names its folders the same way, level by level, with its version line, mode and time kept,
+  so a mail client that shows only subscribed folders still shows the folder.
 - **PHP settings in `.htaccess`.** Apache has no PHP module here, so an unguarded `php_value`, `php_flag`,
   `php_admin_value` or `php_admin_flag` line answers 500. Every `.htaccess` of the home (up to 64 KiB, outside the
   mail store) is read: such lines outside an `<IfModule>` that tests a PHP or LiteSpeed module are wrapped, run by

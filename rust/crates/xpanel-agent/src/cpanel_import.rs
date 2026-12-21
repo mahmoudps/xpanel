@@ -1217,6 +1217,46 @@ fn modified_utf7_text(name: &str) -> Option<String> {
         .then(|| out + rest)
 }
 
+/// A Maildir root's `subscriptions` (`mail/subscriptions`, `mail/<domain>/<local>/subscriptions`)
+/// naming each folder as [`maildir_on_disk`] names it, which is how Dovecot reads the file here.
+/// One that is too large or not UTF-8 stays as it is.
+fn subscriptions_on_disk(
+    e: &HomeEntry<'_>,
+    replaced: Option<Vec<u8>>,
+    body: &mut impl Read,
+) -> Result<Option<Vec<u8>>> {
+    let root = match e.rel.strip_suffix("/subscriptions") {
+        Some("mail") => true,
+        Some(dir) => dir.starts_with("mail/") && dir.split('/').count() == 3,
+        None => false,
+    };
+    if e.kind != Kind::File || !root || replaced.is_some() || e.size > HTACCESS_CAP {
+        return Ok(replaced);
+    }
+    let mut bytes = Vec::new();
+    body.read_to_end(&mut bytes).map_err(unreadable)?;
+    Ok(Some(match String::from_utf8(bytes) {
+        Ok(text) => subscribed_on_disk(&text).into_bytes(),
+        Err(raw) => raw.into_bytes(),
+    }))
+}
+
+/// Each name of a `subscriptions` text in IMAP modified UTF-7. Dovecot separates the levels of a
+/// name with a tab and escapes a control character, which is kept as it is.
+fn subscribed_on_disk(text: &str) -> String {
+    let name = |level: &str| {
+        if level.bytes().any(|b| b < 0x20 || b == 0x7f) || modified_utf7_text(level).is_some() {
+            level.to_owned()
+        } else {
+            modified_utf7(level)
+        }
+    };
+    text.split('\n')
+        .map(|line| line.split('\t').map(name).collect::<Vec<_>>().join("\t"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn parent_dir(rel: &str) -> String {
     rel.rsplit_once('/')
         .map_or_else(|| ".".to_owned(), |(d, _)| d.to_owned())
@@ -1437,7 +1477,8 @@ fn store_home(
         _ => s.files += 1,
     }
     s.bytes += e.size;
-    let mut replaced = htaccess_for_here(s, e, replaced, body)?;
+    let replaced = htaccess_for_here(s, e, replaced, body)?;
+    let mut replaced = subscriptions_on_disk(e, replaced, body)?;
     let user_ini = e.kind == Kind::File
         && (e.rel == ".user.ini" || e.rel.ends_with("/.user.ini"))
         && php_settings_apply(e.rel);
@@ -4276,6 +4317,35 @@ mod tests {
         // A run that holds plain ASCII, odd bytes or trailing bits is not one Dovecot reads.
         for name in ["&AEE-", "&BiN-", "&BiMG-", "a&b", "أ"] {
             assert_eq!(modified_utf7_text(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_maildir_root_s_subscriptions_name_its_folders_as_dovecot_opens_them() {
+        let source = "V\t2\n\nProjects\nProjects\t2026\nأرشيف\nProjects\tأرشيف\nR&-D\n\u{1}t\n";
+        let here = "V\t2\n\nProjects\nProjects\t2026\n&BiMGMQY0BkoGQQ-\nProjects\t&BiMGMQY0BkoGQQ-\nR&-D\n\u{1}t\n";
+        assert_eq!(subscribed_on_disk(source), here);
+        let entry = |rel| HomeEntry {
+            kind: Kind::File,
+            path: "x",
+            rel,
+            mode: 0o600,
+            mtime: 1,
+            size: source.len() as u64,
+            link: None,
+        };
+        for (rel, rewritten) in [
+            ("mail/subscriptions", true),
+            ("mail/shop.example/info/subscriptions", true),
+            ("mail/shop.example/subscriptions", false),
+            ("public_html/subscriptions", false),
+        ] {
+            let got = subscriptions_on_disk(&entry(rel), None, &mut source.as_bytes()).unwrap();
+            assert_eq!(
+                got.as_deref(),
+                rewritten.then_some(here.as_bytes()),
+                "{rel}"
+            );
         }
     }
 
