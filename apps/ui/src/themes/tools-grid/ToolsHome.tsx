@@ -92,7 +92,7 @@ export interface ToolsHomeProps {
 
 // Search-first tools home: one search field over collapsible tool groups.
 export function ToolsHome({ title, aside, lead, layout = 'tiles' }: ToolsHomeProps) {
-  const { t } = useI18n()
+  const { t, ensureCatalog } = useI18n()
   const { surface } = useAuth()
   const { hash, key } = useLocation()
   const groups = useToolGroups()
@@ -112,6 +112,8 @@ export function ToolsHome({ title, aside, lead, layout = 'tiles' }: ToolsHomePro
   }, [storageKey])
   const searching = query.trim().length > 0
   const motion = useMotionAfterFirstPaint()
+  // A search also matches the Arabic names, so their catalog loads with the first search.
+  useEffect(() => { if (searching) ensureCatalog('ar') }, [searching, ensureCatalog])
 
   const visible = useMemo(() => filterToolGroups(groups, query), [groups, query])
   const isOpen = useCallback((group: ResolvedGroup) => searching || !collapsed.has(group.id), [searching, collapsed])

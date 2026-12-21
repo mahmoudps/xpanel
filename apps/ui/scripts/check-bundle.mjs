@@ -87,6 +87,38 @@ const violations = []
 if (initialJsTotal > BUDGETS.initialJsGzipBytes) {
   violations.push(`Initial JS gzip ${kb(initialJsTotal)} exceeds budget ${kb(BUDGETS.initialJsGzipBytes)}`)
 }
+
+// Each locale's catalog is a lazy chunk of its own, so a first load carries only the locale it
+// shows. A catalog is known by one of its messages, as written or with \u escapes.
+const LOCALES_DIR = resolve(UI_ROOT, 'src/lib/locales')
+const catalogMarks = Object.fromEntries(['en', 'ar'].map(locale => {
+  const text = JSON.parse(readFileSync(resolve(LOCALES_DIR, `${locale}.json`), 'utf8')).states.errorDefaultBody
+  const escaped = text.replace(/[^\x20-\x7e]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  return [locale, { text, escaped }]
+}))
+const catalogChunks = Object.fromEntries(Object.keys(catalogMarks).map(locale => [locale, []]))
+for (const file of allJs) {
+  const source = readFileSync(file, 'utf8')
+  const lower = source.toLowerCase()
+  const held = Object.keys(catalogMarks)
+    .filter(locale => source.includes(catalogMarks[locale].text) || lower.includes(catalogMarks[locale].escaped))
+  const rel = relative(DIST_DIR, file).replaceAll('\\', '/')
+  if (held.length > 0 && initialSet.has(file)) violations.push(`Initial JS ${rel} holds the ${held.join(' and ')} catalog`)
+  if (held.length > 1) violations.push(`${rel} holds the ${held.join(' and ')} catalogs together`)
+  for (const locale of held) catalogChunks[locale].push(file)
+}
+const firstLoadJsGzip = {}
+for (const [locale, files] of Object.entries(catalogChunks)) {
+  if (files.length !== 1) {
+    violations.push(`The ${locale} catalog is in ${files.length} chunks, not one`)
+    continue
+  }
+  const total = initialJsTotal + gzipSize(files[0])
+  firstLoadJsGzip[locale] = kb(total)
+  if (total > BUDGETS.initialJsGzipBytes) {
+    violations.push(`First load in ${locale} gzip ${kb(total)} exceeds budget ${kb(BUDGETS.initialJsGzipBytes)}`)
+  }
+}
 if (cssTotal > BUDGETS.cssGzipBytes) {
   violations.push(`Total CSS gzip ${kb(cssTotal)} exceeds budget ${kb(BUDGETS.cssGzipBytes)}`)
 }
@@ -104,6 +136,9 @@ const report = {
   measured: {
     initialJsFiles: [...initialJsFiles].map(f => relative(DIST_DIR, f).replaceAll('\\', '/')),
     initialJsGzip: kb(initialJsTotal),
+    firstLoadJsGzip,
+    catalogChunks: Object.fromEntries(Object.entries(catalogChunks)
+      .map(([locale, files]) => [locale, files.map(f => relative(DIST_DIR, f).replaceAll('\\', '/'))])),
     cssGzip: kb(cssTotal),
     lazyChunks: lazyChunks.map(c => ({ file: c.file, gzip: kb(c.gzipBytes) })),
   },

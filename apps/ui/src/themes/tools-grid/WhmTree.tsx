@@ -1,5 +1,5 @@
 import { ChevronRight, LayoutGrid, Search } from 'lucide-react'
-import { useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { useI18n } from '../../lib/i18n.tsx'
 import { filterToolGroups, useMotionAfterFirstPaint, type ResolvedGroup } from './tools.ts'
@@ -16,7 +16,7 @@ function isCurrent(route: string, pathname: string, location: string): boolean {
 
 // Server panel menu: a searchable tree of sections; the section holding the current tool stays open.
 export function WhmTree({ groups, homeLink }: WhmTreeProps) {
-  const { t } = useI18n()
+  const { t, ensureCatalog } = useI18n()
   const { pathname, search } = useLocation()
   const searchId = useId()
   const [query, setQuery] = useState('')
@@ -25,6 +25,8 @@ export function WhmTree({ groups, homeLink }: WhmTreeProps) {
   const visible = useMemo(() => filterToolGroups(groups, query), [groups, query])
   const searching = query.trim().length > 0
   const location = `${pathname}${search}`
+  // A search also matches the Arabic names, so their catalog loads with the first search.
+  useEffect(() => { if (searching) ensureCatalog('ar') }, [searching, ensureCatalog])
 
   const toggle = (id: string) => {
     setExpanded((prev) => {
