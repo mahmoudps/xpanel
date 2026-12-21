@@ -1,4 +1,4 @@
-//! Distribution profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9/10`,
+//! Distribution profiles (`ubuntu-22.04/24.04/26.04`, `debian-12/13`, `almalinux-9/10`,
 //! `rocky-9/10`, `centos-stream-9/10`), package/install planner, and ACME helpers.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,15 +90,45 @@ fn str_vec(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
 }
 
-fn postgresql_major(version_id: &str) -> Result<u16> {
-    match version_id {
-        "22.04" => Ok(14),
-        "24.04" => Ok(16),
+fn postgresql_major(os: &SupportedOs) -> Result<u16> {
+    match (os.id, os.version_id.as_str()) {
+        (SupportedOsId::Ubuntu, "22.04") => Ok(14),
+        (SupportedOsId::Ubuntu, "24.04") => Ok(16),
+        (SupportedOsId::Ubuntu, "26.04") => Ok(18),
+        (SupportedOsId::Debian, "12") => Ok(15),
+        (SupportedOsId::Debian, "13") => Ok(17),
         _ => Err(XpanelError::new(
             ErrorCode::UnsupportedOs,
-            format!("no PostgreSQL release is known for Ubuntu {version_id}"),
+            format!(
+                "no PostgreSQL release is known for {:?} {}",
+                os.id, os.version_id
+            ),
         )),
     }
+}
+
+/// Ubuntu 26.04 and Debian 13 ship Dovecot 2.4, which refuses the 2.3 configuration xPanel
+/// writes: these systems get no mail packages, and an install with mail is refused.
+fn ships_dovecot_24(os: &SupportedOs) -> bool {
+    matches!(
+        (os.id, os.version_id.as_str()),
+        (SupportedOsId::Ubuntu, "26.04") | (SupportedOsId::Debian, "13")
+    )
+}
+
+/// Webalizer left Ubuntu 26.04 and Debian 13; AWStats remains their web statistics.
+fn ships_webalizer(os: &SupportedOs) -> bool {
+    !matches!(
+        (os.id, os.version_id.as_str()),
+        (SupportedOsId::Ubuntu, "26.04") | (SupportedOsId::Debian, "13")
+    )
+}
+
+/// The PHP a system takes from its own archive because no PHP repository builds for it.
+/// shortcut: Ubuntu 26.04 gets its PHP 8.5 only, as the PPA's resolute index was empty on
+/// 2026-12-21; add the PPA here and in scripts/install.sh once it builds for resolute.
+fn distribution_php(p: &XpanelOsProfile) -> Option<&'static str> {
+    (p.id == SupportedOsId::Ubuntu && p.version_id == "26.04").then_some("8.5")
 }
 
 pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
@@ -108,34 +138,37 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
             format!("{:?} {} does not use apt", os.id, os.version_id),
         ));
     }
-    let pg_major = postgresql_major(&os.version_id)?;
+    let pg_major = postgresql_major(os)?;
+    let ubuntu = os.id == SupportedOsId::Ubuntu;
     let mut packages = BTreeMap::new();
     packages.insert(PackageRole::Nginx, str_vec(&["nginx"]));
     packages.insert(PackageRole::Apache, str_vec(&["apache2"]));
     packages.insert(PackageRole::Openlitespeed, str_vec(&["openlitespeed"]));
     packages.insert(PackageRole::Mariadb, str_vec(&["mariadb-server"]));
     packages.insert(PackageRole::Postgresql, str_vec(&["postgresql"]));
-    packages.insert(PackageRole::Postfix, str_vec(&["postfix"]));
-    packages.insert(PackageRole::Opendkim, str_vec(&["opendkim"]));
-    packages.insert(
-        PackageRole::Dovecot,
-        str_vec(&[
-            "dovecot-core",
-            "dovecot-imapd",
-            "dovecot-pop3d",
-            "dovecot-lmtpd",
-            "dovecot-sieve",
-            "dovecot-managesieved",
-            "dovecot-fts-xapian",
-        ]),
-    );
+    if !ships_dovecot_24(os) {
+        packages.insert(PackageRole::Postfix, str_vec(&["postfix"]));
+        packages.insert(PackageRole::Opendkim, str_vec(&["opendkim"]));
+        packages.insert(
+            PackageRole::Dovecot,
+            str_vec(&[
+                "dovecot-core",
+                "dovecot-imapd",
+                "dovecot-pop3d",
+                "dovecot-lmtpd",
+                "dovecot-sieve",
+                "dovecot-managesieved",
+                "dovecot-fts-xapian",
+            ]),
+        );
+    }
     packages.insert(
         PackageRole::Powerdns,
         str_vec(&[
             "pdns-server",
             "pdns-backend-bind",
             "bind9-utils",
-            "dnsutils",
+            "bind9-dnsutils",
         ]),
     );
     packages.insert(PackageRole::Redis, str_vec(&["redis-server"]));
@@ -156,7 +189,11 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     );
     packages.insert(
         PackageRole::WebStats,
-        str_vec(&["awstats", "webalizer", "libgeoip2-perl"]),
+        if ships_webalizer(os) {
+            str_vec(&["awstats", "webalizer", "libgeoip2-perl"])
+        } else {
+            str_vec(&["awstats", "libgeoip2-perl"])
+        },
     );
     packages.insert(
         PackageRole::Webdav,
@@ -186,26 +223,37 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
         major: os.major,
         codename: os.codename.clone(),
         package_manager: PackageManager::Apt,
-        bootstrap_packages: str_vec(&[
-            "software-properties-common",
-            "ca-certificates",
-            "gnupg",
-            "adduser",
-            "acl",
-            "openssl",
-            "zstd",
-            "logrotate",
-            "python3",
-        ]),
+        // add-apt-repository enables Ubuntu's universe and the PHP PPA; Debian 13 no longer ships it.
+        bootstrap_packages: str_vec(if ubuntu {
+            &[
+                "software-properties-common",
+                "ca-certificates",
+                "gnupg",
+                "adduser",
+                "acl",
+                "openssl",
+                "zstd",
+                "logrotate",
+                "python3",
+            ]
+        } else {
+            &[
+                "ca-certificates",
+                "gnupg",
+                "adduser",
+                "acl",
+                "openssl",
+                "zstd",
+                "logrotate",
+                "python3",
+            ]
+        }),
         extra_system_users: str_vec(&["nginx"]),
         packages,
         services,
         php_fpm_socket_dir: XPANEL_FPM_SOCKET_DIR.to_string(),
-        ssh_socket_unit: if os.version_id == "24.04" {
-            Some("ssh.socket".to_string())
-        } else {
-            None
-        },
+        // Ubuntu enables socket activation on new installs since 22.10; Debian keeps ssh.service.
+        ssh_socket_unit: (ubuntu && os.version_id != "22.04").then(|| "ssh.socket".to_string()),
         paths: OsPaths {
             apache_root: "/etc/apache2".to_string(),
             apache_vhost_dir: "/etc/apache2/sites-enabled".to_string(),
@@ -241,7 +289,7 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
             systemctl: "/usr/bin/systemctl".to_string(),
             nginx: "/usr/sbin/nginx".to_string(),
             apt_get: Some("/usr/bin/apt-get".to_string()),
-            add_apt_repository: Some("/usr/bin/add-apt-repository".to_string()),
+            add_apt_repository: ubuntu.then(|| "/usr/bin/add-apt-repository".to_string()),
             a2enmod: Some("/usr/sbin/a2enmod".to_string()),
             a2dismod: Some("/usr/sbin/a2dismod".to_string()),
             a2disconf: Some("/usr/sbin/a2disconf".to_string()),
@@ -457,16 +505,22 @@ impl XpanelOsProfile {
     }
 
     /// The PHP versions this system's package source builds, oldest first: every known version
-    /// on the Debian family, PHP 7.4 and later on Enterprise Linux.
+    /// from the Ubuntu PPA and the Sury repository on Debian, PHP 7.4 and later from Remi on
+    /// Enterprise Linux, and the one version a system without such a source ships itself.
     pub fn php_versions(&self) -> &'static [&'static str] {
-        let first = match self.family {
-            OsFamily::Debian => 0,
-            OsFamily::Rhel => SUPPORTED_PHP_VERSIONS
+        let at = |v: &str| {
+            SUPPORTED_PHP_VERSIONS
                 .iter()
-                .position(|v| *v == REMI_OLDEST_PHP)
-                .unwrap_or(0),
+                .position(|known| *known == v)
+                .unwrap_or(0)
         };
-        &SUPPORTED_PHP_VERSIONS[first..]
+        if let Some(own) = distribution_php(self) {
+            return &SUPPORTED_PHP_VERSIONS[at(own)..=at(own)];
+        }
+        match self.family {
+            OsFamily::Debian => SUPPORTED_PHP_VERSIONS,
+            OsFamily::Rhel => &SUPPORTED_PHP_VERSIONS[at(REMI_OLDEST_PHP)..],
+        }
     }
 
     /// A version this system can install, or the refusal an operator reads.
@@ -476,14 +530,16 @@ impl XpanelOsProfile {
         if built.contains(&ver) {
             return Ok(ver);
         }
-        Err(XpanelError::new(
-            ErrorCode::Validation,
+        let first = built.first().copied().unwrap_or_default();
+        let last = built.last().copied().unwrap_or_default();
+        let message = if first == last {
+            format!("PHP {ver} is not built for this system: it has only its own PHP {first}")
+        } else {
             format!(
-                "PHP {ver} is not built for this system: its package source builds PHP {} to {}",
-                built.first().copied().unwrap_or_default(),
-                built.last().copied().unwrap_or_default()
-            ),
-        ))
+                "PHP {ver} is not built for this system: its package source builds PHP {first} to {last}"
+            )
+        };
+        Err(XpanelError::new(ErrorCode::Validation, message))
     }
 
     /// The packages of one version. `json` is its own package below PHP 8.0 and `opcache` below
@@ -665,7 +721,17 @@ fn assert_engine_available(p: &XpanelOsProfile, o: &ResolvedInstallOptions) -> R
             BTreeMap::from([("reason".to_string(), serde_json::json!("host_gated"))]),
         ));
     }
-    assert_mpm_available(p, o.apache_mpm)
+    assert_mpm_available(p, o.apache_mpm)?;
+    if o.with_mail && p.role_packages(PackageRole::Dovecot).is_empty() {
+        return Err(XpanelError::new(
+            ErrorCode::EngineUnavailable,
+            format!(
+                "mail is not available on {:?} {}: it ships Dovecot 2.4, whose configuration xPanel does not write yet",
+                p.id, p.version_id
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn prepare(
@@ -803,24 +869,29 @@ fn dnf_install_actions(
     Ok(vec![exec_action(argv, None)?])
 }
 
+/// Ubuntu's universe and, where it builds for the release, the PHP PPA. On Debian the Sury PHP
+/// source is added by scripts/install.sh, which checks its signing key against a pinned
+/// fingerprint before apt trusts it.
 fn debian_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
-    let add_repo_bin = require_bin(&p.bin.add_apt_repository, "add-apt-repository")?;
-    let base_add = vec![
-        p.bin.env.clone(),
-        "LC_ALL=C.UTF-8".to_string(),
-        add_repo_bin.to_string(),
-        "-y".to_string(),
-        "-n".to_string(),
-    ];
     let mut actions = vec![apt_update_action(p)?];
     actions.extend(apt_install_actions(p, &p.bootstrap_packages)?);
-    let mut univ = base_add.clone();
-    univ.push("universe".to_string());
-    actions.push(exec_action(univ, None)?);
-    if php {
-        let mut ppa = base_add;
-        ppa.push(ONDREJ_PHP_PPA.to_string());
-        actions.push(exec_action(ppa, None)?);
+    if p.id == SupportedOsId::Ubuntu {
+        let add_repo_bin = require_bin(&p.bin.add_apt_repository, "add-apt-repository")?;
+        let base_add = vec![
+            p.bin.env.clone(),
+            "LC_ALL=C.UTF-8".to_string(),
+            add_repo_bin.to_string(),
+            "-y".to_string(),
+            "-n".to_string(),
+        ];
+        let mut univ = base_add.clone();
+        univ.push("universe".to_string());
+        actions.push(exec_action(univ, None)?);
+        if php && distribution_php(p).is_none() {
+            let mut ppa = base_add;
+            ppa.push(ONDREJ_PHP_PPA.to_string());
+            actions.push(exec_action(ppa, None)?);
+        }
     }
     actions.push(apt_update_action(p)?);
     Ok(actions)
@@ -1368,7 +1439,7 @@ pub fn install_warnings(
             ),
         });
     }
-    if profile.family == OsFamily::Debian && o.with_dns {
+    if profile.id == SupportedOsId::Ubuntu && o.with_dns {
         w.push(InstallWarning {
             code: InstallWarningCode::ResolvedStubPort53,
             message: "systemd-resolved holds 127.0.0.53:53; PowerDNS must bind explicit public addresses or the stub listener must be disabled".to_string(),
@@ -1564,6 +1635,10 @@ pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
             daemons_off: Vec::new(),
         },
     ];
+    // A system that ships no Dovecot xPanel configures has no mail feature to install.
+    if p.role_packages(PackageRole::Dovecot).is_empty() {
+        out.retain(|f| f.id != "mail");
+    }
     for &version in p.php_versions() {
         let pkgs = p.php_packages(version)?;
         let selected_by = pkgs.iter().take(1).cloned().collect();

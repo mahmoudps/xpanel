@@ -29,7 +29,7 @@ body:
     id: os
     attributes:
       label: Operating system
-      options: [Ubuntu 22.04, Ubuntu 24.04, CentOS Stream 9, CentOS Stream 10, AlmaLinux, Rocky Linux, Development machine]
+      options: [Ubuntu 22.04, Ubuntu 24.04, Ubuntu 26.04, Debian 12, Debian 13, CentOS Stream 9, CentOS Stream 10, AlmaLinux, Rocky Linux, Development machine]
     validations:
       required: true
   - type: textarea

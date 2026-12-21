@@ -10,17 +10,31 @@ const script = fileURLToPath(new URL('./install.sh', import.meta.url))
 const linux = { skip: process.platform !== 'linux' }
 const systems = {
   ubuntu: 'ID=ubuntu\nVERSION_ID="24.04"\nID_LIKE=debian\nVERSION_CODENAME=noble\n',
+  resolute: 'ID=ubuntu\nVERSION_ID="26.04"\nID_LIKE=debian\nVERSION_CODENAME=resolute\nPRETTY_NAME="Ubuntu 26.04 LTS"\n',
+  bookworm: 'ID=debian\nVERSION_ID="12"\nVERSION_CODENAME=bookworm\nPRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\n',
+  trixie: 'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n',
   rocky: 'ID="rocky"\nVERSION_ID="9.5"\nID_LIKE="rhel centos fedora"\nPLATFORM_ID="platform:el9"\n',
 }
 
-/** The dry run of the installer on one system with one first PHP version. */
-function dryRun(t, system, php) {
+const field = (stdout, name) => (stdout.split('\n').find((l) => l.startsWith(name)) ?? '').split(':').slice(1).join(':').trim()
+
+/** The dry run of the installer on one system (a name above or os-release text), with one first PHP version unless it is the default. */
+function dryRun(t, system, php, ...options) {
   const dir = mkdtempSync(join(tmpdir(), 'install-php-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  writeFileSync(join(dir, 'os-release'), systems[system])
-  const run = spawnSync('bash', [script, '--dry-run', `--os-release=${join(dir, 'os-release')}`, `--php=${php}`], { encoding: 'utf8' })
-  const line = run.stdout.split('\n').find((l) => l.startsWith('Package List')) ?? ''
-  return { status: run.status, stderr: run.stderr, packages: line.split(/\s+/).filter((p) => /php/.test(p)) }
+  writeFileSync(join(dir, 'os-release'), systems[system] ?? system)
+  const args = [script, '--dry-run', `--os-release=${join(dir, 'os-release')}`, ...(php ? [`--php=${php}`] : []), ...options]
+  const run = spawnSync('bash', args, { encoding: 'utf8' })
+  const all = field(run.stdout, 'Package List').split(/\s+/).filter(Boolean)
+  return {
+    status: run.status,
+    stderr: run.stderr,
+    php: field(run.stdout, 'PHP Version'),
+    sources: field(run.stdout, 'Repository Sources'),
+    bootstrap: field(run.stdout, 'Bootstrap Packages').split(/\s+/),
+    all,
+    packages: all.filter((p) => /php/.test(p)),
+  }
 }
 
 // Mirrors `php_packages` in rust/crates/xpanel-os: json is a package below 8.0, opcache below 8.5,
@@ -29,6 +43,9 @@ const cases = [
   ['ubuntu', '5.6', ['php5.6-json', 'php5.6-opcache', 'php5.6-zip'], []],
   ['ubuntu', '8.3', ['php8.3-opcache', 'php8.3-zip'], ['php8.3-json']],
   ['ubuntu', '8.5', ['php8.5-zip'], ['php8.5-json', 'php8.5-opcache']],
+  ['bookworm', '5.6', ['php5.6-json', 'php5.6-opcache', 'php5.6-zip'], []],
+  ['trixie', '8.6', ['php8.6-zip'], ['php8.6-json', 'php8.6-opcache']],
+  ['resolute', '8.5', ['php8.5-fpm', 'php8.5-zip'], ['php8.5-opcache']],
   ['rocky', '7.4', ['php74-php-json', 'php74-php-opcache', 'php74-php-pecl-zip'], ['php74-php-zip']],
   ['rocky', '8.5', ['php85-php-pecl-zip'], ['php85-php-json', 'php85-php-opcache']],
   ['rocky', '8.6', ['php86-php-zip'], ['php86-php-json', 'php86-php-opcache', 'php86-php-pecl-zip']],
@@ -50,4 +67,51 @@ test('the installer refuses a PHP version the system cannot build', linux, (t) =
   const unknown = dryRun(t, 'ubuntu', '9.0')
   assert.equal(unknown.status, 1)
   assert.match(unknown.stderr, /--php takes a version from 5\.6 to 8\.6/)
+  // Ubuntu 26.04 has no PHP repository yet: only its own PHP 8.5, which is also its default.
+  const older = dryRun(t, 'resolute', '8.3')
+  assert.equal(older.status, 1)
+  assert.match(older.stderr, /PHP 8\.3 is not built for this system: it has only its own PHP 8\.5\./)
+  assert.equal(dryRun(t, 'resolute').php, '8.5')
+  assert.equal(dryRun(t, 'trixie').php, '8.3')
+})
+
+// Mirrors `apt_profile_for_os` in rust/crates/xpanel-os: where PHP comes from, which systems ship a
+// Dovecot xPanel configures and a Webalizer, and the dig package every release still has.
+test('each Debian-family system takes PHP, mail and statistics from its own archives', linux, (t) => {
+  const noble = dryRun(t, 'ubuntu', '', '--with-mail', '--with-dns')
+  assert.equal(noble.status, 0, noble.stderr)
+  assert.equal(noble.sources, 'universe ppa:ondrej/php')
+  assert.ok(noble.bootstrap.includes('software-properties-common'))
+  assert.ok(noble.all.includes('webalizer') && noble.all.includes('dovecot-core'))
+
+  const bookworm = dryRun(t, 'bookworm', '', '--with-mail', '--with-dns')
+  assert.equal(bookworm.status, 0, bookworm.stderr)
+  assert.equal(bookworm.sources, 'https://packages.sury.org/php/ bookworm')
+  assert.ok(!bookworm.bootstrap.includes('software-properties-common'))
+  for (const name of ['debsuryorg-archive-keyring', 'webalizer', 'dovecot-core', 'bind9-dnsutils']) {
+    assert.ok(bookworm.all.includes(name), `${name} is missing from ${bookworm.all.join(' ')}`)
+  }
+  assert.ok(!bookworm.all.includes('dnsutils'))
+
+  for (const [system, sources] of [['resolute', 'universe'], ['trixie', 'https://packages.sury.org/php/ trixie']]) {
+    const run = dryRun(t, system, '', '--with-dns')
+    assert.equal(run.status, 0, run.stderr)
+    assert.equal(run.sources, sources)
+    assert.ok(!run.all.includes('webalizer'), `${system} ships no webalizer`)
+    const mail = dryRun(t, system, '', '--with-mail')
+    assert.equal(mail.status, 1)
+    assert.match(mail.stderr, /--with-mail is not available on .+: it ships Dovecot 2\.4, whose configuration xPanel does not write yet\./)
+  }
+})
+
+test('the installer refuses Debian and Ubuntu releases it does not install on', linux, (t) => {
+  for (const [osRelease, refusal] of [
+    ['ID=debian\nVERSION_ID="11"\nVERSION_CODENAME=bullseye\n', /Unsupported Debian version '11' \(supported: 12, 13\)/],
+    ['ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=bookworm\n', /Debian codename 'bookworm' does not match VERSION_ID '13'/],
+    ['ID=ubuntu\nVERSION_ID="25.10"\nVERSION_CODENAME=questing\n', /Unsupported Ubuntu version '25\.10' \(supported: 22\.04, 24\.04, 26\.04\)/],
+  ]) {
+    const run = dryRun(t, osRelease, '')
+    assert.equal(run.status, 1)
+    assert.match(run.stderr, refusal)
+  }
 })

@@ -34,8 +34,8 @@ xWHM → Transfers, which needs no room on the old server and keeps it serving u
   the conversion.
 - Extract the xPanel release on the server and prepare its trust files exactly as in
   [INSTALL.md, step 3](INSTALL.md#3-prepare-the-release-inputs). The commands below are run from that extracted copy.
-- Supported systems are the installer's: Ubuntu 22.04 and 24.04, AlmaLinux 9, Rocky Linux 9, CentOS Stream 9 and their
-  Enterprise Linux 10 packages. On any other system the survey refuses and names the system.
+- Supported systems are the installer's: Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, AlmaLinux 9, Rocky Linux 9,
+  CentOS Stream 9 and their Enterprise Linux 10 packages. On any other system the survey refuses and names the system.
 
 One step runs at a time: a `capture`, `convert` or `forget` started while another runs refuses at once.
 

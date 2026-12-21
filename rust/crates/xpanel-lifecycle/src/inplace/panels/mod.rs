@@ -1084,7 +1084,7 @@ fn refuse_system(host: &dyn Host, d: &Detection, f: &PanelFacts, out: &mut Vec<N
         out.push(notice(
             "os-unsupported",
             format!(
-                "xPanel installs on Ubuntu 22.04 and 24.04 and on AlmaLinux, Rocky Linux and CentOS Stream 9 and 10, not on {} {}",
+                "xPanel installs on Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, and AlmaLinux, Rocky Linux and CentOS Stream 9 and 10, not on {} {}",
                 d.os.id, d.os.version_id
             ),
             None,
@@ -1782,7 +1782,8 @@ fn os_facts(host: &dyn Host) -> OsFacts {
     let (id, version_id) = (field("ID"), field("VERSION_ID"));
     let major = version_id.split('.').next().unwrap_or("");
     let supported = match id.as_str() {
-        "ubuntu" => matches!(version_id.as_str(), "22.04" | "24.04"),
+        "ubuntu" => matches!(version_id.as_str(), "22.04" | "24.04" | "26.04"),
+        "debian" => matches!(version_id.as_str(), "12" | "13"),
         "almalinux" | "rocky" | "centos" => matches!(major, "9" | "10"),
         _ => false,
     };

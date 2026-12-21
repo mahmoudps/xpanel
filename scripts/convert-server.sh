@@ -595,14 +595,17 @@ read_os() {
   case "$OS_ID" in
     ubuntu)
       OS_FAMILY=debian
-      [[ "$OS_VERSION" == 22.04 || "$OS_VERSION" == 24.04 ]] || OS_REFUSAL="xPanel installs on Ubuntu 22.04 and 24.04, not on ${OS_NAME:-Ubuntu $OS_VERSION}" ;;
+      [[ "$OS_VERSION" == 22.04 || "$OS_VERSION" == 24.04 || "$OS_VERSION" == 26.04 ]] || OS_REFUSAL="xPanel installs on Ubuntu 22.04, 24.04 and 26.04, not on ${OS_NAME:-Ubuntu $OS_VERSION}" ;;
+    debian)
+      OS_FAMILY=debian
+      [[ "$OS_VERSION" == 12 || "$OS_VERSION" == 13 ]] || OS_REFUSAL="xPanel installs on Debian 12 and 13, not on ${OS_NAME:-Debian $OS_VERSION}" ;;
     centos | almalinux | rocky)
       OS_FAMILY=rhel
       [[ "${OS_VERSION%%.*}" == 9 || "${OS_VERSION%%.*}" == 10 ]] || OS_REFUSAL="xPanel installs on Enterprise Linux 9 and 10, not on ${OS_NAME:-$OS_ID $OS_VERSION}" ;;
     *)
       OS_FAMILY=debian
       [[ -f "$ROOT/etc/debian_version" ]] || OS_FAMILY=rhel
-      OS_REFUSAL="xPanel does not install on ${OS_NAME:-this system} (Ubuntu 22.04 and 24.04, AlmaLinux, Rocky Linux and CentOS Stream 9 and 10)" ;;
+      OS_REFUSAL="xPanel does not install on ${OS_NAME:-this system} (Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, AlmaLinux, Rocky Linux and CentOS Stream 9 and 10)" ;;
   esac
 }
 

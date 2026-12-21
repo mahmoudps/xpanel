@@ -8,12 +8,13 @@ This guide describes the Pure-Rust installer contract of this source revision: `
 
 | Requirement | Detail |
 |---|---|
-| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9. These are the five qualification profiles. The installer also accepts Enterprise Linux 10 package plans, which are not a qualification profile. |
+| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9. These are the five qualification profiles. The installer also accepts Ubuntu 26.04 LTS, Debian 12, Debian 13 and the Enterprise Linux 10 package plans. They are not qualification profiles until a real install on a lab guest proves them. Their package names were checked against each release's package index on 2026-12-21. |
+| Mail on newer systems | Ubuntu 26.04 and Debian 13 ship Dovecot 2.4. Its configuration language differs from Dovecot 2.3, and xPanel writes only the 2.3 form. The installer therefore refuses `--with-mail` on these two systems, and the panel offers no mail feature there. |
 | Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP or CyberPanel is converted with [CONVERT.md](CONVERT.md) instead. |
 | cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
 | `/home` | ext4, where the installer enables journaled user quota, or XFS mounted with `uquota` at boot. Account creation refuses until user quota is enforced. Disk limits for single sites also need XFS mounted with `prjquota`; they are optional. |
-| Kernel | The installer makes sure every bootable kernel carries the quota format modules (on Ubuntu it adds `linux-modules-extra` when needed). |
+| Kernel | The installer makes sure every bootable kernel carries the quota format modules. On Ubuntu 22.04 and 24.04 it adds `linux-modules-extra` when needed. Ubuntu 26.04 and Debian ship these modules with every kernel. |
 | SELinux | On Enterprise Linux, SELinux stays enforcing; the installer sets the ports, booleans and file contexts xPanel needs, and loads three small rule modules from `/etc/xpanel/*.cil`: the account probe connection, the OpenDKIM spool lookup, and the pipes the agent hands to systemd when it starts a confined helper. |
 | Existing services | The xPanel API and agent must not be running. Existing DNS configuration and zones are preserved, and the installer refuses to take them over without a reviewed migration. An existing MariaDB data directory is kept; it must be running with local root socket access. |
 
@@ -23,7 +24,9 @@ The live installer provisions Apache with `mpm-itk` behind nginx. It refuses oth
 
 | Profile | Repositories the installer enables |
 |---|---|
-| Ubuntu | `universe` and the `ppa:ondrej/php` PHP archive |
+| Ubuntu 22.04 and 24.04 | `universe` and the `ppa:ondrej/php` PHP archive |
+| Ubuntu 26.04 | `universe`. The PPA had published no packages for 26.04 when its index was read on 2026-12-21, so the system's own PHP is used. |
+| Debian 12 and 13 | Sury's PHP repository, `https://packages.sury.org/php/`, as `/etc/apt/sources.list.d/php.sources`. The installer unpacks the vendor's keyring package without running its scripts. It installs the key only if the keyring holds exactly the pinned primary key `1505 8500 A023 5D97 F5D1 0063 B188 E2B6 95BD 4743`. apt then installs `debsuryorg-archive-keyring` from the signed source, which keeps the key current. |
 | Enterprise Linux | CRB, EPEL and Remi. Packages the repositories lack, such as `mpm-itk`, are built from pinned upstream sources. |
 
 ### PHP versions
@@ -33,6 +36,8 @@ The versions a server can install are the ones its PHP package source builds, re
 | Profile | Source | PHP versions |
 |---|---|---|
 | Ubuntu 22.04 and 24.04 | `ppa:ondrej/php` | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
+| Ubuntu 26.04 | Ubuntu's own archive | 8.5 only |
+| Debian 12 and 13 | `packages.sury.org/php` | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
 | Enterprise Linux 9 | Remi (`remi-safe`) | 7.4, 8.0 to 8.6 |
 
 - **Software, PHP** offers exactly that list for the server it runs on. Asking for another version is refused with the
@@ -45,10 +50,13 @@ The versions a server can install are the ones its PHP package source builds, re
 - The package set follows what each version builds in: `json` is its own package below PHP 8.0 and `opcache` below
   8.5; on Enterprise Linux `zip` is `pecl-zip` below 8.6 and `zip` from 8.6.
 - The panel's own PHP tools (phpMyAdmin, phpPgAdmin) run on a version from 7.4 to 8.4, the range their packaged
-  releases support, whatever versions the sites use. OpenLiteSpeed's PHP is offered for 7.4 to 8.4.
+  releases support, whatever versions the sites use. OpenLiteSpeed's PHP is offered for 7.4 to 8.4. Ubuntu 26.04 has
+  no PHP in that range, so phpMyAdmin has no PHP to run on there.
+- On Ubuntu 26.04 the default `--php` is 8.5, its only version. The installer refuses any other version there
+  ("PHP 8.3 is not built for this system: it has only its own PHP 8.5").
 - Enterprise Linux 10 uses the same Remi rule; its package list was not read on that date.
 
-The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL, Redis, certbot, nftables, quota tools, the Web Disk and calendar servers, and the statistics engines. The `--with-*` options add the optional services listed in [step 5](#5-install). Target hosts do **not** require Node.js, pnpm, or a C compiler; release archives carry compiled Rust binaries (`rust/bin/*`) and the prebuilt static SPA (`apps/ui/dist/`).
+The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL, Redis, certbot, nftables, quota tools, the Web Disk and calendar servers, and the statistics engines. Ubuntu 26.04 and Debian 13 no longer package Webalizer, so AWStats is their statistics engine. The `--with-*` options add the optional services listed in [step 5](#5-install). Target hosts do **not** require Node.js, pnpm, or a C compiler; release archives carry compiled Rust binaries (`rust/bin/*`) and the prebuilt static SPA (`apps/ui/dist/`).
 
 ## 2. Plan DNS and the firewall
 
@@ -147,8 +155,8 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 |---|---|
 | `--new-install` | Required for live provisioning: an authenticated, versioned release under `/opt/xpanel/releases/<version>` with the `/opt/xpanel/current` link |
 | `--artifact`, `--artifact-sha256`, `--release-trust-file`, `--release-keys-file` | The authenticated release inputs from [step 3](#3-prepare-the-release-inputs) |
-| `--php=8.3` | PHP version for the default pool (default `8.3`): any version this system builds, see [PHP versions](#php-versions); another is refused before anything is installed |
-| `--with-mail` | Postfix, Dovecot with LMTP, Sieve and full-text search, and OpenDKIM |
+| `--php=8.3` | PHP version for the default pool (default `8.3`, on Ubuntu 26.04 `8.5`): any version this system builds, see [PHP versions](#php-versions); another is refused before anything is installed |
+| `--with-mail` | Postfix, Dovecot with LMTP, Sieve and full-text search, and OpenDKIM. Refused on Ubuntu 26.04 and Debian 13, which ship Dovecot 2.4 |
 | `--with-dns --dns-address=IP` | PowerDNS with the BIND backend on an address assigned to this host |
 | `--with-ftp` | Pure-FTPd |
 | `--with-mariadb` | MariaDB with protected local administrator access |
