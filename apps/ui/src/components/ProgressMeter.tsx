@@ -1,0 +1,228 @@
+import { CheckCircle2, Circle, Loader2, MinusCircle, XCircle } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { formatBytes, formatDuration, formatPercent, formatRate } from '../lib/formatters.ts'
+import { useI18n } from '../lib/i18n.tsx'
+import { useRunningJobs, type JobStatus, type JobView, type Meter, type MeterStep } from '../lib/jobs.ts'
+import { stateLabel } from '../lib/state-labels.ts'
+import { Bdi } from './Bdi.tsx'
+import { Button } from './Button.tsx'
+import { StatusBadge, type StatusTone } from './StatusBadge.tsx'
+
+const TONES: Record<JobStatus, StatusTone> = {
+  queued: 'neutral',
+  running: 'info',
+  succeeded: 'ok',
+  failed: 'bad',
+  cancelled: 'warn',
+}
+
+const STEP_ICONS: Record<MeterStep['state'], ReactNode> = {
+  pending: <Circle className="size-4 shrink-0 text-text-2" aria-hidden="true" />,
+  running: <Loader2 className="size-4 shrink-0 text-accent motion-safe:animate-spin" aria-hidden="true" />,
+  done: <CheckCircle2 className="size-4 shrink-0 text-ok" aria-hidden="true" />,
+  failed: <XCircle className="size-4 shrink-0 text-bad" aria-hidden="true" />,
+  skipped: <MinusCircle className="size-4 shrink-0 text-text-2" aria-hidden="true" />,
+}
+
+export interface ProgressBarProps {
+  /** 0 to 100 when the share is measured; absent shows work going on without a share. */
+  readonly percent?: number
+  readonly label: string
+  readonly valueText: string
+}
+
+/**
+ * A bar for measured work, or the platform's moving bar with no share when the total is not
+ * known. The native element carries the progressbar role and fills from the inline start.
+ */
+export function ProgressBar({ percent, label, valueText }: ProgressBarProps) {
+  const measured = typeof percent === 'number' && Number.isFinite(percent)
+  return (
+    <progress
+      aria-label={label}
+      aria-valuetext={valueText}
+      max={100}
+      value={measured ? Math.min(100, Math.max(0, percent)) : undefined}
+      className="block h-2 w-full overflow-hidden rounded-pill accent-accent"
+    />
+  )
+}
+
+export interface ProgressMeterProps {
+  readonly title: string
+  readonly status: JobStatus
+  readonly meter: Meter | null
+  /** The reason a failed or stopped run gives. */
+  readonly error?: string | null
+  /** A share the work reports without a meter (host jobs). */
+  readonly percent?: number
+  readonly onCancel?: () => void
+  readonly cancelRequested?: boolean
+  /** Names of steps the catalog does not hold, such as a host job's own step titles. */
+  readonly stepTitles?: Readonly<Record<string, string>>
+}
+
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [active])
+  return now
+}
+
+/**
+ * The live progress of one backup, restore or transfer: its bar, steps, current item, counts,
+ * bytes, speed, elapsed time and, only when the server measured it, the time left.
+ */
+export function ProgressMeter({ title, status, meter, error, percent, onCancel, cancelRequested = false, stepTitles }: ProgressMeterProps) {
+  const { t, locale } = useI18n()
+  const running = status === 'running' || status === 'queued'
+  const now = useNow(running)
+  const phaseLabel = (id: string) => {
+    const key = `progress.phase.${id}`
+    const label = t(key)
+    return label !== key ? label : stepTitles?.[id] ?? stateLabel(locale, id)
+  }
+  const statusLabel = t(`progress.status.${status}`)
+  const phase = meter?.phase ? phaseLabel(meter.phase) : statusLabel
+  const share = meter?.percent ?? (running && percent && percent > 0 ? percent : undefined)
+  const finishedShare = status === 'succeeded' ? 100 : share
+  const valueText = finishedShare !== undefined
+    ? t('progress.valueText', { percent: formatPercent(finishedShare, locale), phase })
+    : running ? t('progress.unmeasured', { phase }) : statusLabel
+
+  const started = meter ? Date.parse(meter.startedAt) : NaN
+  const ended = running ? now : meter ? Date.parse(meter.updatedAt) : NaN
+  const elapsed = Number.isFinite(started) && Number.isFinite(ended) ? Math.max(0, (ended - started) / 1000) : undefined
+
+  // Announce a new step or the end, never each byte count.
+  const announcement = !running
+    ? status === 'failed' && error ? t('progress.announceFailed', { reason: error }) : statusLabel
+    : phase
+  const [spoken, setSpoken] = useState('')
+  const first = useRef(true)
+  useEffect(() => {
+    if (first.current) {
+      first.current = false
+      return
+    }
+    setSpoken(announcement)
+  }, [announcement])
+
+  const facts: { key: string; label: string; value: ReactNode }[] = []
+  if (meter?.unit && meter.done !== undefined) {
+    facts.push({
+      key: 'count',
+      label: t(`progress.unit.${meter.unit}`),
+      value: <Bdi>{meter.total !== undefined ? t('progress.of', { done: meter.done, total: meter.total }) : meter.done}</Bdi>,
+    })
+  }
+  if (meter?.item) facts.push({ key: 'item', label: t('progress.item'), value: <Bdi className="wrap-anywhere">{meter.item}</Bdi> })
+  if (meter?.bytes !== undefined) {
+    const done = formatBytes(meter.bytes, locale)
+    facts.push({
+      key: 'bytes',
+      label: t('progress.bytes'),
+      value: <Bdi>{meter.bytesTotal !== undefined ? t('progress.of', { done, total: formatBytes(meter.bytesTotal, locale) }) : done}</Bdi>,
+    })
+  }
+  if (running && meter?.rate !== undefined) facts.push({ key: 'rate', label: t('progress.rate'), value: <Bdi>{formatRate(meter.rate, locale)}</Bdi> })
+  if (elapsed !== undefined) facts.push({ key: 'elapsed', label: t('progress.elapsed'), value: <Bdi>{formatDuration(elapsed, locale)}</Bdi> })
+  if (running && meter?.etaSeconds !== undefined) {
+    facts.push({ key: 'eta', label: t('progress.eta'), value: <Bdi>{formatDuration(meter.etaSeconds, locale)}</Bdi> })
+  }
+  const steps = meter?.steps ?? []
+
+  return (
+    <section aria-label={title} className="grid gap-4 rounded-control border border-line bg-subtle p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="min-w-0 flex-1 text-[13px] leading-(--ds-lh-13) font-semibold text-text wrap-anywhere">{title}</h3>
+        <StatusBadge tone={TONES[status]} label={running ? phase : statusLabel} />
+        {onCancel && running && (
+          <Button size="sm" variant="secondary" onClick={onCancel} disabled={cancelRequested} loading={cancelRequested}>
+            {cancelRequested ? t('progress.stopping') : t('progress.stop')}
+          </Button>
+        )}
+      </div>
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <ProgressBar percent={finishedShare} label={title} valueText={valueText} />
+        </div>
+        {finishedShare !== undefined && (
+          <Bdi className="text-[13px] font-medium tabular-nums text-text">{formatPercent(finishedShare, locale)}</Bdi>
+        )}
+      </div>
+      {facts.length > 0 && (
+        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+          {facts.map(fact => (
+            <div key={fact.key} className="grid min-w-0 content-start gap-2">
+              <dt className="text-[12px] leading-(--ds-lh-12) text-text-2">{fact.label}</dt>
+              <dd className="text-[13px] leading-(--ds-lh-13) font-medium tabular-nums text-text min-w-0">{fact.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {steps.length > 1 && (
+        <ol aria-label={t('progress.steps')} className="flex flex-wrap gap-x-4 gap-y-2">
+          {steps.map(step => (
+            <li key={step.id} className="flex items-center gap-2 text-[13px] leading-(--ds-lh-13) text-text-2">
+              {STEP_ICONS[step.state]}
+              <span>{phaseLabel(step.id)}</span>
+              <span className="sr-only">{t(`progress.step.${step.state}`)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {status === 'failed' && error && (
+        <p className="text-[13px] leading-(--ds-lh-13) text-bad wrap-anywhere">{error}</p>
+      )}
+      <p className="sr-only" aria-live="polite">{spoken}</p>
+    </section>
+  )
+}
+
+export interface JobProgressProps {
+  readonly job: JobView
+  readonly title?: string
+  readonly onCancel?: () => void
+}
+
+/** A job's live progress; it stops between accounts when the job can be stopped. */
+export function JobProgress({ job, title, onCancel }: JobProgressProps) {
+  const { t } = useI18n()
+  const jobTitle = (view: JobView) => {
+    const key = `progress.kind.${view.kind.replaceAll('.', '_')}`
+    const label = t(key)
+    return label === key ? view.summary : label
+  }
+  return (
+    <ProgressMeter
+      title={title ?? jobTitle(job)}
+      status={job.status}
+      meter={job.meter}
+      error={job.error}
+      percent={job.progress}
+      onCancel={job.cancellable ? onCancel : undefined}
+      cancelRequested={job.cancelRequested}
+      stepTitles={Object.fromEntries(job.steps.map(step => [step.id, step.title]))}
+    />
+  )
+}
+
+export interface RunningJobsProps {
+  /** `backup.`, `restore.`: the kinds this page starts. */
+  readonly kindPrefix: string
+  /** The job the page follows itself, shown by its own `JobProgress`. */
+  readonly except?: string | null
+  readonly onCancel?: (job: JobView) => void
+}
+
+/** The progress of every job of a kind that runs now, the ones started before a reload too. */
+export function RunningJobs({ kindPrefix, except, onCancel }: RunningJobsProps) {
+  const jobs = useRunningJobs(kindPrefix).filter(job => job.id !== except)
+  return jobs.map(job => (
+    <JobProgress key={job.id} job={job} onCancel={onCancel ? () => onCancel(job) : undefined} />
+  ))
+}

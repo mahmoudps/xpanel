@@ -16,6 +16,7 @@ use crate::backups::{
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{HostAction, LinuxHostExecutor};
+use crate::job_progress;
 use crate::peer_auth::open_nofollow_readonly;
 use crate::ports::{AccountRecord, DatabaseRecord, DnsZoneRecord, ServiceUserRecord};
 
@@ -284,6 +285,9 @@ pub async fn stage_database_dumps(
                 })
                 .await?;
         }
+        if !owned.is_empty() {
+            job_progress::phase("databases");
+        }
         for (engine, name) in &owned {
             let file = stage.join(dump_member(engine, name));
             let file_s = file.to_string_lossy().into_owned();
@@ -291,15 +295,20 @@ pub async fn stage_database_dumps(
                 Some(deadline) => bounded_writer(argv, remaining, deadline, executor.timeout),
                 None => Ok(argv),
             };
+            // The dump's size so far is the bytes of this phase; a dump has no known total.
             if *engine == "mariadb" {
                 let dump = crate::mariadb_ops::admin_args(crate::mariadb_ops::client_bin(&[
                     "/usr/bin/mariadb-dump",
                     "/usr/bin/mysqldump",
                 ])?);
-                exec(
-                    executor,
-                    writer(mariadb_dump_argv(dump, name, &file_s))?,
+                job_progress::watch_size(
+                    &file,
                     None,
+                    exec(
+                        executor,
+                        writer(mariadb_dump_argv(dump, name, &file_s))?,
+                        None,
+                    ),
                 )
                 .await?;
             } else {
@@ -308,9 +317,13 @@ pub async fn stage_database_dumps(
                     end.saturating_duration_since(Instant::now())
                         .min(executor.timeout)
                 });
-                executor
-                    .run_pipeline(&reader, None, &writer(sink)?, None, timeout)
-                    .await?;
+                let sink = writer(sink)?;
+                job_progress::watch_size(
+                    &file,
+                    None,
+                    executor.run_pipeline(&reader, None, &sink, None, timeout),
+                )
+                .await?;
             }
             if let Some(deadline) = local_deadline {
                 let meta = std::fs::symlink_metadata(&file).map_err(|_| local_unavailable())?;
@@ -964,7 +977,10 @@ pub async fn components(
             let members = list_members(executor, &path, file).await?;
             let archived = archived_databases(&members);
             let mut restored = Vec::new();
-            for name in &wanted {
+            job_progress::phase("databases");
+            for (index, name) in wanted.iter().enumerate() {
+                job_progress::units(index as u64, Some(wanted.len() as u64), "databases");
+                job_progress::item(Some(name));
                 let Some((engine, _, _)) = archived.iter().find(|(_, n, _)| n == name) else {
                     return Err(xpanel_err(
                         ErrorCode::NotFound,
@@ -993,6 +1009,8 @@ pub async fn components(
                 }
                 restored.push(name.clone());
             }
+            job_progress::units(wanted.len() as u64, Some(wanted.len() as u64), "databases");
+            job_progress::item(None);
             Ok(json!({ "file": file, "restored": { "databases": restored } }))
         }
         "zones" => {
@@ -1994,6 +2012,7 @@ pub async fn restore_home(
             &unchanged,
         ));
     }
+    job_progress::phase("recovery");
     let recovery = crate::backups::create_account_backup(
         executor,
         root,
@@ -2027,6 +2046,7 @@ pub async fn restore_home(
         ("verificationRequired", json!(true)),
         ("recoveryFile", json!(recovery.file)),
     ];
+    job_progress::phase("files");
     let restored = async {
         // A differential's unchanged files come from its full, mail and its settings left out.
         let chain = open_chain(executor, root, account, file).await?;
@@ -2059,6 +2079,7 @@ pub async fn restore_home(
             &inspect,
         ));
     }
+    job_progress::phase("verify");
     let after = read_home(executor, account).await.ok();
     let read_back = after.as_ref().is_some_and(|home| {
         reviewed["rows"]

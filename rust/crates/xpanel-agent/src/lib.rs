@@ -84,6 +84,7 @@ pub mod identity_provider;
 pub mod inplace_adopt;
 mod inplace_migration;
 pub mod integrations;
+pub mod job_progress;
 pub mod leech_protection;
 pub mod lifecycle_client;
 mod lifecycle_hooks;
@@ -348,6 +349,8 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         executor.clone(),
         backup_root.clone(),
     ));
+    // Backup and restore jobs left running by a stopped agent have an unknown outcome.
+    backups.tracked().settle_interrupted().await;
     crate::backups::spawn_scheduler(backups.clone());
 
     let upgrade_sock = env_path(

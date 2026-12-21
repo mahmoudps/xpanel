@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
+import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -10,8 +10,10 @@ import { formatPercent } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { jobStatusBadge } from '../monitoring/i18n.ts'
-import type { HostJobLogPayload, HostJobView } from '../monitoring/types.ts'
+import type { HostJobLogPayload } from '../monitoring/types.ts'
+import type { JobView } from '../../../lib/jobs.ts'
 import { parseApiFailure } from './shared.tsx'
+import { JobProgress, ProgressBar } from '../../../components/ProgressMeter.tsx'
 
 export interface PackageJob {
   readonly id: string
@@ -108,10 +110,13 @@ export function PackageProgress({ job }: { readonly job: PackageJob }) {
     verifying: t('softwareCenter.verifying'),
   }
   const label = job.cancelRequested ? t('softwareCenter.cancelling') : phases[job.phase]
+  const share = job.progress !== null ? formatPercent(job.progress, locale) : null
   return (
     <div role="status" className="grid gap-2 text-[13px] font-medium text-text">
-      <span>{label} {job.progress !== null && <Bdi className="tabular-nums">{formatPercent(job.progress, locale)}</Bdi>}</span>
-      <progress className="w-full max-w-36 h-2 accent-accent" aria-label={label} max={100} value={job.progress ?? undefined} />
+      <span>{label} {share && <Bdi className="tabular-nums">{share}</Bdi>}</span>
+      <div className="max-w-36">
+        <ProgressBar percent={job.progress ?? undefined} label={label} valueText={share ? `${share}, ${label}` : label} />
+      </div>
     </div>
   )
 }
@@ -156,7 +161,7 @@ export function PackageLogs({ id, onClose }: { readonly id: string; readonly onC
   const following = useRef(true)
   const { data, error, stale, reload } = useLiveResource(async signal => {
     const path = `/api/jobs/${encodeURIComponent(id)}`
-    const { job } = await apiGet<{ job: HostJobView }>(path, { signal })
+    const { job } = await apiGet<{ job: JobView }>(path, { signal })
     const log = await apiGet<HostJobLogPayload>(`${path}/log`, { signal })
     return { job, text: log.text }
   }, { topics: ['job'], deps: [id, locale] })
@@ -198,7 +203,7 @@ export function PackageLogs({ id, onClose }: { readonly id: string; readonly onC
 export function PackageResult({ id, onLog }: { readonly id: string; readonly onLog: (jobId: string) => void }) {
   const { t, locale } = useI18n()
   const { data, error, stale, reload } = useLiveResource(
-    signal => apiGet<{ job: HostJobView }>(`/api/jobs/${encodeURIComponent(id)}`, { signal }),
+    signal => apiGet<{ job: JobView }>(`/api/jobs/${encodeURIComponent(id)}`, { signal }),
     { topics: ['job'], deps: [id, locale] },
   )
   const job = data?.job
@@ -206,11 +211,12 @@ export function PackageResult({ id, onLog }: { readonly id: string; readonly onL
   if (error || stale) return <ErrorState message={error?.message ?? t('softwareCenter.stale')} onRetry={() => void reload()} />
   if (!job) return null
   return (
-    <div role="status" className="flex flex-wrap items-center gap-4">
-      <StatusBadge {...jobStatusBadge(job.status, locale)} />
-      <span className="wrap-anywhere"><IsolatedText text={job.summary} tokens={job.summaryValues} /></span>
-      {job.referenceCode && <Bdi className="font-mono">{job.referenceCode}</Bdi>}
-      <Button size="sm" onClick={() => onLog(id)}>{t('softwareCenter.logs')}</Button>
+    <div className="grid gap-2">
+      <JobProgress job={job} title={job.summary} />
+      <div className="flex flex-wrap items-center gap-4">
+        {job.referenceCode && <Bdi className="font-mono">{job.referenceCode}</Bdi>}
+        <Button size="sm" onClick={() => onLog(id)}>{t('softwareCenter.logs')}</Button>
+      </div>
     </div>
   )
 }

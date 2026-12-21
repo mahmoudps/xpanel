@@ -3,6 +3,8 @@
 //! Every doveadm argv is fixed and names exactly one saved mailbox login after `-u`.
 
 use std::sync::Arc;
+use time::OffsetDateTime;
+use xpanel_core::progress::{Outcome, Tracker};
 
 use crate::host_jobs::job_summary;
 use serde_json::{Value, json};
@@ -312,7 +314,20 @@ async fn spawn(
     let operation = operation.to_owned();
     tokio::spawn(async move {
         let mut results = Vec::new();
-        for m in &wanted {
+        let mut meter = Tracker::new(&[], OffsetDateTime::now_utc());
+        let count = wanted.len() as u64;
+        for (index, m) in wanted.iter().enumerate() {
+            // One save a mailbox: at most 32, each a doveadm run of its own.
+            meter.units(
+                index as u64,
+                Some(count),
+                "mailboxes",
+                OffsetDateTime::now_utc(),
+            );
+            meter.item(Some(m), OffsetDateTime::now_utc());
+            running.detail["meter"] = json!(meter.progress());
+            running.updated_at = now_iso_utc();
+            let _ = db.update_durable_job(running.clone()).await;
             let mut ran = true;
             for step in job_argv(&operation, m).unwrap_or_default() {
                 ran = ran && output(&executor, &step).await.is_some();
@@ -325,6 +340,18 @@ async fn spawn(
             results.push(json!({ "mailbox": m, "ok": ran && check["state"] == "read" }));
         }
         let ok = results.iter().all(|r| r["ok"] == true);
+        let now = OffsetDateTime::now_utc();
+        meter.units(count, Some(count), "mailboxes", now);
+        meter.item(None, now);
+        meter.finish(
+            if ok {
+                Outcome::Succeeded
+            } else {
+                Outcome::Failed
+            },
+            now,
+        );
+        running.detail["meter"] = json!(meter.progress());
         running.status = if ok { "succeeded" } else { "failed" }.to_owned();
         running.error = (!ok).then(|| "doveadm did not finish for every mailbox".to_owned());
         running.checkpoint = Some(json!({ "checked": results.len(), "results": results }));

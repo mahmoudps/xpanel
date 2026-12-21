@@ -1,5 +1,5 @@
 import { Play, RefreshCw, Save } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -26,6 +26,8 @@ import {
   type StatItem,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { cancelJob, useJobRun, useRunningJobs, type JobStarted } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import {
@@ -156,7 +158,16 @@ export default function BackupsPage(props: WorkspacePageProps) {
     } catch (runsErr) {
       return { ws, runs: null, runsError: runsErr }
     }
-  })
+  }, { topics: ['state'] })
+  // Runs in progress, the scheduler's included; the ledger is read again when one ends.
+  const runJob = useJobRun()
+  const followedRun = runJob.job
+  const runningIds = useRunningJobs('backup.run').map(job => job.id).join(',')
+  const seenRuns = useRef<string | null>(null)
+  useEffect(() => {
+    if (seenRuns.current !== null && seenRuns.current !== runningIds) void loadAll()
+    seenRuns.current = runningIds
+  }, [runningIds, loadAll])
   const workspace = data?.ws ?? null
   const runsData = data?.runs ?? null
   const runsUnavailableReason = data?.runsError ? extractErrorInfo(data.runsError, locale).message : null
@@ -217,21 +228,26 @@ export default function BackupsPage(props: WorkspacePageProps) {
     if (!workspace || !runsData) return
     setStartingRun(true)
     try {
-      const res = await apiPost<{ runId: string; state: string }>('/api/backups/workspace/runs', {
+      const started = apiPost<JobStarted>('/api/backups/workspace/runs', {
         expectedRevision: workspace.revision,
         expectedRunsRevision: runsData.revision,
       })
-      pushToast({
-        title: bi(locale, 'Backup run started', 'بدأ تشغيل النسخ الاحتياطي'),
-        description: res.runId,
-        tone: 'ok',
-      })
-      await loadAll()
+      await started
+      // The run's outcome shows in its progress and in the runs list.
+      void runJob.follow(started).catch(() => undefined)
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: bi(locale, 'Could not start the backup', 'تعذر بدء النسخ الاحتياطي'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       setStartingRun(false)
+    }
+  }
+
+  const stopRun = async (id: string) => {
+    try {
+      await cancelJob(id)
+    } catch (err) {
+      pushToast({ title: extractErrorInfo(err, locale).message, tone: 'bad' })
     }
   }
 
@@ -441,6 +457,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
           },
         ]}
       />
+      {followedRun && <JobProgress job={followedRun} onCancel={() => void stopRun(followedRun.id)} />}
+      <RunningJobs kindPrefix="backup.run" except={followedRun?.id} onCancel={job => void stopRun(job.id)} />
 
       {error ? (
         <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void loadAll()} />

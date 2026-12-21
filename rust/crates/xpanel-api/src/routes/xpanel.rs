@@ -4,7 +4,7 @@
 
 use crate::AppState;
 use crate::routes::{
-    ApiError, AuditScope, CallerContext, ensure_allowed_single_query, ensure_no_query,
+    ApiError, AuditScope, CallerContext, agent_reply, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
     normalize_domain_name, parse_json_object, parse_json_value, reject_unknown_keys,
     require_any_entry_point, require_entry_point,
@@ -255,6 +255,8 @@ pub fn router() -> Router<AppState> {
             "/api/account/backups/{backup}/restore",
             post(account_backups_restore),
         )
+        .route("/api/account/jobs", get(account_jobs_list))
+        .route("/api/account/jobs/{id}", get(account_job_get))
         .route(
             "/api/account/backups/{backup}/download",
             get(account_backups_download),
@@ -4953,7 +4955,77 @@ async fn account_backups_create(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_status(res, StatusCode::CREATED))
+    agent_reply(&state, &caller, &headers, res, StatusCode::CREATED).await
+}
+
+/// The jobs of the signed-in account, newest first: what runs now (`status=running`) is how a
+/// page shows the progress of work it started before a reload. `kindPrefix` and `limit` filter;
+/// the account is always the caller's own.
+async fn account_jobs_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/account/jobs",
+        "jobs.read",
+    )
+    .await?;
+    let mut query: Vec<String> = q
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split_once('=').map_or(*pair, |(k, _)| k);
+            matches!(key, "status" | "kindPrefix" | "limit")
+        })
+        .map(str::to_owned)
+        .collect();
+    query.push(format!("accountId={}", account.id));
+    let res = state
+        .db_op(
+            Some(&caller),
+            "jobs.list",
+            json!({ "query": query.join("&"), "locale": super::reader_locale(&headers) }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+/// One job of the signed-in account, such as the backup or restore it started, with its live
+/// progress. A job of another account, or of the server, is answered as missing.
+async fn account_job_get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        &format!("/api/account/jobs/{id}"),
+        "jobs.read",
+    )
+    .await?;
+    let missing = || ApiError::unchanged(ErrorCode::NotFound, "job not found");
+    let res = state
+        .db_op(
+            Some(&caller),
+            "jobs.get",
+            json!({ "id": id, "locale": super::reader_locale(&headers) }),
+        )
+        .await
+        .map_err(|_| missing())?;
+    if res.pointer("/job/accountId").and_then(Value::as_str) != Some(account.id.as_str()) {
+        return Err(missing());
+    }
+    Ok(json_response(json!({ "job": res["job"] })))
 }
 
 async fn account_backups_preview(
@@ -5015,7 +5087,7 @@ async fn account_backups_restore(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn account_backups_download(
@@ -5144,7 +5216,7 @@ async fn file_restoration_action(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 /// Mail, panel settings and the trash come back to an owner only with a full account restore,
@@ -5298,7 +5370,7 @@ async fn website_backups_run(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn databases_list(

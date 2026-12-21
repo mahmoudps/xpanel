@@ -23,7 +23,7 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import type { HostJobView } from '../monitoring/types.ts'
+import type { JobView } from '../../../lib/jobs.ts'
 import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
 
 export const INPLACE_PHASES = ['preflight', 'snapshot', 'stage', 'cutover', 'verify', 'cleanup'] as const
@@ -215,7 +215,7 @@ export function filterMapping(rows: readonly InplaceMapping[], filter: MappingFi
 const removalTarget = (item: InplaceRemoval) => item.path ?? item.package ?? item.unit ?? item.database ?? ''
 
 /** The toast a finished verification, rollback or cleanup job ends with. */
-export function jobOutcome(locale: LocaleCode, action: InplaceAction, job: Pick<HostJobView, 'status' | 'error'>): ToastInput {
+export function jobOutcome(locale: LocaleCode, action: InplaceAction, job: Pick<JobView, 'status' | 'error'>): ToastInput {
   const ok = job.status === 'succeeded'
   const titles: Record<InplaceAction, readonly [string, string, string, string]> = {
     verify: ['The checks ran again', 'أُعيد تشغيل الفحوص', 'The checks did not all pass', 'لم تنجح كل الفحوص'],
@@ -650,7 +650,7 @@ export function InplaceMigrations({ locale }: { readonly locale: LocaleCode }) {
     const timer = window.setInterval(() => {
       void (async () => {
         try {
-          const res = await apiGet<{ readonly job: HostJobView }>(`/api/jobs/${encodeURIComponent(job.id)}`)
+          const res = await apiGet<{ readonly job: JobView }>(`/api/jobs/${encodeURIComponent(job.id)}`)
           if (done) return
           await reloadDetail()
           if (res.job.status === 'queued' || res.job.status === 'running') return

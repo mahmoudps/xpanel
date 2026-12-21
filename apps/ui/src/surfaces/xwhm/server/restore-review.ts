@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { JobView } from '../../../lib/jobs.ts'
 
 export interface ArchiveIdentity {
   readonly file: string
@@ -138,6 +139,13 @@ export function restoreVerified(result: RestoreResult, preview: MailPreview | Fi
 export interface PartsResult {
   readonly file: string
   readonly restored: { readonly databases: readonly string[]; readonly zones: readonly string[] }
+}
+
+/** What `parts` answers: the result at once, or the zones restored and the databases' job. */
+export interface PartsReply {
+  readonly file?: string
+  readonly job?: JobView
+  readonly restored: { readonly databases?: readonly string[]; readonly zones: readonly string[] }
 }
 
 export function partsVerified(result: PartsResult, file: string, databases: readonly string[], zones: readonly string[]) {

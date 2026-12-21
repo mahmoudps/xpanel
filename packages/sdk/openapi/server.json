@@ -7930,16 +7930,248 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "runId": {
-                      "type": "string"
-                    },
-                    "state": {
-                      "type": "string"
+                    "job": {
+                      "properties": {
+                        "accountId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "actor": {
+                          "type": "string"
+                        },
+                        "cancelRequested": {
+                          "type": "boolean"
+                        },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "logBytes": {
+                          "type": "number"
+                        },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "progress": {
+                          "type": "number"
+                        },
+                        "referenceCode": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "result": {},
+                        "startedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "queued",
+                            "running",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "items": {
+                            "properties": {
+                              "durationMs": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "exitCode": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "finishedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "startedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "examples": [
+                                  "failed",
+                                  "pending",
+                                  "running",
+                                  "skipped",
+                                  "succeeded",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "titleValues": {
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "summaryValues": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "verification": {
+                          "properties": {
+                            "detail": {
+                              "type": "object"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
                     }
                   },
                   "required": [
-                    "runId",
-                    "state"
+                    "job"
                   ],
                   "type": "object"
                 }
@@ -17987,12 +18219,35 @@
                           "cancelRequested": {
                             "type": "boolean"
                           },
+                          "cancellable": {
+                            "type": "boolean"
+                          },
                           "createdAt": {
                             "type": "string"
                           },
                           "error": {
                             "type": [
                               "string",
+                              "null"
+                            ]
+                          },
+                          "failure": {
+                            "properties": {
+                              "code": {
+                                "type": "string"
+                              },
+                              "detail": {
+                                "type": "object"
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "number"
+                              }
+                            },
+                            "type": [
+                              "object",
                               "null"
                             ]
                           },
@@ -18017,6 +18272,56 @@
                           "logBytes": {
                             "type": "number"
                           },
+                          "meter": {
+                            "properties": {
+                              "bytes": {
+                                "type": "number"
+                              },
+                              "bytesTotal": {
+                                "type": "number"
+                              },
+                              "done": {
+                                "type": "number"
+                              },
+                              "etaSeconds": {
+                                "type": "number"
+                              },
+                              "item": {
+                                "type": "string"
+                              },
+                              "percent": {
+                                "type": "number"
+                              },
+                              "phase": {
+                                "type": "string"
+                              },
+                              "rate": {
+                                "type": "number"
+                              },
+                              "startedAt": {
+                                "type": "string"
+                              },
+                              "steps": {
+                                "items": {
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "total": {
+                                "type": "number"
+                              },
+                              "unit": {
+                                "type": "string"
+                              },
+                              "updatedAt": {
+                                "type": "string"
+                              }
+                            },
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
                           "progress": {
                             "type": "number"
                           },
@@ -18026,6 +18331,7 @@
                               "null"
                             ]
                           },
+                          "result": {},
                           "startedAt": {
                             "type": [
                               "string",
@@ -18102,6 +18408,9 @@
                               "type": "string"
                             },
                             "type": "array"
+                          },
+                          "updatedAt": {
+                            "type": "string"
                           },
                           "verification": {
                             "properties": {
@@ -18194,12 +18503,35 @@
                         "cancelRequested": {
                           "type": "boolean"
                         },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
                         "createdAt": {
                           "type": "string"
                         },
                         "error": {
                           "type": [
                             "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "type": [
+                            "object",
                             "null"
                           ]
                         },
@@ -18224,6 +18556,71 @@
                         "logBytes": {
                           "type": "number"
                         },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
                         "progress": {
                           "type": "number"
                         },
@@ -18233,6 +18630,7 @@
                             "null"
                           ]
                         },
+                        "result": {},
                         "startedAt": {
                           "type": [
                             "string",
@@ -18309,6 +18707,9 @@
                             "type": "string"
                           },
                           "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
                         },
                         "verification": {
                           "properties": {
@@ -18384,7 +18785,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -18410,12 +18813,35 @@
                         "cancelRequested": {
                           "type": "boolean"
                         },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
                         "createdAt": {
                           "type": "string"
                         },
                         "error": {
                           "type": [
                             "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "type": [
+                            "object",
                             "null"
                           ]
                         },
@@ -18440,6 +18866,71 @@
                         "logBytes": {
                           "type": "number"
                         },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
                         "progress": {
                           "type": "number"
                         },
@@ -18449,6 +18940,7 @@
                             "null"
                           ]
                         },
+                        "result": {},
                         "startedAt": {
                           "type": [
                             "string",
@@ -18525,6 +19017,9 @@
                             "type": "string"
                           },
                           "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
                         },
                         "verification": {
                           "properties": {
@@ -53819,25 +54314,248 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "reconcile": {
-                      "examples": [
-                        "applied",
-                        "failed",
-                        "noop"
-                      ],
-                      "type": "string"
-                    },
-                    "restored": {
-                      "type": "number"
-                    },
-                    "skipped": {
-                      "type": "number"
+                    "job": {
+                      "properties": {
+                        "accountId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "actor": {
+                          "type": "string"
+                        },
+                        "cancelRequested": {
+                          "type": "boolean"
+                        },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "logBytes": {
+                          "type": "number"
+                        },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "progress": {
+                          "type": "number"
+                        },
+                        "referenceCode": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "result": {},
+                        "startedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "queued",
+                            "running",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "items": {
+                            "properties": {
+                              "durationMs": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "exitCode": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "finishedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "startedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "examples": [
+                                  "failed",
+                                  "pending",
+                                  "running",
+                                  "skipped",
+                                  "succeeded",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "titleValues": {
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "summaryValues": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "verification": {
+                          "properties": {
+                            "detail": {
+                              "type": "object"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
                     }
                   },
                   "required": [
-                    "reconcile",
-                    "restored",
-                    "skipped"
+                    "job"
                   ],
                   "type": "object"
                 }
@@ -73115,7 +73833,253 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "accountId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "actor": {
+                          "type": "string"
+                        },
+                        "cancelRequested": {
+                          "type": "boolean"
+                        },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "logBytes": {
+                          "type": "number"
+                        },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "progress": {
+                          "type": "number"
+                        },
+                        "referenceCode": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "result": {},
+                        "startedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "queued",
+                            "running",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "items": {
+                            "properties": {
+                              "durationMs": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "exitCode": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "finishedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "startedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "examples": [
+                                  "failed",
+                                  "pending",
+                                  "running",
+                                  "skipped",
+                                  "succeeded",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "titleValues": {
+                                "type": "object"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "summaryValues": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "verification": {
+                          "properties": {
+                            "detail": {
+                              "type": "object"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."

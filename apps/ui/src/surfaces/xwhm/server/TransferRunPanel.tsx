@@ -16,26 +16,18 @@ import {
 import { apiPatch } from '../../../lib/api-client.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { formatBytes, formatDuration, formatPercent } from '../../../lib/formatters.ts'
+import { formatBytes } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import { ProgressMeter } from '../../../components/ProgressMeter.tsx'
 import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
 import type { TransferAccountProgress, TransferRevertImpact, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
 
 // Final states of a run; a session in one of them can be removed.
 export const TRANSFER_FINAL_STATES = ['completed', 'failed', 'cancelled']
 
-/** The copied share of a package and, from the speed so far, the seconds left. */
-export function copyProgress(
-  progress: { readonly bytes?: number; readonly copied?: number; readonly phaseStartedAt?: string } | null,
-  now = Date.now(),
-): { share: number; secondsLeft: number | null } | null {
-  if (!progress?.bytes || progress.copied === undefined) return null
-  const share = Math.min(progress.copied / progress.bytes, 1)
-  const elapsed = progress.phaseStartedAt ? (now - Date.parse(progress.phaseStartedAt)) / 1000 : NaN
-  const secondsLeft = progress.copied > 0 && elapsed > 0
-    ? Math.round((elapsed * (progress.bytes - progress.copied)) / progress.copied)
-    : null
-  return { share, secondsLeft }
-}
+// An account between its first and its final phase; its meter shows above the table.
+const moving = (progress: TransferAccountProgress | null): boolean =>
+  Boolean(progress && !['pending', 'done', 'failed'].includes(progress.phase))
 
 export function sessionStateTone(state: string): 'ok' | 'warn' | 'bad' | 'info' | 'neutral' {
   if (state === 'completed') return 'ok'
@@ -112,6 +104,7 @@ interface TransferRunPanelProps {
 /** One run as it moves: each account's phase, what was copied and checked, with stop, retry and revert. */
 export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelProps) {
   const { pushToast } = useToast()
+  const { t } = useI18n()
   const { session, summary } = entry
   const [busy, setBusy] = useState(false)
   const [revertPreview, setRevertPreview] = useState<TransferRevertImpact | null>(null)
@@ -209,7 +202,6 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
         const since = row.progress?.phaseStartedAt && phase !== 'done' && phase !== 'failed'
           ? formatTimestamp(row.progress.phaseStartedAt, locale)
           : null
-        const copy = phase === 'copying' ? copyProgress(row.progress) : null
         return (
           <div className="space-y-1">
             <StatusBadge tone={tone} label={stateLabel(locale, phase)} />
@@ -218,14 +210,6 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
                 {size && <Bdi>{size}</Bdi>}
                 {size && since && ' · '}
                 {since && <>{bi(locale, 'Since', 'منذ')} <Bdi>{since}</Bdi></>}
-              </p>
-            )}
-            {copy && (
-              <p className="text-[12px] text-muted">
-                <Bdi>{formatPercent(copy.share * 100, locale)}</Bdi>
-                {copy.secondsLeft !== null && (
-                  <> · {bi(locale, 'About', 'حوالي')} <Bdi>{formatDuration(copy.secondsLeft, locale)}</Bdi> {bi(locale, 'left', 'متبقية')}</>
-                )}
               </p>
             )}
             {row.result?.recoveryRequired && (phase === 'done' || phase === 'failed') ? (
@@ -361,6 +345,14 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
             'إعادة المحاولة غير متاحة. قد تظل سجلات DNS أو حركة البريد موجّهة إلى الوجهة. افحص الرسائل والبيانات الجديدة على الخادمين قبل بدء نقل جديد.',
           )} />
         ) : session.error && TRANSFER_FINAL_STATES.includes(session.state) && <ErrorState message={session.error} />}
+        {rows.filter(row => moving(row.progress)).map(row => (
+          <ProgressMeter
+            key={row.source}
+            title={t('progress.kind.transfer_account', { account: `\u2068${row.source}\u2069` })}
+            status="running"
+            meter={row.progress?.meter ?? null}
+          />
+        ))}
         <DataTable
           rows={rows}
           columns={columns}

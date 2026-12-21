@@ -22,6 +22,8 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
@@ -75,6 +77,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const [overwriteRestore, setOverwriteRestore] = useState(false)
 
   const [creatingBackup, setCreatingBackup] = useState(false)
+  const restoreJob = useJobRun()
   const [restoreTarget, setRestoreTarget] = useState<PanelBackupRow | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<PanelBackupRow | null>(null)
   const [previewing, setPreviewing] = useState(false)
@@ -104,11 +107,20 @@ export default function PanelDataPage(props: WorkspacePageProps) {
 
   const handleRestoreSnapshot = async () => {
     if (!restoreTarget) return
-    const res = await apiPost<{ restored: number; skipped: number; reconcile: 'applied' | 'noop' | 'failed' }>('/api/server/panel-backups', {
+    // A refusal before the restore starts stays in the dialog; the restore itself runs as a job.
+    const started = apiPost<JobStarted>('/api/server/panel-backups', {
       op: 'restore',
       file: restoreTarget.file,
       overwrite: overwriteRestore,
     })
+    await started
+    void restoreJob.follow<{ restored: number; skipped: number; reconcile: 'applied' | 'noop' | 'failed' }>(started)
+      .then(restoredSnapshot, (err: unknown) => {
+        pushToast({ tone: 'bad', title: extractErrorInfo(err, locale).message })
+      })
+  }
+
+  const restoredSnapshot = async (res: { restored: number; skipped: number; reconcile: 'applied' | 'noop' | 'failed' }) => {
     const applied = res.reconcile !== 'failed'
     pushToast({
       tone: applied ? 'ok' : 'warn',
@@ -325,6 +337,8 @@ export default function PanelDataPage(props: WorkspacePageProps) {
           },
         ]}
       />
+      {restoreJob.job && <JobProgress job={restoreJob.job} />}
+      <RunningJobs kindPrefix="restore.panel" except={restoreJob.job?.id} />
 
       {loading ? (
         <Skeleton heightClass="h-60" />

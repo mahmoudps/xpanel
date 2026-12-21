@@ -63,6 +63,8 @@ Local CLI API operations run through `xwhmapi` / `xuapi` over `AF_UNIX` sockets 
 
 Everyday server commands read `xwhmapi <noun> <verb> [<target>] [key=value ...]`; `xwhmapi --help` lists them. Each is one API call with the same authorization, validation and audit as the web, and values given after the target replace its defaults.
 
+A call that starts a job (a backup, a restore, a scheduled run started by hand) waits for it and shows its progress on standard error: one redrawn line on a terminal, one line a step otherwise. `--json` writes the progress as one JSON object a line on standard output (`{"event":"progress","job":{...}}`), then the result line; `--no-wait` prints the `202` reply with the job and returns at once. The result is what the work answered, and the exit status is the job's: `0` done, `2` refused (the job failed with a `4xx` reason), `3` failed or its state could not be read, `4` stopped before it finished. Stopping the command does not stop the job; `xwhmapi jobs get_item id=<job>` (`xuapi jobs get_item` for the account's own) reads it again.
+
 | Command | Does |
 |---|---|
 | `server status` | Health, load and counts (`GET /api/server/overview`) |
@@ -246,6 +248,10 @@ The backup tools are implemented in source and subject to native qualification (
 
 - **xWHM > Backups & transfers:** schedules, account selection and compression; destinations; account and file restore.
 - **xPanel > Files > Backup:** the account owner's own backups and file restoration.
+
+Backups and restores run as jobs: the request answers `202` with the job, and its meter (steps, current item, done of total units, bytes, speed, and the time left only when the total is known) updates live through `job.changed`. A scheduled or manual run can be stopped between accounts (`POST /api/jobs/{id}/cancel`); the accounts not reached are recorded as cancelled and no retention runs. A job left running when the agent stopped is marked failed with an unknown outcome on the next start: check the result before running it again. Transfers show the same meter per account in the session's progress.
+
+Every long job carries the same meter in its `detail.meter`, written at most once a second. Jobs of the host job runner (package installs and removals, PHP versions and extensions, database engine changes, containers, Composer, the web stack, repairs, antivirus scans, system updates, swap, home moves, in-place verify, rollback and cleanup) show their steps, done of total steps, and the package manager's own percent during a package transaction; every one can be stopped before its next step. Website snapshots, restores and extracts (`backup.website`, `restore.website`, `restore.website-extract`), a manual AutoSSL run (`ssl.autossl.run`, domains checked of total), mailbox maintenance (mailboxes done of total) and the server benchmark run as jobs of the agent too, and a run left behind by a stopped agent is marked failed with an unknown outcome. An account owner reads its own jobs at `/api/account/jobs` and `/api/account/jobs/{id}` (`xuapi jobs list`, `xuapi jobs get_item`).
 
 Each scheduled run writes one archive per account and a control-state snapshot (`xpanel-control-<timestamp>.tar.gz` or `.tar.zst`) holding a copy of the control database, under `/var/lib/xpanel/backups`. An archive is verified by a full read-back (gzip CRC or zstd frame checksum) before upload.
 

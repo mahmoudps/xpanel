@@ -392,6 +392,42 @@ pub fn json_response(body: Value) -> Response {
     json_status(body, StatusCode::OK)
 }
 
+/// The job the agent started (`{"job": {"id": …}}`) as `/api/jobs/{id}` shows it; `None` when the
+/// agent answered at once.
+pub async fn started_job(
+    state: &AppState,
+    caller: &CallerContext,
+    headers: &HeaderMap,
+    res: &Value,
+) -> Result<Option<Value>, ApiError> {
+    let Some(id) = res.pointer("/job/id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let mut read = state
+        .db_op(
+            Some(caller),
+            "jobs.get",
+            json!({ "id": id, "locale": reader_locale(headers) }),
+        )
+        .await?;
+    Ok(Some(read["job"].take()))
+}
+
+/// Answers what the agent answered: `202` with the job it started, which pages and the CLI
+/// follow, or its reply with `ok`.
+pub async fn agent_reply(
+    state: &AppState,
+    caller: &CallerContext,
+    headers: &HeaderMap,
+    res: Value,
+    ok: StatusCode,
+) -> Result<Response, ApiError> {
+    Ok(match started_job(state, caller, headers, &res).await? {
+        Some(job) => json_status(json!({ "job": job }), StatusCode::ACCEPTED),
+        None => json_status(res, ok),
+    })
+}
+
 /// Serializes `body` as JSON with the given `StatusCode` and canonical security headers.
 pub fn json_status(body: Value, status: StatusCode) -> Response {
     let serialized = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_owned());

@@ -624,7 +624,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("GET /host/backups/runs ") {
                         r#"{"revision":"runs-rev","lastScheduledAt":"2026-12-16T02:00:00Z","scheduler":{"state":"running","tickSeconds":300},"runs":[{"id":"r1","trigger":"scheduled","state":"succeeded","startedAt":"2026-12-16T02:00:00Z","finishedAt":"2026-12-16T02:01:00Z","accounts":[{"username":"alice","archive":"xpanel-backup-alice-20261216T020000Z.tar.gz","outcome":"created"}]}]}"#
                     } else if head.starts_with("POST /host/backups/runs ") {
-                        r#"{"id":"r2","runId":"r2","state":"succeeded"}"#
+                        r#"{"job":{"id":"6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11"}}"#
                     } else if head.starts_with("GET /accounts/alice/backups/files/list ") {
                         r#"{"archives":[{"file":"xpanel-backup-alice-20261216T020000Z.tar.gz","bytes":10,"integrity":"unverified"}]}"#
                     } else if head.starts_with("GET /accounts/alice/backups ") {
@@ -897,7 +897,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("POST /host/panel-backups/")
                         && head.contains("/restore ")
                     {
-                        r#"{"restored":2,"skipped":0,"skippedItems":[],"total":2,"overwrite":true,"reconcile":"applied"}"#
+                        r#"{"job":{"id":"8e3d2c1b-4a5f-4d6e-9f70-2b3c4d5e6f70"}}"#
                     } else if head.starts_with("POST /host/accounts/repair/run ") {
                         if head.contains("ownership") {
                             r#"{"accounts":1,"job":{"id":"job-11","kind":"accounts.repair.ownership","status":"queued"},"reconcile":null}"#
@@ -1019,13 +1019,15 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         // The archived saved records, read back and validated by the agent.
                         r#"{"file":"xpanel-backup-alice-20261216T020000Z.tar.gz","zones":[{"name":"alice.example.test","records":[{"id":"22222222-2222-4222-8222-222222222222","zone":"alice.example.test","name":"www","type":"A","ttl":300,"content":"203.0.113.99","priority":null}]}]}"#
                     } else if head.starts_with("POST /accounts/alice/backups/components/parts ") {
-                        r#"{"file":"xpanel-backup-alice-20261216T020000Z.tar.gz","restored":{"databases":["alice_wp"]}}"#
+                        // The databases load as a job, which the test saves as the agent would.
+                        r#"{"job":{"id":"7d2c1b9e-3f4a-4c5d-8e6f-1a2b3c4d5e6f"}}"#
                     } else if head.starts_with("GET /accounts/alice/website-backups/") {
                         r#"{"archive":"streamed"}"#
                     } else if head.starts_with("GET /accounts/alice/website-backups") {
                         r#"{"context":{"accountId":"a"},"domains":[],"databases":[],"contactEmail":"alice@example.test","job":null,"available":true,"reason":null,"selected":null}"#
                     } else if head.starts_with("POST /accounts/alice/website-backups ") {
-                        r#"{"operationId":"op-1","kind":"create"}"#
+                        // The snapshot runs as a job, which the test saves as the agent would.
+                        r#"{"job":{"id":"9f4e3d2c-5b6a-4e7f-8a90-3c4d5e6f7081"}}"#
                     } else if head.starts_with("GET /host/web-stats/status ") {
                         r#"{"engines":{"awstats":true,"webalizer":false},"geoip":{"installed":true,"month":"2026-12"},"lastRunAt":null,"nextRunAt":null,"running":false,"bandwidth":null,"behind":[]}"#
                     } else if head.starts_with("POST /host/web-stats/process ") {
@@ -9067,6 +9069,24 @@ async fn backup_schedule_runs_and_restores_reach_the_agent_for_root_only() {
     assert_eq!(st, StatusCode::OK, "{runs}");
     assert_eq!(runs["revision"], json!("runs-rev"));
     assert_eq!(runs["runs"][0]["accounts"][0]["username"], json!("alice"));
+    // The agent saves the run's job in the shared jobs table; the page follows that job.
+    xpanel_db::repos::jobs::enqueue_durable_job(
+        fix.base_state.db.as_ref().unwrap(),
+        &xpanel_db::repos::jobs::EnqueueDurableJobInput {
+            id: Some("6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11".into()),
+            kind: "backup.run".into(),
+            account_id: None,
+            actor: "root".into(),
+            summary: Some("Back up 1 accounts (manual)".into()),
+            detail: BTreeMap::new(),
+            log_path: None,
+            idempotency_key: None,
+            request_fingerprint: None,
+            target_revision: None,
+            max_attempts: Some(1),
+        },
+    )
+    .unwrap();
     let (st, started) = req(
         Method::POST,
         "/api/backups/workspace/runs",
@@ -9074,7 +9094,11 @@ async fn backup_schedule_runs_and_restores_reach_the_agent_for_root_only() {
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
-    assert_eq!(started["runId"], json!("r2"));
+    assert_eq!(
+        started["job"]["id"],
+        json!("6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11")
+    );
+    assert_eq!(started["job"]["kind"], json!("backup.run"));
     assert!(
         agent_log(&fix).contains(r#"POST /host/backups/runs HTTP/1.1 {"usernames":["alice"]}"#),
         "{}",
@@ -9093,13 +9117,19 @@ async fn backup_schedule_runs_and_restores_reach_the_agent_for_root_only() {
     let (st, archives) = req(Method::GET, "/api/backups/files/alice", None).await;
     assert_eq!(st, StatusCode::OK, "{archives}");
     assert_eq!(archives["archives"][0]["integrity"], json!("unverified"));
+    seed_agent_job(
+        &fix,
+        "7d2c1b9e-3f4a-4c5d-8e6f-1a2b3c4d5e6f",
+        "restore.databases",
+        None,
+    );
     let (st, _) = req(
         Method::POST,
         "/api/backups/components/alice/parts",
         Some(json!({ "file": "xpanel-backup-alice-20261216T020000Z.tar.gz", "expectedArchiveSha256": "x", "databases": ["alice_wp"], "zones": [] })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::ACCEPTED);
     assert!(agent_log(&fix).contains("POST /accounts/alice/backups/components/parts"));
 
     // A reseller sees none of root's accounts and cannot touch the schedule or their archives.
@@ -9437,6 +9467,73 @@ async fn host_jobs_read_back_with_their_steps_for_root_only() {
         matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
         "{st}"
     );
+}
+
+#[tokio::test]
+async fn account_jobs_show_their_progress_to_their_owner_only() {
+    use xpanel_db::repos::jobs::{EnqueueDurableJobInput, enqueue_durable_job, update_job_detail};
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let db = fix.base_state.db.as_ref().unwrap().clone();
+    let alice = test_store(&fix).get_account("alice").unwrap().unwrap();
+    let job = |account_id: String| {
+        enqueue_durable_job(
+            &db,
+            &EnqueueDurableJobInput {
+                id: None,
+                kind: "backup.account".into(),
+                account_id: Some(account_id),
+                actor: "alice".into(),
+                summary: Some("Back up account alice".into()),
+                detail: BTreeMap::new(),
+                log_path: None,
+                idempotency_key: None,
+                request_fingerprint: None,
+                target_revision: None,
+                max_attempts: Some(1),
+            },
+        )
+        .unwrap()
+        .job
+    };
+    let own = job(alice.id.clone());
+    let other = job(uuid::Uuid::new_v4().to_string());
+    let detail: BTreeMap<String, Value> = [
+        (
+            "meter".to_owned(),
+            json!({"steps":[{"id":"archive","state":"running"}],"phase":"archive","bytes":4096,"startedAt":"2026-12-21T10:00:00Z","updatedAt":"2026-12-21T10:00:05Z"}),
+        ),
+        ("cancellable".to_owned(), json!(false)),
+    ]
+    .into_iter()
+    .collect();
+    update_job_detail(&db, &own.id, &detail).unwrap();
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
+    let cookie = cookie.unwrap();
+    let read = |id: String| {
+        let (router, cookie) = (&router, &cookie);
+        async move {
+            let path: &'static str = Box::leak(format!("/api/account/jobs/{id}").into_boxed_str());
+            authed_request(
+                router,
+                EntryPoint::Xpanel,
+                Method::GET,
+                path,
+                cookie,
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    let (st, got) = read(own.id.clone()).await;
+    assert_eq!(st, StatusCode::OK, "{got}");
+    assert_eq!(got["job"]["meter"]["phase"], json!("archive"));
+    assert_eq!(got["job"]["meter"]["bytes"], json!(4096));
+    assert_eq!(got["job"]["cancellable"], json!(false));
+    assert!(got["job"]["detail"].get("meter").is_none(), "{got}");
+    let (st, _) = read(other.id.clone()).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -24012,6 +24109,27 @@ async fn an_account_cannot_change_or_delete_a_neighbours_cron_job() {
     assert_eq!(kept.account_id, bob);
 }
 
+/// Saves the job a fake agent answers it started, as the real agent saves it in the shared table.
+fn seed_agent_job(fix: &TestFixture, id: &str, kind: &str, account_id: Option<&str>) {
+    xpanel_db::repos::jobs::enqueue_durable_job(
+        fix.base_state.db.as_ref().unwrap(),
+        &xpanel_db::repos::jobs::EnqueueDurableJobInput {
+            id: Some(id.into()),
+            kind: kind.into(),
+            account_id: account_id.map(str::to_owned),
+            actor: "root".into(),
+            summary: Some(kind.into()),
+            detail: BTreeMap::new(),
+            log_path: None,
+            idempotency_key: None,
+            request_fingerprint: None,
+            target_revision: None,
+            max_attempts: Some(1),
+        },
+    )
+    .unwrap();
+}
+
 #[tokio::test]
 async fn panel_snapshot_restore_and_delete_reach_their_agent_routes_and_never_snapshot() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
@@ -24034,9 +24152,15 @@ async fn panel_snapshot_restore_and_delete_reach_their_agent_routes_and_never_sn
         }
     };
     let file = "xpanel-control-20261216T020000Z.tar.gz";
+    seed_agent_job(
+        &fix,
+        "8e3d2c1b-4a5f-4d6e-9f70-2b3c4d5e6f70",
+        "restore.panel",
+        None,
+    );
     let (st, res) = req(json!({ "op": "restore", "file": file, "overwrite": true })).await;
-    assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["reconcile"], json!("applied"));
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["kind"], json!("restore.panel"));
     let (st, res) = req(json!({ "op": "delete", "file": file })).await;
     assert_eq!(st, StatusCode::OK, "{res}");
     let log = agent_log(&fix);
@@ -28679,6 +28803,12 @@ async fn website_backups_forward_the_chosen_site_and_stream_downloads_for_the_ow
     }
     assert_eq!(agent_log(&fix), before, "no bad selector reaches the host");
     let op = json!({ "op": "create", "domainId": site, "databases": [], "notify": null });
+    seed_agent_job(
+        &fix,
+        "9f4e3d2c-5b6a-4e7f-8a90-3c4d5e6f7081",
+        "backup.website",
+        None,
+    );
     let (st, res) = owner_mailx(
         &s,
         Method::POST,
@@ -28686,7 +28816,8 @@ async fn website_backups_forward_the_chosen_site_and_stream_downloads_for_the_ow
         Some(op.clone()),
     )
     .await;
-    assert!(st.is_success(), "{st} {res}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["kind"], "backup.website");
     let log = agent_log(&fix);
     let line = log
         .lines()
@@ -28783,6 +28914,13 @@ async fn archived_zones_are_restored_as_saved_records_and_applied() {
     assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
     assert_eq!(agent_log(&fix), before);
 
+    // The zones are restored at once; the databases' job is followed.
+    seed_agent_job(
+        &fix,
+        "7d2c1b9e-3f4a-4c5d-8e6f-1a2b3c4d5e6f",
+        "restore.databases",
+        Some(alice_id.as_str()),
+    );
     let (st, res) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -28793,12 +28931,13 @@ async fn archived_zones_are_restored_as_saved_records_and_applied() {
         Some(parts(json!(["alice.example.test"]), json!(["alice_wp"]))),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
     let res = data(res);
     assert_eq!(
-        res["restored"],
-        json!({ "databases": ["alice_wp"], "zones": ["alice.example.test"] })
+        res["job"]["id"],
+        json!("7d2c1b9e-3f4a-4c5d-8e6f-1a2b3c4d5e6f")
     );
+    assert_eq!(res["restored"], json!({ "zones": ["alice.example.test"] }));
     let zone = saved_json(
         &fix,
         &paths::zone(Scope::Account("alice"), "alice.example.test"),

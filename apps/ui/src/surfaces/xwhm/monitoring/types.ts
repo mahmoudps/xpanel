@@ -110,41 +110,6 @@ export interface ServerOverviewPayload {
   readonly recentAudit: readonly AuditEntry[]
 }
 
-export type HostJobStepState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'unknown'
-
-export interface HostJobStep {
-  readonly id: string
-  readonly title: string
-  readonly titleValues?: Readonly<Record<string, string>>
-  readonly state: HostJobStepState
-  readonly exitCode: number | null
-  readonly startedAt?: string | null
-  readonly finishedAt?: string | null
-  readonly durationMs?: number | null
-}
-
-export interface HostJobView {
-  readonly id: string
-  readonly referenceCode: string | null
-  readonly kind: string
-  readonly status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
-  readonly progress: number
-  /** In the reader's language; `summaryValues` are the technical values in it. */
-  readonly summary: string
-  readonly summaryValues: readonly string[]
-  readonly accountId: string | null
-  readonly actor: string
-  readonly createdAt: string
-  readonly startedAt: string | null
-  readonly finishedAt: string | null
-  readonly steps: readonly HostJobStep[]
-  readonly error: string | null
-  readonly failureClass: 'retryable' | 'permanent' | 'unknown_outcome' | null
-  readonly cancelRequested: boolean
-  readonly verification: { readonly ok: boolean; readonly detail: Record<string, unknown> } | null
-  readonly logBytes: number
-}
-
 export interface HostJobLogPayload {
   readonly offset: number
   readonly nextOffset: number

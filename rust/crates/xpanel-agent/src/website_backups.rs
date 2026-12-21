@@ -18,6 +18,7 @@ use crate::backup_restore::{dump_engine, mariadb_dump_argv, postgres_dump_argv, 
 use crate::backups::sha256_file_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{DEFAULT_MAX_OUTPUT_BYTES, HostAction, LinuxHostExecutor};
+use crate::job_progress;
 use crate::peer_auth::{AgentCallerIdentity, CallerRole};
 use crate::ports::{AccountRecord, DatabaseRecord, ServiceUserRecord, now_iso_utc};
 use crate::routes::AgentAppState;
@@ -637,9 +638,23 @@ pub async fn mutate(
             Some(m)
         }
     };
+    let (kind, steps): (&'static str, &'static [&'static str]) = match &req {
+        Request::Create { .. } => ("backup.website", &["archive", "databases"]),
+        Request::Restore { .. } => ("restore.website", &["recovery", "files", "databases"]),
+        _ => ("restore.website-extract", &["files"]),
+    };
+    let spec = job_progress::JobSpec {
+        kind,
+        account_id: Some(acc.account.id.clone()),
+        actor: caller.actor.clone(),
+        summary: format!("Website {} of {domain_id} for {user}", req.kind()),
+        steps,
+        cancellable: false,
+    };
     claim(&user, &job)?;
-    let reply = json!({ "operationId": job.id, "kind": job.kind });
-    tokio::spawn(async move {
+    let slot = user.clone();
+    let tracked = state.backups.tracked();
+    let work = async move {
         let long = LinuxHostExecutor::with_limits(
             JOB_TIMEOUT.as_millis() as u64,
             DEFAULT_MAX_OUTPUT_BYTES,
@@ -716,8 +731,23 @@ pub async fn mutate(
             })
             .await;
         release(&acc.account.username);
-    });
-    Ok((202, reply))
+        result
+    };
+    match tracked.start(spec, work).await {
+        Ok(started) => {
+            // The account's slot names the job row, so a reader that reloads can follow it.
+            if let Ok(mut jobs) = RUNNING.lock()
+                && let Some(slot) = jobs.get_mut(&slot)
+            {
+                slot.id.clone_from(&started.id);
+            }
+            Ok((202, json!({ "job": started })))
+        }
+        Err(e) => {
+            release(&slot);
+            Err(e)
+        }
+    }
 }
 
 async fn dump(
@@ -792,26 +822,37 @@ async fn create(
     let made: Result<Manifest> = async {
         let site_bytes = bytes_of(executor, user, &format!("{}/{path}", acc.account.home)).await;
         let archive = target.join(ARCHIVE);
-        executor
-            // GNU tar exits 1 when a file of a live site changed while it was read.
-            .run_pipeline_accepting(
-                &create_argv(&acc.account.home, path),
-                Some(user),
-                &[0, 1],
-                &dd_argv(&archive),
-                None,
-                JOB_TIMEOUT,
+        job_progress::phase("archive");
+        // The archive is compressed: its size has no known total, so it shows bytes and rate.
+        job_progress::watch_size(
+            &archive,
+            None,
+            executor
+                // GNU tar exits 1 when a file of a live site changed while it was read.
+                .run_pipeline_accepting(
+                    &create_argv(&acc.account.home, path),
+                    Some(user),
+                    &[0, 1],
+                    &dd_argv(&archive),
+                    None,
+                    JOB_TIMEOUT,
+                ),
+        )
+        .await
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the site files could not be archived",
             )
-            .await
-            .map_err(|_| {
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    "the site files could not be archived",
-                )
-            })?;
+        })?;
         let own = own_databases(&state.store.list_databases(&acc.account.id)?, acc);
         let mut dumps = Vec::new();
-        for name in databases {
+        if !databases.is_empty() {
+            job_progress::phase("databases");
+        }
+        for (done, name) in databases.iter().enumerate() {
+            job_progress::units(done as u64, Some(databases.len() as u64), "databases");
+            job_progress::item(Some(name));
             let (_, engine) = own
                 .iter()
                 .find(|(n, _)| n == name)
@@ -823,6 +864,7 @@ async fn create(
                 sha256,
             });
         }
+        job_progress::item(None);
         let manifest = Manifest {
             id: id.clone(),
             created_at: now_iso_utc(),
@@ -881,6 +923,7 @@ async fn restore(
     ));
     let files: Result<()> = async {
         if clean {
+            job_progress::phase("recovery");
             executor
                 .run_pipeline(
                     &create_argv(home, &m.path),
@@ -915,6 +958,7 @@ async fn restore(
                 ));
             }
         }
+        job_progress::phase("files");
         let put = executor
             .run_pipeline(
                 &cat_argv(&archive),
@@ -946,8 +990,11 @@ async fn restore(
     remove(executor, &rollback).await;
     files?;
     let (mut restored, mut failed) = (Vec::new(), Vec::new());
-    if with_databases {
-        for d in &m.databases {
+    if with_databases && !m.databases.is_empty() {
+        job_progress::phase("databases");
+        for (done, d) in m.databases.iter().enumerate() {
+            job_progress::units(done as u64, Some(m.databases.len() as u64), "databases");
+            job_progress::item(Some(&d.name));
             let dump_file = target.join(format!("{}.sql", d.name));
             let before = target.join(format!(".rollback-{}.sql", d.name));
             let ok = async {
@@ -1001,6 +1048,7 @@ async fn extract(
             "the restore folder already exists",
         ));
     }
+    job_progress::phase("files");
     executor
         .run_pipeline(
             &cat_argv(&target.join(ARCHIVE)),

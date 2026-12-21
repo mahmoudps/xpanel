@@ -5,6 +5,7 @@ import { useI18n } from '../lib/i18n.tsx'
 import { Bdi } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { Card, CardFooter } from './Card.tsx'
+import { ProgressBar } from './ProgressMeter.tsx'
 import { StatusBadge } from './StatusBadge.tsx'
 
 export interface WizardStep {
@@ -234,12 +235,13 @@ export function Wizard({
               </div>
               {(percent !== undefined || jobProgress.status === 'running') && (
                 <div className="flex items-center gap-3">
-                  <progress
-                    max={100}
-                    value={percent}
-                    aria-label={t('wizard.liveProgressTitle')}
-                    className="min-w-0 flex-1 h-2 rounded-pill overflow-hidden"
-                  />
+                  <div className="min-w-0 flex-1">
+                    <ProgressBar
+                      percent={percent}
+                      label={t('wizard.liveProgressTitle')}
+                      valueText={percent !== undefined ? `${percent}%, ${jobProgress.message}` : jobProgress.message}
+                    />
+                  </div>
                   {percent !== undefined && (
                     <Bdi className="text-[13px] font-medium tabular-nums text-text">{percent}%</Bdi>
                   )}

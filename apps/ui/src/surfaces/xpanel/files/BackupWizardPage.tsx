@@ -31,6 +31,8 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { Wizard, type WizardStep } from '../../../components/Wizard.tsx'
 import { apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -244,6 +246,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     [archivesLoadError, locale],
   )
   const [creatingBackup, setCreatingBackup] = useState(false)
+  const backupJob = useJobRun()
+  const restoreJob = useJobRun()
   const [websiteDeleteId, setWebsiteDeleteId] = useState<string | null>(null)
   const [diffDrawerArchive, setDiffDrawerArchive] = useState<string | null>(null)
   const [diffLoading, setDiffLoading] = useState(false)
@@ -339,12 +343,12 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     setWizardBusy(true)
     setWizardError(null)
     try {
-      const res = await apiPost<RestorationResultView>('/api/account/file-restoration/restore', {
+      const res = await restoreJob.follow<RestorationResultView>(apiPost<JobStarted>('/api/account/file-restoration/restore', {
         file: openedArchive.archive.file,
         paths: [...selectedPaths].sort(),
         destination: restoreDestMode,
         expectedRevision: restorePreview.revision,
-      })
+      }))
       setRestoreResult(res)
       pushToast({
         title: bi(locale, 'Partial restore completed', 'اكتملت الاستعادة الجزئية'),
@@ -383,7 +387,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const handleCreateAccountBackup = async () => {
     setCreatingBackup(true)
     try {
-      const res = await apiPost<{ backup: AccountBackupArchive }>('/api/account/backups', {})
+      const res = await backupJob.follow<{ backup: AccountBackupArchive }>(apiPost<JobStarted>('/api/account/backups', {}))
       await loadAccountArchives()
       pushToast({
         title: bi(locale, 'Backup archive created', 'تم إنشاء نسخة احتياطية'),
@@ -417,16 +421,22 @@ export function BackupWizardPage(props: WorkspacePageProps) {
 
   const handleConfirmFullRestore = async () => {
     if (!fullRestoreTarget || !username) return
-    await apiPost(`/api/account/backups/${encodeURIComponent(fullRestoreTarget.file)}/restore`, {
+    // A refusal before the restore starts stays in the dialog; the restore itself runs as a job.
+    const started = apiPost<JobStarted>(`/api/account/backups/${encodeURIComponent(fullRestoreTarget.file)}/restore`, {
       expectedRevision: fullRestoreTarget.revision,
       confirmation: username,
     })
+    await started
     setDiffDrawerArchive(null)
-    await loadAccountArchives()
-    pushToast({
-      title: bi(locale, 'Home files restored', 'تمت استعادة ملفات الحساب'),
-      description: bi(locale, 'A separate recovery archive was retained before replacement.', 'تم حفظ نسخة استرداد منفصلة قبل الاستبدال.'),
-      tone: 'ok',
+    void restoreJob.follow(started).then(async () => {
+      await loadAccountArchives()
+      pushToast({
+        title: bi(locale, 'Home files restored', 'تمت استعادة ملفات الحساب'),
+        description: bi(locale, 'A separate recovery archive was retained before replacement.', 'تم حفظ نسخة استرداد منفصلة قبل الاستبدال.'),
+        tone: 'ok',
+      })
+    }, (err: unknown) => {
+      pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
     })
   }
 
@@ -866,6 +876,10 @@ export function BackupWizardPage(props: WorkspacePageProps) {
           },
         ]}
       />
+      {backupJob.job && <JobProgress job={backupJob.job} />}
+      {restoreJob.job && <JobProgress job={restoreJob.job} />}
+      <RunningJobs kindPrefix="backup." except={backupJob.job?.id} />
+      <RunningJobs kindPrefix="restore." except={restoreJob.job?.id} />
 
       <Tabs
         value={tab}
@@ -1019,17 +1033,16 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                             size="sm"
                             disabled={!websiteView.available || Boolean(websiteView.job)}
                             onClick={() => {
-                              void apiPost('/api/account/website-backups', {
+                              const started = apiPost<JobStarted>('/api/account/website-backups', {
                                 op: 'create',
                                 domainId: websiteDomainId,
                                 databases: websiteView.databases,
                                 notify: websiteView.contactEmail || null,
-                              }).then(() => {
-                                pushToast({ title: bi(locale, 'Website backup started', 'بدأ النسخ الاحتياطي للموقع'), tone: 'ok' })
-                                void loadWebsiteAndSchedule()
-                              }, (err: unknown) => {
-                                pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
                               })
+                              void started.then(() => loadWebsiteAndSchedule(), () => undefined)
+                              void backupJob.follow(started).catch((err: unknown) => {
+                                pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+                              }).finally(() => void loadWebsiteAndSchedule())
                             }}
                           >
                             {bi(locale, 'Snapshot site', 'لقطة للموقع')}
@@ -1065,16 +1078,15 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                                   leadingIcon={<RotateCcw className="size-3.5" />}
                                   disabled={!websiteView.available || Boolean(websiteView.job)}
                                   onClick={() => {
-                                    void apiPost('/api/account/website-backups', {
+                                    const started = apiPost<JobStarted>('/api/account/website-backups', {
                                       op: 'extract',
                                       domainId: websiteDomainId,
                                       id: snap.id,
-                                    }).then(() => {
-                                      pushToast({ title: bi(locale, 'Extraction started', 'بدأ الاستخراج إلى مجلد جديد'), tone: 'ok' })
-                                      void loadWebsiteAndSchedule()
-                                    }, (err: unknown) => {
-                                      pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
                                     })
+                                    void started.then(() => loadWebsiteAndSchedule(), () => undefined)
+                                    void restoreJob.follow(started).catch((err: unknown) => {
+                                      pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+                                    }).finally(() => void loadWebsiteAndSchedule())
                                   }}
                                 >
                                   {bi(locale, 'Extract', 'استخراج')}

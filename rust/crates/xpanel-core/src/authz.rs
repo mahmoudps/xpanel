@@ -899,6 +899,12 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
             if let Some(rest) = pathname.strip_prefix("/api/account/git/webhook/") {
                 return is_hex_lower(rest, 16, 64) && method == "POST";
             }
+            if pathname == "/api/account/jobs" {
+                return method == "GET";
+            }
+            if let Some(id) = pathname.strip_prefix("/api/account/jobs/") {
+                return is_uuid(id) && method == "GET";
+            }
             if pathname.starts_with("/api/account/backups/") {
                 if pathname.ends_with("/preview") || pathname.ends_with("/restore") {
                     return method == "POST";
@@ -1494,6 +1500,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             false,
             &["whm-notifications"],
         ));
+    }
+    if pathname == "/api/account/jobs" || pathname.starts_with("/api/account/jobs/") {
+        return Ok(p("jobs", Some(ScopeAccess::Read), None, false, &[]));
     }
     if pathname == "/api/account/backups" || pathname.starts_with("/api/account/backups/") {
         let tool = if pathname.ends_with("preview")

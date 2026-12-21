@@ -3994,8 +3994,22 @@ fn job_view(job: &xpanel_db::repos::jobs::JobRecord, locale: Locale) -> Value {
             .and_then(Value::as_bool)
             .unwrap_or(false)
     );
+    // The live progress of a backup or restore job, its reply and its error, as the agent saved them.
+    view["cancellable"] = json!(
+        detail
+            .get("cancellable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    );
+    let mut lifted = Vec::new();
     if let Some(d) = view["detail"].as_object_mut() {
         d.remove("log");
+        for key in ["meter", "result", "failure"] {
+            lifted.push((key, d.remove(key).unwrap_or(Value::Null)));
+        }
+    }
+    for (key, value) in lifted {
+        view[key] = value;
     }
     view
 }

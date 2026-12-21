@@ -4,6 +4,9 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
+import { cancelJob, useJob } from '../../../lib/jobs.ts'
+import { JobProgress } from '../../../components/ProgressMeter.tsx'
+import { useToast } from '../../../components/Toast.tsx'
 import { formatDateTime, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import type { CapabilityState, LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
@@ -187,6 +190,7 @@ export function stateTone(state: string | null | undefined): StatusTone {
   }
 }
 
+/** A submitted host job: its live progress, with stop while it runs and a link to its log. */
 export function JobReceiptBanner({
   jobId,
   referenceCode,
@@ -198,26 +202,25 @@ export function JobReceiptBanner({
   readonly message?: string
   readonly locale: LocaleCode
 }) {
+  const { pushToast } = useToast()
+  const live = useJob(jobId).data
+  const stop = () => cancelJob(jobId).catch((err: unknown) => {
+    pushToast({ tone: 'bad', title: parseApiFailure(err, locale).message })
+  })
   return (
-    <div
-      role="status"
-      className="rounded-card border border-info-line bg-info-soft p-4 flex flex-wrap items-center justify-between gap-4"
-    >
-      <div className="min-w-0 space-y-1">
-        <p className="text-[14px] leading-[22px] font-semibold text-text">
-          {message ?? bi(locale, 'Host job submitted.', 'تم إرسال مهمة الخادم.')}
-        </p>
-        <p className="text-[13px] leading-[20px] text-text-2">
+    <div className="grid gap-2">
+      {live
+        ? <JobProgress job={live} title={message} onCancel={() => void stop()} />
+        : <p role="status">{message ?? bi(locale, 'Host job submitted.', 'تم إرسال مهمة الخادم.')}</p>}
+      <p className="flex flex-wrap items-center gap-4 text-[13px] leading-[20px] text-text-2">
+        <span>
           {bi(locale, 'Reference:', 'المرجع:')}{' '}
           <Bdi className="font-mono">{referenceCode || jobId}</Bdi>
-        </p>
-      </div>
-      <Link
-        to={`/whm/jobs?job=${encodeURIComponent(jobId)}`}
-        className="ds-btn ds-btn--secondary ds-btn--sm"
-      >
-        {bi(locale, 'Open in Jobs', 'فتح في المهام')}
-      </Link>
+        </span>
+        <Link to={`/whm/jobs?job=${encodeURIComponent(jobId)}`} className="ds-btn ds-btn--secondary ds-btn--sm">
+          {bi(locale, 'Open in Jobs', 'فتح في المهام')}
+        </Link>
+      </p>
     </div>
   )
 }

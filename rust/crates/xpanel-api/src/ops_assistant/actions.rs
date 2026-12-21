@@ -241,10 +241,9 @@ pub(super) fn outcome(plan: &Plan, response: &Value) -> Result<&'static str, Api
         INDEX => (response["ok"] == true
             && serde_json::from_value::<ReindexResult>(response["reindexed"].clone()).is_ok())
         .then_some("completed"),
-        // The backup route returns 202 for partial and failed runs too.
-        RUNS => (response["state"] == "succeeded"
-            && response["runId"].as_str().is_some_and(is_canonical_uuid))
-        .then_some("accepted"),
+        // The run goes on as a job; its page and the jobs list show how it ends.
+        RUNS => (job_matches("backup.run", "running") || job_matches("backup.run", "queued"))
+            .then_some("accepted"),
         SERVICE => {
             let action = plan.body["action"].as_str().ok_or_else(unverified)?;
             (response["action"] == action
@@ -386,13 +385,15 @@ mod tests {
             path: RUNS,
             body: json!({}),
         };
+        let run = |id: &str, kind: &str, status: &str| json!({"job":{"id":id,"kind":kind,"status":status}});
         assert_eq!(
-            outcome(&backup, &json!({"runId":ID,"state":"succeeded"})).unwrap(),
+            outcome(&backup, &run(ID, "backup.run", "running")).unwrap(),
             "accepted"
         );
-        for state in ["partial", "failed"] {
-            assert!(outcome(&backup, &json!({"runId":ID,"state":state})).is_err());
+        for status in ["succeeded", "failed", "cancelled"] {
+            assert!(outcome(&backup, &run(ID, "backup.run", status)).is_err());
         }
-        assert!(outcome(&backup, &json!({"runId":"invalid","state":"succeeded"})).is_err());
+        assert!(outcome(&backup, &run("invalid", "backup.run", "running")).is_err());
+        assert!(outcome(&backup, &run(ID, "backup.account", "running")).is_err());
     }
 }

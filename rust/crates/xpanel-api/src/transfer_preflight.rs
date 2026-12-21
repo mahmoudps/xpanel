@@ -497,6 +497,7 @@ mod tests {
                 bytes: None,
                 copied: None,
                 history: Vec::new(),
+                meter: None,
             },
         );
         assert_eq!(
