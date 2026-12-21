@@ -561,11 +561,11 @@ account as a stream, and names both failures when the stream fails too.
 A CyberPanel website is always streamed (`panelStream`), with any amount of room on the source. Its own backup has
 no place for the site's forwarders and catch-all, FTP accounts, cron jobs and suspension, for the mailboxes and mail
 of its child domains or for what each database user is granted, and its dumps leave routines and events out
-(`mysqlUtilities.buildMysqldumpCommand` passes neither `--routines` nor `--events`; measured on 3.0 build 22, where
-the backup of a database with a function, a procedure and an event held none of them). The agent therefore does not
-run CyberPanel's backup tool, and a job that still names the backup method for a CyberPanel site is read as the
-stream. A backup the operator made in CyberPanel is read when it is uploaded (section 13 and 14.6), and its review
-names what it lacks.
+(`mysqlUtilities.buildMysqldumpCommand` passes neither `--routines` nor `--events`, read on 3.0 build 22; given the
+two options, the dump of a database with a function, a procedure and an event holds all three). The agent therefore
+does not run CyberPanel's backup tool, and a job that still names the backup method for a CyberPanel site is read as
+the stream. A backup the operator made in CyberPanel is read when it is uploaded (section 13 and 14.6), and its
+review names what it lacks.
 
 One bash script (`PANEL_STREAM` in `cpanel_fetch/export.rs`) runs on the pinned connection. It writes the account's
 settings into `settings/` of the private export folder in the layout of that panel's own backup, stages a gzip dump
