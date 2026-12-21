@@ -1,12 +1,14 @@
 # Converting a server that runs another control panel
 
 `scripts/convert-server.sh` turns a server that runs cPanel & WHM, Plesk, HestiaCP or CyberPanel into an xPanel server
-on the same machine. It ships in every release beside `scripts/install.sh` and uses that installer, the panel backup
-readers and the import record of xWHM → Transfers; it is an order of work around them, not a second way to move
-accounts. DirectAdmin is recognised, and every step refuses it until its layout is read on a licensed server.
+on the same machine. It ships in every release beside `scripts/install.sh` and uses that installer, the export a
+transfer runs on a source server, the panel backup readers and the import record of xWHM → Transfers; it is an order
+of work around them, not a second way to move accounts. DirectAdmin is recognised, and every step refuses it until its
+layout is read on a licensed server.
 
 Converting in place stops every site, mailbox and database on the server until its account is imported again, upgrades
-every package of the system, and needs free disk space of about twice what the accounts hold. When one of these is not
+every package of the system, and needs free disk space of about twice what the accounts hold, plus the dumps of the
+largest account's databases. When one of these is not
 acceptable, install xPanel on another server ([INSTALL.md](INSTALL.md)) and move the accounts to it from
 xWHM → Transfers, which needs no room on the old server and keeps it serving until you switch.
 
@@ -70,14 +72,26 @@ bash /root/xpanel-src/scripts/convert-server.sh capture            # every accou
 bash /root/xpanel-src/scripts/convert-server.sh capture bob carol  # a rehearsal with some
 ```
 
-The old panel keeps serving. For each account its own backup tool writes a backup into
-`/var/xpanel-conversion/accounts/` (`pkgacct`, `pleskbackup`, `v-backup-user`, `cyberpanel createBackup`), and the
-xPanel reader (`rust/bin/xpanel-agent read-backup <file>`, run from the release with nothing installed) reads it. An
-account whose backup fails or cannot be read is named with the reason, the others go on, and the step ends with an
-error: nothing on the server was changed. Run it again after fixing the cause. Every run takes each account's backup
-again, and the new file takes the place of the one made before: a backup is never older than the run that made it.
-When the old panel's tool says it could not read a file (a file its owner may not open, for one), the account is
-marked `NOT IN THE BACKUP` with the tool's log beside the backup: such a file stays in the old home under `data/`.
+The old panel keeps serving. Each account's backup is written into `/var/xpanel-conversion/accounts/`:
+
+- a HestiaCP account, a Plesk subscription and a CyberPanel website are taken the way a transfer takes them from a
+  source server: the export of the release (`rust/bin/xpanel-agent panel-stream-script`) writes one compressed
+  archive, `<panel>-<account>.tar.gz`, with the account's settings in its panel's backup layout, a fresh dump of each
+  database with its routines and events (on HestiaCP and CyberPanel also what each database user is granted), and the
+  account's files as they lie on the disk. It takes what the
+  panels' own backups leave out or refuse: a suspended HestiaCP account, and a CyberPanel site's forwarders, FTP
+  accounts, scheduled jobs, the mail of its child domains and its suspension. It runs at the lowest CPU and disk
+  priority, and stages only the settings and the database dumps, in a private folder that goes when the account is
+  done;
+- a cPanel account is packed by cPanel's own `pkgacct`, as a transfer from a cPanel server does.
+
+The xPanel reader (`rust/bin/xpanel-agent read-backup <file>`, run from the release with nothing installed) then reads
+each backup. An account whose backup fails or cannot be read is named with the reason, the others go on, and the step
+ends with an error: nothing on the server was changed. Run it again after fixing the cause. Every run takes each
+account's backup again, and the new file takes the place of the one made before: a backup is never older than the run
+that made it. The panels' own backup folders and lists are not touched. When the backup's log says a file could not be
+read, the account is marked `NOT IN THE BACKUP` with that log beside the backup: such a file stays in the old home
+under `data/`.
 
 A run of every account brings the record in line with the panel: an account the panel no longer lists is taken out
 of the conversion with the backup made of it earlier, and a notice names it.
@@ -204,9 +218,11 @@ Not kept: what a package deletes with itself when it is removed. That is its cac
 is among them.
 
 Until the question of `convert` is answered, the server is as it was. After it, going back means restoring the
-snapshot, or reinstalling the old panel and restoring each account from its backup with its own restore tool. A
-backup is in `/var/xpanel-conversion/accounts/` until xPanel takes it for the import; from then it is kept with its
-import record (xWHM → Transfers) until that record is discarded.
+snapshot. Without one, reinstall the old panel and bring the accounts back: a cPanel account from its `pkgacct`
+backup with cPanel's own restore; an account of the other panels by moving back by hand what `moved.tsv` lists, since
+its backup is xPanel's import archive and its old panel cannot restore it. A backup is in
+`/var/xpanel-conversion/accounts/` until xPanel takes it for the import; from then it is kept with its import record
+(xWHM → Transfers) until that record is discarded.
 
 When the result is accepted:
 
@@ -220,8 +236,8 @@ deletes the conversion folder and the `.xpanel-conversion/` folders on other fil
 - while the conversion is not finished (xPanel is not installed): the folder is the only copy, and no option
   overrides this;
 - when something is mounted below a folder it would delete: unmount it first;
-- when an account is not imported, when the old panel's tool left a file in no backup, or when the comparison with
-  the server before did not pass or did not run. It names each account, each such file and the state of the
+- when an account is not imported, when a backup left out a file it could not read, or when the comparison with the
+  server before did not pass or did not run. It names each account, each such file and the state of the
   comparison. Finish the imports, copy the named files out of `data/` and run `convert` again for the comparison; or
   delete all the same with `forget --accept-loss`. `--yes` alone never does.
 
@@ -230,12 +246,12 @@ deletes the conversion folder and the `.xpanel-conversion/` folders on other fil
 The lists of services, packages, package sources, folders and users in the script's panel table were read on a lab
 server of each panel. A panel version or system that lays its files out differently shows in the dry run: read it.
 
-| Panel | Read on | Accounts from | Backup tool |
+| Panel | Read on | Accounts from | Backup |
 |---|---|---|---|
 | cPanel & WHM | 11.138 on AlmaLinux 9.9 | `/var/cpanel/users` (no licence or API needed) | `scripts/pkgacct` |
-| Plesk | Obsidian 18.0.83 on Ubuntu 24.04 | `plesk bin subscription --list` and the `psa` database | `plesk bin pleskbackup --domains-name` |
-| HestiaCP | 1.10.11 on Ubuntu 22.04 | `/usr/local/hestia/data/users` | `v-backup-user` |
-| CyberPanel | 3.0 build 22 on Ubuntu 22.04 | the `cyberpanel` database | `cyberpanel createBackup` |
+| Plesk | Obsidian 18.0.83 on Ubuntu 24.04 | `plesk bin subscription --list` and the `psa` database | the transfer's export; settings by `pleskbackup -c` |
+| HestiaCP | 1.10.11 on Ubuntu 22.04 | `/usr/local/hestia/data/users` | the transfer's export; settings from the account's records |
+| CyberPanel | 3.0 build 22 on Ubuntu 22.04 | the `cyberpanel` database | the transfer's export; settings by CyberPanel's own backup description |
 
 DirectAdmin has no row: no licensed server was there to read. The script recognises it and refuses.
 
@@ -247,9 +263,6 @@ Panel-specific steps:
   nftables tables are deleted, and what is mounted below `/home/virtfs` is unmounted before the homes move. A line of
   root's schedule is cPanel's when it calls something below `/usr/local/cpanel/`, `/var/cpanel/` or the top-level
   `/scripts/`; a job in `/root/scripts/` or in an account's own `scripts/` folder stays.
-- **CyberPanel.** `firewalld` is removed with the panel, and packages it holds back are released. The backup taken
-  for an account is the one this run made: an older file in the site's backup folder is never taken for it.
-- **HestiaCP.** It deletes an account's oldest backups when the account is at its backup limit: the converter moves
-  the existing backups out of its sight for the run and puts them and the panel's list back, also when the run is
-  interrupted. An account whose package allows no backup at all gets none: the capture names it; raise its limit and
-  capture again.
+- **CyberPanel.** `firewalld` is removed with the panel, and packages it holds back are released.
+- **HestiaCP.** Neither its backup limit nor a suspension stops a capture, and its own backups in `/backup` are not
+  rotated: the export does not use `v-backup-user`.
