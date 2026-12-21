@@ -12,9 +12,15 @@ Choices for the WHM and owner database and FTP tools, with what was measured on 
   the EL package reads one `pure-ftpd.conf`. `pure-ftpd-wrapper --show-options` checks the Debian files before the
   restart; it refused a bad value and a missing PureDB file. Because of the second case the empty PureDB is now always
   built, which also drops the last deleted login from it.
-- **TLS needs a certificate.** With TLS on and no certificate `pure-ftpd` exited 252 at start, so a self-signed
-  certificate is created once, as cPanel starts from one. Replacing it belongs to the service certificate tool.
-- **Restart only on change.** pure-ftpd has no reload, and a restart ends sessions on EL.
+- **TLS needs a certificate.** With TLS on and no certificate `pure-ftpd` exited 252 at start, so it serves the host's
+  self-signed default certificate (`/etc/xpanel/ssl/default`), as cPanel starts from one. Every generation writes it as
+  the one key-and-chain file the daemon reads: `/etc/ssl/private/pure-ftpd.pem` on Debian and Ubuntu, whose wrapper
+  cannot name another, and `/etc/pki/pure-ftpd/pure-ftpd.pem` on EL. Replacing it belongs to the service certificate
+  tool.
+- **Restart only on change.** pure-ftpd has no reload, and a restart ends sessions on EL. It reads its options, its
+  authentication links and its certificate only at start, so a change to any of them restarts it. On Debian and Ubuntu
+  the package starts the daemon with its defaults before xPanel configures it; the first generation restarts it (lab
+  installs, 2026-12-21: without that restart every FTP sign-in was refused).
 - **Anonymous FTP.** The catalog criterion is `anonymous@domain`, which works on shared addresses. The daemon's own
   anonymous mode serves one `ftp` user home (or one per IP through `/etc/pure-ftpd/pure-ftpd/<ip>`, and the host had no
   `ftp` user), so logins go through ExtAuth, after PureDB, to `pure-authd` and a short script over a root-owned map. The
