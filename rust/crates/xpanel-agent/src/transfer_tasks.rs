@@ -532,6 +532,19 @@ pub fn parse_database_map(raw: &Value) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
+/// Every target of a database map is a saved MariaDB database of `account`. Asked before the
+/// restore writes or empties anything: an incremental restore empties its targets first.
+fn assert_targets_owned(
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    map: &[(String, String)],
+) -> Result<()> {
+    for (_, target) in map {
+        crate::mariadb_ops::owned_database(account, databases, target)?;
+    }
+    Ok(())
+}
+
 async fn exec(executor: &LinuxHostExecutor, argv: Vec<String>, user: Option<&str>) -> Result<()> {
     executor
         .run_action(&HostAction::Exec {
@@ -615,6 +628,7 @@ pub async fn restore(
     incremental: bool,
 ) -> Result<Value> {
     crate::backups::assert_backup_account_target(account)?;
+    assert_targets_owned(account, databases, map)?;
     let fetched = succeeded(root, fetch_id, "fetch").await?;
     if fetched.username != account.account.username {
         return Err(invalid("the fetched package belongs to another account"));
@@ -1041,6 +1055,45 @@ mod tests {
             count_home_changes(listing),
             json!({ "files": 1, "mail": [{ "mailbox": "info@carol.example.org", "messages": 2 }] })
         );
+    }
+
+    #[test]
+    fn a_restore_takes_only_targets_its_account_s_state_holds() {
+        let account = crate::account_software::tests::account();
+        let db = |account: &str, name: &str, engine: &str, trashed: bool| DatabaseRecord {
+            id: name.to_owned(),
+            account_id: account.to_owned(),
+            name: name.to_owned(),
+            engine: engine.to_owned(),
+            trashed_at: trashed.then(|| "2026-01-01T00:00:00Z".to_owned()),
+        };
+        let saved = [
+            db("acc-1", "alice_shop", "mariadb", false),
+            db("acc-1", "wordpress", "", false),
+            db("acc-1", "alice_old", "mariadb", true),
+            db("acc-1", "alice_pg", "postgresql", false),
+            db("acc-2", "bob_shop", "mariadb", false),
+        ];
+        let map = |targets: &[&str]| -> Vec<(String, String)> {
+            targets
+                .iter()
+                .map(|t| ("src".to_owned(), (*t).to_owned()))
+                .collect()
+        };
+        assert!(assert_targets_owned(&account, &saved, &map(&["alice_shop", "wordpress"])).is_ok());
+        assert!(assert_targets_owned(&account, &saved, &[]).is_ok());
+        for other in [
+            "bob_shop",
+            "alice_old",
+            "alice_pg",
+            "alice_unsaved",
+            "mysql",
+        ] {
+            assert!(
+                assert_targets_owned(&account, &saved, &map(&["alice_shop", other])).is_err(),
+                "{other}"
+            );
+        }
     }
 
     #[test]

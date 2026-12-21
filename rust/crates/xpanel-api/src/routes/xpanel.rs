@@ -5635,7 +5635,9 @@ async fn databases_rename(
     let from = database_name(&state, &acc, "databases", &id).await?;
     let agent_path = |op: &str| format!("/accounts/{}/databases/{op}", acc.username);
     // 1. Copy the data under the new name; 2. move the desired state (grants follow the id);
-    // 3. drop the old copy. A failure before step 3 leaves the old database untouched.
+    // 3. drop the old copy. A failure before step 3 leaves the old database untouched. The host
+    // drops the copy that the saved state does not hold: the old name, or the new one when the
+    // saved rename failed.
     state
         .forward_agent_json(
             Some(&caller),
@@ -5659,8 +5661,8 @@ async fn databases_rename(
                     .forward_agent_json(
                         Some(&caller),
                         Method::POST,
-                        &agent_path("drop"),
-                        Some(json!({ "databases": [to] })),
+                        &agent_path("rename-leftover"),
+                        Some(json!({ "database": from, "leftover": to })),
                     )
                     .await;
             }
@@ -5671,8 +5673,8 @@ async fn databases_rename(
         .forward_agent_json(
             Some(&caller),
             Method::POST,
-            &agent_path("drop"),
-            Some(json!({ "databases": [from] })),
+            &agent_path("rename-leftover"),
+            Some(json!({ "database": to, "leftover": from })),
         )
         .await
     {

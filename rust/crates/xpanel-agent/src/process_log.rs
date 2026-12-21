@@ -148,18 +148,17 @@ async fn view(op: HostCall) -> Result<Value> {
     Ok(json!({ "day": day, "report": log.get(&day).map(report) }))
 }
 
-/// Connections by account: a database user is named `<account>_<name>`.
+/// Connections by account: `owners` names the account of each saved database user.
 fn connections_by_account(
     listing: &str,
-    domains: &BTreeMap<String, String>,
+    owners: &BTreeMap<String, String>,
 ) -> BTreeMap<String, u64> {
     let mut counts = BTreeMap::new();
     for line in listing.lines() {
         if let Some((user, count)) = line.split_once('\t')
-            && let Some((owner, _)) = user.split_once('_')
-            && domains.contains_key(owner)
+            && let Some(owner) = owners.get(user)
         {
-            *counts.entry(owner.to_owned()).or_insert(0) += count.trim().parse().unwrap_or(0);
+            *counts.entry(owner.clone()).or_insert(0) += count.trim().parse().unwrap_or(0);
         }
     }
     counts
@@ -170,9 +169,21 @@ pub(crate) async fn tick(state: &AgentAppState) -> Result<String> {
     let Some(rows) = ps_rows(state).await? else {
         return Ok("the process list was not readable".to_owned());
     };
-    let domains: BTreeMap<String, String> = state
-        .store
-        .list_account_records()?
+    let snap = state.store.read_snapshot()?;
+    let owners: BTreeMap<String, String> = snap
+        .database_users
+        .iter()
+        .filter(|u| u.engine.is_empty() || u.engine == "mariadb")
+        .filter_map(|u| {
+            let acc = snap
+                .accounts
+                .iter()
+                .find(|a| a.account.id == u.account_id)?;
+            Some((u.name.clone(), acc.account.username.clone()))
+        })
+        .collect();
+    let domains: BTreeMap<String, String> = snap
+        .accounts
         .into_iter()
         .map(|a| (a.account.username, a.account.primary_domain))
         .collect();
@@ -184,7 +195,7 @@ pub(crate) async fn tick(state: &AgentAppState) -> Result<String> {
     let path = Path::new(LOG_PATH);
     let mut log = saved(path);
     let day = OffsetDateTime::now_utc().date().to_string();
-    let connections = connections_by_account(&listing, &domains);
+    let connections = connections_by_account(&listing, &owners);
     add_sample(&mut log, &day, &rows, &domains, &connections);
     atomic_write_json(path, &log, 0o600)?;
     Ok(format!("{} processes", rows.len()))
@@ -210,14 +221,21 @@ mod tests {
             account_process(10, "alice", 1001, "php-fpm"),
             account_process(11, "alice", 1001, "php-fpm"),
         ];
-        let db = connections_by_account("alice_wp\t3\nroot\t1\nbob_x\t9\n", &domains);
-        assert_eq!(db, BTreeMap::from([("alice".to_owned(), 3)]));
+        // Whose a connection is comes from the saved users: a kept name counts, and a name
+        // that only looks like an account's does not.
+        let owners = BTreeMap::from([
+            ("alice_wp".to_owned(), "alice".to_owned()),
+            ("psrc1_shopuser".to_owned(), "alice".to_owned()),
+        ]);
+        let listing = "alice_wp\t3\nroot\t1\nbob_x\t9\npsrc1_shopuser\t2\nalice_gone\t4\n";
+        let db = connections_by_account(listing, &owners);
+        assert_eq!(db, BTreeMap::from([("alice".to_owned(), 5)]));
         let mut log = ProcessLog::new();
         add_sample(&mut log, "2026-01-01", &rows, &domains, &db);
         add_sample(&mut log, "2026-01-01", &[], &domains, &BTreeMap::new());
         let seen = report(&log["2026-01-01"]);
         assert_eq!(seen["users"][0]["cpuPercent"], 1.5);
-        assert_eq!(seen["users"][0]["dbProcesses"], 1.5);
+        assert_eq!(seen["users"][0]["dbProcesses"], 2.5);
         assert_eq!(seen["users"][0]["domain"], "alice.test");
         assert_eq!(seen["top"].as_array().unwrap().len(), 1);
         add_sample(&mut log, "2026-01-02", &rows, &domains, &db);

@@ -26,7 +26,7 @@ const CHARSETS: &[(&str, &[&str])] = &[
 ];
 
 /// The account's live (not trashed) MariaDB database called `name`.
-fn owned_database(
+pub(crate) fn owned_database(
     acc: &AccountRecord,
     databases: &[crate::ports::DatabaseRecord],
     name: &str,
@@ -41,6 +41,29 @@ fn owned_database(
         })
         .map(|d| d.name.clone())
         .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "database not found"))
+}
+
+/// The statements that remove what a rename left behind. `database` is the side this account's
+/// state holds: the new name once the rename is saved, the old one when it was not. `leftover`
+/// is the other copy, and it goes only when no account's state holds it. `databases` are those
+/// of every account.
+pub fn rename_leftover(
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    database: &str,
+    leftover: &str,
+) -> Result<Vec<String>> {
+    owned_database(acc, databases, database)?;
+    if databases
+        .iter()
+        .any(|d| d.name.eq_ignore_ascii_case(leftover))
+    {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("{leftover} is a saved database; it was not removed"),
+        ));
+    }
+    xpanel_os::db::drop_database(leftover)
 }
 
 /// Reads `CHECK TABLE` / `REPAIR TABLE` output (Table, Op, Msg_type, Msg_text per row)
@@ -598,6 +621,45 @@ async fn retire_definer(exec: &LinuxHostExecutor, db: &str, target: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::table_results;
+
+    #[test]
+    fn a_rename_drops_only_the_copy_that_no_account_s_state_holds() {
+        let acc = crate::account_software::tests::account();
+        let db = |account: &str, name: &str, engine: &str| crate::ports::DatabaseRecord {
+            id: name.to_owned(),
+            account_id: account.to_owned(),
+            name: name.to_owned(),
+            engine: engine.to_owned(),
+            trashed_at: None,
+        };
+        // The rename is saved: alice_new is the record, the kept name psrc1_shop the old copy.
+        let saved = [
+            db("acc-1", "alice_new", "mariadb"),
+            db("acc-1", "alice_pg", "postgresql"),
+            db("acc-2", "bob_shop", ""),
+        ];
+        let stmts = super::rename_leftover(&acc, &saved, "alice_new", "psrc1_shop").unwrap();
+        assert_eq!(stmts[0], "DROP DATABASE IF EXISTS `psrc1_shop`;");
+        // The saved rename failed: the old name is still the record, the new copy goes.
+        let unsaved = [db("acc-1", "psrc1_shop", "mariadb")];
+        assert!(super::rename_leftover(&acc, &unsaved, "psrc1_shop", "alice_new").is_ok());
+        // Never a name some state holds, in any case, and only beside this account's database.
+        for (database, leftover) in [
+            ("alice_new", "bob_shop"),
+            ("alice_new", "BOB_SHOP"),
+            ("alice_new", "alice_new"),
+            ("alice_new", "alice_pg"),
+            ("alice_new", "mysql"),
+            ("bob_shop", "old"),
+            ("alice_pg", "old"),
+            ("alice_gone", "old"),
+        ] {
+            assert!(
+                super::rename_leftover(&acc, &saved, database, leftover).is_err(),
+                "{database} {leftover}"
+            );
+        }
+    }
 
     #[test]
     fn the_names_mariadb_holds_are_read_by_kind() {

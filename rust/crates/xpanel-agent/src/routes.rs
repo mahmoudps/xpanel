@@ -685,6 +685,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(account_databases_drop_handler),
         )
         .route(
+            "/accounts/{username}/databases/rename-leftover",
+            post(account_databases_drop_handler),
+        )
+        .route(
             "/accounts/{username}/database-engines/phpmyadmin",
             get(account_phpmyadmin_handler),
         )
@@ -4000,6 +4004,32 @@ async fn account_databases_drop_handler(
     )
     .await?;
     let payload = parse_json_value(&body, &uri)?;
+    if uri.path().ends_with("/rename-leftover") {
+        // A rename moved the saved record first, so its other copy is in no account's state.
+        let field = |k: &str| payload[k].as_str().unwrap_or_default();
+        let leftover = field("leftover");
+        let stmts = state
+            .store
+            .read_snapshot()
+            .and_then(|snap| {
+                crate::mariadb_ops::rename_leftover(
+                    &acc,
+                    &snap.databases,
+                    field("database"),
+                    leftover,
+                )
+            })
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        state
+            .executor
+            .run_mariadb(&stmts.join("\n"))
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_response(
+            StatusCode::OK,
+            &serde_json::json!({ "dropped": { "databases": [leftover], "users": [] } }),
+        ));
+    }
     let names = |key: &str| -> Vec<String> {
         payload
             .get(key)
