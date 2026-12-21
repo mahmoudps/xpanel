@@ -1,0 +1,1925 @@
+//! Restructures one account of an in-place migration where it lies, with no copy
+//! (docs/planning/SERVER-MIGRATION.md 18.4, docs/planning/IN-PLACE-RESTRUCTURE.md O7 to O11): its
+//! login and ids, its home, the owner of every file of its old uid, its Maildirs, the readers'
+//! edits and its databases whose name changes. Homes and Maildirs are renamed on their own
+//! filesystem and databases move with `RENAME TABLE`; a pair on two filesystems is refused before
+//! anything changes.
+//!
+//! The engine's parts call it as a program, one account per job file:
+//! - `list` decides the account's changes while the old panel still serves, changing nothing but
+//!   the change list it keeps in the account's work folder, and prints each change with what
+//!   undoes it ([`Adoption`]) and the review notices;
+//! - `run` makes one change of the list; every change checks what is already true before it acts,
+//!   so the engine may run it again after a crash;
+//! - `undo` puts back a change whose undo is [`Undo::Adoption`]. The engine puts the other kinds
+//!   back itself: renames, owners (from its snapshot's owner list), the identity files (from its
+//!   archive) and databases.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_lifecycle::inplace::model::{Host, Notice, Output, Panel, Undo};
+use xpanel_lifecycle::inplace::parts::Adoption;
+use xpanel_lifecycle::inplace::system::IDENTITY_FILES;
+
+use crate::error::xpanel_err;
+
+mod db;
+mod mail;
+
+/// What the engine gives one account: the plan `inplace-read` wrote and the account as xPanel
+/// allocated it. Every path is a server path.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Job {
+    /// The plan file of `xpanel-agent inplace-read`; its sidecar files lie in the same folder.
+    pub plan: PathBuf,
+    /// The run's id: names the quarantine folder.
+    pub run: String,
+    pub panel: Panel,
+    /// The account's Linux user as the old panel made it (the engine's `Account::user`).
+    pub account: String,
+    /// The account's user, uid, gid and home here.
+    pub user: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: PathBuf,
+    /// This account's folder in the run's snapshot: the old bytes of rewritten files and the
+    /// owner lists of the changes this program puts back itself.
+    pub snapshot: PathBuf,
+    /// This account's folder in the run's work folder: the change list.
+    pub work: PathBuf,
+    /// Trees outside the home whose files of the old uid change owner, as the snapshot's owner
+    /// list records them (cron spools, `/var/mail`, or whole local filesystems), each walked
+    /// without crossing into another filesystem.
+    #[serde(default)]
+    pub trees: Vec<PathBuf>,
+}
+
+/// The lowest uid an account's files may belong to; below it lie the system's own users.
+const MIN_SOURCE_UID: u32 = 500;
+
+impl Job {
+    fn validate(&self) -> Result<()> {
+        xpanel_core::validation::validate_username(&self.user)?;
+        let source = self.account.as_bytes();
+        let plain = !source.is_empty()
+            && source.len() <= 32
+            && source[0] != b'-'
+            && source
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+        if !plain {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "the account's user on the old panel is not a plain user name",
+            ));
+        }
+        let range =
+            xpanel_state::validate::MIN_ACCOUNT_UID..=xpanel_state::validate::MAX_ACCOUNT_UID;
+        if !range.contains(&self.uid) || !range.contains(&self.gid) {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "the account's uid and gid must lie in xPanel's range",
+            ));
+        }
+        let home = self.home.to_str().ok_or_else(not_plain)?;
+        xpanel_core::validation::validate_home(home, Some(&self.user))?;
+        if uuid::Uuid::parse_str(&self.run).is_err() {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "the run id is not a UUID",
+            ));
+        }
+        for path in [&self.plan, &self.snapshot, &self.work]
+            .into_iter()
+            .chain(&self.trees)
+        {
+            plain_absolute(path)?;
+        }
+        Ok(())
+    }
+}
+
+/// The plan file of `inplace-read`: the import plan and what in-place adoption needs.
+#[derive(Debug, Deserialize)]
+struct PlanFile {
+    adopt: Adopt,
+}
+
+/// The plan's `adopt` part. Paths are server paths as the reader found them, below the old home
+/// where they lie in it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Adopt {
+    pub home: PathBuf,
+    #[serde(default)]
+    pub home_target: Option<PathBuf>,
+    pub owners: SourceOwners,
+    #[serde(default)]
+    pub maildirs: Vec<MaildirPlan>,
+    #[serde(default)]
+    pub databases: Vec<DatabasePlan>,
+    #[serde(default)]
+    pub edits: Vec<Edit>,
+    /// Files below the home that name the old home path (G13).
+    #[serde(default)]
+    pub text_rewrites: Vec<PathBuf>,
+    /// The account's archives in folders the panel owns (G2).
+    #[serde(default)]
+    pub backups: Vec<PathBuf>,
+    /// The account's web log files outside the home (G7).
+    #[serde(default)]
+    pub logs: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub(crate) struct SourceOwners {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// One mailbox. Its folder names and Dovecot files are read again at the cutover, when mail is
+/// stopped: the plan was read while the old server still served.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MaildirPlan {
+    pub address: String,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DatabasePlan {
+    pub name: String,
+    pub engine: String,
+    #[serde(default)]
+    pub new_name: Option<String>,
+}
+
+/// A change a reader makes to a file below the home.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub(crate) enum Edit {
+    /// The new bytes are in `sidecar`, a file in the plan's folder.
+    Rewrite {
+        path: PathBuf,
+        sidecar: PathBuf,
+    },
+    Rename {
+        path: PathBuf,
+        to: PathBuf,
+    },
+    /// The old panel's leftovers go to the account's Trash, where the customer can restore them.
+    Trash {
+        path: PathBuf,
+    },
+    /// Stays where it is and is named.
+    Skip {
+        path: PathBuf,
+    },
+}
+
+/// The file metadata a change reads: never through a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Meta {
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+    pub dev: u64,
+    pub nlink: u64,
+    pub size: u64,
+}
+
+impl Meta {
+    fn kind(&self) -> u32 {
+        self.mode & libc::S_IFMT
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.kind() == libc::S_IFDIR
+    }
+
+    pub fn is_file(&self) -> bool {
+        self.kind() == libc::S_IFREG
+    }
+
+    pub fn is_link(&self) -> bool {
+        self.kind() == libc::S_IFLNK
+    }
+}
+
+/// What a change reads and changes on the server beyond running programs and plain file reads.
+/// Paths are full paths, below `root()`.
+pub trait Ops: Host {
+    fn stat(&self, path: &Path) -> io::Result<Meta>;
+    fn lchown(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()>;
+}
+
+/// The live server: `/`, its programs and its files.
+pub struct SystemHost;
+
+impl Host for SystemHost {
+    fn root(&self) -> &Path {
+        Path::new("/")
+    }
+
+    fn run(&self, argv: &[&str], input: Option<&[u8]>) -> io::Result<Output> {
+        use std::process::{Command, Stdio};
+        let (program, args) = argv
+            .split_first()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no program"))?;
+        let mut child = Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // The input goes from its own thread, so a program that answers before it has read all
+        // of it cannot block on a full pipe.
+        let writer = match (input, child.stdin.take()) {
+            (Some(bytes), Some(mut stdin)) => {
+                let bytes = bytes.to_vec();
+                Some(std::thread::spawn(move || stdin.write_all(&bytes)))
+            }
+            _ => None,
+        };
+        let out = child.wait_with_output()?;
+        if let Some(writer) = writer {
+            writer
+                .join()
+                .map_err(|_| io::Error::other("the input writer stopped"))??;
+        }
+        Ok(Output {
+            status: out.status.code().unwrap_or(-1),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        })
+    }
+}
+
+impl Ops for SystemHost {
+    fn stat(&self, path: &Path) -> io::Result<Meta> {
+        let m = fs::symlink_metadata(path)?;
+        Ok(Meta {
+            uid: m.uid(),
+            gid: m.gid(),
+            mode: m.mode(),
+            dev: m.dev(),
+            nlink: m.nlink(),
+            size: m.size(),
+        })
+    }
+
+    fn lchown(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+        std::os::unix::fs::lchown(path, Some(uid), Some(gid))
+    }
+}
+
+/// One change of the account, as `list` decided it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Change {
+    pub name: String,
+    pub action: Action,
+}
+
+/// What one change does. Paths are server paths, named where they lie after the home is renamed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub(crate) enum Action {
+    /// O7: the login and group renamed where xPanel's rules need it, then the new ids.
+    Identity(Identity),
+    /// O8 and the readers' renames: a rename on one filesystem that must happen.
+    Rename { from: PathBuf, to: PathBuf },
+    /// A folder the account owns, 0700.
+    MakeDir { path: PathBuf },
+    /// O9: below each tree, the old uid becomes the new one, and the old gid the new one on the
+    /// entries of the old uid (on every entry when the group was the account's own).
+    #[serde(rename_all = "camelCase")]
+    Renumber {
+        trees: Vec<PathBuf>,
+        old_uid: u32,
+        old_gid: u32,
+        own_group: bool,
+    },
+    /// Everything below `trees` and each of `entries` becomes the account's; with `modes`,
+    /// folders 0700 and files only their owner's bits, as Dovecot keeps a Maildir here. Each
+    /// entry's owner and mode go to `list` before they change.
+    Give {
+        list: PathBuf,
+        trees: Vec<PathBuf>,
+        entries: Vec<PathBuf>,
+        modes: bool,
+    },
+    /// The file's old bytes and mtime go to `saved` before it changes; its inode, owner, mode and
+    /// mtime stay.
+    Rewrite {
+        path: PathBuf,
+        saved: PathBuf,
+        with: Content,
+    },
+    /// A link whose target named the old home.
+    Relink {
+        path: PathBuf,
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// Moved to the account's Trash in the layout of the account file helper. `made`: the home
+    /// had no Trash folder before, so putting the last item back removes the empty folder.
+    Trash {
+        path: PathBuf,
+        id: String,
+        made: bool,
+    },
+    /// An ACL entry removed from `path`, as `getfacl` wrote it.
+    Acl { path: PathBuf, entry: String },
+    /// O10 at the cutover: the inbox's folders moved into its new place (cPanel's default
+    /// mailbox), folders named in UTF-8 renamed to modified UTF-7 with `subscriptions` rewritten,
+    /// and Dovecot's indexes moved to the quarantine. What it moves is written to `record` first.
+    Mailbox {
+        address: String,
+        maildir: PathBuf,
+        inbox: Option<PathBuf>,
+        record: PathBuf,
+    },
+    /// Renames done when their file is still there (log files, which rotate).
+    Moves { moves: Vec<Move> },
+    /// O11.
+    Database(db::Record),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Move {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// Where the new bytes of a rewrite come from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "from")]
+pub(crate) enum Content {
+    Sidecar {
+        path: PathBuf,
+    },
+    /// The old home path replaced by the new one.
+    HomePath,
+    /// A Maildir's `subscriptions` with each name in IMAP modified UTF-7.
+    Subscriptions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum GroupChange {
+    /// The account's own group, renamed to the new login.
+    Renamed,
+    /// The account's own group, already named as the login.
+    Kept,
+    /// The login's group was shared (Plesk's `psacln`): a group of its own is made.
+    Created,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Identity {
+    pub old_login: String,
+    pub new_login: String,
+    pub old_uid: u32,
+    pub old_gid: u32,
+    pub new_uid: u32,
+    pub new_gid: u32,
+    pub old_group: String,
+    pub group: GroupChange,
+    pub new_home: PathBuf,
+}
+
+/// The change list of one account, kept in its work folder.
+#[derive(Debug, Serialize, Deserialize)]
+struct Changes {
+    changes: Vec<Change>,
+    notices: Vec<Notice>,
+}
+
+/// The notices of the adoption, as the import review gives them.
+#[derive(Debug, Default)]
+pub(crate) struct Notes(pub Vec<Notice>);
+
+impl Notes {
+    pub fn warn(&mut self, code: &str, message: &str, subject: Option<String>) {
+        self.0.push(Notice {
+            code: code.to_owned(),
+            message: message.to_owned(),
+            subject,
+        });
+    }
+}
+
+/// One account's job, its plan and the server it works on.
+pub(crate) struct Ctx<'a> {
+    pub ops: &'a dyn Ops,
+    pub job: &'a Job,
+    pub adopt: Adopt,
+}
+
+impl<'a> Ctx<'a> {
+    fn load(ops: &'a dyn Ops, job: &'a Job) -> Result<Self> {
+        let bytes = read_file(ops, &job.plan)?;
+        let plan: PlanFile = serde_json::from_slice(&bytes).map_err(|_| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "the plan file holds no in-place adoption",
+            )
+        })?;
+        let adopt = plan.adopt;
+        plain_absolute(&adopt.home)?;
+        if adopt.home_target.as_ref().is_some_and(|t| *t != job.home) {
+            return Err(xpanel_err(
+                ErrorCode::Conflict,
+                "the plan names another home than the one xPanel allocated",
+            ));
+        }
+        Ok(Ctx { ops, job, adopt })
+    }
+
+    pub fn host(&self) -> &dyn Host {
+        self.ops
+    }
+
+    pub fn full(&self, path: &Path) -> PathBuf {
+        self.ops.path(path)
+    }
+
+    pub fn stat(&self, path: &Path) -> io::Result<Meta> {
+        self.ops.stat(&self.full(path))
+    }
+
+    pub fn exists(&self, path: &Path) -> bool {
+        self.stat(path).is_ok()
+    }
+
+    pub fn old_home(&self) -> &Path {
+        &self.adopt.home
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.job.home
+    }
+
+    /// `path` with the old home replaced by the new one.
+    pub fn rebase(&self, path: &Path) -> PathBuf {
+        match path.strip_prefix(self.old_home()) {
+            Ok(rest) if rest.as_os_str().is_empty() => self.home().to_path_buf(),
+            Ok(rest) => self.home().join(rest),
+            Err(_) => path.to_path_buf(),
+        }
+    }
+
+    fn unbase(&self, path: &Path) -> PathBuf {
+        match path.strip_prefix(self.home()) {
+            Ok(rest) if rest.as_os_str().is_empty() => self.old_home().to_path_buf(),
+            Ok(rest) => self.old_home().join(rest),
+            Err(_) => path.to_path_buf(),
+        }
+    }
+
+    /// Where `path`, named as it lies after the home is renamed, lies now.
+    pub fn now(&self, path: &Path) -> PathBuf {
+        if self.exists(self.home()) || !self.exists(self.old_home()) {
+            path.to_path_buf()
+        } else {
+            self.unbase(path)
+        }
+    }
+
+    /// The file under the snapshot that keeps the old bytes of `path`.
+    pub fn saved(&self, path: &Path) -> PathBuf {
+        self.job
+            .snapshot
+            .join("files")
+            .join(path.strip_prefix("/").unwrap_or(path))
+    }
+
+    /// The filesystem `path` will lie on: that of its nearest folder there now.
+    pub fn device_of(&self, path: &Path) -> Result<u64> {
+        for p in path.ancestors() {
+            let p = self.now(p);
+            match self.stat(&p) {
+                Ok(m) => return Ok(m.dev),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(unreadable(&p, &e)),
+            }
+        }
+        Err(xpanel_err(
+            ErrorCode::NotFound,
+            "the server's root could not be read",
+        ))
+    }
+
+    /// Refuses a path whose folders include a link that root did not make: a root change must not
+    /// write through a link a customer placed.
+    pub fn no_foreign_link(&self, path: &Path) -> Result<()> {
+        let mut at = PathBuf::from("/");
+        let parts: Vec<Component<'_>> = path.components().collect();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            if let Component::Normal(name) = part {
+                at.push(name);
+                if let Ok(m) = self.stat(&at)
+                    && m.is_link()
+                    && m.uid != 0
+                {
+                    let shown = path.display();
+                    return Err(xpanel_err(
+                        ErrorCode::Forbidden,
+                        format!("{shown} lies behind a link the account made; it was not changed"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Parses the command line after `inplace-adopt` and prints the result as JSON.
+pub fn cli(args: &[String]) -> ExitCode {
+    const USAGE: &str = "usage: xpanel-agent inplace-adopt list --job <file>\n       \
+         xpanel-agent inplace-adopt run --job <file> --change <name>\n       \
+         xpanel-agent inplace-adopt undo --job <file> --change <name>";
+    let (mut job, mut change) = (None, None);
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--job" => job = rest.next(),
+            "--change" => change = rest.next(),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let Some(job) = job else {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    };
+    let host = SystemHost;
+    let result = load_job(&host, Path::new(job)).and_then(|job| {
+        match (args.first().map(String::as_str), change) {
+            (Some("list"), None) => list(&host, &job),
+            (Some("run"), Some(name)) => run_change(&host, &job, name),
+            (Some("undo"), Some(name)) => undo_change(&host, &job, name),
+            _ => Err(xpanel_err(ErrorCode::Validation, USAGE)),
+        }
+    });
+    match result {
+        Ok(value) => {
+            println!("{value}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            println!(
+                "{}",
+                json!({"error": {"code": err.code.as_str(), "message": err.message}})
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub fn load_job(ops: &dyn Ops, path: &Path) -> Result<Job> {
+    let job: Job = serde_json::from_slice(&read_file(ops, path)?)
+        .map_err(|_| xpanel_err(ErrorCode::Validation, "the job file is not an in-place job"))?;
+    job.validate()?;
+    Ok(job)
+}
+
+/// The account's changes, each with what undoes it, decided once and kept in the work folder.
+pub fn list(ops: &dyn Ops, job: &Job) -> Result<Value> {
+    let ctx = Ctx::load(ops, job)?;
+    let path = job.work.join("changes.json");
+    let changes = match fs::read(ctx.full(&path)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| broken(&path))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut notes = Notes::default();
+            let changes = Changes {
+                changes: name_changes(decide(&ctx, &mut notes)?),
+                notices: notes.0,
+            };
+            let bytes = serde_json::to_vec_pretty(&changes).map_err(|_| broken(&path))?;
+            write_private(ops, &path, &bytes)?;
+            changes
+        }
+        Err(e) => return Err(unreadable(&path, &e)),
+    };
+    let adoptions: Vec<Adoption> = changes
+        .changes
+        .iter()
+        .map(|c| Adoption {
+            name: c.name.clone(),
+            undo: undo_of(&ctx, c),
+        })
+        .collect();
+    Ok(json!({ "changes": adoptions, "notices": changes.notices }))
+}
+
+/// Makes one change of the list.
+pub fn run_change(ops: &dyn Ops, job: &Job, name: &str) -> Result<Value> {
+    let ctx = Ctx::load(ops, job)?;
+    let change = find_change(&ctx, name)?;
+    let mut notes = Notes::default();
+    act(&ctx, &change.action, &mut notes)?;
+    Ok(json!({ "change": change.name, "notices": notes.0 }))
+}
+
+/// Puts back a change whose undo is [`Undo::Adoption`], as far as it was made.
+pub fn undo_change(ops: &dyn Ops, job: &Job, name: &str) -> Result<Value> {
+    let ctx = Ctx::load(ops, job)?;
+    let change = find_change(&ctx, name)?;
+    if !matches!(undo_of(&ctx, &change), Undo::Adoption { .. }) {
+        return Err(engine_undoes());
+    }
+    unact(&ctx, &change.action)?;
+    Ok(json!({ "change": change.name, "undone": true }))
+}
+
+fn engine_undoes() -> XpanelError {
+    xpanel_err(
+        ErrorCode::Validation,
+        "the engine puts this change back itself",
+    )
+}
+
+fn find_change(ctx: &Ctx<'_>, name: &str) -> Result<Change> {
+    let path = ctx.job.work.join("changes.json");
+    let bytes = fs::read(ctx.full(&path)).map_err(|e| unreadable(&path, &e))?;
+    let changes: Changes = serde_json::from_slice(&bytes).map_err(|_| broken(&path))?;
+    changes
+        .changes
+        .into_iter()
+        .find(|c| c.name == name)
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::NotFound,
+                format!("the account has no change named {name}"),
+            )
+        })
+}
+
+/// What undoes a change, as the engine journals it before the change is made.
+fn undo_of(ctx: &Ctx<'_>, change: &Change) -> Undo {
+    match &change.action {
+        Action::Identity(_) => Undo::Restore {
+            paths: IDENTITY_FILES.iter().map(PathBuf::from).collect(),
+        },
+        Action::Rename { from, to } => Undo::Rename {
+            from: from.clone(),
+            to: to.clone(),
+        },
+        Action::Renumber { trees, .. } => Undo::Owners {
+            paths: trees.clone(),
+        },
+        Action::Database(record) => db::undo_of(record),
+        Action::MakeDir { .. }
+        | Action::Give { .. }
+        | Action::Rewrite { .. }
+        | Action::Relink { .. }
+        | Action::Trash { .. }
+        | Action::Acl { .. }
+        | Action::Mailbox { .. }
+        | Action::Moves { .. } => Undo::Adoption {
+            account: ctx.job.account.clone(),
+            change: change.name.clone(),
+        },
+    }
+}
+
+/// Names each change after its kind and subject: unique, at most 200 characters, no control
+/// character, so the engine can name its journal step after it.
+fn name_changes(actions: Vec<Action>) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::with_capacity(actions.len());
+    for action in actions {
+        let (kind, subject) = match &action {
+            Action::Identity(_) => ("identity", None),
+            Action::Rename { from, .. } => ("rename", Some(from.display().to_string())),
+            Action::MakeDir { path } => ("make-folder", Some(path.display().to_string())),
+            Action::Renumber { .. } => ("owners", None),
+            Action::Give { trees, entries, .. } => (
+                "give",
+                trees
+                    .first()
+                    .or(entries.first())
+                    .map(|p| p.display().to_string()),
+            ),
+            Action::Rewrite { path, .. } => ("rewrite", Some(path.display().to_string())),
+            Action::Relink { path, .. } => ("relink", Some(path.display().to_string())),
+            Action::Trash { path, .. } => ("trash", Some(path.display().to_string())),
+            Action::Acl { path, .. } => ("acl", Some(path.display().to_string())),
+            Action::Mailbox { address, .. } => ("mailbox", Some(address.clone())),
+            Action::Moves { moves } => {
+                ("moves", moves.first().map(|m| m.from.display().to_string()))
+            }
+            Action::Database(record) => ("database", Some(record.from.clone())),
+        };
+        let mut name = match subject {
+            Some(subject) => format!("{kind} {subject}")
+                .chars()
+                .map(|c| if c.is_control() { '?' } else { c })
+                .take(180)
+                .collect(),
+            None => kind.to_owned(),
+        };
+        if out.iter().any(|c| c.name == name) {
+            name = format!("{name} #{}", out.len() + 1);
+        }
+        out.push(Change { name, action });
+    }
+    out
+}
+
+/// Every change of the account, in the order the engine makes them, after every refusal: a pair
+/// on two filesystems, a name or id another user holds, a database that cannot move.
+fn decide(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
+    let identity = resolve_identity(ctx)?;
+    let (old, new) = (ctx.old_home(), ctx.home());
+    if old != new {
+        rename_pair(ctx, old, new, new)?;
+    }
+    let mail = mail::decide(ctx, notes)?;
+    let edits = edits(ctx, notes)?;
+    let databases = db::decide(ctx, notes)?;
+    let mut out = vec![Action::Identity(identity.clone())];
+    if old != new {
+        out.push(Action::Rename {
+            from: old.to_path_buf(),
+            to: new.to_path_buf(),
+        });
+    }
+    out.push(Action::Renumber {
+        trees: std::iter::once(new.to_path_buf())
+            .chain(ctx.job.trees.iter().cloned())
+            .collect(),
+        old_uid: identity.old_uid,
+        old_gid: identity.old_gid,
+        own_group: identity.group != GroupChange::Created,
+    });
+    out.extend(mail);
+    out.extend(edits);
+    out.extend(databases);
+    Ok(out)
+}
+
+/// A rename from `from` to `to` (where both lie now), `target` being where `to` lies once the home
+/// is renamed: refused when `to` is taken, when `from` is a mount point, and when the two lie on
+/// different filesystems, since a rename there would be a copy.
+pub(crate) fn rename_pair(ctx: &Ctx<'_>, from: &Path, to: &Path, target: &Path) -> Result<()> {
+    let (shown_from, shown_to) = (from.display(), target.display());
+    let m = ctx.stat(from).map_err(|e| unreadable(from, &e))?;
+    if ctx.exists(to) {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("{shown_to} already exists, so {shown_from} cannot be renamed to it"),
+        ));
+    }
+    let parent = from.parent().unwrap_or(from);
+    if ctx.stat(parent).map_err(|e| unreadable(parent, &e))?.dev != m.dev {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("{shown_from} is a mount point; it cannot be renamed in place"),
+        ));
+    }
+    if ctx.device_of(target.parent().unwrap_or(target))? != m.dev {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!(
+                "{shown_from} and {shown_to} are on different filesystems; a rename there would be a copy"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
+    match action {
+        Action::Identity(i) => apply_identity(ctx, i),
+        Action::Rename { from, to } => rename_once(ctx, from, to),
+        Action::MakeDir { path } => make_dir(ctx, path),
+        Action::Renumber {
+            trees,
+            old_uid,
+            old_gid,
+            own_group,
+        } => {
+            let (uid, gid) = (ctx.job.uid, ctx.job.gid);
+            visit_tree(ctx, trees, &[], |path, m| {
+                let new_uid = if m.uid == *old_uid { uid } else { m.uid };
+                let new_gid = if m.gid == *old_gid && (m.uid == *old_uid || *own_group) {
+                    gid
+                } else {
+                    m.gid
+                };
+                if (new_uid, new_gid) != (m.uid, m.gid) {
+                    ctx.ops
+                        .lchown(&ctx.full(path), new_uid, new_gid)
+                        .map_err(|e| unchangeable(path, &e))?;
+                }
+                Ok(())
+            })
+        }
+        Action::Give {
+            list,
+            trees,
+            entries,
+            modes,
+        } => give(ctx, list, trees, entries, *modes),
+        Action::Rewrite { path, saved, with } => rewrite(ctx, path, saved, with),
+        Action::Relink { path, from, to } => relink(ctx, path, from, to),
+        Action::Trash { path, id, .. } => trash(ctx, path, id),
+        Action::Acl { path, entry } => {
+            if acl_entry(ctx, path)?.as_deref() == Some(entry.as_str()) {
+                let name = entry.rsplit_once(':').map_or(entry.as_str(), |(n, _)| n);
+                run_ok(ctx, &["/usr/bin/setfacl", "-x", name, path_str(path)?])?;
+            }
+            Ok(())
+        }
+        Action::Mailbox {
+            maildir,
+            inbox,
+            record,
+            ..
+        } => mail::restructure(ctx, maildir, inbox.as_deref(), record, notes),
+        Action::Moves { moves } => {
+            for m in moves {
+                if !ctx.exists(&m.from) && !ctx.exists(&m.to) {
+                    notes.warn(
+                        "file-gone",
+                        "this file is no longer there; nothing of it was moved",
+                        Some(m.from.display().to_string()),
+                    );
+                    continue;
+                }
+                make_parents(ctx, &m.to)?;
+                rename_once(ctx, &m.from, &m.to)?;
+            }
+            Ok(())
+        }
+        Action::Database(record) => db::restructure(ctx, record, notes),
+    }
+}
+
+/// Puts back a change whose undo is [`Undo::Adoption`].
+fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
+    match action {
+        Action::MakeDir { path } => match fs::remove_dir(ctx.full(path)) {
+            Ok(()) => Ok(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                ) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(unchangeable(path, &e)),
+        },
+        Action::Give { list, .. } => owners_back(ctx, list),
+        Action::Rewrite { path, saved, .. } => restore(ctx, path, saved),
+        Action::Relink { path, from, to } => relink(ctx, path, to, from),
+        Action::Trash { path, id, made } => {
+            let (item, meta) = trash_paths(ctx, id);
+            if ctx.exists(&item) {
+                rename_once(ctx, &item, path)?;
+            }
+            match fs::remove_file(ctx.full(&meta)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(unchangeable(&meta, &e)),
+            }
+            if *made {
+                // Only an empty folder goes; another item in it keeps it.
+                let _ = fs::remove_dir(ctx.full(&ctx.home().join(".trash")));
+            }
+            Ok(())
+        }
+        Action::Acl { path, entry } => {
+            if acl_entry(ctx, path)?.is_none() {
+                run_ok(ctx, &["/usr/bin/setfacl", "-m", entry, path_str(path)?])?;
+            }
+            Ok(())
+        }
+        Action::Mailbox { record, .. } => mail::put_back(ctx, record),
+        Action::Moves { moves } => {
+            for m in moves.iter().rev() {
+                if ctx.exists(&m.to) {
+                    rename_once(ctx, &m.to, &m.from)?;
+                }
+            }
+            Ok(())
+        }
+        Action::Identity(_)
+        | Action::Rename { .. }
+        | Action::Renumber { .. }
+        | Action::Database(_) => Err(engine_undoes()),
+    }
+}
+
+// --- Identity (O7) ------------------------------------------------------------------------------
+
+/// `/etc/passwd` or `/etc/group` as rows of fields.
+struct Table(Vec<Vec<String>>);
+
+impl Table {
+    fn read(ctx: &Ctx<'_>, file: &str) -> Result<Table> {
+        let text = fs::read_to_string(ctx.full(Path::new(file)))
+            .map_err(|e| unreadable(Path::new(file), &e))?;
+        Ok(Table(
+            text.lines()
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(|l| l.split(':').map(str::to_owned).collect())
+                .collect(),
+        ))
+    }
+
+    fn row(&self, name: &str) -> Option<&Vec<String>> {
+        self.0.iter().find(|r| r[0] == name)
+    }
+
+    fn id(row: &[String]) -> Option<u32> {
+        row.get(2).and_then(|v| v.parse().ok())
+    }
+
+    fn holder(&self, id: u32) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|r| Table::id(r) == Some(id))
+            .map(|r| r[0].as_str())
+    }
+}
+
+/// The account's identity change, read from `/etc/passwd` and `/etc/group`. Every refusal of
+/// the identity change is decided here.
+fn resolve_identity(ctx: &Ctx<'_>) -> Result<Identity> {
+    let passwd = Table::read(ctx, "/etc/passwd")?;
+    let group = Table::read(ctx, "/etc/group")?;
+    let (job, owners) = (ctx.job, ctx.adopt.owners);
+    let login = &job.account;
+    let Some(row) = passwd.row(login) else {
+        return Err(xpanel_err(
+            ErrorCode::NotFound,
+            format!("user {login} is not in /etc/passwd"),
+        ));
+    };
+    let old_gid = row.get(3).and_then(|g| g.parse().ok());
+    if Table::id(row) != Some(owners.uid) || old_gid != Some(owners.gid) {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("the ids of user {login} changed since the plan was read; read it again"),
+        ));
+    }
+    if owners.uid < MIN_SOURCE_UID {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("user {login} has a system uid; its files are not adopted"),
+        ));
+    }
+    let old_group = group.holder(owners.gid).map(str::to_owned);
+    let own = old_group.as_deref() == Some(login.as_str());
+    let user = &job.user;
+    let refuse = |message: String| Err(xpanel_err(ErrorCode::Conflict, message));
+    if user != login && passwd.row(user).is_some() {
+        return refuse(format!("a user named {user} already exists"));
+    }
+    if passwd.holder(job.uid).is_some_and(|h| h != login) {
+        let uid = job.uid;
+        return refuse(format!("uid {uid} is held by another user"));
+    }
+    if group
+        .holder(job.gid)
+        .is_some_and(|h| !(own && Some(h) == old_group.as_deref()))
+    {
+        let gid = job.gid;
+        return refuse(format!("gid {gid} is held by another group"));
+    }
+    if group.row(user).is_some() && !(own && old_group.as_deref() == Some(user.as_str())) {
+        return refuse(format!("a group named {user} already exists"));
+    }
+    Ok(Identity {
+        old_login: login.clone(),
+        new_login: user.clone(),
+        old_uid: owners.uid,
+        old_gid: owners.gid,
+        new_uid: job.uid,
+        new_gid: job.gid,
+        group: match (own, old_group.as_deref() == Some(user.as_str())) {
+            (true, true) => GroupChange::Kept,
+            (true, false) => GroupChange::Renamed,
+            (false, _) => GroupChange::Created,
+        },
+        old_group: old_group.unwrap_or_default(),
+        new_home: job.home.clone(),
+    })
+}
+
+fn apply_identity(ctx: &Ctx<'_>, i: &Identity) -> Result<()> {
+    // Nothing of the account may run while its login and its files change.
+    let old_uid = i.old_uid.to_string();
+    for flag in ["-u", "-U"] {
+        let out = run(ctx, &["/usr/bin/pkill", "-KILL", flag, &old_uid])?;
+        if !matches!(out.status, 0 | 1) {
+            return Err(failed("/usr/bin/pkill", &out));
+        }
+    }
+    let passwd = Table::read(ctx, "/etc/passwd")?;
+    if i.old_login != i.new_login
+        && passwd.row(&i.old_login).is_some()
+        && passwd.row(&i.new_login).is_none()
+    {
+        run_ok(
+            ctx,
+            &["/usr/sbin/usermod", "-l", &i.new_login, &i.old_login],
+        )?;
+    }
+    let group = Table::read(ctx, "/etc/group")?;
+    match i.group {
+        GroupChange::Renamed
+            if group.row(&i.old_group).is_some() && group.row(&i.new_login).is_none() =>
+        {
+            run_ok(
+                ctx,
+                &["/usr/sbin/groupmod", "-n", &i.new_login, &i.old_group],
+            )?;
+        }
+        GroupChange::Created if group.row(&i.new_login).is_none() => {
+            let gid = i.new_gid.to_string();
+            run_ok(ctx, &["/usr/sbin/groupadd", "-g", &gid, &i.new_login])?;
+        }
+        _ => {}
+    }
+    // `usermod -u` is not used: it gives only the home to the new uid; the owners change gives
+    // every file.
+    set_fields(
+        ctx,
+        "/etc/passwd",
+        &i.new_login,
+        &[
+            (2, i.new_uid.to_string()),
+            (3, i.new_gid.to_string()),
+            (5, path_str(&i.new_home)?.to_owned()),
+        ],
+    )?;
+    if i.group != GroupChange::Created {
+        set_fields(
+            ctx,
+            "/etc/group",
+            &i.new_login,
+            &[(2, i.new_gid.to_string())],
+        )?;
+    }
+    if ctx.exists(Path::new("/usr/sbin/nscd")) {
+        for table in ["passwd", "group"] {
+            run(ctx, &["/usr/sbin/nscd", "-i", table])?;
+        }
+    }
+    Ok(())
+}
+
+/// Sets fields of the row `name` of `file` and writes the file whole by a rename, keeping its
+/// mode, owner and SELinux label.
+fn set_fields(ctx: &Ctx<'_>, file: &str, name: &str, changes: &[(usize, String)]) -> Result<()> {
+    let server = Path::new(file);
+    let full = ctx.full(server);
+    let text = fs::read_to_string(&full).map_err(|e| unreadable(server, &e))?;
+    let (mut found, mut changed) = (false, false);
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (body, end) = line
+            .strip_suffix('\n')
+            .map_or((line, ""), |body| (body, "\n"));
+        let mut fields: Vec<String> = body.split(':').map(str::to_owned).collect();
+        if fields[0] != name {
+            out.push_str(line);
+            continue;
+        }
+        found = true;
+        for (at, value) in changes {
+            if let Some(field) = fields.get_mut(*at)
+                && field != value
+            {
+                field.clone_from(value);
+                changed = true;
+            }
+        }
+        out.push_str(&fields.join(":"));
+        out.push_str(end);
+    }
+    if !found {
+        return Err(xpanel_err(
+            ErrorCode::NotFound,
+            format!("{name} was not found in {file}"),
+        ));
+    }
+    if !changed {
+        return Ok(());
+    }
+    let meta = fs::metadata(&full).map_err(|e| unreadable(server, &e))?;
+    let tmp = full.with_file_name(format!(".{}.xpanel-inplace", file_name(&full)));
+    let written = (|| -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(out.as_bytes())?;
+        std::os::unix::fs::fchown(&f, Some(meta.uid()), Some(meta.gid()))?;
+        f.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o7777))?;
+        f.sync_all()?;
+        fs::rename(&tmp, &full)?;
+        sync_parent(&full)
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(unchangeable(server, &e));
+    }
+    if ctx.exists(Path::new("/sys/fs/selinux/enforce"))
+        && ctx.exists(Path::new("/usr/sbin/restorecon"))
+    {
+        run_ok(ctx, &["/usr/sbin/restorecon", file])?;
+    }
+    Ok(())
+}
+
+// --- Renames, owners, rewrites ------------------------------------------------------------------
+
+/// Renames `from` to `to` unless that is already done; never replaces what `to` holds.
+pub(crate) fn rename_once(ctx: &Ctx<'_>, from: &Path, to: &Path) -> Result<()> {
+    let (shown_from, shown_to) = (from.display(), to.display());
+    match (ctx.stat(from), ctx.stat(to)) {
+        (Ok(_), Err(e)) if e.kind() == io::ErrorKind::NotFound => {
+            use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+            renameat2(
+                AT_FDCWD,
+                &ctx.full(from),
+                AT_FDCWD,
+                &ctx.full(to),
+                RenameFlags::RENAME_NOREPLACE,
+            )
+            .map_err(|e| unchangeable(from, &io::Error::from(e)))
+        }
+        (Err(e), Ok(_)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        (Ok(_), Ok(_)) => Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("{shown_to} already exists, so {shown_from} cannot be renamed to it"),
+        )),
+        (Err(e), _) => Err(unreadable(from, &e)),
+        (_, Err(e)) => Err(unreadable(to, &e)),
+    }
+}
+
+/// Makes the missing folders above `path`, each 0700 and root's.
+pub(crate) fn make_parents(ctx: &Ctx<'_>, path: &Path) -> Result<()> {
+    match path.parent() {
+        Some(parent) => fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(ctx.full(parent))
+            .map_err(|e| unchangeable(parent, &e)),
+        None => Ok(()),
+    }
+}
+
+fn make_dir(ctx: &Ctx<'_>, path: &Path) -> Result<()> {
+    let full = ctx.full(path);
+    match fs::DirBuilder::new().mode(0o700).create(&full) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(e) => return Err(unchangeable(path, &e)),
+    }
+    ctx.ops
+        .lchown(&full, ctx.job.uid, ctx.job.gid)
+        .map_err(|e| unchangeable(path, &e))?;
+    fs::set_permissions(&full, fs::Permissions::from_mode(0o700))
+        .map_err(|e| unchangeable(path, &e))
+}
+
+/// Gives `each` every one of `entries` there and every entry below `trees`, without following a
+/// link or crossing into another filesystem.
+fn visit_tree(
+    ctx: &Ctx<'_>,
+    trees: &[PathBuf],
+    entries: &[PathBuf],
+    mut each: impl FnMut(&Path, Meta) -> Result<()>,
+) -> Result<()> {
+    for path in entries {
+        if let Ok(m) = ctx.stat(path) {
+            each(path, m)?;
+        }
+    }
+    for root in trees {
+        let top = match ctx.stat(root) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(unreadable(root, &e)),
+        };
+        each(root, top)?;
+        if !top.is_dir() {
+            continue;
+        }
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let names = match fs::read_dir(ctx.full(&dir)) {
+                Ok(names) => names,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(unreadable(&dir, &e)),
+            };
+            for name in names {
+                let path = dir.join(name.map_err(|e| unreadable(&dir, &e))?.file_name());
+                let m = match ctx.stat(&path) {
+                    Ok(m) => m,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(unreadable(&path, &e)),
+                };
+                if m.dev != top.dev {
+                    continue;
+                }
+                each(&path, m)?;
+                if m.is_dir() {
+                    stack.push(path);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Gives every entry below `trees` and each of `entries` to the account. Each entry's owner and
+/// mode go to `list` (records `uid:gid:mode:path` ended by NUL), synced, before any changes; run
+/// again, it lists and changes only what is left.
+fn give(
+    ctx: &Ctx<'_>,
+    list: &Path,
+    trees: &[PathBuf],
+    entries: &[PathBuf],
+    modes: bool,
+) -> Result<()> {
+    let (uid, gid) = (ctx.job.uid, ctx.job.gid);
+    let mut planned = Vec::new();
+    visit_tree(ctx, trees, entries, |path, m| {
+        let mode = (modes && !m.is_link())
+            .then(|| if m.is_dir() { 0o700 } else { m.mode & 0o700 })
+            .filter(|mode| *mode != m.mode & 0o7777);
+        if (uid, gid) != (m.uid, m.gid) || mode.is_some() {
+            planned.push((path.to_path_buf(), m, mode));
+        }
+        Ok(())
+    })?;
+    let mut bytes = Vec::new();
+    for (path, m, _) in &planned {
+        bytes.extend_from_slice(format!("{}:{}:{}:", m.uid, m.gid, m.mode & 0o7777).as_bytes());
+        bytes.extend_from_slice(path.as_os_str().as_bytes());
+        bytes.push(0);
+    }
+    make_parents(ctx, list)?;
+    OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(ctx.full(list))
+        .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_data()))
+        .map_err(|e| unchangeable(list, &e))?;
+    for (path, m, mode) in planned {
+        let full = ctx.full(&path);
+        if (uid, gid) != (m.uid, m.gid) {
+            ctx.ops
+                .lchown(&full, uid, gid)
+                .map_err(|e| unchangeable(&path, &e))?;
+        }
+        if let Some(mode) = mode {
+            fs::set_permissions(&full, fs::Permissions::from_mode(mode))
+                .map_err(|e| unchangeable(&path, &e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives every entry of `list` its uid, gid and mode back, newest first.
+fn owners_back(ctx: &Ctx<'_>, list: &Path) -> Result<()> {
+    let bytes = match fs::read(ctx.full(list)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(unreadable(list, &e)),
+    };
+    for record in bytes.split(|b| *b == 0).filter(|r| !r.is_empty()).rev() {
+        let mut parts = record.splitn(4, |b| *b == b':');
+        let mut number = || {
+            parts
+                .next()
+                .and_then(|p| std::str::from_utf8(p).ok())
+                .and_then(|p| p.parse::<u32>().ok())
+        };
+        let (Some(uid), Some(gid), Some(mode)) = (number(), number(), number()) else {
+            return Err(broken(list));
+        };
+        let Some(path) = parts.next() else {
+            return Err(broken(list));
+        };
+        let path = Path::new(std::ffi::OsStr::from_bytes(path));
+        let full = ctx.full(path);
+        let Ok(m) = ctx.ops.stat(&full) else {
+            continue;
+        };
+        if (m.uid, m.gid) != (uid, gid) {
+            ctx.ops
+                .lchown(&full, uid, gid)
+                .map_err(|e| unchangeable(path, &e))?;
+        }
+        if !m.is_link() && m.mode & 0o7777 != mode {
+            fs::set_permissions(&full, fs::Permissions::from_mode(mode))
+                .map_err(|e| unchangeable(path, &e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the new bytes of `path`, its old bytes and mtime saved first. The new bytes are made
+/// from the saved ones, so a resumed run writes the same.
+pub(crate) fn rewrite(ctx: &Ctx<'_>, path: &Path, saved: &Path, with: &Content) -> Result<()> {
+    let m = ctx.stat(path).map_err(|e| unreadable(path, &e))?;
+    if !m.is_file() {
+        let shown = path.display();
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("{shown} is no longer a regular file; it was not rewritten"),
+        ));
+    }
+    ctx.no_foreign_link(path)?;
+    let full_saved = ctx.full(saved);
+    if !full_saved.exists() {
+        let full = ctx.full(path);
+        let old = fs::read(&full).map_err(|e| unreadable(path, &e))?;
+        let mtime = fs::symlink_metadata(&full)
+            .and_then(|m| m.modified())
+            .map_err(|e| unreadable(path, &e))?;
+        write_private(ctx.ops, saved, &old)?;
+        File::options()
+            .write(true)
+            .open(&full_saved)
+            .and_then(|f| f.set_modified(mtime))
+            .map_err(|e| unchangeable(saved, &e))?;
+    }
+    let old = fs::read(&full_saved).map_err(|e| unreadable(saved, &e))?;
+    let mtime = fs::symlink_metadata(&full_saved)
+        .and_then(|m| m.modified())
+        .map_err(|e| unreadable(saved, &e))?;
+    let new = match with {
+        Content::Sidecar { path: sidecar } => {
+            fs::read(ctx.full(sidecar)).map_err(|e| unreadable(sidecar, &e))?
+        }
+        Content::HomePath => replace_home(&old, ctx.old_home(), ctx.home()),
+        Content::Subscriptions => match std::str::from_utf8(&old) {
+            Ok(text) => crate::cpanel_import::subscribed_on_disk(text).into_bytes(),
+            Err(_) => old.clone(),
+        },
+    };
+    write_in_place(ctx, path, &new, mtime)
+}
+
+/// Writes the bytes and mtime `saved` keeps back into `path`; nothing when it was never saved.
+pub(crate) fn restore(ctx: &Ctx<'_>, path: &Path, saved: &Path) -> Result<()> {
+    match fs::read(ctx.full(saved)) {
+        Ok(old) => {
+            let mtime = fs::symlink_metadata(ctx.full(saved))
+                .and_then(|m| m.modified())
+                .map_err(|e| unreadable(saved, &e))?;
+            write_in_place(ctx, path, &old, mtime)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(unreadable(saved, &e)),
+    }
+}
+
+/// Writes `bytes` into `path` in place, so its inode, owner, mode and links stay, then sets its
+/// mtime.
+fn write_in_place(ctx: &Ctx<'_>, path: &Path, bytes: &[u8], mtime: SystemTime) -> Result<()> {
+    let full = ctx.full(path);
+    let done = (|| -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&full)?;
+        if fs::read(&full)? != bytes {
+            f.set_len(0)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+        }
+        f.set_modified(mtime)
+    })();
+    done.map_err(|e| unchangeable(path, &e))
+}
+
+/// `text` with each `old` path that is not part of a longer name replaced by `new`.
+fn replace_home(text: &[u8], old: &Path, new: &Path) -> Vec<u8> {
+    let (old, new) = (old.as_os_str().as_bytes(), new.as_os_str().as_bytes());
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        if text[at..].starts_with(old)
+            && !text
+                .get(at + old.len())
+                .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            out.extend_from_slice(new);
+            at += old.len();
+        } else {
+            out.push(text[at]);
+            at += 1;
+        }
+    }
+    out
+}
+
+/// Points the link `path` at `to` where it pointed at `from`, keeping its owner.
+fn relink(ctx: &Ctx<'_>, path: &Path, from: &Path, to: &Path) -> Result<()> {
+    let full = ctx.full(path);
+    let target = fs::read_link(&full).map_err(|e| unreadable(path, &e))?;
+    if target == to {
+        return Ok(());
+    }
+    if target != from {
+        let shown = path.display();
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("{shown} changed since it was read; it was not changed"),
+        ));
+    }
+    let m = ctx.ops.stat(&full).map_err(|e| unreadable(path, &e))?;
+    let tmp = full.with_file_name(format!(".{}.xpanel-inplace", file_name(&full)));
+    let _ = fs::remove_file(&tmp);
+    let done = (|| -> io::Result<()> {
+        std::os::unix::fs::symlink(to, &tmp)?;
+        ctx.ops.lchown(&tmp, m.uid, m.gid)?;
+        fs::rename(&tmp, &full)
+    })();
+    if let Err(e) = done {
+        let _ = fs::remove_file(&tmp);
+        return Err(unchangeable(path, &e));
+    }
+    Ok(())
+}
+
+// --- Edits ----------------------------------------------------------------------------------------
+
+/// The readers' edits, the home path in text files (G13), backups (G2), logs (G7) and HestiaCP's
+/// ACL entry on the home (G23).
+fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
+    let mut out = Vec::new();
+    let home = ctx.home();
+    let plan_dir = ctx.job.plan.parent().unwrap_or(Path::new("/"));
+    for edit in &ctx.adopt.edits {
+        match edit {
+            Edit::Rewrite { path, sidecar } => {
+                let path = below_home(ctx, path)?;
+                let sidecar = if sidecar.is_absolute() {
+                    sidecar.clone()
+                } else {
+                    plan_dir.join(sidecar)
+                };
+                plain_absolute(&sidecar)?;
+                if !sidecar.starts_with(plan_dir) || !ctx.stat(&sidecar).is_ok_and(|m| m.is_file())
+                {
+                    let shown = sidecar.display();
+                    return Err(xpanel_err(
+                        ErrorCode::Validation,
+                        format!(
+                            "the new bytes of a rewrite must be a file beside the plan: {shown}"
+                        ),
+                    ));
+                }
+                if ctx.stat(&ctx.now(&path)).is_ok_and(|m| m.is_file()) {
+                    out.push(Action::Rewrite {
+                        saved: ctx.saved(&path),
+                        path,
+                        with: Content::Sidecar { path: sidecar },
+                    });
+                } else {
+                    notes.warn(
+                        "edit-skipped",
+                        "this file is no longer a regular file, so the reader's change was not made",
+                        Some(path.display().to_string()),
+                    );
+                }
+            }
+            Edit::Rename { path, to } => {
+                let (path, to) = (below_home(ctx, path)?, below_home(ctx, to)?);
+                if !ctx.exists(&ctx.now(&path)) {
+                    notes.warn(
+                        "edit-skipped",
+                        "this file is no longer there, so the reader's rename was not made",
+                        Some(path.display().to_string()),
+                    );
+                } else if ctx.exists(&ctx.now(&to)) {
+                    let shown = to.display();
+                    return Err(xpanel_err(
+                        ErrorCode::Conflict,
+                        format!("{shown} already exists; the reader's rename cannot be made"),
+                    ));
+                } else {
+                    out.push(Action::Rename { from: path, to });
+                }
+            }
+            Edit::Trash { path } => {
+                let path = below_home(ctx, path)?;
+                match ctx.stat(&ctx.now(&path)) {
+                    Ok(m) if m.is_dir() || (m.is_file() && m.nlink == 1) => {
+                        let made = !ctx.exists(&ctx.now(&ctx.home().join(".trash")));
+                        out.push(Action::Trash {
+                            path,
+                            id: uuid::Uuid::new_v4().to_string(),
+                            made,
+                        });
+                    }
+                    _ => notes.warn(
+                        "edit-skipped",
+                        "only a folder or a file with one link goes to the Trash; this one stays where it is",
+                        Some(path.display().to_string()),
+                    ),
+                }
+            }
+            Edit::Skip { path } => notes.warn(
+                "edit-skipped",
+                "this item stays where it is and is not adopted",
+                Some(ctx.rebase(path).display().to_string()),
+            ),
+        }
+    }
+    if ctx.old_home() != home {
+        home_path_rewrites(ctx, notes, &mut out)?;
+    }
+    backups(ctx, notes, &mut out)?;
+    logs(ctx, notes, &mut out)?;
+    if ctx.job.panel == Panel::Hestia
+        && let Some(entry) = acl_entry(ctx, ctx.old_home())?
+    {
+        out.push(Action::Acl {
+            path: home.to_path_buf(),
+            entry,
+        });
+    }
+    Ok(out)
+}
+
+const TEXT_REWRITE_CAP: u64 = 1024 * 1024;
+
+/// G13: each text file that names the old home names the new one, each link into the old home
+/// points into the new one.
+fn home_path_rewrites(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()> {
+    for path in &ctx.adopt.text_rewrites {
+        let path = below_home(ctx, path)?;
+        let now = ctx.now(&path);
+        let Ok(m) = ctx.stat(&now) else { continue };
+        if m.is_link() {
+            let target = fs::read_link(ctx.full(&now)).map_err(|e| unreadable(&now, &e))?;
+            if target.starts_with(ctx.old_home()) {
+                let to = ctx.rebase(&target);
+                out.push(Action::Relink {
+                    path,
+                    from: target,
+                    to,
+                });
+            }
+        } else if m.is_file() && m.size <= TEXT_REWRITE_CAP {
+            let text = fs::read(ctx.full(&now)).map_err(|e| unreadable(&now, &e))?;
+            if replace_home(&text, ctx.old_home(), Path::new("")).len() != text.len() {
+                out.push(Action::Rewrite {
+                    saved: ctx.saved(&path),
+                    path,
+                    with: Content::HomePath,
+                });
+            }
+        } else {
+            notes.warn(
+                "text-rewrite-skipped",
+                "this file names the old home but is not a text file under 1 MB; check it by hand",
+                Some(path.display().to_string()),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The account's archives renamed into `~/backups/<panel>/` where they lie on the home's
+/// filesystem; the others stay and are named.
+fn backups(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()> {
+    let panel = serde_json::to_value(ctx.job.panel)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let folder = ctx.home().join("backups");
+    let into = folder.join(&panel);
+    let mut renames = Vec::new();
+    for archive in &ctx.adopt.backups {
+        plain_absolute(archive)?;
+        let now = ctx.now(&ctx.rebase(archive));
+        let name = file_name(archive);
+        let archive_like = [
+            ".tar", ".tar.gz", ".tgz", ".tar.zst", ".tar.bz2", ".tar.xz", ".zip", ".gz", ".zst",
+        ]
+        .iter()
+        .any(|ext| name.ends_with(ext));
+        let to = into.join(&name);
+        let lone_file = ctx.stat(&now).is_ok_and(|m| m.is_file() && m.nlink == 1);
+        if !archive_like || !lone_file {
+            notes.warn(
+                "backup-skipped",
+                "this backup is not a single archive file; it stays where it is",
+                Some(archive.display().to_string()),
+            );
+        } else if ctx.device_of(&ctx.rebase(archive))? != ctx.device_of(&into)?
+            || ctx.exists(&ctx.now(&to))
+            || renames.iter().any(|(_, t)| *t == to)
+        {
+            notes.warn(
+                "backup-left-in-place",
+                "this backup stays where it is: its folder is on another filesystem or the name is taken",
+                Some(archive.display().to_string()),
+            );
+        } else {
+            renames.push((ctx.rebase(archive), to));
+        }
+    }
+    if renames.is_empty() {
+        return Ok(());
+    }
+    for dir in [&folder, &into] {
+        if !ctx.exists(&ctx.now(dir)) {
+            out.push(Action::MakeDir {
+                path: dir.to_path_buf(),
+            });
+        }
+    }
+    let entries = renames.iter().map(|(_, to)| to.clone()).collect();
+    out.extend(
+        renames
+            .into_iter()
+            .map(|(from, to)| Action::Rename { from, to }),
+    );
+    out.push(Action::Give {
+        list: ctx.job.snapshot.join("owners-backups.list"),
+        trees: Vec::new(),
+        entries,
+        modes: false,
+    });
+    Ok(())
+}
+
+/// The account's web logs outside its home renamed below `/var/log/xpanel/accounts/<user>/`.
+fn logs(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()> {
+    let folder = Path::new("/var/log/xpanel/accounts")
+        .join(&ctx.job.user)
+        .join("nginx/previous");
+    let mut moves = Vec::new();
+    for log in &ctx.adopt.logs {
+        plain_absolute(log)?;
+        let log_like = log.components().any(|c| {
+            c.as_os_str()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("log")
+        });
+        let to = folder.join(log.strip_prefix("/").unwrap_or(log));
+        if !log_like || !ctx.stat(log).is_ok_and(|m| m.is_file()) {
+            notes.warn(
+                "log-skipped",
+                "this is not a log file of the account; it stays where it is",
+                Some(log.display().to_string()),
+            );
+        } else if ctx.device_of(log)? != ctx.device_of(&folder)? {
+            notes.warn(
+                "log-left-in-place",
+                "this log stays where it is: the account's log folder is on another filesystem",
+                Some(log.display().to_string()),
+            );
+        } else {
+            moves.push(Move {
+                from: log.clone(),
+                to,
+            });
+        }
+    }
+    if !moves.is_empty() {
+        out.push(Action::Moves { moves });
+    }
+    Ok(())
+}
+
+/// `path` of the plan as it lies after the home is renamed; refused outside the home.
+fn below_home(ctx: &Ctx<'_>, path: &Path) -> Result<PathBuf> {
+    plain_absolute(path)?;
+    let path = ctx.rebase(path);
+    if !path.starts_with(ctx.home()) || path == ctx.home() {
+        let shown = path.display();
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            format!("{shown} is not below the account's home"),
+        ));
+    }
+    ctx.no_foreign_link(&ctx.now(&path))?;
+    Ok(path)
+}
+
+/// HestiaCP's entry for `hestia-users` in the ACL of `path`, as `getfacl` writes it.
+fn acl_entry(ctx: &Ctx<'_>, path: &Path) -> Result<Option<String>> {
+    if !ctx.exists(Path::new("/usr/bin/getfacl")) {
+        return Ok(None);
+    }
+    let out = run_ok(
+        ctx,
+        &[
+            "/usr/bin/getfacl",
+            "--omit-header",
+            "--absolute-names",
+            path_str(path)?,
+        ],
+    )?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find(|l| l.starts_with("group:hestia-users:"))
+        .and_then(|l| l.split(['\t', ' ', '#']).next())
+        .map(str::to_owned))
+}
+
+fn trash_paths(ctx: &Ctx<'_>, id: &str) -> (PathBuf, PathBuf) {
+    let trash = ctx.home().join(".trash");
+    (
+        trash.join(format!("{id}.item")),
+        trash.join(format!("{id}.meta")),
+    )
+}
+
+/// Moves `path` to the account's Trash as the account file helper lays it out
+/// (`xpanel-account-files` `op_trash`): `.trash/<id>.meta` first, then `.trash/<id>.item`.
+fn trash(ctx: &Ctx<'_>, path: &Path, id: &str) -> Result<()> {
+    let (item, meta) = trash_paths(ctx, id);
+    if ctx.exists(&item) && !ctx.exists(path) {
+        return Ok(());
+    }
+    ctx.no_foreign_link(path)?;
+    make_dir(ctx, &ctx.home().join(".trash"))?;
+    let m = ctx.stat(path).map_err(|e| unreadable(path, &e))?;
+    if !ctx.exists(&meta) {
+        let epoch = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let original = path
+            .strip_prefix(ctx.home())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let body = json!({
+            "id": id,
+            "originalPath": original,
+            "name": file_name(path),
+            "sizeBytes": if m.is_file() { m.size } else { 0 },
+            "deletedAt": crate::ports::now_iso_millis_utc(),
+            "deletedEpoch": epoch,
+        });
+        let mut bytes = serde_json::to_vec(&body).map_err(|_| broken(&meta))?;
+        bytes.push(b'\n');
+        write_private(ctx.ops, &meta, &bytes)?;
+        ctx.ops
+            .lchown(&ctx.full(&meta), ctx.job.uid, ctx.job.gid)
+            .map_err(|e| unchangeable(&meta, &e))?;
+    }
+    rename_once(ctx, path, &item)
+}
+
+// --- Files and programs -------------------------------------------------------------------------
+
+/// Writes `bytes` to `path` whole (0600, its folders 0700) by a rename, synced.
+pub(crate) fn write_private(ops: &dyn Ops, path: &Path, bytes: &[u8]) -> Result<()> {
+    let full = ops.path(path);
+    let done = (|| -> io::Result<()> {
+        if let Some(parent) = full.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        let tmp = full.with_file_name(format!(".{}.tmp", file_name(&full)));
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp, &full)?;
+        sync_parent(&full)
+    })();
+    done.map_err(|e| unchangeable(path, &e))
+}
+
+fn sync_parent(full: &Path) -> io::Result<()> {
+    match full.parent() {
+        Some(parent) => File::open(parent)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn read_file(ops: &dyn Ops, path: &Path) -> Result<Vec<u8>> {
+    fs::read(ops.path(path)).map_err(|e| unreadable(path, &e))
+}
+
+pub(crate) fn run(ctx: &Ctx<'_>, argv: &[&str]) -> Result<Output> {
+    ctx.ops.run(argv, None).map_err(|e| {
+        let program = argv.first().copied().unwrap_or_default();
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            format!("{program} could not be started: {e}"),
+        )
+    })
+}
+
+pub(crate) fn run_ok(ctx: &Ctx<'_>, argv: &[&str]) -> Result<Output> {
+    let out = run(ctx, argv)?;
+    if out.ok() {
+        Ok(out)
+    } else {
+        Err(failed(argv.first().copied().unwrap_or_default(), &out))
+    }
+}
+
+fn failed(program: &str, out: &Output) -> XpanelError {
+    let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    xpanel_err(
+        ErrorCode::PreconditionFailed,
+        format!("{program} failed: {detail}"),
+    )
+}
+
+pub(crate) fn path_str(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(not_plain)
+}
+
+/// Absolute, with no `.`, `..` or empty part.
+pub(crate) fn plain_absolute(path: &Path) -> Result<()> {
+    let plain = path.is_absolute()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
+    if plain { Ok(()) } else { Err(not_plain()) }
+}
+
+fn not_plain() -> XpanelError {
+    xpanel_err(
+        ErrorCode::Validation,
+        "every path of an in-place job must be absolute, in UTF-8 and without . or ..",
+    )
+}
+
+pub(crate) fn broken(path: &Path) -> XpanelError {
+    let shown = path.display();
+    xpanel_err(
+        ErrorCode::ConfigTestFailed,
+        format!("{shown} cannot be read; nothing was changed"),
+    )
+}
+
+pub(crate) fn unreadable(path: &Path, e: &io::Error) -> XpanelError {
+    let shown = path.display();
+    xpanel_err(
+        ErrorCode::ServiceUnavailable,
+        format!("{shown} could not be read: {e}"),
+    )
+}
+
+pub(crate) fn unchangeable(path: &Path, e: &io::Error) -> XpanelError {
+    let shown = path.display();
+    xpanel_err(
+        ErrorCode::ServiceUnavailable,
+        format!("{shown} could not be changed: {e}"),
+    )
+}
+
+#[cfg(test)]
+mod tests;

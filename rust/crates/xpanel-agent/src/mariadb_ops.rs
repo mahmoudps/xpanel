@@ -217,7 +217,7 @@ pub async fn set_charset(
     Ok(json!({ "database": db, "charset": cs, "collation": co }))
 }
 
-const ADMIN_CNF: &str = "/etc/xpanel/mariadb-admin.cnf";
+pub(crate) const ADMIN_CNF: &str = "/etc/xpanel/mariadb-admin.cnf";
 /// Dumps and imports pass through the agent with no size cap, but must finish before the
 /// management proxy (300 s) gives up on the request.
 const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(280);
