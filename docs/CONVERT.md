@@ -3,29 +3,39 @@
 `scripts/convert-server.sh` turns a server that runs cPanel & WHM, Plesk, HestiaCP or CyberPanel into an xPanel server
 on the same machine. It ships in every release beside `scripts/install.sh` and uses that installer, the panel backup
 readers and the import record of xWHM → Transfers; it is an order of work around them, not a second way to move
-accounts. DirectAdmin is recognised and surveyed, and its conversion is refused until it is verified against a
-licensed server.
+accounts. DirectAdmin is recognised, and every step refuses it until its layout is read on a licensed server.
 
-Converting in place stops every site, mailbox and database on the server until its account is imported again, and
-needs free disk space of about twice what the accounts hold. When either is not acceptable, install xPanel on another
-server ([INSTALL.md](INSTALL.md)) and move the accounts to it from xWHM → Transfers, which needs no room on the old
-server and keeps it serving until you switch.
+Converting in place stops every site, mailbox and database on the server until its account is imported again, upgrades
+every package of the system, and needs free disk space of about twice what the accounts hold. When one of these is not
+acceptable, install xPanel on another server ([INSTALL.md](INSTALL.md)) and move the accounts to it from
+xWHM → Transfers, which needs no room on the old server and keeps it serving until you switch.
 
-> **Qualification state.** `survey` ran on lab servers of all four panels, and `capture` of one account on each. The
-> HestiaCP, CyberPanel and Plesk backups were read; the cPanel account's backup was made and then refused by the
-> reader, because it holds hard links (two mailboxes sharing one message), which the reader cannot read yet. `convert`
-> has automated tests of its plan against fixture trees; a whole conversion on a lab server of each panel is the next
-> qualification step. Convert a server of your own only from a machine snapshot until that is recorded here.
+> **Qualification state.** `survey` ran on lab servers of all four panels, and `capture` of one account on each.
+> `convert` runs in automated tests against fixture trees, with stand-ins for the package manager, the installer and
+> xPanel's API: the checks, the question, the freeze, the retire order, the install, the imports, the comparison and
+> `forget`. A whole conversion on a lab server of each panel is the next qualification step. Convert a server of your
+> own only from a machine snapshot until that is recorded here.
 
 ## 1. Before you start
 
 - Take a snapshot of the machine if its host offers one. It is the only complete way back.
-- Have root access that does not depend on the old panel (an SSH key in `/root/.ssh/authorized_keys`). The users
-  of the old panel and of its accounts are removed; `convert` refuses when you are signed in as one of them.
+- Have a way in that does not depend on the old panel. The users of the old panel and of its accounts are removed.
+  Run as root, or through `sudo` as an administrator that is none of those users. When the conversion runs as root
+  or from a systemd unit, root must have a key in `/root/.ssh/authorized_keys` and `PermitRootLogin` must not be
+  `no`. `convert` refuses otherwise, and it refuses a user it would remove.
+- Run it in a session that survives a dropped connection: `tmux`, `screen` or `systemd-run --wait --collect`.
+  `convert` refuses outside one. `sudo` hides `tmux` and `screen` from it; there, or where a connection cannot drop,
+  add `--this-terminal`.
+- Unmount what is mounted on or below a folder the conversion moves (an account's home, the database folder, the mail
+  folders, the old panel's folders). A mounted filesystem cannot be moved aside, and `forget` would delete what is
+  mounted inside a moved folder. The survey names each one. cPanel's own mounts below `/home/virtfs` are unmounted by
+  the conversion.
 - Extract the xPanel release on the server and prepare its trust files exactly as in
   [INSTALL.md, step 3](INSTALL.md#3-prepare-the-release-inputs). The commands below are run from that extracted copy.
 - Supported systems are the installer's: Ubuntu 22.04 and 24.04, AlmaLinux 9, Rocky Linux 9, CentOS Stream 9 and their
   Enterprise Linux 10 packages. On any other system the survey refuses and names the system.
+
+One step runs at a time: a `capture`, `convert` or `forget` started while another runs refuses at once.
 
 ## 2. Survey
 
@@ -44,12 +54,14 @@ disk use, the PHP versions the sites use, the space the conversion needs against
 | a container (LXC, OpenVZ, Docker) | xPanel needs a machine or a virtual machine with its own kernel |
 | not enough free space | free space, or move the accounts server to server |
 | the accounts cannot be listed | repair the old panel first: its own tools must answer |
+| a folder to move is a mount point, has a mount below it, or is on a filesystem that cannot be written | unmount it for the conversion, or move the accounts server to server |
+| a folder to move is one of the system's own (`/home`, `/etc`, `/var/lib`, ...) | correct what names it in the old panel |
+| you are signed in as a user the conversion removes; root has no key; `PermitRootLogin no` | sign in as root with a key |
 | DirectAdmin | move the accounts to an xPanel server from xWHM → Transfers |
 | xPanel already installed, not root, `python3` missing | as the message says |
 
-A PHP version that this system's package sources do not hold is not a refusal. Ubuntu holds PHP 5.6 and 7.0 to 8.6,
-Enterprise Linux 9 holds 7.4 and 8.0 to 8.6. The survey names each version outside that range and the version its
-sites will run on (the nearest one at or above it), and the report repeats it for every account after the import.
+The survey lists the PHP versions in use and keeps no list of what can be installed: xPanel says which versions it
+builds for this system once it is installed. A version it does not build is never a refusal (section 4, step 8).
 
 ## 3. Capture
 
@@ -62,9 +74,13 @@ The old panel keeps serving. For each account its own backup tool writes a backu
 `/var/xpanel-conversion/accounts/` (`pkgacct`, `pleskbackup`, `v-backup-user`, `cyberpanel createBackup`), and the
 xPanel reader (`rust/bin/xpanel-agent read-backup <file>`, run from the release with nothing installed) reads it. An
 account whose backup fails or cannot be read is named with the reason, the others go on, and the step ends with an
-error: nothing on the server was changed. Run it again after fixing the cause; backups already made and read are kept.
+error: nothing on the server was changed. Run it again after fixing the cause. Every run takes each account's backup
+again, and the new file takes the place of the one made before: a backup is never older than the run that made it.
 When the old panel's tool says it could not read a file (a file its owner may not open, for one), the account is
 marked `NOT IN THE BACKUP` with the tool's log beside the backup: such a file stays in the old home under `data/`.
+
+A run of every account brings the record in line with the panel: an account the panel no longer lists is taken out
+of the conversion with the backup made of it earlier, and a notice names it.
 
 Capture also keeps, in `/var/xpanel-conversion/`:
 
@@ -72,14 +88,17 @@ Capture also keeps, in `/var/xpanel-conversion/`:
   enabled services and of installed packages;
 - `probe-before.tsv`: what every site answers on the server itself (the status and the number of redirects before
   it), the number of messages in every mailbox and the number of tables and rows in every database, for the comparison
-  after the conversion.
+  after the conversion. The sites, mailboxes and databases are the ones the panel lists at that moment. One that gave
+  no answer (a site that did not respond, a mailbox whose folder is not there, a table that could not be counted) is
+  written as `not probed`: it is never called the same, and the report names it.
 
-`capture` is optional: `convert` takes the last backups itself. Run it first to learn how long the backups take and to
-see every account read before the day of the conversion.
+`capture` is optional: `convert` takes the last backups itself, whatever was captured before. Run it first to learn
+how long the backups take and to see every account read before the day of the conversion. Once `convert` has begun
+to retire the old panel, `capture` refuses.
 
 ## 4. Convert
 
-See the whole plan first. A dry run changes nothing:
+See the whole plan first:
 
 ```sh
 bash /root/xpanel-src/scripts/convert-server.sh convert --dry-run -- \
@@ -93,33 +112,59 @@ Everything after `--` goes to `scripts/install.sh` unchanged. The converter adds
 panel served (`--with-mail --with-ftp --with-mariadb`, and `--with-dns --dns-address=<this server's address>`); add
 `--with-modsecurity` or `--php=` yourself when you want them.
 
-Then run the same command without `--dry-run`, in a session that survives a dropped connection (`tmux`, `screen` or
-`systemd-run --wait --collect`). It asks once, naming the effect and the way back; `--yes` before `--` answers it.
-In order:
+A dry run makes the same checks as the real run (step 1 below) and prints every stop, move, removal and deletion in
+order. It changes nothing on the server but the package manager's own lists, which it refreshes to prove that the
+sources answer. When a check refuses, the plan says `REFUSED` with each reason and the command ends with status 2.
 
-1. the installer's own dry run checks the release, its manifest and the trust files. A refusal stops here with
-   nothing changed;
-2. every site is asked for its answer, then the web, mail and FTP servers stop and the last backup of every account
-   is made and read. A failed backup starts the servers again and stops the conversion with nothing removed;
-3. the old panel is retired: its services stop and are disabled; the accounts' homes, the database folder and the
-   mail folders are **moved** to `/var/xpanel-conversion/data/`, and the settings folders, package sources and
-   scheduled jobs of the old panel and its servers to `/var/xpanel-conversion/old-panel/`; its packages and those of
-   its web, mail, DNS, FTP and database servers are removed with the package manager; what no package owned of the
-   old panel's program folders is moved to `old-panel/` too; the users of the old panel and of its accounts are
-   deleted after `/etc/passwd`, `shadow`, `group` and `gshadow` are copied to `old-panel/etc/`;
-4. the system's packages are updated;
-5. `install.sh --new-install` installs xPanel;
-6. the packages nothing needs any more are removed (`apt-get autoremove --purge`, `dnf autoremove`; the list is in
-   `tidy.log`);
-7. the PHP versions the sites use are installed through the product's own PHP function;
-8. every account is imported from its backup through the import record, as a file placed in the server inbox: user
-   name, the passwords this server can keep, domains, databases, mail, DNS and certificates. The old panel's leftovers
-   inside each home go to that account's Trash;
-9. the sites are asked and the mailboxes and databases counted again, and the report is written.
+Then run the same command without `--dry-run`. In order:
 
-A step that fails says why. Run the same command again after fixing the cause: it goes on from the step that did
-not finish and never repeats a finished one. An account whose import fails is reported with its reason, its backup
-stays in xPanel's import records (xWHM → Transfers) and the other accounts go on.
+1. **Checks, before anything changes.** Everything the conversion would move is checked as in the survey (mount
+   points, mounts below, filesystems that cannot be written, folders of the system itself), and so is the sign-in
+   afterwards. The package manager must read its sources (`apt-get update`, `dnf makecache`) and must accept the
+   removal of the old panel's packages in a simulation. A database server package that no list of the old panel
+   holds (a MySQL from another vendor's repository, for one) is a refusal: xPanel's MariaDB could not be installed
+   beside it. The installer's own dry run must accept the release, its manifest and the trust files; its output is
+   kept in `install-plan.log`. Any refusal stops here with nothing changed.
+2. **The question.** It names the panel, the number of accounts and sites, that every site, mailbox and database is
+   offline from now until its account is imported again, that every package of the system is upgraded, what is kept
+   and that there is no undo but a snapshot. `--yes` before `--` answers it; with no terminal and no `--yes` the run
+   refuses.
+3. **Freeze and last backups.** Every site is asked for its answer. Then cPanel's service monitor (`tailwatchd`,
+   which would start a stopped server again), the web servers, the mail servers (SMTP and IMAP/POP), the FTP servers
+   and the scheduler stop, so that nothing changes between a backup and the retire step. A server that cannot be
+   stopped ends the run. The last backup of every account is made and read, then the mailboxes and database rows are
+   counted. A failed backup, an interrupt or any other end before the next step starts the stopped services again,
+   with nothing removed.
+4. **Retire the old panel.** Its services stop and are disabled. The accounts' homes, the database folder and the
+   mail folders are **moved** to `/var/xpanel-conversion/data/`; the settings folders, package sources and scheduled
+   jobs of the old panel and its servers, their mail queues and their log folders to
+   `/var/xpanel-conversion/old-panel/`. Only then are its packages and those of its web, mail, DNS, FTP and database
+   servers removed with the package manager, and what no package owned of the old panel's program folders is moved
+   to `old-panel/` too. A package that stays and owned a file in a moved settings folder gets that file back from
+   its own package. The users of the old panel and of its accounts are deleted after `/etc/passwd`, `shadow`,
+   `group` and `gshadow` are copied to `old-panel/etc/`. The old panel's lines leave root's schedule: the report
+   lists each removed line, and the whole schedule as it was is in `old-panel/root-crontab`.
+5. **Upgrade.** Every package of the system is upgraded (`apt-get dist-upgrade`, `dnf upgrade`).
+6. **Install.** `install.sh --new-install` installs xPanel.
+7. **Packages nothing needs any more** stay installed, and a notice names the command that lists them
+   (`apt-get -s autoremove --purge`, `dnf autoremove --assumeno`). With `--autoremove` they are removed after the
+   install (`apt-get autoremove --purge`, `dnf autoremove`; the list is in `tidy.log`).
+8. **PHP.** xPanel is asked which versions it has and which it builds for this system (the list behind
+   Software → PHP), and each version the sites use is installed through that page's own change. A version xPanel does
+   not build, or one whose install fails, is a notice and never an error: the import puts those sites on the nearest
+   installed version and names it in each account's notices.
+9. **Import.** Every account is imported from its backup through the import record, as a file placed in the server
+   inbox: user name, the passwords this server can keep, domains, databases, mail, DNS and certificates. The old
+   panel's leftovers inside each home go to that account's Trash.
+10. **Compare and report.** The sites are asked and the mailboxes and databases counted again, each answer is
+    compared with the one before, and the report is written.
+
+`convert` ends with an error when an account was not imported or an answer differs from the server before; the
+accounts that were imported are live. A step that fails says why, with xPanel's own message when its API refused a
+call. Run the same command again after fixing the cause: it goes on from the step that did not finish, never repeats
+a finished one and never imports an account twice. An account whose import fails is reported with its reason and
+with where its backup is: in xPanel's inbox when xPanel did not take it, with its import record (xWHM → Transfers)
+when it did. The other accounts go on.
 
 ## 5. Report
 
@@ -128,27 +173,40 @@ bash /root/xpanel-src/scripts/convert-server.sh report
 ```
 
 Prints the state of every step and account, the notices of each import (a password that was reset, a setting that
-changed, an item that did not move), the PHP versions that could not be installed with the version used instead, and
-the comparison with the server before. A difference is listed as a difference. The same content is in
-`/var/xpanel-conversion/report.json`.
+changed, an item that did not move, the PHP version a site runs on instead of one xPanel does not build), the lines
+taken out of root's schedule, every notice raised on the way (they are kept in the record, so a later report still
+has them) and the comparison with the server before. A difference is listed as `DIFFERENT` with the answer before and
+now, and sets the comparison step to `differs`; what the server before gave no answer for is listed as `NOT PROBED`.
+The same content is in `/var/xpanel-conversion/report.json`.
 
 What the conversion does not do by itself, and the report says so:
 
 - the old firewall goes with the old panel. Its rules are in `server/firewall/`; set the firewall in xWHM;
 - PHP, MariaDB and mail tuning of the old server are kept in `server/files/` and are not applied;
-- a new kernel may wait for a restart.
+- mail that waited in the old mail server's queue is kept and not sent; the report gives the number of messages;
+- a new kernel or system library may wait for a restart.
 
-## 6. Nothing is deleted before `forget`
+## 6. What is kept until `forget`, and what is not
 
-- `/var/xpanel-conversion/old-panel/` holds everything the old panel owned, at its old path below that folder.
+Kept: moved, and never deleted by the conversion.
+
+- `/var/xpanel-conversion/old-panel/` holds what the old panel and its servers owned, at its old path below that
+  folder: program and settings folders, package sources, scheduled jobs, mail queues, log folders, the user lists.
 - `/var/xpanel-conversion/data/` holds the accounts' homes, the database folder and the mail folders as they were.
-  A folder on another filesystem than `/var` stays on its own filesystem, in `.xpanel-conversion/` at its mount point,
-  so that moving it is a rename and never a copy.
+- A folder on another filesystem than `/var` stays on its own filesystem, in `.xpanel-conversion/` at its mount
+  point, so that moving it is a rename and never a copy. That folder is open to root only, as the conversion folder
+  is.
 - `/var/xpanel-conversion/moved.tsv` lists every move: the old path and where it is now.
-- Until `convert` is confirmed, the server is exactly as it was. After it, going back means restoring the snapshot, or
-  reinstalling the old panel and restoring each account from its backup with its own restore tool. A backup is in
-  `/var/xpanel-conversion/accounts/` until xPanel takes it for the import; from then it is kept with its import
-  record (xWHM → Transfers) until that record is discarded.
+
+Not kept: what a package deletes with itself when it is removed. That is its caches and runtime state, such as
+`/var/cache/apache2`, `/var/cache/nginx`, `/var/lib/apache2`, `/var/lib/nginx`, `/var/lib/postfix`, `/var/lib/php`
+(the PHP sessions: visitors signed in to a site are signed out) and its folder below `/run`. Nothing an account owns
+is among them.
+
+Until the question of `convert` is answered, the server is as it was. After it, going back means restoring the
+snapshot, or reinstalling the old panel and restoring each account from its backup with its own restore tool. A
+backup is in `/var/xpanel-conversion/accounts/` until xPanel takes it for the import; from then it is kept with its
+import record (xWHM → Transfers) until that record is discarded.
 
 When the result is accepted:
 
@@ -156,8 +214,16 @@ When the result is accepted:
 bash /root/xpanel-src/scripts/convert-server.sh forget
 ```
 
-deletes the conversion folder after naming what goes with it, including any account that was not imported. It
-refuses while a conversion is under way.
+deletes the conversion folder and the `.xpanel-conversion/` folders on other filesystems, after its own question
+(`--yes` answers it). It refuses:
+
+- while the conversion is not finished (xPanel is not installed): the folder is the only copy, and no option
+  overrides this;
+- when something is mounted below a folder it would delete: unmount it first;
+- when an account is not imported, when the old panel's tool left a file in no backup, or when the comparison with
+  the server before did not pass or did not run. It names each account, each such file and the state of the
+  comparison. Finish the imports, copy the named files out of `data/` and run `convert` again for the comparison; or
+  delete all the same with `forget --accept-loss`. `--yes` alone never does.
 
 ## 7. What each panel's conversion was read from
 
@@ -170,11 +236,20 @@ server of each panel. A panel version or system that lays its files out differen
 | Plesk | Obsidian 18.0.83 on Ubuntu 24.04 | `plesk bin subscription --list` and the `psa` database | `plesk bin pleskbackup --domains-name` |
 | HestiaCP | 1.10.11 on Ubuntu 22.04 | `/usr/local/hestia/data/users` | `v-backup-user` |
 | CyberPanel | 3.0 build 22 on Ubuntu 22.04 | the `cyberpanel` database | `cyberpanel createBackup` |
-| DirectAdmin | not read: no licensed server | `/usr/local/directadmin/data/users` | not converted |
 
-Panel-specific steps: on cPanel the `exclude=` line that keeps mail and PHP packages out of `dnf` is removed, the
-`cpanel_smtp_restrict` nftables tables are deleted and what is mounted below `/home/virtfs` is unmounted before the
-homes move. On CyberPanel `firewalld` is removed with the panel and packages it holds back are released. HestiaCP
-deletes an account's oldest backups when the account is at its backup limit: the converter moves the existing backups
-out of its sight for the run and puts them and the panel's list back. An account whose package allows no backup at
-all gets none: the capture names it; raise its limit and capture again.
+DirectAdmin has no row: no licensed server was there to read. The script recognises it and refuses.
+
+Panel-specific steps:
+
+- **cPanel.** Its service monitor stops before the last backups. cPanel keeps mail, FTP and PHP packages out of `dnf`
+  with names in the `exclude=` line of `/etc/dnf/dnf.conf`: those names leave the line, what an administrator added
+  to it stays, and the file as it was is kept beside it as `dnf.conf.bak.<time>`. The `cpanel_smtp_restrict`
+  nftables tables are deleted, and what is mounted below `/home/virtfs` is unmounted before the homes move. A line of
+  root's schedule is cPanel's when it calls something below `/usr/local/cpanel/`, `/var/cpanel/` or the top-level
+  `/scripts/`; a job in `/root/scripts/` or in an account's own `scripts/` folder stays.
+- **CyberPanel.** `firewalld` is removed with the panel, and packages it holds back are released. The backup taken
+  for an account is the one this run made: an older file in the site's backup folder is never taken for it.
+- **HestiaCP.** It deletes an account's oldest backups when the account is at its backup limit: the converter moves
+  the existing backups out of its sight for the run and puts them and the panel's list back, also when the run is
+  interrupted. An account whose package allows no backup at all gets none: the capture names it; raise its limit and
+  capture again.

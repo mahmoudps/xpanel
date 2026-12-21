@@ -748,49 +748,80 @@ finds a clean host, and proving the result.
 |---|---|
 | `survey` | no |
 | `capture [account ...]` | writes only under `/var/xpanel-conversion` |
-| `convert [--dry-run] [--yes] -- <installer options>` | yes: the one step past the danger line, and the only one that asks |
+| `convert [--dry-run] [--yes] [--this-terminal] [--autoremove] -- <installer options>` | yes: the one step past the danger line, and the only one that asks before it changes the server |
 | `report` | writes `report.json` |
-| `forget [--yes]` | deletes the conversion folder, after its own confirmation |
+| `forget [--yes] [--accept-loss]` | deletes the conversion folder, after its own confirmation |
 
-`/var/xpanel-conversion/state.json` holds the panel, each step (`running`, `done`, `failed`; `partial` for a capture
-of named accounts) and each account (its user and home, its backup, what the reader found, its import). A step that
-ran is not repeated; an account that has a readable backup or a finished import is not done again. Once the retire
-step has started the old panel's table and the account list come from that record, because the panel can no longer
-answer. `capture` refuses then, and `forget` refuses until xPanel is installed.
+`/var/xpanel-conversion/state.json` holds the panel, each step (`running`, `done`, `failed`; `skipped` for the
+packages left installed, `differs` for a comparison that found a difference), each account (its user and home, its
+backup, what the reader found, its import), the notices raised on the way and the lines taken out of root's schedule.
+A finished step is not repeated and a finished import is not done again. A backup is never reused: `capture` and
+`convert` take each account's backup again, and a run of every account takes out of the record an account the panel
+no longer lists, with the backup made of it earlier, so that nothing is imported that the panel gave up. Once the
+retire step has started the old panel's table and the account list come from that record, because the panel can no
+longer answer. `capture` refuses then, and `forget` refuses until xPanel is installed.
+
+The record fails loudly. A write that fails ends the run, and a record that cannot be parsed stops every step: none
+takes it for a server where nothing has started. `capture`, `convert` and `forget` hold one lock (`flock` on
+`/run/xpanel-conversion.lock`), so a second one refuses while one runs.
 
 ### 15.2 One table for the panels
 
 `panel_<id>` in the script sets every fact of a panel (its marker file, services, package patterns, package sources,
-files to move, data folders, users, settings to keep, mail folder layout); `<id>_accounts`, `<id>_facts`, `<id>_php`,
-`<id>_backup`, `<id>_mysql` and `<id>_retire` are its own ways to list, export and undo its system changes. The
-backup commands are the ones the transfers run on a source server (`pkgacct --skipbwdata` and `PANEL_EXPORT`,
-`xpanel-agent/src/cpanel_fetch`). A test fails when a panel
-lacks a fact. What all panels share (the web, mail, DNS, FTP and database servers every one of them installs) is one
-list beside the table, because xPanel installs those from the system's own packages and one server keeps one stack.
+files to move, data folders, users, settings to keep, mail folder layout, the service monitor to stop first, the mark
+of its lines in root's schedule); `<id>_accounts`, `<id>_facts`, `<id>_php`, `<id>_backup` and `<id>_mysql` are its
+own ways to list and export. A panel that changed the system outside its own files has `<id>_retire` to undo that
+(cPanel only: its names in `dnf.conf`'s `exclude=` line and its nftables tables); a panel with nothing to undo has no
+such function. The backup commands are the ones the transfers run on a source server (`pkgacct --skipbwdata` and
+`PANEL_EXPORT`, `xpanel-agent/src/cpanel_fetch`). A test fails when a panel lacks a fact. What all panels share (the
+web, mail, DNS, FTP and database servers every one of them installs, their settings folders, mail queues and log
+folders) is one set of lists beside the table, because xPanel installs those from the system's own packages and one
+server keeps one stack.
 
-Each list was read on a lab server of that panel and the table says which (`P_MEASURED`). DirectAdmin has its row with
-`P_CONVERTS=0`: recognised, surveyed, refused, because no licensed server was available to read.
+Each list was read on a lab server of that panel and the table says which (`P_MEASURED`). DirectAdmin has no table:
+its program file is detected and every step refuses it, because no licensed server was available to read.
 
 ### 15.3 Decisions
 
 - **The panel's own backup, then the product's own import.** Nothing reads the old panel's live files into xPanel.
   Each account leaves through the panel's backup tool and enters through the import record, so an in-place conversion
   and a server-to-server move give the same account, and every fix to a reader serves both.
-- **Readable before anything changes.** `xpanel-agent read-backup <file>` runs the import's reader on a path with no
-  server running (`cpanel_import/check.rs`) and never prints a password hash. `convert` retires nothing until every
-  account's last backup was read by it and the installer's own dry run accepted the release.
+- **Refuse before the danger line, not repair after it.** `xpanel-agent read-backup <file>` runs the import's reader
+  on a path with no server running (`cpanel_import/check.rs`) and never prints a password hash. Before `convert`
+  asks its question it checks everything it would move (a mount point, a mount below, a filesystem that cannot be
+  written, a folder of the system itself), the sign-in that is left when the old panel's users are gone (the invoking
+  administrator, or a key for root and `PermitRootLogin`), the package sources (`apt-get update`, `dnf makecache`),
+  the simulated removal of the old panel's packages, a database server package that no list holds, and the
+  installer's own dry run. A dry run of `convert` makes the same checks and ends with status 2 when one refuses.
+  It runs only in `tmux`, `screen` or a systemd unit unless `--this-terminal` says otherwise, and never without a
+  terminal unless `--yes` answers its question.
+- **A frozen server for the last backups.** Before them the panel's own service monitor (cPanel's `tailwatchd`), the
+  web, SMTP, IMAP/POP and FTP servers and the scheduler stop, so that no file, message or row changes between a
+  backup and the retire step. A unit that cannot be stopped ends the run. A run that ends before the retire step
+  begins, for any reason, starts what it stopped again (`trap`).
 - **Moved, never deleted.** Files go to `old-panel/` or `data/` at their old path below it, and `moved.tsv` lists each
-  move. A path on another filesystem stays on it (`.xpanel-conversion/` at its mount point): a move is a rename.
-  Packages are removed with the package manager after their settings folders were moved; a package that stays and
-  owned a file in a moved folder gets it back from its own package (`--force-confmiss`, `dnf reinstall`). Users are
-  deleted after the four identity files were copied.
+  move. A path on another filesystem stays on it (`.xpanel-conversion/` at its mount point, mode 700): a move is a
+  rename. Data, settings folders, mail queues and log folders are moved before any package is removed, because the
+  packages' removal scripts delete queues and logs with them (read on the lab servers); a package that stays and
+  owned a file in a moved settings folder gets it back from its own package (`--force-confmiss`, `dnf reinstall`).
+  What a removed package deletes of its own caches and runtime state (`/var/cache/*`, `/var/lib/nginx`,
+  `/var/lib/postfix`, PHP sessions in `/var/lib/php`, `/run/*`) is not kept, and the guide says so. Users are deleted
+  after the four identity files were copied. The packages nothing needs any more stay unless `--autoremove` asks.
 - **Guards on the destructive lists.** A user with uid 0 is never deleted; a home is moved only when it is a folder of
   its own below another one; a system folder (`/home`, `/etc`, `/var/lib`, ...) is refused by name; an account list
-  that cannot be read is an error, never an empty server.
-- **Ignore with notice.** A PHP version the system's package sources do not hold does not stop anything: the survey
-  names it and the version its sites will run on, the product's PHP function installs what it can after the install,
-  and the report repeats it with each account's own notices from the import (`php-version-missing`). A failed account
-  is reported with its reason and its backup stays in the import records; the others go on.
+  that cannot be read is an error, never an empty server. Only cPanel's own names leave `dnf.conf`'s `exclude=` line,
+  after a `.bak.<time>` copy. A line of root's schedule goes only when it matches the panel's mark (cPanel's
+  `/scripts/` only as a top-level path), and each removed line is recorded.
+- **One reader for the API.** `xwhmapi` wraps an answer as `{"status", "data"}` and a refusal as `{"status",
+  "error"}`. One helper reads every answer below `data`; a refused or unanswered call ends its step with the API's
+  own message, never with an empty value taken for an answer.
+- **Ignore with notice.** The script keeps no list of PHP versions. After the install it asks the product
+  (`GET /api/server/php/manage`: installed versions and `installable`) and installs each version the sites use
+  through the same reviewed change as **Software, PHP** (`install-version`, bound to the view's revision, its job
+  waited for). A version the product does not build, or whose install fails, is a notice; the import puts those
+  sites on the nearest installed version and says which in its own review line (`php-version-not-built`), which the
+  report repeats for each account. A failed account is reported with the API's reason and with where its backup is
+  (xPanel's inbox, or its import record); the others go on.
 - **Space.** While an account is converted it is on the disk three times: as it was, as its backup and as its new
   copy. The survey refuses when the free space is below twice what the accounts hold and names the server-to-server
   move (section 14), which needs no room on the source.
@@ -800,23 +831,44 @@ Each list was read on a lab server of that panel and the table says which (`P_ME
   person to review: they are not translated automatically.
 - **Comparison.** Site answers (the status of `http://<domain>/` and the number of redirects before it, asked on each
   of the server's own addresses), mailbox message counts and database table and row counts are taken before the sites
-  stop and after the import. What was there before must be there after; what xPanel added (a new main inbox) is no
-  difference.
+  stop and after the import. The sites, mailboxes and databases come from the panel's own lists at that moment, not
+  from what a folder or the database server happens to show. A name is data: the counting statements are built from
+  hex-read names with backticks doubled. What gave no answer before is `not probed`, never "the same". What was
+  there before must be there after; what xPanel added (a new main inbox) is no difference. A difference sets the
+  comparison step to `differs`, ends `convert` with an error and blocks `forget`.
+- **`forget` deletes the only copy, so it proves first.** It refuses while xPanel is not installed, whatever the
+  options. After that it names every account that is not imported, every file the old panel's tool left in no
+  backup and a comparison that did not pass or did not run, and deletes only with `--accept-loss`; `--yes` answers
+  its question and nothing else. It refuses while anything is mounted below a folder it would delete.
 - **What the old panel could not read.** The backup tool's own log is kept beside each backup; a file it reports as
   unreadable marks the account `NOT IN THE BACKUP` in the report, and the file stays in the old home under `data/`.
 - **HestiaCP's rotation.** `v-backup-user` deletes an account's oldest backups at its limit, and the default limit is
   one. A transfer from another server refuses such an account (`PANEL_EXPORT`); in place, its existing backups wait
   in a folder the panel does not look at while the new one is made, and they and the panel's list go back as they
-  were.
+  were, also when the run is interrupted.
+- **CyberPanel's backup folder.** `cyberpanel createBackup` writes beside older backups of the site. Only a file
+  newer than a marker this run made is the account's backup.
 
 ### 15.4 Verified and open
 
-Verified 2026-12-21: `scripts/test-convert-server.test.mjs` (the table, the survey and its refusals, capture with a
-failed and an unreadable backup and its continuation, older HestiaCP backups kept, the dry run's order and that it
-changes nothing, guards on users and paths); the reader command's unit test; `survey` on lab servers of cPanel, Plesk,
-HestiaCP and CyberPanel with their scenario accounts; `capture` of one account on HestiaCP, CyberPanel and Plesk,
-each read by the reader, with the panel's own backups and list unchanged on HestiaCP; the package removal simulated
-(`apt-get -s`, `dnf --assumeno`) on all four: 49, 189, 176 and 977 packages, none outside the panel and its servers.
+Verified 2026-12-21 by `scripts/test-convert-server.test.mjs`, which runs the real steps in a fixture tree with
+stand-ins for the system's tools, the installer and `xwhmapi` (answers in the wrapper's own shape): the table; the
+survey and its refusals (system, DirectAdmin, mount point, mount below, the sign-in); capture with a failed and an
+unreadable backup, every backup taken again, the account the panel dropped, older HestiaCP backups kept; the lock and
+the record that cannot be parsed; the probes with `not probed` and a table name that holds a backtick; the dry run's
+order, that it changes nothing and that it reports the same refusals as the real run; the session, the terminal and
+the question; a failed last backup and a unit that cannot be stopped, with the services started again; the whole
+retire, upgrade and install with the queue and logs moved before the purge; an API that does not answer; PHP from
+the product's list; imports through the API, a refused upload, a refused import, a record xPanel no longer lists; a
+difference that fails the comparison; `forget` and each of its refusals; CyberPanel's marker; cPanel's schedule
+mark, `dnf.conf` and monitor. The counting statements were also run against a MariaDB 11.8 server with a schema and
+tables whose names hold a backtick, a quote and a `;`: the counts were right and no other schema was touched.
+
+Verified earlier the same day: the reader command's unit test; `survey` on lab servers of cPanel, Plesk, HestiaCP and
+CyberPanel with their scenario accounts; `capture` of one account on HestiaCP, CyberPanel and Plesk, each read by the
+reader, with the panel's own backups and list unchanged on HestiaCP; the package removal simulated (`apt-get -s`,
+`dnf --assumeno`) on all four: 49, 189, 176 and 977 packages, none outside the panel and its servers; the removal
+scripts of the mail, web and database packages read on those servers for what they delete.
 
 Found by the cPanel capture and fixed: `pkgacct` wrote the account's backup, and the reader refused it. The archive
 holds hard links (one message in two mailboxes, as Dovecot stores a copy) with their size in the header and no data
@@ -825,8 +877,10 @@ hard link as an entry without data, as GNU tar does, in the archive and in the p
 (`cpanel_import/tar_links.rs`), so the same archive reads as an upload, from the inbox, in a whole-archive transfer
 and in `capture`.
 
-Open: a whole `convert` on a lab server of each panel from a snapshot, which is the qualification of the retire lists
-on a live system; DirectAdmin against a licensed server; translating firewall rules into xPanel's firewall.
+Open: a whole `convert` on a lab server of each panel from a snapshot, which is the qualification of the freeze, the
+retire lists and the packages' removal scripts on a live system, of the installer on a host that had a panel, and of
+the comparison against xPanel's own mail layout; DirectAdmin against a licensed server; translating firewall rules
+into xPanel's firewall.
 
 ## 16. PHP versions of a moved server (2026-12-21)
 
