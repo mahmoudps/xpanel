@@ -22,6 +22,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { TracerouteCard } from './AccessPolicies.tsx'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
@@ -550,7 +551,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                       placeholder={text('Select account', 'اختر حسابًا')}
                       options={isolation.accounts.map((a) => ({
                         value: a.username,
-                        label: `${a.username} (${a.status})`,
+                        label: `${a.username} (${stateLabel(locale, a.status)})`,
                       }))}
                     />
                     <Button

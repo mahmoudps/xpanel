@@ -216,7 +216,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
               : row.file === 'missing'
                 ? 'warn'
                 : 'bad'
-          return <StatusBadge tone={tone} label={row.file} />
+          return <StatusBadge tone={tone} label={stateLabel(locale, row.file)} />
         },
       },
       {
@@ -325,7 +325,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
                     {
                       id: 'pdns-svc',
                       label: text('PowerDNS daemon', 'خدمة PowerDNS'),
-                      value: dnsDetail.service?.state ?? text('Unavailable', 'غير متاح'),
+                      value: stateLabel(locale, dnsDetail.service?.state ?? 'unavailable'),
                       badge: {
                         tone: dnsDetail.service?.state === 'active' ? 'ok' : 'warn',
                         label: dnsDetail.service?.unit ?? 'pdns.service',
@@ -334,8 +334,8 @@ export function DnsServerPage(props: WorkspacePageProps) {
                     {
                       id: 'pdns-ctrl',
                       label: text('Control channel', 'قناة التحكم'),
-                      value: dnsDetail.control.version ? `PowerDNS ${dnsDetail.control.version}` : dnsDetail.control.state,
-                      technical: true,
+                      value: dnsDetail.control.version ? `PowerDNS ${dnsDetail.control.version}` : stateLabel(locale, dnsDetail.control.state),
+                      technical: Boolean(dnsDetail.control.version),
                     },
                     {
                       id: 'zoneDir',

@@ -148,7 +148,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
       cell: (row) => (
         <StatusBadge
           tone={row.statusLevel === 'ok' ? 'ok' : row.statusLevel === 'warn' ? 'warn' : 'bad'}
-          label={row.statusLevel}
+          label={stateLabel(locale, row.statusLevel)}
         />
       ),
       sortValue: (row) => row.statusLevel,

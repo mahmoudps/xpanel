@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Power, RefreshCw, Terminal as TerminalIcon } from 'lucide-react'
 import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { useToast } from '../../../components/Toast.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -392,7 +392,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
             tone: executionAvailable ? 'ok' : 'warn',
             label: executionAvailable ? tr(locale, 'Ready', 'جاهز') : tr(locale, 'Gated', 'مقيد'),
           },
-          helper: info.execution.reason,
+          helper: reasonLabel(locale, info.execution.reason),
         },
         {
           id: 'session',
@@ -506,7 +506,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
                   icon={<TerminalIcon className="size-6" />}
                   title={tr(locale, 'Terminal execution is unavailable', 'تنفيذ الطرفية غير متاح')}
                   description={
-                    info.execution.reason ??
+                    reasonLabel(locale, info.execution.reason) ??
                     tr(
                       locale,
                       'Interactive shell access is currently disabled or host-gated for this account.',

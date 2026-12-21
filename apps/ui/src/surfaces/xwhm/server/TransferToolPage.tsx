@@ -46,13 +46,25 @@ import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './Tra
 import { TransferSourcePlan, type SourceInventory } from './TransferSourcePlan.tsx'
 import { TransferCleanup, cleanupIndices, type CleanupRow } from './TransferCleanup.tsx'
 import { TransferMailRouting, type DomainMail } from './TransferMailRouting.tsx'
+import { TransferInbox } from './TransferInbox.tsx'
+import { AccountSignInDialog, TransferAccountSource, type AccountFetch, type SignIn } from './TransferAccountSource.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface CpanelImportRecord {
   readonly id: string
-  readonly origin: 'upload' | 'ssh'
+  readonly origin: 'upload' | 'ssh' | 'inbox' | 'account'
   readonly filename: string
   readonly source: string | null
+  /** The cPanel account an `account` record was fetched from; its sign-in is never kept. */
+  readonly account?: {
+    readonly host: string
+    readonly port: number
+    readonly cpanelUser: string
+    readonly tlsFingerprint: string
+    readonly mode: 'backup' | 'stream'
+  }
+  /** A backup file the source would not remove after its download. */
+  readonly sourceLeftover?: string | null
   readonly state: 'uploading' | 'queued' | 'fetching' | 'inspecting' | 'review' | 'importing' | 'imported' | 'syncing' | 'failed'
   readonly targetUsername: string | null
   /** Set once the account can be synced; another panel only makes whole backups. */
@@ -85,6 +97,12 @@ interface ArchiveReply {
   readonly cpanelImport: Pick<CpanelImportRecord, 'id' | 'state'>
 }
 
+/** What creating a record answers, for an upload and for an inbox file alike. */
+interface ArchiveCreated {
+  readonly cpanelImport: CpanelImportRecord
+  readonly chunkBytes: number
+}
+
 interface UploadProgress {
   readonly received: number
   readonly total: number
@@ -95,7 +113,7 @@ function unconfirmedArchive(): ApiError {
 }
 
 export function checkArchiveReply(
-  reply: ArchiveReply, id: string, expected: 'uploading' | 'inspecting' | 'importing' | 'syncing',
+  reply: ArchiveReply, id: string, expected: 'uploading' | 'fetching' | 'inspecting' | 'importing' | 'syncing',
 ) {
   const validId = typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)
   if (!validId || reply?.cpanelImport?.id !== id || reply.cpanelImport.state !== expected) {
@@ -141,6 +159,17 @@ const SOURCE_PANELS: Readonly<Record<string, string>> = {
 }
 
 const sourcePanel = (item: CpanelImportRecord): string | undefined => SOURCE_PANELS[item.plan?.format ?? '']
+
+/** Where the archive of a record came from, in the reader's words. */
+export function originLabel(locale: LocaleCode, origin: CpanelImportRecord['origin']): string {
+  switch (origin) {
+    case 'upload': return bi(locale, 'Browser upload', 'رفع من المتصفح')
+    case 'ssh': return 'SSH'
+    case 'inbox': return bi(locale, 'Server folder', 'مجلد على الخادم')
+    case 'account': return bi(locale, 'cPanel account', 'حساب cPanel')
+    default: return origin
+  }
+}
 
 type SourceLimit = number | 'unlimited'
 
@@ -249,6 +278,7 @@ function unmappedTag(tag: string, locale: LocaleCode): string {
     case 'paused': return bi(locale, 'paused', 'متوقف')
     case 'reset': return bi(locale, 'new password', 'كلمة مرور جديدة')
     case 'partial': return bi(locale, 'partial', 'جزئي')
+    case 'changed': return bi(locale, 'changed here', 'عُدّل هنا')
     case 'skipped': return bi(locale, 'skipped', 'لم يُنقل')
     default: return tag
   }
@@ -298,7 +328,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const [syncPending, setSyncPending] = useState('')
   const [reviewRevision, setReviewRevision] = useState<string | null>(null)
   const syncReview = !stale && reviewRevision ? workspace?.cpanelImports.find(
-    item => item.revision === reviewRevision && item.state === 'imported' && item.origin === 'ssh' && item.syncReviewRequired,
+    item => item.revision === reviewRevision && item.state === 'imported'
+      && (item.origin === 'ssh' || item.origin === 'account') && item.syncReviewRequired,
+  ) : undefined
+  // An account record is synced with its sign-in, asked for again; `reviewed` carries an interrupted sync's review.
+  const [signInFor, setSignInFor] = useState<{ readonly revision: string; readonly reviewed: boolean } | null>(null)
+  const syncAccount = !stale && signInFor ? workspace?.cpanelImports.find(
+    item => item.revision === signInFor.revision && item.state === 'imported' && item.origin === 'account',
   ) : undefined
 
   // Remote xPanel transfer state
@@ -336,7 +372,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     setSubmitting(true)
     setUpload({ received: 0, total: archiveFile.size })
     try {
-      const init = await apiPost<{ cpanelImport: CpanelImportRecord; chunkBytes: number }>(
+      const init = await apiPost<ArchiveCreated>(
         '/api/transfers/cpanel-imports',
         {
           filename: archiveFile.name,
@@ -369,6 +405,40 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSubmitting(false)
     }
   }
+
+  // An archive this server takes itself, from its inbox folder or a cPanel account, starts as `fetching`.
+  const startFetch = async (send: () => Promise<ArchiveReply>, title: string): Promise<boolean> => {
+    if (submitting) return false
+    setSubmitting(true)
+    try {
+      const reply = await send()
+      const id = reply?.cpanelImport?.id
+      checkArchiveReply(reply, id, 'fetching')
+      setSelectedImportId(id)
+      pushToast({ title, description: bi(locale, 'Check the archive record for the result.', 'تابع النتيجة في سجل الأرشيف.'), tone: 'info' })
+      return true
+    } catch (err) {
+      pushToast(archiveError(err))
+      return false
+    } finally {
+      await loadAll()
+      setSubmitting(false)
+    }
+  }
+
+  const handleInboxInspect = (filename: string) => void startFetch(
+    () => apiPost<ArchiveCreated>('/api/transfers/cpanel-imports', {
+      filename,
+      inbox: true,
+      ...(cpanelTargetUser.trim() ? { targetUsername: cpanelTargetUser.trim() } : {}),
+    }),
+    bi(locale, 'Taking the backup from the server folder', 'جارٍ أخذ النسخة الاحتياطية من مجلد الخادم'),
+  )
+
+  const handleAccountFetch = (request: AccountFetch) => startFetch(
+    () => apiPost<ArchiveReply>('/api/transfers/cpanel-imports/account', request),
+    bi(locale, 'Fetching the account from cPanel', 'جارٍ جلب الحساب من cPanel'),
+  )
 
   const port = Number(sshPort)
   const validPort = Number.isInteger(port) && port > 0 && port <= 65535
@@ -566,7 +636,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     setSubmitting(false)
   }
 
-  const handleSyncImport = async (item: CpanelImportRecord, reviewedPartial = false) => {
+  const handleSyncImport = async (item: CpanelImportRecord, reviewedPartial = false, signIn?: SignIn) => {
     if (stale || syncPending || Boolean(item.syncReviewRequired) !== reviewedPartial) return
     setSyncPending(item.id)
     try {
@@ -574,6 +644,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         expectedRevision: item.revision,
         action: 'sync',
         ...(reviewedPartial ? { reviewedPartial: true } : {}),
+        ...signIn,
       })
       checkArchiveReply(reply, item.id, 'syncing')
       pushToast({
@@ -796,8 +867,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       title: bi(locale, 'Upload or fetch an account backup', 'رفع نسخة احتياطية لحساب أو جلبها'),
       description: bi(
         locale,
-        'Upload an account backup from cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel; the panel is read from the archive. A cPanel account can also be fetched over SSH.',
-        'ارفع نسخة احتياطية لحساب من cPanel أو DirectAdmin أو HestiaCP أو Plesk أو CyberPanel؛ تُعرف اللوحة من الأرشيف نفسه. ويمكن أيضًا جلب حساب cPanel عبر SSH.',
+        'Upload an account backup from cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel, or choose one already copied onto this server; the panel is read from the archive. A cPanel account can also be fetched by signing in to it, or over SSH.',
+        'ارفع نسخة احتياطية لحساب من cPanel أو DirectAdmin أو HestiaCP أو Plesk أو CyberPanel، أو اختر نسخة منسوخة مسبقًا إلى هذا الخادم؛ تُعرف اللوحة من الأرشيف نفسه. ويمكن أيضًا جلب حساب cPanel بتسجيل الدخول إليه أو عبر SSH.',
       ),
       content: (
         <div className="space-y-6">
@@ -832,6 +903,21 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             </div>
             {upload && <ArchiveUploadProgress locale={locale} {...upload} />}
           </div>
+
+          <TransferInbox
+            uploadLimit={workspace?.capabilities.cpanelUploadMaxBytes ?? 0}
+            busy={submitting}
+            enabled={Boolean(workspace?.capabilities.cpanelImport)}
+            onInspect={handleInboxInspect}
+          />
+
+          <TransferAccountSource
+            target={cpanelTargetUser}
+            busy={submitting}
+            enabled={Boolean(workspace?.capabilities.cpanelImport)}
+            onBusy={setSubmitting}
+            onFetch={handleAccountFetch}
+          />
 
           <div className="border-t border-line pt-4 ds-form">
             <h3 className="text-[15px] font-semibold text-text">
@@ -1122,6 +1208,18 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   />}
                 </div>
               )}
+              {activeImport.sourceLeftover && (
+                <p className="text-sm text-warn">
+                  <IsolatedText
+                    text={bi(
+                      locale,
+                      `The source server kept the backup file ${activeImport.sourceLeftover}. Remove it there in cPanel’s File Manager.`,
+                      `بقي ملف النسخة الاحتياطية ${activeImport.sourceLeftover} على الخادم المصدر. احذفه من هناك عبر مدير الملفات في cPanel.`,
+                    )}
+                    tokens={[activeImport.sourceLeftover]}
+                  />
+                </p>
+              )}
               {activeImport.result?.cleanupTrashId && (
                 <p className="text-sm">{bi(locale, 'The originals are in the account’s Trash.', 'النسخ الأصلية محفوظة في سلة مهملات الحساب.')}</p>
               )}
@@ -1244,7 +1342,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'origin',
       header: bi(locale, 'Origin', 'المصدر'),
-      cell: row => <StatusBadge tone="neutral" label={row.origin} />,
+      cell: row => <StatusBadge tone="neutral" label={originLabel(locale, row.origin)} />,
       mobileRole: 'secondary',
     },
     {
@@ -1281,7 +1379,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               leadingIcon={<RefreshCw className="size-4" />}
               loading={syncPending === row.id}
               disabled={stale || Boolean(syncPending)}
-              onClick={() => row.syncReviewRequired ? setReviewRevision(row.revision) : void handleSyncImport(row)}
+              onClick={() => row.syncReviewRequired ? setReviewRevision(row.revision)
+                : row.origin === 'account' ? setSignInFor({ revision: row.revision, reviewed: false })
+                  : void handleSyncImport(row)}
             >
               {row.syncReviewRequired
                 ? bi(locale, 'Review before retry', 'مراجعة قبل إعادة المحاولة')
@@ -1377,7 +1477,17 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     targetLabel={syncReview?.targetUsername || syncReview?.filename}
                     confirmLabel={bi(locale, 'Retry sync', 'إعادة المزامنة')}
                     destructive
-                    onConfirm={() => syncReview && handleSyncImport(syncReview, true)}
+                    onConfirm={() => syncReview && (syncReview.origin === 'account'
+                      ? setSignInFor({ revision: syncReview.revision, reviewed: true })
+                      : handleSyncImport(syncReview, true))}
+                  />
+                  <AccountSignInDialog
+                    account={syncAccount?.account ?? null}
+                    onClose={() => setSignInFor(null)}
+                    onSubmit={signIn => {
+                      setSignInFor(null)
+                      if (syncAccount && signInFor) void handleSyncImport(syncAccount, signInFor.reviewed, signIn)
+                    }}
                   />
                 </div>
               ),

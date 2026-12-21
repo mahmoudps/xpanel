@@ -45,7 +45,7 @@ import {
   useOwnedDomains,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { PerlModules } from './PerlModules.tsx'
 
 // ---------------------------------------------------------------------------
@@ -1357,7 +1357,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                 <Card key={item.service}>
                   <CardHeader
                     title={item.service === 'redis' ? 'Redis' : 'Memcached'}
-                    subtitle={hostInfo?.version ? `v${toAsciiDigits(hostInfo.version)}` : hostInfo?.reason ?? undefined}
+                    subtitle={hostInfo?.version ? `v${toAsciiDigits(hostInfo.version)}` : reasonLabel(locale, hostInfo?.reason)}
                     actions={<StatusBadge tone={unitTone(item.state)} label={stateLabel(locale, item.state)} />}
                   />
                   <CardBody className="ds-form">

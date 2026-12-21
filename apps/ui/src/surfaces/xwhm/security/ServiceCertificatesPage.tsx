@@ -22,7 +22,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -265,7 +265,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
               <Bdi>{row.certificate.names.join(', ')}</Bdi>
             </span>
           ) : (
-            <span className="text-[13px] text-muted">{row.reason ?? '—'}</span>
+            <span className="text-[13px] text-muted">{reasonLabel(locale, row.reason) ?? '—'}</span>
           ),
       },
       {
@@ -304,7 +304,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
           const label =
             row.state === 'observed'
               ? hasWarn
-                ? row.warnings[0]!
+                ? stateLabel(locale, row.warnings[0]!)
                 : text('Valid', 'صالحة')
               : stateLabel(locale, row.state)
           return <StatusBadge tone={tone} label={label} />

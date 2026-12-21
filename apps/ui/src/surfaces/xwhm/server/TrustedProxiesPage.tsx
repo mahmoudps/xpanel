@@ -28,7 +28,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 
 interface TrustedProxiesPolicy {
   readonly cidrs: readonly string[]
@@ -297,7 +297,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                 </div>
                 {data?.observation.reason ? (
                   <p className="text-[13px] text-text-2 border-t border-border-1 pt-3">
-                    {data.observation.reason}
+                    {reasonLabel(locale, data.observation.reason)}
                   </p>
                 ) : null}
 

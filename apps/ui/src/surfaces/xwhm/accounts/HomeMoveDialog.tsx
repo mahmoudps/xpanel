@@ -30,6 +30,8 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const others = data?.roots.filter(item => !item.current) ?? []
   const interrupted = Boolean(data?.movingTo) && !data?.running
+  // The account is back, but the job still removes the home it copied from.
+  const finishing = Boolean(data?.running) && !data?.movingTo
 
   const run = async (change: () => Promise<string>) => {
     setBusy(true)
@@ -71,7 +73,7 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
           <Button variant="secondary" disabled={busy} onClick={onClose}>{t('common.close')}</Button>
           {interrupted ? (
             <Button variant="primary" loading={busy} onClick={() => void settle()}>{bi(locale, 'Settle the move', 'إنهاء النقل')}</Button>
-          ) : !data?.movingTo && others.length > 0 && (
+          ) : !data?.movingTo && !finishing && others.length > 0 && (
             <Button variant="primary" loading={busy} disabled={!root} onClick={() => void move()}>
               {bi(locale, 'Move', 'نقل')}
             </Button>
@@ -93,6 +95,10 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
               ? bi(locale, 'A move was interrupted. Settle it to finish it or to bring the account back, depending on what reached', 'توقف نقل سابق. أنهِه ليكتمل أو ليعود الحساب إلى مكانه، بحسب ما وصل إلى')
               : bi(locale, 'Moving to', 'يجري النقل إلى')}{' '}
             <Bdi className="font-mono">{data.movingTo}</Bdi>
+          </p>
+        ) : finishing ? (
+          <p role="status" className="text-[14px] leading-(--ds-lh-14) text-text">
+            {bi(locale, 'The last move is finishing. Another move can start when it ends.', 'يكتمل النقل السابق الآن. يمكن بدء نقل آخر عند انتهائه.')}
           </p>
         ) : data && (others.length === 0 ? (
           <p className="text-[14px] leading-(--ds-lh-14) text-muted">

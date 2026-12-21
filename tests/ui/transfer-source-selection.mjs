@@ -31,6 +31,7 @@ async function checkSelection(browser, language) {
     '/api/auth/ui-preferences': { state: 'default', uiTheme: 'tools-grid', stylesheet: null, revision: 'offline' },
     '/api/plans': { plans: [] },
     '/api/transfers/credentials': { revision: 'offline', credentials: [] },
+    '/api/transfers/cpanel-imports/inbox': { folder: '/var/lib/xpanel/server/transfers/inbox', files: [] },
     '/api/transfers/sessions': {
       sessions: [], cpanelImports: imports,
       capabilities: { discover: false, execute: false, live: false, cpanelImport: true, cpanelUploadMaxBytes: 1024 },

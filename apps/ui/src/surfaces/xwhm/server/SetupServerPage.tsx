@@ -22,7 +22,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import {
   bi,
   extractErrorInfo,
@@ -363,7 +363,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                   </div>
                   <StatusBadge
                     tone={wizardInfo?.quotaInitialized ? 'ok' : 'warn'}
-                    label={wizardInfo?.quotaInitialized ? bi(locale, 'Quotas enforced', 'الحصص مفعلة') : wizardInfo?.quotaInitialization?.reason ?? bi(locale, 'Needs initialization', 'يتطلب تهيئة')}
+                    label={wizardInfo?.quotaInitialized ? bi(locale, 'Quotas enforced', 'الحصص مفعلة') : reasonLabel(locale, wizardInfo?.quotaInitialization?.reason) ?? bi(locale, 'Needs initialization', 'يتطلب تهيئة')}
                   />
                 </CardBody>
                 <CardFooter>

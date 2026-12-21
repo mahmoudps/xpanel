@@ -21,6 +21,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { reasonLabel } from '../../../lib/state-labels.ts'
 import {
   ApiErrorBanner,
   FactGrid,
@@ -1079,7 +1080,7 @@ export function ComposerPage(props: WorkspacePageProps) {
         statusPill={
           <LiveReadState
             state={capability}
-            detail={data?.actions.reason ?? data?.selected?.reason ?? undefined}
+            detail={reasonLabel(locale, data?.actions.reason ?? data?.selected?.reason)}
           />
         }
         primaryAction={{
@@ -1229,7 +1230,7 @@ export function ComposerPage(props: WorkspacePageProps) {
                 searchPlaceholder={bi(locale, 'Filter Composer packages…', 'تصفية حزم Composer…')}
                 searchMatcher={(p, q) => p.name.toLowerCase().includes(q)}
                 emptyTitle={bi(locale, 'No packages listed', 'لا توجد حزم مدرجة')}
-                emptyDescription={data.selected.reason ?? undefined}
+                emptyDescription={reasonLabel(locale, data.selected.reason)}
               />
             ) : (
               <EmptyState
