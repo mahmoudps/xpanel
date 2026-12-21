@@ -721,6 +721,11 @@ then backed up with the panel's own tool and imported. What the readers and the 
   lab server extracts 1.2 GB in 8 to 14 seconds, so a home of a few gigabytes would have failed. An import and a
   server transfer now give each command two hours, the bound a source's own step already had, and a database load
   inside them keeps that bound instead of the 280 seconds of a request the management proxy waits on.
+- **When an import says imported.** The last step bound the restored certificates and set the record to
+  `imported` in one change, and the host applied it after the record was saved: for a few seconds an imported site
+  still answered without its certificate. The binding is now its own step that the host applies before it answers
+  (`transfers.cpanel_imports.certificates`), and the record of the result, which the host never reads, comes after
+  it (`transfers.cpanel_imports.complete`).
 - **What the API says.** A record fetched with another panel's own backup is named `<panel>-<user>.tar`; Sync changes
   refuses it with its real reason (that backup has no "changed since"; 14.5 removes the limit); `importMailRouting`
   sent as true for an archive without mail routing is refused in those words.

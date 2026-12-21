@@ -6271,6 +6271,7 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "transfers.cpanel_imports.put",
         "transfers.cpanel_imports.discard",
         "transfers.cpanel_imports.sync",
+        "transfers.cpanel_imports.complete",
     ];
     !PANEL_ONLY_PREFIXES.iter().any(|p| op.starts_with(p)) && !PANEL_ONLY_OPS.contains(&op)
 }
@@ -6534,6 +6535,7 @@ fn dispatch_store_mutate(
         "transfers.live.freeze" => live_transfer::freeze(store, params, &opts),
         "transfers.live.cutover" => live_transfer::cutover(store, params, &opts),
         "transfers.live.revert" => live_transfer::revert(store, params, &opts),
+        "transfers.cpanel_imports.certificates" => cpanel_imports::certificates(store, params),
         "transfers.cpanel_imports.complete" => cpanel_imports::complete(store, params),
         "accounts.create" => {
             let username = req_str_param(body, "username", "username is required")?.to_owned();

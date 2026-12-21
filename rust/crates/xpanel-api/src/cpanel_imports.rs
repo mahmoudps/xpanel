@@ -1653,22 +1653,28 @@ pub(crate) fn import_zones(
     Ok(out)
 }
 
-/// `transfers.cpanel_imports.complete`: binds the restored certificates and records the result.
-pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
-    let id = params["id"].as_str().unwrap_or_default().to_owned();
-    let restored = &params["restore"];
+/// The account an import in `importing` created.
+fn restoring(store: &StateStore, id: &str) -> xpanel_core::Result<String> {
     let rec = read_all(store)?
         .into_iter()
-        .find(|r| r["id"] == id.as_str())
+        .find(|r| r["id"] == id)
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
-    let aid = rec["createdAccountId"]
+    rec["createdAccountId"]
         .as_str()
         .filter(|_| rec["state"] == "importing")
-        .ok_or_else(|| unchanged(ErrorCode::Conflict, "this import is not restoring"))?
-        .to_owned();
+        .map(str::to_owned)
+        .ok_or_else(|| unchanged(ErrorCode::Conflict, "this import is not restoring"))
+}
+
+/// `transfers.cpanel_imports.certificates`: binds the restored certificates to their domains. The
+/// host applies them before this answers, so an import is never `imported` while its sites still
+/// answer without them.
+pub(crate) fn certificates(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let id = params["id"].as_str().unwrap_or_default().to_owned();
+    let aid = restoring(store, &id)?;
     let opts = MutationOptions::default();
     let mut bound = 0;
-    for c in restored["certificates"].as_array().into_iter().flatten() {
+    for c in params["certificates"].as_array().into_iter().flatten() {
         let domain = store
             .list_domains(Some(&aid))?
             .into_iter()
@@ -1686,12 +1692,27 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
         bound += 1;
     }
     let rec = update(store, &id, |rec| {
+        rec["result"]["certificates"] = json!(bound);
+        Ok(rec.clone())
+    })?;
+    Ok(json!({ "cpanelImport": project(&rec), "_accountId": aid }))
+}
+
+/// `transfers.cpanel_imports.complete`: records the result of a restore whose host work is done.
+/// Nothing of it reaches the host.
+pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let id = params["id"].as_str().unwrap_or_default().to_owned();
+    let restored = &params["restore"];
+    restoring(store, &id)?;
+    let rec = update(store, &id, |rec| {
         rec["state"] = json!("imported");
         // Without a source clock there is no sync.
         if syncs(rec) {
             rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
         }
-        rec["result"]["certificates"] = json!(bound);
+        if rec["result"]["certificates"].is_null() {
+            rec["result"]["certificates"] = json!(0);
+        }
         rec["result"]["home"] = restored["home"].clone();
         rec["result"]["cleanupTrashId"] = restored["cleanupTrashId"].clone();
         rec["result"]["dkimKept"] = match &restored["dkimKept"] {
@@ -1835,6 +1856,18 @@ async fn restore_steps(
             )
             .await?;
         applied += 1;
+    }
+    if restored["certificates"]
+        .as_array()
+        .is_some_and(|list| !list.is_empty())
+    {
+        state
+            .store_mutate(
+                caller,
+                "transfers.cpanel_imports.certificates",
+                json!({ "id": id, "certificates": restored["certificates"] }),
+            )
+            .await?;
     }
     // Suspended last: the restore ran as the account, which a suspended account cannot.
     if plan["account"]["suspended"] == true {
@@ -2087,6 +2120,53 @@ pub(crate) async fn rollback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_import_is_recorded_imported_only_after_the_host_applied_its_certificates() {
+        // The certificates reach the host; the record of the result does not need it.
+        assert!(crate::mutation_applies_to_host(
+            "transfers.cpanel_imports.certificates"
+        ));
+        assert!(!crate::mutation_applies_to_host(
+            "transfers.cpanel_imports.complete"
+        ));
+        let dir = crate::test_dir::TestDir::new("xpanel-import-complete");
+        let store = StateStore::new(xpanel_state::StateStoreConfig {
+            root: dir.to_path_buf(),
+            state_gid: None,
+        });
+        let aid = "55555555-5555-4555-8555-555555555555";
+        write_all(
+            &store,
+            &[json!({ "id": "i1", "state": "importing", "createdAccountId": aid, "result": {} })],
+        )
+        .unwrap();
+        let bound = certificates(&store, &json!({ "id": "i1", "certificates": [] })).unwrap();
+        assert_eq!(bound["_accountId"], aid);
+        let rec = read_all(&store).unwrap().remove(0);
+        assert_eq!(
+            (rec["state"].as_str(), &rec["result"]["certificates"]),
+            (Some("importing"), &json!(0))
+        );
+
+        complete(
+            &store,
+            &json!({ "id": "i1", "restore": { "home": "x" }, "leechApplied": 0 }),
+        )
+        .unwrap();
+        let rec = read_all(&store).unwrap().remove(0);
+        assert_eq!(
+            (rec["state"].as_str(), &rec["result"]["home"]),
+            (Some("imported"), &json!("x"))
+        );
+        // Neither step runs twice: the import is no longer restoring.
+        for again in [
+            certificates(&store, &json!({ "id": "i1", "certificates": [] })),
+            complete(&store, &json!({ "id": "i1", "restore": {} })),
+        ] {
+            assert_eq!(again.unwrap_err().code, ErrorCode::Conflict);
+        }
+    }
 
     #[test]
     fn the_source_addresses_leave_the_sender_policy_and_a_certificate_goes_to_its_domain() {
