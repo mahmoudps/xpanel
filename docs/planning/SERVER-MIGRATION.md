@@ -1492,7 +1492,9 @@ one it lists with only its settings files is removed, and the database server's 
 servers install again where xPanel's held their place (Exim after Postfix, vsftpd after Pure-FTPd); the cached
 packages are installed again (`dpkg -i --force-confold --force-confmiss`: a settings file the quarantine still holds
 comes from the package, and the quarantine's put-back sets it aside for the panel's own); settings and
-identity files come back from the snapshot archive (the database server's packages stay, 18.4); renamed trees are renamed back and given back to their owners;
+identity files come back from the snapshot archive only then, after the packages (the database server's packages stay,
+18.4): a package's removal needs the system users its install made, and dpkg refuses every package while a stat
+override names a user the identity files lack; renamed trees are renamed back and given back to their owners;
 the old panel's units are enabled and started as the snapshot recorded them. The `before` probes are then taken
 again and compared, and the run ends `rolled-back`, or `rollback-failed` naming each step left with its error.
 Rollback is possible until `cleanup` removed the quarantine; after that the snapshot's packages and archive are

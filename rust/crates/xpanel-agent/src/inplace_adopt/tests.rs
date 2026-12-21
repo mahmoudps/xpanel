@@ -27,6 +27,8 @@ struct Fake {
     answers: RefCell<Vec<(String, VecDeque<Output>)>>,
     /// By inode, so an owner follows its file through a rename.
     owners: RefCell<HashMap<u64, (u32, u32)>>,
+    /// Attribute flags by inode; a file with the immutable flag refuses to move.
+    flags: RefCell<HashMap<u64, u32>>,
     devices: Vec<(PathBuf, u64)>,
 }
 
@@ -37,6 +39,7 @@ impl Fake {
             calls: RefCell::default(),
             answers: RefCell::default(),
             owners: RefCell::default(),
+            flags: RefCell::default(),
             devices: Vec::new(),
         };
         fake.write(
@@ -195,6 +198,23 @@ impl Ops for Fake {
         self.owners.borrow_mut().insert(ino, (uid, gid));
         Ok(())
     }
+
+    fn flags(&self, path: &Path) -> io::Result<u32> {
+        let ino = fs::symlink_metadata(path)?.ino();
+        Ok(self.flags.borrow().get(&ino).copied().unwrap_or(0))
+    }
+
+    fn set_flags(&self, path: &Path, flags: u32) -> io::Result<()> {
+        let ino = fs::symlink_metadata(path)?.ino();
+        self.flags.borrow_mut().insert(ino, flags);
+        Ok(())
+    }
+}
+
+impl Fake {
+    fn flags_of(&self, rel: &str) -> u32 {
+        Ops::flags(self, &self.at(rel)).unwrap()
+    }
 }
 
 fn work() -> String {
@@ -352,7 +372,7 @@ fn an_account_is_renamed_renumbered_and_edited_with_every_other_byte_kept() {
     let changes = run_all(&fake, &job);
 
     let undos: Vec<&Undo> = changes.iter().map(|c| &c.undo).collect();
-    assert!(matches!(undos[0], Undo::Restore { paths } if paths.len() == 4));
+    assert_eq!(undos[0], &Undo::None);
     assert_eq!(
         undos[1],
         &Undo::Rename {
@@ -916,4 +936,37 @@ fn the_reader_s_new_file_link_and_mode_edits_are_made_and_put_back() {
         run_change(&fake, &job, &mode.name).unwrap_err().code,
         ErrorCode::Conflict
     );
+}
+
+#[test]
+fn an_immutable_folder_goes_to_the_trash_and_comes_back_immutable() {
+    // HestiaCP sets `chattr +i` on each account's `~/conf`.
+    let fake = Fake::new();
+    fake.write("home/bob/conf/web/site.conf", "server {}\n");
+    let conf = fake.at("home/bob/conf");
+    Ops::set_flags(&fake, &conf, 0x10 | 0x80000).unwrap();
+    let adopt = json!({
+        "home": "/home/bob",
+        "homeTarget": "/home/bob",
+        "owners": { "uid": 1001, "gid": 1001 },
+        "edits": [{ "action": "trash", "path": "/home/bob/conf" }],
+    });
+    let job = job(&fake, "hestia", "bob", "/home/bob", adopt);
+
+    let changes = run_all(&fake, &job);
+
+    assert!(!conf.exists());
+    let item = fs::read_dir(fake.at("home/bob/.trash"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .find(|n| n.ends_with(".item"))
+        .unwrap();
+    // The account can delete its Trash: the flag that kept it in place is gone, the rest stay.
+    assert_eq!(fake.flags_of(&format!("home/bob/.trash/{item}")), 0x80000);
+
+    undo_all(&fake, &job, &changes);
+
+    assert!(conf.join("web/site.conf").exists());
+    assert_eq!(fake.flags_of("home/bob/conf"), 0x10 | 0x80000);
+    assert!(!fake.at("home/bob/.trash").exists());
 }

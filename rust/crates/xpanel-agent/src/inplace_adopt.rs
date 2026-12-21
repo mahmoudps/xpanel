@@ -17,6 +17,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
@@ -30,7 +31,6 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_lifecycle::inplace::model::{DatabaseMove, Host, Notice, Output, Panel, Undo};
 use xpanel_lifecycle::inplace::parts::{Adoption, AdoptionJob, AdoptionList};
-use xpanel_lifecycle::inplace::system::IDENTITY_FILES;
 
 use crate::error::xpanel_err;
 
@@ -216,7 +216,14 @@ impl Meta {
 pub trait Ops: Host {
     fn stat(&self, path: &Path) -> io::Result<Meta>;
     fn lchown(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()>;
+    /// The inode's attribute flags, as `lsattr` shows them (`FS_IOC_GETFLAGS`).
+    fn flags(&self, path: &Path) -> io::Result<u32>;
+    fn set_flags(&self, path: &Path, flags: u32) -> io::Result<()>;
 }
+
+/// The flags that keep a file or folder from being renamed or moved: immutable and append-only
+/// (`chattr +i`, `+a`). HestiaCP sets the first on each account's `~/conf`.
+const KEEP_IN_PLACE: u32 = 0x10 | 0x20;
 
 /// The live server: `/`, its programs and its files.
 pub struct SystemHost;
@@ -281,6 +288,34 @@ impl Ops for SystemHost {
     fn lchown(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()> {
         std::os::unix::fs::lchown(path, Some(uid), Some(gid))
     }
+
+    fn flags(&self, path: &Path) -> io::Result<u32> {
+        let file = flags_handle(path)?;
+        let mut flags: libc::c_int = 0;
+        // SAFETY: the descriptor is open, and the kernel writes one int to the pointer.
+        if unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETFLAGS, &mut flags) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags as u32)
+    }
+
+    fn set_flags(&self, path: &Path, flags: u32) -> io::Result<()> {
+        let file = flags_handle(path)?;
+        let flags = flags as libc::c_int;
+        // SAFETY: the descriptor is open, and the kernel reads one int from the pointer.
+        if unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_SETFLAGS, &flags) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// A read-only handle of a file or folder itself, never of what a link names.
+fn flags_handle(path: &Path) -> io::Result<fs::File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
 }
 
 /// One change of the account, as `list` decided it.
@@ -342,10 +377,13 @@ pub(crate) enum Action {
     Chmod { path: PathBuf, from: u32, to: u32 },
     /// Moved to the account's Trash in the layout of the account file helper. `made`: the home
     /// had no Trash folder before, so putting the last item back removes the empty folder.
+    /// `kept`: the immutable and append-only flags it had, cleared for the move and set again
+    /// when it is put back.
     Trash {
         path: PathBuf,
         id: String,
         made: bool,
+        kept: u32,
     },
     /// An ACL entry removed from `path`, as `getfacl` wrote it.
     Acl { path: PathBuf, entry: String },
@@ -677,9 +715,9 @@ fn find_change(ctx: &Ctx<'_>, name: &str) -> Result<Change> {
 /// What undoes a change, as the engine journals it before the change is made.
 fn undo_of(ctx: &Ctx<'_>, change: &Change) -> Undo {
     match &change.action {
-        Action::Identity(_) => Undo::Restore {
-            paths: IDENTITY_FILES.iter().map(PathBuf::from).collect(),
-        },
+        // The snapshot's settings, which hold the identity files, are put back after the
+        // packages the install brought are gone: their removal needs the users it made.
+        Action::Identity(_) => Undo::None,
         Action::Rename { from, to } => Undo::Rename {
             from: from.clone(),
             to: to.clone(),
@@ -848,7 +886,7 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
         Action::Relink { path, from, to } => relink(ctx, path, from, to),
         Action::Create { path, with, mode } => create(ctx, path, with, *mode),
         Action::Chmod { path, from, to } => chmod_once(ctx, path, *from, *to),
-        Action::Trash { path, id, .. } => trash(ctx, path, id),
+        Action::Trash { path, id, kept, .. } => trash(ctx, path, id, *kept),
         Action::Acl { path, entry } => {
             if acl_entry(ctx, path)?.as_deref() == Some(entry.as_str()) {
                 let name = entry.rsplit_once(':').map_or(entry.as_str(), |(n, _)| n);
@@ -901,11 +939,17 @@ fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
         Action::Relink { path, from, to } => relink(ctx, path, to, from),
         Action::Create { path, with, .. } => uncreate(ctx, path, with),
         Action::Chmod { path, from, to } => chmod_once(ctx, path, *to, *from),
-        Action::Trash { path, id, made } => {
+        Action::Trash {
+            path,
+            id,
+            made,
+            kept,
+        } => {
             let (item, meta) = trash_paths(ctx, id);
             if ctx.exists(&item) {
                 rename_once(ctx, &item, path)?;
             }
+            add_flags(ctx, path, *kept)?;
             match fs::remove_file(ctx.full(&meta)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1708,10 +1752,14 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
                 match ctx.stat(&ctx.now(&path)) {
                     Ok(m) if m.is_dir() || (m.is_file() && m.nlink == 1) => {
                         let made = !ctx.exists(&ctx.now(&ctx.home().join(".trash")));
+                        // A filesystem without attribute flags has none to keep.
+                        let kept = ctx.ops.flags(&ctx.full(&ctx.now(&path))).unwrap_or(0)
+                            & KEEP_IN_PLACE;
                         out.push(Action::Trash {
                             path,
                             id: uuid::Uuid::new_v4().to_string(),
                             made,
+                            kept,
                         });
                     }
                     _ => notes.warn(
@@ -1935,8 +1983,9 @@ fn trash_paths(ctx: &Ctx<'_>, id: &str) -> (PathBuf, PathBuf) {
 }
 
 /// Moves `path` to the account's Trash as the account file helper lays it out
-/// (`xpanel-account-files` `op_trash`): `.trash/<id>.meta` first, then `.trash/<id>.item`.
-fn trash(ctx: &Ctx<'_>, path: &Path, id: &str) -> Result<()> {
+/// (`xpanel-account-files` `op_trash`): `.trash/<id>.meta` first, then `.trash/<id>.item`. The
+/// flags `kept` names are cleared first, so the item can move and the account can delete it.
+fn trash(ctx: &Ctx<'_>, path: &Path, id: &str, kept: u32) -> Result<()> {
     let (item, meta) = trash_paths(ctx, id);
     if ctx.exists(&item) && !ctx.exists(path) {
         return Ok(());
@@ -1968,7 +2017,35 @@ fn trash(ctx: &Ctx<'_>, path: &Path, id: &str) -> Result<()> {
             .lchown(&ctx.full(&meta), ctx.job.uid, ctx.job.gid)
             .map_err(|e| unchangeable(&meta, &e))?;
     }
+    if kept != 0 {
+        let now = ctx
+            .ops
+            .flags(&ctx.full(path))
+            .map_err(|e| unreadable(path, &e))?;
+        if now & kept != 0 {
+            ctx.ops
+                .set_flags(&ctx.full(path), now & !kept)
+                .map_err(|e| unchangeable(path, &e))?;
+        }
+    }
     rename_once(ctx, path, &item)
+}
+
+/// Sets the flags `kept` names on `path` again, where it lacks them.
+fn add_flags(ctx: &Ctx<'_>, path: &Path, kept: u32) -> Result<()> {
+    if kept == 0 || !ctx.exists(path) {
+        return Ok(());
+    }
+    let now = ctx
+        .ops
+        .flags(&ctx.full(path))
+        .map_err(|e| unreadable(path, &e))?;
+    if now & kept == kept {
+        return Ok(());
+    }
+    ctx.ops
+        .set_flags(&ctx.full(path), now | kept)
+        .map_err(|e| unchangeable(path, &e))
 }
 
 // --- Files and programs -------------------------------------------------------------------------

@@ -87,7 +87,7 @@ MariaDB 12.3.4, bind9, vsftpd, Roundcube, AWStats.
 | HC-01 | System user | `/etc/passwd`, `shadow`, `group`: `<u>`, uid 1002-1011, own group, member of `hestia-users` | account | `account.json uid, gid`; `/etc/passwd` | rewrite: new uid and gid (F1); drop `hestia-users` | carried (new user) | `account` converted | hestiacp |
 | HC-02 | Login | folder name under `data/users/` | account | `account.json username` | rename user, group and home when F2 refuses it | named `account-renamed` | `account` converted | hestiacp |
 | HC-03 | Account password | `user.conf MD5` (the shadow hash, yescrypt) | account | system shadow | hash | carried | `account` same | hestiacp |
-| HC-04 | Home | `/home/<u>`, mode 0751 with ACL `group:hestia-users:---`; `web/` root:`<u>`; `conf/` root | account | `account.json home` | keep; remove the ACL entry (`setfacl -x g:hestia-users`) | carried (copy) | check `site` | hestiacp |
+| HC-04 | Home | `/home/<u>`, mode 0751 with ACL `group:hestia-users:---`; `web/` root:`<u>`; `conf/` root and immutable (`chattr +i`) | account | `account.json home` | keep; remove the ACL entry (`setfacl -x g:hestia-users`); `conf/` goes to the Trash with its immutable flag cleared, and comes back with it | carried (copy) | check `site` | hestiacp |
 | HC-05 | Shell | `/etc/passwd` shell; package `SHELL` | account | `account.json shell` | rewrite (F9) | gap: always `none` | `shell` converted | hestiacp |
 | HC-06 | SSH keys | `~/.ssh/authorized_keys` (1 ed25519 key) | account | same file | keep | carried (home file) | *`ssh-key`* same | hestiacp |
 | HC-07 | Owner | none: roles are admin, user and dns-cluster; no reseller | account | `owner_id` none (root) | keep | carried | `owner` same | hestiacp |
