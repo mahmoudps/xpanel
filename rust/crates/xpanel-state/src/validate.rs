@@ -2199,6 +2199,11 @@ pub fn validate_domain_file(
             {
                 return Err(validation("invalid domain redirect"));
             }
+            if r.keep_path && r.to.contains(['?', '#', '%', '$']) {
+                return Err(validation(
+                    "a redirect that keeps the path goes to an address without a query, fragment, \"%\" or \"$\"",
+                ));
+            }
             Some(r.clone())
         }
         None => None,

@@ -5817,6 +5817,9 @@
                   "code": {
                     "type": "number"
                   },
+                  "keepPath": {
+                    "type": "boolean"
+                  },
                   "to": {
                     "type": [
                       "string",
@@ -27976,6 +27979,9 @@
                                   "code": {
                                     "type": "number"
                                   },
+                                  "keepPath": {
+                                    "type": "boolean"
+                                  },
                                   "to": {
                                     "type": "string"
                                   }
@@ -28465,6 +28471,9 @@
                               "code": {
                                 "type": "number"
                               },
+                              "keepPath": {
+                                "type": "boolean"
+                              },
                               "to": {
                                 "type": "string"
                               }
@@ -28854,6 +28863,9 @@
                             "properties": {
                               "code": {
                                 "type": "number"
+                              },
+                              "keepPath": {
+                                "type": "boolean"
                               },
                               "to": {
                                 "type": "string"
@@ -30348,6 +30360,9 @@
                               "code": {
                                 "type": "number"
                               },
+                              "keepPath": {
+                                "type": "boolean"
+                              },
                               "to": {
                                 "type": "string"
                               }
@@ -30966,6 +30981,9 @@
                               "code": {
                                 "type": "number"
                               },
+                              "keepPath": {
+                                "type": "boolean"
+                              },
                               "to": {
                                 "type": "string"
                               }
@@ -31414,6 +31432,9 @@
                             "properties": {
                               "code": {
                                 "type": "number"
+                              },
+                              "keepPath": {
+                                "type": "boolean"
                               },
                               "to": {
                                 "type": "string"

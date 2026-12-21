@@ -3356,8 +3356,20 @@ pub fn assert_domain_belongs(account: &xpanel_core::Account, d: &Domain) -> Resu
         ));
     }
     assert_php_version_loose(&d.php.version)?;
-    if let Some(DomainRedirect { to, code }) = &d.redirect {
+    if let Some(DomainRedirect {
+        to,
+        code,
+        keep_path,
+    }) = &d.redirect
+    {
         assert_redirect_url(to, "redirect target")?;
+        if *keep_path && to.contains(['?', '#', '%', '$']) {
+            return Err(invalid(
+                "redirect target",
+                to,
+                "a redirect that keeps the path takes no query, fragment, \"%\" or \"$\"",
+            ));
+        }
         if *code != 301 && *code != 302 {
             return Err(invalid(
                 "redirect code",

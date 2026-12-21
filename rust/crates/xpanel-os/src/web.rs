@@ -2189,13 +2189,16 @@ fn site_body(
     if mode == SiteMode::Redirect
         && let Some(redir) = &g.main.redirect
     {
+        let to = if redir.keep_path {
+            // `$request_uri` is the path and query asked for; the target itself holds no `$`.
+            let quoted = nginx_quote(redir.to.trim_end_matches('/'), "nginx value")?;
+            format!("{}$request_uri\"", &quoted[..quoted.len() - 1])
+        } else {
+            nginx_quote(&redir.to, "nginx value")?
+        };
         body.extend(nginx_block(
             "location /",
-            &[format!(
-                "return {} {};",
-                redir.code,
-                nginx_quote(&redir.to, "nginx value")?
-            )],
+            &[format!("return {} {to};", redir.code)],
         ));
         return Ok(body);
     }

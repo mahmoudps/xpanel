@@ -806,6 +806,10 @@ pub struct PhpSettings {
 pub struct DomainRedirect {
     pub to: String,
     pub code: u16,
+    /// The path and query of the request are added to `to`, as `Redirect` and
+    /// `return … $request_uri` add them; otherwise every request goes to `to` itself.
+    #[serde(default)]
+    pub keep_path: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

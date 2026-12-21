@@ -77,7 +77,7 @@ export interface DomainItem {
   readonly docRoot: string
   readonly siteType: SiteType
   readonly upstream: string | null
-  readonly redirect: { readonly to: string; readonly code: 301 | 302 } | null
+  readonly redirect: { readonly to: string; readonly code: 301 | 302; readonly keepPath: boolean } | null
   readonly php: PhpSettings
   readonly wildcard: boolean
   readonly certificateId: string | null

@@ -1173,7 +1173,13 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             planned.suspended = true;
         }
         if let Some((to, code)) = &site.forward {
-            set_redirect(s, &mut domains, &site.name, to, code);
+            // Plesk writes `RedirectPermanent / "<url>"`: Apache adds the request's path to the
+            // address as written, so only an address without a path of its own keeps it whole.
+            let bare = to
+                .trim()
+                .split_once("://")
+                .is_some_and(|(_, rest)| !rest.trim_end_matches('/').contains('/'));
+            set_redirect(s, &mut domains, &site.name, to, code, bare);
         }
         if site.framed {
             s.warn(
@@ -1200,13 +1206,20 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             None,
         );
         if alias.redirects {
-            s.warn(
-                "alias-redirect-not-kept",
-                format!(
-                    "{} sent its visitors on to {primary} at the source, keeping the path they asked for; a redirect here keeps no path, so it serves the same site under its own name",
-                    clip(&alias.name, 100)
-                ),
-                None,
+            // Plesk's search-engine redirect: a 301 to the main domain with the path asked for,
+            // over HTTPS when the main domain has a certificate.
+            let scheme = if sub.site.certs.is_empty() {
+                "http"
+            } else {
+                "https"
+            };
+            set_redirect(
+                s,
+                &mut domains,
+                &alias.name,
+                &format!("{scheme}://{primary}"),
+                "301",
+                true,
             );
         }
     }
@@ -2438,13 +2451,25 @@ mod tests {
         assert_eq!(domain("susp.wp1.example")["suspended"], true);
         assert_eq!(
             domain("go.wp1.example")["redirect"],
-            json!({ "to": "https://wp1.example/landing", "code": 302 })
+            json!({ "to": "https://wp1.example/landing", "code": 302, "keepPath": false })
         );
         assert!(domain("frame.wp1.example")["redirect"].is_null());
+        // Plesk's search-engine redirect: to the main domain, with the path asked for.
         let alias = domain("wp1-alias.example");
+        let scheme = if plan["certificates"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty())
+        {
+            "https"
+        } else {
+            "http"
+        };
         assert_eq!(
             (&alias["kind"], &alias["redirect"]),
-            (&json!("alias"), &json!(null))
+            (
+                &json!("alias"),
+                &json!({ "to": format!("{scheme}://wp1.example"), "code": 301, "keepPath": true })
+            )
         );
         assert_eq!(plan["account"]["suspended"], false);
 
@@ -2481,7 +2506,6 @@ mod tests {
             |code: &str, part: &str| notes.iter().any(|(c, m)| *c == code && m.contains(part));
         for (code, part) in [
             ("account-password-kept", "Plesk system user wpuser"),
-            ("alias-redirect-not-kept", "wp1-alias.example"),
             (
                 "redirect-path-not-kept",
                 "go.wp1.example sends every request to https://wp1.example/landing",

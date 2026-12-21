@@ -494,8 +494,9 @@ impl<'k> Walk<'k> {
         }
         let link = match e.kind {
             Kind::Symlink => {
-                let target = e.link.clone().unwrap_or_default();
                 let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+                let raw = e.link.clone().unwrap_or_default();
+                let target = super::link_into_home(&raw, &self.s.old_homes, dir).unwrap_or(raw);
                 let inside = !target.is_empty()
                     && !target.starts_with('/')
                     && !has_control(&target)
@@ -838,14 +839,16 @@ pub(super) fn add_wildcard(
     }
 }
 
-/// Makes `domain` answer with the redirect it had at the source. A redirect here sends every
-/// request to one address; a target or a status it cannot hold stays out and is named.
+/// Makes `domain` answer with the redirect it had at the source; `keep_path` when the source
+/// added the request's path to the target. A target or a status the state cannot hold stays out
+/// and is named; so is a path the target cannot take after it.
 pub(super) fn set_redirect(
     s: &mut ReadState,
     out: &mut [PlanDomain],
     domain: &str,
     to: &str,
     code: &str,
+    keep_path: bool,
 ) {
     let to = to.trim();
     let code = match code.trim() {
@@ -857,14 +860,18 @@ pub(super) fn set_redirect(
         code != 0 && v::assert_redirect_url(to, "redirect").is_ok() && !to.contains(['\'', ';']);
     match out.iter_mut().find(|d| d.name == domain) {
         Some(d) if usable => {
-            d.redirect = Some((to.to_owned(), code));
-            s.warn(
-                "redirect-path-not-kept",
-                format!(
-                    "{domain} sends every request to {to} here; the path of a request is not added to it"
-                ),
-                None,
-            );
+            // The state takes a path after a target without a query, a fragment, `%` or `$`.
+            let keep_path = keep_path && !to.contains(['?', '#', '%', '$']);
+            d.redirect = Some((to.to_owned(), code, keep_path));
+            if !keep_path {
+                s.warn(
+                    "redirect-path-not-kept",
+                    format!(
+                        "{domain} sends every request to {to} here; the path of a request is not added to it"
+                    ),
+                    None,
+                );
+            }
         }
         _ => s.warn(
             "redirect-not-imported",
@@ -1566,6 +1573,19 @@ pub(super) mod tests {
             &none,
         )
         .unwrap();
+        // An absolute link into the source home reaches the same file here.
+        w.s.old_homes = vec!["/var/www/vhosts/a.test".to_owned()];
+        w.home(
+            "site/in",
+            &e(
+                "site/in",
+                Kind::Symlink,
+                Some("/var/www/vhosts/a.test/site/f"),
+            ),
+            &mut std::io::empty(),
+            &none,
+        )
+        .unwrap();
         assert!(
             w.home(
                 "www/x",
@@ -1615,7 +1635,7 @@ pub(super) mod tests {
                 "credentials-file-skipped"
             ]
         );
-        assert_eq!((w.s.files, w.s.symlinks), (2, 1));
+        assert_eq!((w.s.files, w.s.symlinks), (2, 2));
     }
 
     #[test]
@@ -1786,14 +1806,27 @@ pub(super) mod tests {
     fn a_redirect_is_kept_only_in_the_form_a_domain_holds_here() {
         let mut s = ReadState::default();
         let mut out = vec![domain("a.test"), domain("b.test"), domain("c.test")];
-        set_redirect(&mut s, &mut out, "a.test", " https://x.test/landing ", "");
-        set_redirect(&mut s, &mut out, "b.test", "http://x.test", "302");
+        set_redirect(
+            &mut s,
+            &mut out,
+            "a.test",
+            " https://x.test/landing ",
+            "",
+            false,
+        );
+        set_redirect(&mut s, &mut out, "b.test", "http://x.test", "302", true);
         assert_eq!(
             out[0].redirect,
-            Some(("https://x.test/landing".to_owned(), 301))
+            Some(("https://x.test/landing".to_owned(), 301, false))
         );
-        assert_eq!(out[1].redirect, Some(("http://x.test".to_owned(), 302)));
-        assert_eq!(out[0].to_json()["redirect"]["code"], 301);
+        assert_eq!(
+            out[1].redirect,
+            Some(("http://x.test".to_owned(), 302, true))
+        );
+        assert_eq!(
+            out[1].to_json()["redirect"],
+            json!({ "to": "http://x.test", "code": 302, "keepPath": true })
+        );
         assert!(out[2].to_json()["redirect"].is_null());
         // A status, a scheme and characters the state refuses; a domain that is not in the plan.
         for (to, code) in [
@@ -1803,10 +1836,30 @@ pub(super) mod tests {
             ("https://x.test/a;b", "301"),
             ("https://x.test/a b", "301"),
         ] {
-            set_redirect(&mut s, &mut out, "c.test", to, code);
+            set_redirect(&mut s, &mut out, "c.test", to, code, false);
             assert_eq!(out[2].redirect, None, "{to} {code}");
         }
-        set_redirect(&mut s, &mut out, "gone.test", "https://x.test", "301");
+        // A query leaves no place for the path: kept without it, and named.
+        set_redirect(
+            &mut s,
+            &mut out,
+            "c.test",
+            "https://x.test/?a=1",
+            "301",
+            true,
+        );
+        assert_eq!(
+            out[2].redirect,
+            Some(("https://x.test/?a=1".to_owned(), 301, false))
+        );
+        set_redirect(
+            &mut s,
+            &mut out,
+            "gone.test",
+            "https://x.test",
+            "301",
+            false,
+        );
         let codes: Vec<String> = messages(&s).into_iter().map(|(c, _)| c).collect();
         assert_eq!(
             codes

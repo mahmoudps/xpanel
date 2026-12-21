@@ -1099,6 +1099,7 @@ fn planned_redirect(domain: &Value) -> Option<DomainRedirect> {
     Some(DomainRedirect {
         to: r["to"].as_str()?.to_owned(),
         code: u16::try_from(r["code"].as_u64()?).ok()?,
+        keep_path: r["keepPath"] == true,
     })
 }
 

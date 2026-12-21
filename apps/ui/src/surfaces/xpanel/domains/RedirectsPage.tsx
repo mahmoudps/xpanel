@@ -13,6 +13,7 @@ import {
   PageHeader,
   Select,
   StatusBadge,
+  Switch,
   TableSkeleton,
   Tabs,
   useToast,
@@ -97,6 +98,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
   const [domainEditTarget, setDomainEditTarget] = useState<DomainItem | null>(null)
   const [domainToUrl, setDomainToUrl] = useState('')
   const [domainCode, setDomainCode] = useState<'301' | '302'>('301')
+  const [domainKeepPath, setDomainKeepPath] = useState(true)
   const [domainEditError, setDomainEditError] = useState<string | null>(null)
   const [savingDomainRedirect, setSavingDomainRedirect] = useState(false)
 
@@ -185,6 +187,8 @@ export function RedirectsPage(props: WorkspacePageProps) {
     setDomainEditTarget(domain)
     setDomainToUrl(domain.redirect?.to ?? '')
     setDomainCode(domain.redirect?.code === 302 ? '302' : '301')
+    // A new redirect keeps the path, so deep links and search results land on the same page.
+    setDomainKeepPath(domain.redirect?.keepPath ?? true)
     setDomainEditError(null)
   }, [])
 
@@ -195,12 +199,16 @@ export function RedirectsPage(props: WorkspacePageProps) {
       setDomainEditError(copy.redirects.ruleUrlInvalid)
       return
     }
+    if (!clear && trimmed && domainKeepPath && /[?#%$]/.test(trimmed)) {
+      setDomainEditError(copy.redirects.keepPathUrlInvalid)
+      return
+    }
     setSavingDomainRedirect(true)
     setDomainEditError(null)
     try {
       await apiPut(`/api/account/domains/${domainEditTarget.id}/redirect`, {
         to: trimmed || null,
-        ...(trimmed ? { code: domainCode === '302' ? 302 : 301 } : {}),
+        ...(trimmed ? { code: domainCode === '302' ? 302 : 301, keepPath: domainKeepPath } : {}),
       })
       await loadDomains()
       setDomainEditTarget(null)
@@ -301,10 +309,17 @@ export function RedirectsPage(props: WorkspacePageProps) {
       sortValue: row => row.redirect?.to ?? '',
       mobileRole: 'secondary',
       cell: row => (
-        row.kind === 'alias'
-          ? <span className="text-[13px] text-muted">{copy.redirects.inheritedAlias}</span>
-          : row.redirect
-            ? <span className="font-mono text-[13px] text-text-2 break-all"><Bdi>{row.redirect.to}</Bdi></span>
+        row.redirect
+          ? (
+              <span className="flex flex-col gap-1">
+                <span className="font-mono text-[13px] text-text-2 break-all"><Bdi>{row.redirect.to}</Bdi></span>
+                <span className="text-[12px] text-muted">
+                  {row.redirect.keepPath ? copy.redirects.keepsPath : copy.redirects.dropsPath}
+                </span>
+              </span>
+            )
+          : row.kind === 'alias'
+            ? <span className="text-[13px] text-muted">{copy.redirects.inheritedAlias}</span>
             : <span className="text-muted">—</span>
       ),
     },
@@ -317,7 +332,6 @@ export function RedirectsPage(props: WorkspacePageProps) {
         <Button
           variant="secondary"
           size="sm"
-          disabled={row.kind === 'alias'}
           onClick={() => openDomainRedirectDrawer(row)}
         >
           {t('common.edit')}
@@ -579,6 +593,12 @@ export function RedirectsPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
+          <Switch
+            checked={domainKeepPath}
+            onCheckedChange={setDomainKeepPath}
+            label={copy.redirects.keepPathLabel}
+            description={copy.redirects.keepPathHint}
+          />
         </div>
       </Drawer>
 

@@ -1024,6 +1024,27 @@ fn clean_path(raw: &[u8]) -> Result<Option<String>> {
 }
 
 /// `dir` + a relative link target, or None when it climbs above the archive root.
+/// An absolute `target` into one of the source's home folders, written relative to `dir` (the
+/// link's folder below the home): the link then reaches the same file in the home here.
+fn link_into_home(target: &str, old_homes: &[String], dir: &str) -> Option<String> {
+    let tail = old_homes
+        .iter()
+        .map(|h| h.trim_end_matches('/'))
+        .filter(|h| !h.is_empty())
+        .find_map(|h| {
+            let t = target.strip_prefix(h)?;
+            (t.is_empty() || t.starts_with('/')).then(|| t.trim_start_matches('/'))
+        })?;
+    let up = dir.split('/').filter(|s| !s.is_empty()).count();
+    let rel = format!("{}{tail}", "../".repeat(up));
+    let rel = rel.trim_end_matches('/');
+    Some(if rel.is_empty() {
+        ".".to_owned()
+    } else {
+        rel.to_owned()
+    })
+}
+
 fn resolve_link(dir: &str, target: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
     for seg in target.split('/') {
@@ -1960,10 +1981,12 @@ fn walk(
                 link = Some(t);
             } else if in_home {
                 let home_root = format!("{top}/homedir");
+                let home_rel = &rel["homedir/".len().min(rel.len())..];
+                let link_dir = home_rel.rsplit_once('/').map_or("", |(d, _)| d);
+                let target = link_into_home(&target, &s.old_homes, link_dir).unwrap_or(target);
                 let resolved = (!target.starts_with('/') && !has_control(&target))
                     .then(|| resolve_link(&parent_dir(&path), &target))
                     .flatten();
-                let home_rel = &rel["homedir/".len().min(rel.len())..];
                 if let Some((code, message)) = home_exclusion(home_rel) {
                     // Excluded anyway: its target does not matter.
                     s.unstored.insert(home_rel.to_owned());
@@ -2158,7 +2181,8 @@ struct PlanDomain {
     php_version: Option<String>,
     wildcard: bool,
     /// Where the source sent every request of the domain, and with which status.
-    redirect: Option<(String, u16)>,
+    /// Target, status, and whether the request's path is added to the target.
+    redirect: Option<(String, u16, bool)>,
     /// The site was switched off at the source and arrives switched off.
     suspended: bool,
 }
@@ -2168,7 +2192,7 @@ impl PlanDomain {
         json!({
             "name": self.name, "kind": self.kind, "parent": self.parent, "docRoot": self.doc_root,
             "serverAliases": self.server_aliases, "phpVersion": self.php_version, "wildcard": self.wildcard,
-            "redirect": self.redirect.as_ref().map(|(to, code)| json!({ "to": to, "code": code })),
+            "redirect": self.redirect.as_ref().map(|(to, code, keep_path)| json!({ "to": to, "code": code, "keepPath": keep_path })),
             "suspended": self.suspended,
         })
     }
@@ -3459,7 +3483,6 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
                 | "account-renamed"
                 | "account-password-kept"
                 | "redirect-path-not-kept"
-                | "alias-redirect-not-kept"
                 | "autoresponder-subject-changed"
                 | "autoresponder-tags-kept"
                 | "database-definers"
@@ -5311,6 +5334,37 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         assert_eq!(
             tar_compare_problems("x: Uid differs\ny: Contents differ\n"),
             vec!["y: Contents differ"]
+        );
+    }
+
+    #[test]
+    fn an_absolute_link_into_the_source_home_becomes_relative_to_its_folder() {
+        let homes = ["/home/bob".to_owned(), "/home2/bob".to_owned()];
+        for (target, dir, want) in [
+            (
+                "/home/bob/public_html/a.txt",
+                "public_html/edge",
+                Some("../../public_html/a.txt"),
+            ),
+            ("/home2/bob/f", "", Some("f")),
+            ("/home/bob", "x", Some("..")),
+            ("/home/bob/", "", Some(".")),
+            // Another account, a name that only starts like the home, a relative link.
+            ("/home/bobby/f", "", None),
+            ("/home/alice/f", "", None),
+            ("public_html/a.txt", "", None),
+        ] {
+            assert_eq!(
+                link_into_home(target, &homes, dir).as_deref(),
+                want,
+                "{target} from {dir}"
+            );
+        }
+        // A path that climbs out after the home stays outside, as before.
+        let out = link_into_home("/home/bob/../alice/f", &homes, "").unwrap();
+        assert_eq!(
+            resolve_link("cpmove-bob/homedir", &out).as_deref(),
+            Some("cpmove-bob/alice/f")
         );
     }
 

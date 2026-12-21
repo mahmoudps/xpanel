@@ -677,7 +677,8 @@ fn redirect(
         );
         return;
     }
-    set_redirect(s, domains, d, &to, code.map_or("", String::as_str));
+    // HestiaCP writes `return <code> <target>$request_uri`: the path asked for goes along.
+    set_redirect(s, domains, d, &to, code.map_or("", String::as_str), true);
 }
 
 /// HestiaCP's own items in the home.
@@ -1043,7 +1044,7 @@ mod tests {
         assert!(domain("edge.example")["redirect"].is_null());
         assert_eq!(
             domain("shop.example")["redirect"],
-            serde_json::json!({ "to": "http://edge.example/new", "code": 302 })
+            serde_json::json!({ "to": "http://edge.example/new", "code": 302, "keepPath": true })
         );
         assert_eq!(domain("off.example")["suspended"], false);
         // A suspended mailbox arrives without its password; yescrypt is named, not kept.
@@ -1078,10 +1079,8 @@ mod tests {
             "redirect-not-imported",
             "edge.example redirected to www.edge.example"
         ));
-        assert!(said(
-            "redirect-path-not-kept",
-            "shop.example sends every request to http://edge.example/new"
-        ));
+        // HestiaCP adds the path asked for, and so does the redirect here.
+        assert!(!said("redirect-path-not-kept", ""));
         assert!(said("mailbox-suspended", "info@edge.example"));
         assert!(said(
             "autoresponder-not-imported",

@@ -976,11 +976,24 @@ fn apache_vhost_body(
     if mode == SiteMode::Redirect
         && let Some(redir) = &d.redirect
     {
-        head.push(format!(
-            "RedirectMatch {} \"^/\" {}",
-            redir.code,
-            apache_quote(&redir.to, "Apache value")?
-        ));
+        // `Redirect` adds what follows `/`, and the query, to its target; `RedirectMatch "^/"`
+        // sends every request to the target itself.
+        head.push(if redir.keep_path {
+            format!(
+                "Redirect {} \"/\" {}",
+                redir.code,
+                apache_quote(
+                    &format!("{}/", redir.to.trim_end_matches('/')),
+                    "Apache value"
+                )?
+            )
+        } else {
+            format!(
+                "RedirectMatch {} \"^/\" {}",
+                redir.code,
+                apache_quote(&redir.to, "Apache value")?
+            )
+        });
         return Ok(head);
     }
 
@@ -1825,8 +1838,29 @@ fn ols_render_group(
                 "END_rules".to_string(),
             ],
         ));
-    } else if mode == SiteMode::Redirect && d.redirect.is_some() {
-        let redir = d.redirect.as_ref().unwrap();
+    } else if mode == SiteMode::Redirect
+        && let Some(redir) = d.redirect.as_ref().filter(|r| r.keep_path)
+    {
+        vh_body.push(ols_kv("docRoot", &d.doc_root)?);
+        vh_body.extend(names_kv);
+        // The target holds no space, `$` or `%` (validated), so it is read as written.
+        vh_body.extend(ols_block(
+            "rewrite",
+            &[
+                ols_kv("enable", "1")?,
+                ols_kv("autoLoadHtaccess", "0")?,
+                "rules                   <<<END_rules".to_string(),
+                format!(
+                    "RewriteRule ^/?(.*)$ {}/$1 [R={},L]",
+                    redir.to.trim_end_matches('/'),
+                    redir.code
+                ),
+                "END_rules".to_string(),
+            ],
+        ));
+    } else if mode == SiteMode::Redirect
+        && let Some(redir) = d.redirect.as_ref()
+    {
         vh_body.push(ols_kv("docRoot", &d.doc_root)?);
         vh_body.extend(names_kv);
         vh_body.extend(ols_block(
@@ -2085,7 +2119,7 @@ impl crate::ServiceConfigRenderer for XpanelServiceConfigRenderer {
 mod ols_tests {
     use super::*;
     use crate::SupportedOsId;
-    use crate::types::FpmSettings;
+    use crate::types::{AccountRenderExt, DomainRedirect, FpmSettings};
     use xpanel_core::{AccountStatus, DomainKind, ShellAccess};
 
     fn debian() -> XpanelOsProfile {
@@ -2370,6 +2404,97 @@ listener xpanel-backend {{
             ols_config_test(&os).unwrap().argv,
             ["/usr/local/lsws/bin/lshttpd", "-t"]
         );
+    }
+
+    #[test]
+    fn a_redirect_that_keeps_the_path_adds_it_on_every_web_server() {
+        let site = |keep_path| {
+            let mut d = domain(
+                "d1",
+                "old.example",
+                DomainKind::Primary,
+                "/home/alice/public_html",
+                "8.3",
+            );
+            d.redirect = Some(DomainRedirect {
+                to: "https://new.example/".to_string(),
+                code: 301,
+                keep_path,
+            });
+            d
+        };
+        // Apache and nginx serve PHP through FPM; lsphp is OpenLiteSpeed's.
+        let fpm = |keep_path| {
+            let mut d = site(keep_path);
+            d.php.handler = PhpHandler::Fpm;
+            d
+        };
+        let apache = |keep_path| {
+            render_apache_vhosts(
+                &alice(),
+                &[fpm(keep_path)],
+                &settings(Engine::Apache),
+                &debian(),
+                &ApacheVhostOptions::default(),
+            )
+            .unwrap()[0]
+                .content
+                .clone()
+        };
+        let ols = |keep_path| {
+            render_ols_account(
+                &alice(),
+                &[site(keep_path)],
+                &settings(Engine::Openlitespeed),
+                &debian(),
+                &OlsPhpOptions::default(),
+            )
+            .unwrap()
+            .vhconfs[0]
+                .content
+                .clone()
+        };
+        let nginx = |keep_path| {
+            crate::web::render_nginx_site(
+                &AccountRenderExt {
+                    account: alice(),
+                    bandwidth_limited_month: None,
+                    extra_ips: Vec::new(),
+                },
+                &[fpm(keep_path)],
+                &settings(Engine::Apache),
+                &[],
+                &crate::web::NginxSiteOptions::default(),
+            )
+            .unwrap()
+        };
+        let has = |text: &str, line: &str| text.lines().any(|l| l.trim() == line);
+        assert!(has(
+            &apache(true),
+            r#"Redirect 301 "/" "https://new.example/""#
+        ));
+        assert!(has(
+            &apache(false),
+            r#"RedirectMatch 301 "^/" "https://new.example/""#
+        ));
+        assert!(has(
+            &ols(true),
+            "RewriteRule ^/?(.*)$ https://new.example/$1 [R=301,L]"
+        ));
+        assert!(!ols(true).contains("context /"));
+        assert!(has(
+            &ols(false),
+            "location                https://new.example/"
+        ));
+        assert!(has(
+            &nginx(true),
+            r#"return 301 "https://new.example$request_uri";"#
+        ));
+        assert!(has(&nginx(false), r#"return 301 "https://new.example/";"#));
+        // A target with a query cannot take the path after it.
+        let mut bad = site(true);
+        bad.redirect.as_mut().unwrap().to = "https://new.example/?from=old".to_string();
+        assert!(crate::validate::assert_domain_belongs(&alice(), &bad).is_err());
     }
 
     #[test]

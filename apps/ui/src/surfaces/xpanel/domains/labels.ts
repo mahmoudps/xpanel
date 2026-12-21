@@ -210,6 +210,11 @@ export interface DomainCopy {
     readonly unmanagedLinesLabel: string
     readonly engineBlocked: string
     readonly domainTargetLabel: string
+    readonly keepPathLabel: string
+    readonly keepPathHint: string
+    readonly keepPathUrlInvalid: string
+    readonly keepsPath: string
+    readonly dropsPath: string
     readonly clearRedirect: string
     readonly saveDomainRedirect: string
     readonly inheritedAlias: string
@@ -595,6 +600,11 @@ const EN_COPY: DomainCopy = {
     unmanagedLinesLabel: 'Preserved custom lines',
     engineBlocked: 'Path redirects require the Apache web engine.',
     domainTargetLabel: 'Whole-domain destination URL',
+    keepPathLabel: 'Keep the path',
+    keepPathHint: 'A visitor to /shop/item?id=7 goes to the same path and query at the destination. Off: every visitor goes to the destination URL itself.',
+    keepPathUrlInvalid: 'To keep the path, use a destination URL without ?, #, % or $.',
+    keepsPath: 'Keeps the path',
+    dropsPath: 'Sends every page to this URL',
     clearRedirect: 'Clear redirect',
     saveDomainRedirect: 'Save domain redirect',
     inheritedAlias: 'Aliases inherit redirects from their parent domain.',
@@ -980,6 +990,11 @@ const AR_COPY: DomainCopy = {
     unmanagedLinesLabel: 'الأسطر المخصصة المحفوظة',
     engineBlocked: 'تتطلب إعادة توجيه المسارات محرك الويب Apache.',
     domainTargetLabel: 'وجهة إعادة توجيه النطاق بالكامل',
+    keepPathLabel: 'الإبقاء على المسار',
+    keepPathHint: 'يصل الزائر إلى الصفحة نفسها، بمسارها واستعلامها، في الوجهة. عند الإيقاف: يصل كل زائر إلى رابط الوجهة نفسه.',
+    keepPathUrlInvalid: 'للإبقاء على المسار، استخدم رابط وجهة بلا ? أو # أو % أو $.',
+    keepsPath: 'يبقي المسار',
+    dropsPath: 'يرسل كل الصفحات إلى هذا الرابط',
     clearRedirect: 'إزالة التوجيه',
     saveDomainRedirect: 'حفظ توجيه النطاق',
     inheritedAlias: 'ترث الأسماء المستعارة إعادة التوجيه من النطاق الأصل.',

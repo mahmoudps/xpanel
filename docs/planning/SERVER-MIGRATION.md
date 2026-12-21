@@ -387,7 +387,9 @@ cyberpanel}.rs`). Each reader writes the plan cPanel's reader writes, with `form
 names it ("Source panel: HestiaCP"). The upload accepts `.tar`, `.tar.gz`, `.tgz`, `.tar.zst` and `.tzst`. Archives
 inside the backup (a site, a mail folder, a dump) are read in the same pass with the same limits on size, entry count
 and paths as the outer archive: no path leaves the home, no write goes through a link, a link that points outside the
-home is not created.
+home is not created (`symlink-escape`). A link written as an absolute path into the account's home at the source
+(`/home/<user>/…`, `/home2/<user>/…`, a Plesk `/var/www/vhosts/<domain>/…`) is written relative to its own folder,
+so it reaches the same file in the home here; it is checked like any relative link after that.
 
 Passwords move only where this server reads the hash as it is: SHA-512-crypt for mailboxes and FTP, and
 `mysql_native_password` for database users. Any other scheme (bcrypt, MD5-crypt, a Plesk symmetric or plain
@@ -775,13 +777,16 @@ The same plan fields carry these for every panel; a reader fills them from what 
   wildcard site has a folder of its own; here the wildcard serves its domain's folder and the review says so
   (`wildcard-docroot`). A zone here holds no wildcard owner name, so a `*` record is named and left
   (`dns-wildcard-not-imported`).
-- **Redirects.** `domains[].redirect` is `{ to, code }` for a HestiaCP `REDIRECT` with its `REDIRECT_CODE` and a
-  Plesk forwarding site (`shosting`); the apply step saves it as the domain's redirect, which the state checks. A
-  redirect here sends every request to that one address: the path of a request is not added
+- **Redirects.** `domains[].redirect` is `{ to, code, keepPath }` for a HestiaCP `REDIRECT` with its
+  `REDIRECT_CODE`, a Plesk forwarding site (`shosting`) and a Plesk alias with its search-engine redirect
+  (`seo-redirect="true"`); the apply step saves it as the domain's redirect, which the state checks. `keepPath`
+  adds the path and query asked for to the target, as the source did: HestiaCP writes `return <code>
+  <target>$request_uri`, Plesk's alias rule is `RewriteRule ^(.*)$ "https://<main domain>$1" [L,R=301]` (over
+  HTTPS when the main domain has a certificate). Plesk's forwarding is `RedirectPermanent / "<url>"`, which adds the
+  path to the address as written, so only an address without a path of its own keeps it; one with a path, or one
+  with a query, fragment, `%` or `$` the path could not follow, sends every request to the address
   (`redirect-path-not-kept`). A target or status the state refuses is named and left (`redirect-not-imported`). A
-  HestiaCP redirect between a site's name and its `www.` name is the site itself here. A Plesk alias that
-  redirected to the main domain with the path stays an alias that serves the same site, since a redirect without
-  the path would send every deep link to the front page (`alias-redirect-not-kept`).
+  HestiaCP redirect between a site's name and its `www.` name is the site itself here.
 - **Autoresponders.** `autoresponders[]` holds `address, enabled, subject, body, htmlBody, startDate, endDate,
   replyIntervalHours`, checked by the rules a saved one passes. cPanel: the message in `.autorespond/<address>`
   with its `Subject:` and `Content-type:` headers and the interval, start and stop of `<address>.json`; the files
@@ -835,8 +840,29 @@ The same plan fields carry these for every panel; a reader fills them from what 
 - **A mixed-case HestiaCP account's FTP logins** lose the account's prefix whatever its capitals: HestiaCP writes
   the prefix as the account is spelled, and the list is read in lowercase.
 
-Open after this round: a zone cannot hold a wildcard record and the server adds none for a wildcard domain; a
-redirect cannot keep the path; cron jobs have one notification address per account, not one per job.
+Open after this round: a zone cannot hold a wildcard record and the server adds none for a wildcard domain; cron
+jobs have one notification address per account, not one per job. A redirect keeps the path since round 3 (14.8,
+Redirects; `keepPath` in the domain redirect).
+
+### 14.9 What the third matrix round taught (2026-12-21)
+
+Each lesson is fixed where the defect began, with a test that fails without the fix.
+
+- **Names come from tar in C-locale quoting.** The executor clears the environment, so GNU tar prints a member's
+  name with octal escapes (`\330\243`) for every byte outside ASCII. A check that took that text for a path missed
+  every Arabic name. `tar_unquote` turns the text back into the name's bytes before any path test.
+- **A folder this server made keeps the archive's mode.** The compiler makes the home, `public_html`, `tmp`, `logs`,
+  `mail`, each document root and each FTP folder before the restore, and `--no-overwrite-dir` then kept the mode
+  this server gave them (a Plesk `media/` at 0755 came out 0750). After the extraction, the folders the comparison
+  names as `Mode differs` are extracted once more with `--no-recursion --overwrite-dir`, except the five the home
+  needs at its own modes.
+- **A plan that cannot hold the account is refused before anything is made** (`LIMIT_EXCEEDED`,
+  `planShortfall`): an import stopped halfway at the fifth addon domain of a plan that allowed five.
+- **A redirect keeps the path the source kept** (`keepPath`), on Apache, nginx and OpenLiteSpeed alike.
+- **An absolute link into the source home** is written relative to its folder instead of being skipped.
+- **The matrix counts a gap the review names apart from a failure** (`namedInReview`): what a panel's own backup
+  does not hold (CyberPanel's forwarders, FTP logins and cron, Plesk's events) cannot be imported from it, and the
+  review says so.
 
 ## 15. Converting a server that runs another panel (2026-12-21)
 

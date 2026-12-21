@@ -7589,6 +7589,7 @@ fn dispatch_store_mutate(
                 Some(xpanel_state::DomainRedirect {
                     to: req_str_param(body, "to", "redirect target URL is required")?.to_owned(),
                     code: body.get("code").and_then(Value::as_u64).unwrap_or(301) as u16,
+                    keep_path: body.get("keepPath").and_then(Value::as_bool) == Some(true),
                 })
             };
             let dom = store.update_domain(
