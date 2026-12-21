@@ -674,7 +674,10 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
     server
         .file("/home/bob/conf/web/bob.example/nginx.conf", b"server {}")
         .file("/home/bob/tmp/sess_1", b"session")
-        .file("/home/bob/web/bob.example/logs/access.log", b"log");
+        .file("/home/bob/web/bob.example/logs/access.log", b"log")
+        .file("/backup/bob.2026-12-01_05-00-00.tar", b"archive")
+        .file("/backup/bob.log", b"backup log")
+        .file("/backup/bobby.2026-12-01_05-00-00.tar", b"another account");
     server.stream = Some((
         gz(&tar_of(&records)),
         vec![("databases", "bob_wp\n".into())],
@@ -714,6 +717,10 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
     assert_eq!(
         adopt["maildirs"][0]["path"],
         "/home/bob/mail/bob.example/info"
+    );
+    assert_eq!(
+        adopt["backups"],
+        json!(["/backup/bob.2026-12-01_05-00-00.tar"])
     );
     // HestiaCP's home is root's: the account's ids are its login's, and the home's owner is
     // another owner, whose entries stay theirs.

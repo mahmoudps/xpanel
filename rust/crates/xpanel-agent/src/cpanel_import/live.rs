@@ -1181,9 +1181,12 @@ fn streamed(host: &dyn Host, panel: Panel, account: &str, folder: &Path) -> Resu
                 databases,
                 client: client(host, panel),
                 certificates,
+                // HestiaCP writes `<user>.<date>.tar` there, beside its `<user>.log`.
                 backups: vec![(
                     "/backup".into(),
-                    Box::new(move |n: &str| n.starts_with(&format!("{user}."))) as NameTest,
+                    Box::new(move |n: &str| {
+                        n.starts_with(&format!("{user}.")) && n.ends_with(".tar")
+                    }) as NameTest,
                 )],
                 logs: site_logs("/var/log/apache2/domains")
                     .chain(site_logs("/var/log/nginx/domains"))
