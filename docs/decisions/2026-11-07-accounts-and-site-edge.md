@@ -22,7 +22,7 @@ A move is a host job, because a large home outlives any request. The account is 
 
 Root starts a move in xWHM > List accounts > Move home directory, which lists `/home` and every root-owned `/homeN` with its free space.
 
-One filesystem is a `rename`. Between filesystems: `cp -a` to a hidden name, `diff -r --no-dereference`, then rename into place, so a partial copy never holds the final name. State changes only after the files arrived, and the old directory goes only after the new one served a clean reconcile.
+One filesystem is a `rename`. Between filesystems: `cp -a` to a hidden name, `diff -r --no-dereference`, then rename into place, so a partial copy never holds the final name. State changes only after the files arrived, and the old directory goes only after the new one served a clean reconcile. Until the job ends, another move of the account is refused with `move_running`, and the dialog says the last move is finishing.
 
 Each step has the host job limit of one hour. A home too large for that fails, and the account returns to its old home unchanged. A job that died with the agent is settled from what is on disk: a published directory was compared before it took its name, so it finishes the move. The same dialog offers "Settle the move" for it.
 

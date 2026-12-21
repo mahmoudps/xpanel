@@ -462,3 +462,249 @@ a forwarding loop or exceeding the account's limit stops the build. Routing is w
 The result reports the counts in `forwarders` and `defaultAddresses`. A default rejection needs no stored
 record. A new main inbox also avoids the source addresses of imported aliases. Syncing files later does
 not replace mail routing.
+
+## 14. Batch 4: every method from every panel (2026-12-21)
+
+Goal (2026-12-21): site migration by every method (an uploaded archive, incremental, a source short of disk
+space), from every panel; server-to-server moves from every panel; a move from a plain cPanel account with its
+username and password, without root or reseller access; and the conversion of a server that already runs a panel
+into an xPanel server in place (section 15).
+
+### 14.1 The methods
+
+| Source | Uploaded backup | Over pinned SSH (root) | Short of space on the source | Sync changes before cut-over | Without root |
+|---|---|---|---|---|---|
+| xPanel (linked node) | its own package | not needed: HTTPS with a grant | live transfer streams, nothing is staged on the source | live transfer | a grant is the access |
+| cPanel | `cpmove-<user>` or `backup-<date>_<user>` | `pkgacct` | `pkgacct --skiphomedir`, home by rsync or tar stream | home delta and fresh dumps | account sign-in (14.3) |
+| DirectAdmin, HestiaCP, Plesk, CyberPanel | the panel's own account backup | the panel's own backup tool | settings and dumps by the panel's tool, home by stream (14.5) | home delta and fresh dumps (14.5) | upload of a backup the user made |
+| No panel | none | site files and chosen databases | stream | home delta and fresh dumps | none |
+
+One import record, one review, one build and one restore serve every row: a method only decides how the archive
+reaches this server.
+
+### 14.2 No agent on the source
+
+Nothing is installed on a source server, and nothing keeps running there.
+
+- A root source is reached over pinned SSH with a key the destination made for transfers. A step that needs logic on
+  the source (a streamed home, a delta, a panel's backup tool) runs as a script sent on that connection, in a scratch
+  folder the same connection removes. That is what an agent would do, without a daemon, a listening port, an update
+  path or a second set of credentials to guard, and without leaving software on a server the operator is about to
+  retire.
+- A source reached without root has no place to install anything: the panel's own HTTPS API is the access the account
+  has, and it is enough (14.3).
+- A source this server cannot reach at all is served by uploading the backup.
+
+An installed agent would only add value for a long live replication between two panels of different kinds. No request
+asks for that, and Sync changes covers the cut-over.
+
+### 14.3 cPanel account sign-in
+
+A hosting customer has a cPanel username and password and nothing else. Root signs the account in from this server:
+
+1. **Trust.** `POST /api/transfers/cpanel-imports/account/certificate` with `host` and `port` (2083 by default) answers
+   the SHA-256 fingerprint, names and dates of the certificate the source presents, and whether a public authority
+   signed it for that name. The operator confirms it; every later request pins that certificate's key, so a
+   self-signed cPanel certificate is as safe as a signed one and a changed certificate stops the transfer.
+2. **Sign-in.** The username and the password (or an API token of the account) travel in the request that needs them
+   and reach curl in its configuration on standard input. They are never written to the import record, the audit
+   log, a job log or a command line. A sync or a retry asks for them again.
+3. **Inventory.** `POST .../account/inventory` reads what the account holds through cPanel's UAPI as that account:
+   domains with their document roots, databases with their sizes, mailboxes, disk used, quota left and whether the
+   Backup feature is on. It answers the method this account can use and why.
+4. **Method `backup`** (the account has room for its own backup): cPanel makes a full backup in the account's home
+   (`Backup::fullbackup_to_homedir`), this server waits until the source lists it as complete, downloads it and
+   removes it from the source. The archive is cPanel's own `backup-<date>_<user>.tar.gz`, with the password hashes
+   of the account, its database users and its FTP accounts, zones, cron and certificates, read by the reader of 14.4.
+5. **Method `stream`** (no room for a second copy of the home): cPanel makes the same backup without the home
+   (`homedir=skip`: settings and database dumps, a small file), this server downloads and removes it, then streams
+   the home (`/getbackup/`) and writes it here as the archive's second part, the form the SSH low-space method
+   produces. Nothing of the home is written on the source, and nothing is lost against the full backup. An account
+   with no room even for its database dumps is told so; space is freed there first.
+6. **Sync changes** always streams: a fresh backup without the home (settings and dumps), and of the home only the
+   files changed since the last fetch. The comparison is made here, because cPanel's home stream has no "since"
+   option; the time is the source's own, taken from the backup it lists.
+7. **Start.** `POST .../account` with the confirmed fingerprint, the sign-in, `mode` (`backup` or `stream`) and an
+   optional `targetUsername` makes the import record (`origin: "account"`) and starts the fetch. The record keeps
+   the host, port, username, fingerprint and mode for a later sync, never the sign-in. If the source would not
+   remove the backup after its download, the record names the file left there (`sourceLeftover`).
+
+A source that refuses API sign-in with a password (two-factor sign-in on the account, API access switched off by the
+host) is named as such; the account then makes a full backup in cPanel itself and it is uploaded.
+
+### 14.4 A packed home
+
+`pkgacct` and cPanel's own full backup pack the home as `homedir.tar` inside the archive; an archive made with
+`--incremental`, or fetched here with the home as a second part, carries `homedir/` inline. The reader walks the packed
+home in the same pass and under the same rules as an inline one: its entries are read as `homedir/<path>`, a name
+that leaves it refuses the archive, a link that leaves it is skipped and listed, and the limits count the files of the
+home once, not the tar that carries them. A file of that name inside the home is the account's own file.
+
+### 14.5 Low space and Sync changes for the other panels
+
+The panels' own tools write a whole backup beside the account, which needs as much free space as the account uses and
+has no "changed since". For DirectAdmin, HestiaCP, Plesk and CyberPanel the fetch over SSH therefore has the two
+methods cPanel has:
+
+- **Backup** (the default while the source has room): the panel's tool, as before.
+- **Stream** (chosen when the source lacks room, and used by every sync): this server reads the account's settings
+  from the panel's own files and command-line tools over the pinned connection, dumps each database to the
+  connection, and streams each site, the mail and the rest of the home with tar as its owner, into the archive
+  layout that panel's reader already reads. Nothing but a scratch folder of settings is written on the source.
+  `changedSince` limits the file streams to what changed (`tar --newer-mtime`) and takes fresh dumps, exactly as for
+  cPanel.
+
+The readers stay the single place that knows each panel's layout: a streamed archive is the panel's backup layout,
+not a second format.
+
+### 14.6 A backup that is already on this server
+
+An upload through the browser stops at 1 GiB. A larger backup is copied by root into the inbox folder
+(`<state>/server/transfers/inbox`, mode 0700, shown on the import page) with scp, rsync or a mounted disk, and
+chosen from the list the page shows (`GET /api/transfers/cpanel-imports/inbox`). `POST /api/transfers/cpanel-imports`
+with `filename` and `inbox: true` makes the import record; the agent opens the file without following a link, takes
+only a regular file of root's with one name, and moves it into the import store with a rename on the same
+filesystem, so the archive is never stored twice. From there it is read, reviewed and restored like an upload.
+
+### 14.7 What real backups of each panel taught (2026-12-21)
+
+One source machine per panel was installed in the lab (HestiaCP 1.10, Plesk Obsidian 18.0.83, CyberPanel 3.0,
+cPanel 11.138), seeded with a site, a subdomain or second site, a database with a view, mailboxes, a forwarder, an
+autoresponder, an FTP account, a cron job, custom DNS records, a certificate and a password-protected directory,
+then backed up with the panel's own tool and imported. What the readers and the restore do since then:
+
+- **Packing.** A part written by `pzstd` starts with a skippable frame; it is read as zstd (HestiaCP, Plesk). The
+  walk of an outer tar ends at its end marker, so the signature Plesk appends after it is not read as an entry. The
+  cPanel reader also takes `pkgacct --nocompress` (a plain tar) and WHM's own backups, whose top folder is the
+  account name alone and is told by its `cp/<user>` file. An archive made with `--skiphomedir` is reviewed with the
+  warning `home-missing`.
+- **Dumps of another server.** A dump is loaded as a MariaDB user of its own database, `<database>.definer`, never
+  as the user the source names: `DEFINER=` clauses are taken out of every statement outside the data rows on the
+  way in, so views, routines, triggers and events belong to that user. It keeps all privileges on its database and
+  nothing else, is locked with a random password once the load ends, is dropped with the database, and is removed
+  at once when the dump created no such object. A collation this server lacks (`utf8mb4_uca1400_*` of MariaDB 11,
+  `utf8mb4_0900_*` of MySQL 8) is mapped to the nearest one it has, only when it lacks it; the review says so
+  (`database-collations`, `database-definers`). Data rows are never edited.
+- **The source address.** `account.sourceIps` lists every address of the source: the one its account file names
+  and, for cPanel, the public ones in `ips/related_ips` (a server behind an address mapping keeps the private
+  address in the account file and the public one in its zones). An A record that equals any of them names the
+  account's address here, and so does an `ip4:` term of the sender policy (SPF).
+- **Certificates.** A certificate is installed when the certificate store itself accepts the pair
+  (`ssl_store::check_material`) and it names a domain of the account; the plan carries that domain. Its other names
+  may be any name under a domain of the account (`www.`, `mail.`, the panel's service names): the store's owner
+  rule is the most specific saved domain a name sits under. A pair the store refuses (a certificate authority
+  certificate as CyberPanel makes for itself, a chain out of order, no DNS names) is named in the review as
+  `ssl-cert-unusable` and left out; it no longer fails the import. cPanel's installed pairs are read from
+  `apache_tls/<domain>`, where current versions keep them.
+- **Old home paths.** Every reader names the account and its home at the source before it walks the files (the
+  survey reads `pam/passwd` of HestiaCP and `backup/user.conf` of DirectAdmin first). An `.htaccess` of up to
+  64 KiB that names that home by its full path names the new home instead (`htaccess-home-path`), so a password
+  file or include it points at is found again; a longer folder name is never touched. Other files are not edited:
+  a site's own configuration still names the old database prefix after a rename.
+- **Autoresponders** are not imported from any panel; each reader says so once (`autoresponders-not-imported`),
+  cPanel's included, where the autoresponder is a pipe of the address.
+- **HestiaCP.** An alias other than `www.` becomes an alias domain of its site; a wildcard alias is named and left.
+- **Plesk.** One `backup_domainmail` archive holds every mailbox of a domain and each mailbox names its folder
+  there (`offset`); an address with `mailbox enabled="false"` and forwarding is a forwarder, not a mailbox, and its
+  aliases forward where it does. An SRV record's priority, weight and port come from `opt`. A domain alias gets the
+  zone its own `dns-zone` holds. A database user's plain password is kept as the hash MariaDB reads. A
+  password-protected directory (`pdir`) becomes Directory Privacy: the block in the folder's `.htaccess` and its
+  users in `~/.htpasswds/<folder>/passwd` from `backup_pd`, hashes only; a user without a usable hash, or a folder
+  that cannot be protected under its name, is named in the review (`protected-directory-users`,
+  `protected-directory-open`), and Plesk's own `plesk-stat` is left out.
+
+- **The source inventory.** HestiaCP counts an account's disk in its nightly job, so a new account reports 0: the
+  probe then measures the home itself. A cPanel server whose licence lapsed refuses `whmapi1` while `pkgacct` goes on
+  working: its accounts are then listed from `/var/cpanel/users/*` (domain, plan, suspended) with the home measured.
+- **A site in another site's folder.** On EL the stock `conf.d/userdir.conf` limits `.htaccess` under every
+  `/home/*/public_html`, and a nested site answered 500 on the outer file's `Options` line. The file is now a managed
+  stub like `ssl.conf` and `welcome.conf`, so each site's own rules decide.
+- **What the API says.** A record fetched with another panel's own backup is named `<panel>-<user>.tar`; Sync changes
+  refuses it with its real reason (that backup has no "changed since"; 14.5 removes the limit); `importMailRouting`
+  sent as true for an archive without mail routing is refused in those words.
+
+Not verified against a real source yet: DirectAdmin (needs a licence), a cPanel server with a valid licence (the
+account sign-in of 14.3, the SSH methods, AutoSSL certificates, subdomains and addon domains).
+
+## 15. Converting a server that runs another panel (design, 2026-12-21)
+
+Goal (2026-12-21): one tidy installer that turns a server running a control panel into an xPanel server in
+place, removes the old panel's traces, and loses nothing of value.
+
+The converter is not a second migration path. It is an order of work around what exists: the panel readers of
+sections 12 to 14, the import record with its review and restore, and the product installer. It adds only what an
+in-place move needs: taking the accounts out of the old panel on the same disk, retiring that panel so the installer
+finds a clean host, and proving the result.
+
+### 15.1 The command
+
+`scripts/convert-server.sh`, shipped in every release beside `install.sh`, run as root on the server itself:
+
+| Step | Command | Changes the server |
+|---|---|---|
+| Survey | `convert-server.sh survey` | no |
+| Capture | `convert-server.sh capture` | writes only under `/var/xpanel-conversion` |
+| Convert | `convert-server.sh convert --artifact=... (the installer's arguments)` | yes: the one step past the danger line |
+| Report | `convert-server.sh report` | no |
+| Clean up | `convert-server.sh forget` | removes the recovery archive, after its own confirmation |
+
+Each step can be repeated; it continues from the state file `/var/xpanel-conversion/state.json`.
+
+### 15.2 Survey
+
+Names the panel and its version (cPanel, DirectAdmin, Plesk, HestiaCP, CyberPanel) from its own files, and refuses
+with the reason when the server cannot be converted in place: an operating system xPanel does not install on, a
+panel version whose backups the readers refuse, a home filesystem without quota support, a container host, or a
+second panel. It lists every account with its domains, databases, mailboxes and disk use, the server-level settings
+that move (packages, name servers, addresses, PHP versions) and those that do not, the free space the capture needs
+against the space there is, and the services that will stop and for about how long.
+
+### 15.3 Capture
+
+With the old panel still serving, for every account:
+
+1. the panel's own backup tool writes the account's backup into `/var/xpanel-conversion/accounts/`; where the disk has
+   no room for a second copy of the homes, the backup is made without the home and the home itself is moved, not
+   copied, in the convert step (a rename on the same filesystem);
+2. the xPanel reader, run from the release archive without installing anything, reads the backup and writes its plan:
+   an account whose backup cannot be read stops the conversion here, with nothing changed;
+3. a probe records what each site answers now (status, title, a digest of the body for static pages), each mailbox's
+   message count and each database's table and row counts, for the comparison after the move.
+
+Server settings are captured the same way (`/var/xpanel-conversion/server/`): packages, the address map, name
+servers, the PHP versions in use, the old panel's own configuration folders as they are.
+
+### 15.4 Convert
+
+The only step that asks for a confirmation, because it disconnects working services. It names the panel, the number
+of accounts and sites, the expected downtime, and what undo means from this point (15.6). Then, in order:
+
+1. a last capture of what changed since the capture step (files changed since, fresh dumps), with the sites in
+   maintenance;
+2. the old panel is retired: its services stop and are disabled; its packages and package sources are removed with the
+   system's package manager; its configuration, unit files, cron entries, users and firewall rules are **moved** into
+   `/var/xpanel-conversion/old-panel/` as they were, never deleted; the database server's data folder, the mail
+   spools and the homes are moved aside whole;
+3. `install.sh --new-install` installs xPanel on what is now a clean host, with the release, name and address given;
+4. every captured account is imported through the import record (`inbox` origin), with its username, password
+   hashes, domains, databases, mail and DNS, and its cleanup rows applied, so the old panel's leftovers inside the
+   homes go to each account's Trash;
+5. server settings are applied: packages become plans, name servers and the address map are set;
+6. the probe of 15.3 runs again and the two results are compared.
+
+### 15.5 Report
+
+One page, in the terminal and as `report.json`: every account with what moved, what did not and why, every site with
+its answer before and after, every mailbox and database with its counts before and after, the passwords that were
+reset, and the settings a person must look at. A difference is listed as a difference; nothing is called moved on an
+unknown outcome.
+
+### 15.6 Nothing of value is lost
+
+- Nothing is deleted by the conversion. What the old panel owned is in `/var/xpanel-conversion/old-panel/`; the homes,
+  the database data folder and the mail spools as they were are in `/var/xpanel-conversion/data/`. Only `forget`
+  removes them, and it asks first.
+- Until the convert step is confirmed, the server is exactly as it was.
+- After it, going back means reinstalling the old panel and restoring its own backups from
+  `/var/xpanel-conversion/accounts/`; the confirmation says so in those words. Where the server is a virtual machine,
+  the survey recommends a snapshot first, and the lab qualification of every panel uses one.
