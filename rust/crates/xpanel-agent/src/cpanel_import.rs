@@ -31,6 +31,7 @@ mod formats;
 mod hestia;
 mod inbox;
 mod plesk;
+mod tar_links;
 
 /// Root-owned parent of the per-import staging folders; 0711 so an account reaches only its own.
 pub const IMPORT_STAGING_DIR: &str = "/var/lib/xpanel-import-staging";
@@ -1671,7 +1672,7 @@ pub fn read_archive(
     let mut s = ReadState::default();
     // A fetched account is pkgacct's archive followed by its home as a second gzip part;
     // `pkgacct --nocompress` writes a plain tar.
-    let mut decoded = formats::unpacked(source)?;
+    let mut decoded = tar_links::LinkSizes::new(formats::unpacked(source)?);
     let outer: &mut dyn Read = &mut decoded;
     let mut archive = tar::Archive::new(outer);
     archive.set_ignore_zeros(true);
@@ -1842,7 +1843,8 @@ fn walk(
         }
         if packed_home && kind == Kind::File {
             // pkgacct packs the home as a tar of its own: its entries are read as `homedir/`.
-            let inner: &mut dyn Read = &mut entry;
+            let mut links = tar_links::LinkSizes::new(&mut entry);
+            let inner: &mut dyn Read = &mut links;
             walk(
                 &mut tar::Archive::new(inner),
                 true,
