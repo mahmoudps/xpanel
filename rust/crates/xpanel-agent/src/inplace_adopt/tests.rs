@@ -838,3 +838,82 @@ fn a_database_that_changed_since_the_plan_is_not_moved() {
             .all(|i| !i.contains("CREATE DATABASE") && !i.contains("RENAME TABLE"))
     );
 }
+
+#[test]
+fn the_reader_s_new_file_link_and_mode_edits_are_made_and_put_back() {
+    let fake = Fake::new();
+    home_world(&fake);
+    symlink("/home/bob/etc", fake.at("home/bob/public_html/conf")).unwrap();
+    fake.write("home/bob/bin/tool", "#!/bin/sh\n");
+    fs::set_permissions(
+        fake.at("home/bob/bin/tool"),
+        fs::Permissions::from_mode(0o4755),
+    )
+    .unwrap();
+    fake.write(
+        &format!("{}/plan/user.ini", work()),
+        "memory_limit = 256M\n",
+    );
+    let before = tree(&fake.at("home/bob"));
+    let mut adopt = home_adopt();
+    adopt["edits"] = json!([
+        { "action": "rewrite", "path": "/home/bob/public_html/.user.ini",
+          "sidecar": format!("{}/plan/user.ini", work()), "mode": 0o644, "reason": "created" },
+        { "action": "rewrite", "path": "/home/bob/public_html/conf", "link": "/home/bob2/etc",
+          "reason": "symlink-into-home" },
+        { "action": "chmod", "path": "/home/bob/bin/tool", "mode": 0o755, "reason": "special-mode-bits" }
+    ]);
+    let job = job(&fake, "cpanel", "bob2", "/home/bob2", adopt);
+    let changes = run_all(&fake, &job);
+    let names: Vec<&str> = changes.iter().map(|c| c.name.as_str()).collect();
+    for name in [
+        "create /home/bob2/public_html/.user.ini",
+        "relink /home/bob2/public_html/conf",
+        "mode /home/bob2/bin/tool",
+    ] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    let ini = fake.at("home/bob2/public_html/.user.ini");
+    assert_eq!(fs::read_to_string(&ini).unwrap(), "memory_limit = 256M\n");
+    assert_eq!(
+        fs::metadata(&ini).unwrap().permissions().mode() & 0o7777,
+        0o644
+    );
+    assert_eq!(
+        fake.owner("home/bob2/public_html/.user.ini"),
+        (20001, 20001)
+    );
+    assert_eq!(
+        fs::read_link(fake.at("home/bob2/public_html/conf")).unwrap(),
+        Path::new("/home/bob2/etc")
+    );
+    let tool = fake.at("home/bob2/bin/tool");
+    assert_eq!(
+        fs::metadata(&tool).unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+
+    // A resumed run changes nothing more; the undo puts every byte, link and mode back.
+    for change in &changes {
+        run_change(&fake, &job, &change.name).unwrap();
+    }
+    undo_all(&fake, &job, &changes);
+    assert_eq!(tree(&fake.at("home/bob")), before);
+    let tool = fake.at("home/bob/bin/tool");
+    assert_eq!(
+        fs::metadata(&tool).unwrap().permissions().mode() & 0o7777,
+        0o4755
+    );
+
+    // A mode that changed since the plan is not changed.
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let mode = changes
+        .iter()
+        .find(|c| c.name.starts_with("mode "))
+        .unwrap();
+    fs::rename(fake.at("home/bob"), fake.at("home/bob2")).unwrap();
+    assert_eq!(
+        run_change(&fake, &job, &mode.name).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+}

@@ -1833,7 +1833,7 @@ impl Recorder {
             "utf8Folders": utf8.iter().map(|(from, to)| json!({ "path": from.to_string_lossy(), "to": to.to_string_lossy() })).collect::<Vec<_>>(),
             "dovecotFiles": self.dovecot.iter().filter(|p| !below_gone(&p.to_string_lossy())).map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
             "edits": edits,
-            "textRewrites": self.texts.iter().filter(|p| !below_gone(&p.to_string_lossy())).map(|p| json!({ "path": p.to_string_lossy(), "from": self.home.to_string_lossy(), "to": new_home.to_string_lossy() })).collect::<Vec<_>>(),
+            "textRewrites": self.texts.iter().filter(|p| !below_gone(&p.to_string_lossy())).map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
         })
     }
 }
@@ -1879,7 +1879,7 @@ fn device(root: &Path, server: &Path) -> Option<u64> {
         .map(|m| m.dev())
 }
 
-/// Each entry of `dir` that `test` names, with its size: an account's backup or web log.
+/// The path of each entry of `dir` that `test` names: an account's backup or web log.
 fn found(host: &dyn Host, dir: &str, test: &NameTest) -> Vec<Value> {
     names(host, dir)
         .into_iter()
@@ -1887,9 +1887,7 @@ fn found(host: &dyn Host, dir: &str, test: &NameTest) -> Vec<Value> {
         .filter_map(|n| {
             let server = Path::new(dir).join(&n);
             let m = std::fs::symlink_metadata(host_path(host.root(), &server)).ok()?;
-            (m.is_file() || m.is_dir()).then(|| {
-                json!({ "path": server.to_string_lossy(), "bytes": m.is_file().then_some(m.len()) })
-            })
+            (m.is_file() || m.is_dir()).then(|| json!(server.to_string_lossy()))
         })
         .collect()
 }

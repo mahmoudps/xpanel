@@ -1430,10 +1430,14 @@ lies now, `target`, and for cPanel's default inbox the `entries` that move); `ut
 first); `dovecotFiles` (to the quarantine); `databases` (`name`, `engine`); `certificates` (paths); `edits` in the
 order they apply: `rewrite` (`sidecar` with the new bytes, or `link` with a link's new target; `reason` `created`
 for a file that is not there yet), `chmod` (setuid, setgid and sticky bits dropped), `rename` (`to`, a folder after
-what it holds), `trash` (the old panel's leftovers, and what the backup leaves out), `skip`; `textRewrites` (text
-files under 1 MiB that name the old home, with `from` and `to`); `filesystems` (the device of each home and Maildir);
-`backups` and `logs` (the account's archives and web logs, with their sizes). A test applies the edits to a fixture
-home and compares the result with what the copy writes from the same account's backup.
+what it holds), `trash` (the old panel's leftovers, and what the backup leaves out), `skip`; `textRewrites` (the paths
+of text files under 1 MiB that name the old home, which becomes `homeTarget`); `filesystems` (the device of each home
+and Maildir); `backups` and `logs` (the paths of the account's archives and web logs). A test applies the edits to a
+fixture home and compares the result with what the copy writes from the same account's backup, and every reader test
+reads its plan file with the adoption program's own parser. The adoption program makes a `rewrite` of a file that is
+not there yet as a new file of the account with the given `mode` (its undo removes it while it holds those bytes),
+a `rewrite` with `link` as a relink, and a `chmod` through a descriptor opened without following a link or reading
+the entry; each is put back by the adoption's own undo.
 
 ### 18.4.2 Into xPanel's state
 

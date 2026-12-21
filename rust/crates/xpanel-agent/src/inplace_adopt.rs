@@ -86,6 +86,18 @@ struct PlanFile {
     adopt: Adopt,
 }
 
+/// The `adopt` part of a plan file `inplace-read` wrote.
+pub(crate) fn plan_adopt(bytes: &[u8]) -> Result<Adopt> {
+    serde_json::from_slice::<PlanFile>(bytes)
+        .map(|plan| plan.adopt)
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "the plan file holds no in-place adoption",
+            )
+        })
+}
+
 /// The plan's `adopt` part. Paths are server paths as the reader found them, below the old home
 /// where they lie in it.
 #[derive(Debug, Clone, Deserialize)]
@@ -140,10 +152,21 @@ pub(crate) struct DatabasePlan {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub(crate) enum Edit {
-    /// The new bytes are in `sidecar`, a file in the plan's folder.
+    /// The new bytes are in `sidecar`, a file in the plan's folder, or a link's new target is
+    /// `link`. A file that is not there yet (`.user.ini`) is made with `mode`.
     Rewrite {
         path: PathBuf,
-        sidecar: PathBuf,
+        #[serde(default)]
+        sidecar: Option<PathBuf>,
+        #[serde(default)]
+        link: Option<PathBuf>,
+        #[serde(default)]
+        mode: Option<u32>,
+    },
+    /// The setuid, setgid and sticky bits dropped: `mode` is what stays.
+    Chmod {
+        path: PathBuf,
+        mode: u32,
     },
     Rename {
         path: PathBuf,
@@ -309,6 +332,14 @@ pub(crate) enum Action {
         from: PathBuf,
         to: PathBuf,
     },
+    /// A file the reader adds, the account's, with `mode`; its undo removes it.
+    Create {
+        path: PathBuf,
+        with: PathBuf,
+        mode: u32,
+    },
+    /// The mode bits `from` become `to`.
+    Chmod { path: PathBuf, from: u32, to: u32 },
     /// Moved to the account's Trash in the layout of the account file helper. `made`: the home
     /// had no Trash folder before, so putting the last item back removes the empty folder.
     Trash {
@@ -407,14 +438,7 @@ pub(crate) struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     fn load(ops: &'a dyn Ops, job: &'a AdoptionJob) -> Result<Self> {
-        let bytes = read_file(ops, &job.plan)?;
-        let plan: PlanFile = serde_json::from_slice(&bytes).map_err(|_| {
-            xpanel_err(
-                ErrorCode::Validation,
-                "the plan file holds no in-place adoption",
-            )
-        })?;
-        let adopt = plan.adopt;
+        let adopt = plan_adopt(&read_file(ops, &job.plan)?)?;
         plain_absolute(&adopt.home)?;
         if adopt.home_target.as_ref().is_some_and(|t| *t != job.home) {
             return Err(xpanel_err(
@@ -668,6 +692,8 @@ fn undo_of(ctx: &Ctx<'_>, change: &Change) -> Undo {
         | Action::Give { .. }
         | Action::Rewrite { .. }
         | Action::Relink { .. }
+        | Action::Create { .. }
+        | Action::Chmod { .. }
         | Action::Trash { .. }
         | Action::Acl { .. }
         | Action::Mailbox { .. }
@@ -697,6 +723,8 @@ fn name_changes(actions: Vec<Action>) -> Vec<Change> {
             ),
             Action::Rewrite { path, .. } => ("rewrite", Some(path.display().to_string())),
             Action::Relink { path, .. } => ("relink", Some(path.display().to_string())),
+            Action::Create { path, .. } => ("create", Some(path.display().to_string())),
+            Action::Chmod { path, .. } => ("mode", Some(path.display().to_string())),
             Action::Trash { path, .. } => ("trash", Some(path.display().to_string())),
             Action::Acl { path, .. } => ("acl", Some(path.display().to_string())),
             Action::Mailbox { address, .. } => ("mailbox", Some(address.clone())),
@@ -818,6 +846,8 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
         } => give(ctx, list, trees, entries, *modes),
         Action::Rewrite { path, saved, with } => rewrite(ctx, path, saved, with),
         Action::Relink { path, from, to } => relink(ctx, path, from, to),
+        Action::Create { path, with, mode } => create(ctx, path, with, *mode),
+        Action::Chmod { path, from, to } => chmod_once(ctx, path, *from, *to),
         Action::Trash { path, id, .. } => trash(ctx, path, id),
         Action::Acl { path, entry } => {
             if acl_entry(ctx, path)?.as_deref() == Some(entry.as_str()) {
@@ -869,6 +899,8 @@ fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
         Action::Give { list, .. } => owners_back(ctx, list),
         Action::Rewrite { path, saved, .. } => restore(ctx, path, saved),
         Action::Relink { path, from, to } => relink(ctx, path, to, from),
+        Action::Create { path, with, .. } => uncreate(ctx, path, with),
+        Action::Chmod { path, from, to } => chmod_once(ctx, path, *to, *from),
         Action::Trash { path, id, made } => {
             let (item, meta) = trash_paths(ctx, id);
             if ctx.exists(&item) {
@@ -1451,6 +1483,111 @@ fn relink(ctx: &Ctx<'_>, path: &Path, from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Makes a file the reader adds, never through a link. A file there that holds the same bytes is
+/// this change's, made before a stop.
+fn create(ctx: &Ctx<'_>, path: &Path, with: &Path, mode: u32) -> Result<()> {
+    ctx.no_foreign_link(path)?;
+    let bytes = fs::read(ctx.full(with)).map_err(|e| unreadable(with, &e))?;
+    let full = ctx.full(path);
+    let made = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&full);
+    let mut f = match made {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if same_file_bytes(&full, &bytes) {
+                return Ok(());
+            }
+            let shown = path.display();
+            return Err(xpanel_err(
+                ErrorCode::Conflict,
+                format!("{shown} is there already; the reader's new file was not made"),
+            ));
+        }
+        Err(e) => return Err(unchangeable(path, &e)),
+    };
+    let (uid, gid) = (ctx.job.uid, ctx.job.gid);
+    let done = (|| -> io::Result<()> {
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        ctx.ops.lchown(&full, uid, gid)?;
+        f.set_permissions(fs::Permissions::from_mode(mode))
+    })();
+    done.map_err(|e| unchangeable(path, &e))
+}
+
+/// Removes the file [`create`] made while it still holds what was written; a file the customer
+/// changed since stays.
+fn uncreate(ctx: &Ctx<'_>, path: &Path, with: &Path) -> Result<()> {
+    let full = ctx.full(path);
+    let Ok(bytes) = fs::read(ctx.full(with)) else {
+        return Ok(());
+    };
+    if same_file_bytes(&full, &bytes) {
+        match fs::remove_file(&full) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(unchangeable(path, &e)),
+        }
+    }
+    Ok(())
+}
+
+/// Whether `full` is a regular file, not a link, that holds `bytes`.
+fn same_file_bytes(full: &Path, bytes: &[u8]) -> bool {
+    let read = (|| -> io::Result<Vec<u8>> {
+        let mut f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(full)?;
+        if !f.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut out = Vec::new();
+        io::Read::read_to_end(&mut f, &mut out)?;
+        Ok(out)
+    })();
+    read.is_ok_and(|b| b == bytes)
+}
+
+/// Sets the mode bits `to` on a file or folder whose bits are `from`. It opens the entry without
+/// following a link or reading it, and changes it through that descriptor, so a link put in its
+/// place is never followed and a device is never opened.
+fn chmod_once(ctx: &Ctx<'_>, path: &Path, from: u32, to: u32) -> Result<()> {
+    ctx.no_foreign_link(path)?;
+    let full = ctx.full(path);
+    let done = (|| -> io::Result<Option<u32>> {
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(&full)?;
+        let m = f.metadata()?;
+        let now = m.permissions().mode() & 0o7777;
+        if !(m.is_file() || m.is_dir()) {
+            return Ok(Some(now));
+        }
+        if now == from {
+            let by_fd = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f));
+            fs::set_permissions(by_fd, fs::Permissions::from_mode(to))?;
+        }
+        Ok((now != from && now != to).then_some(now))
+    })();
+    match done {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => {
+            let shown = path.display();
+            Err(xpanel_err(
+                ErrorCode::Conflict,
+                format!("{shown} changed since it was read; its mode was not changed"),
+            ))
+        }
+        Err(e) => Err(unchangeable(path, &e)),
+    }
+}
+
 // --- Edits ----------------------------------------------------------------------------------------
 
 /// The readers' edits, the home path in text files (G13), backups (G2), logs (G7) and HestiaCP's
@@ -1461,7 +1598,32 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
     let plan_dir = ctx.job.plan.parent().unwrap_or(Path::new("/"));
     for edit in &ctx.adopt.edits {
         match edit {
-            Edit::Rewrite { path, sidecar } => {
+            Edit::Rewrite {
+                path,
+                sidecar: None,
+                link: Some(link),
+                ..
+            } => {
+                let path = below_home(ctx, path)?;
+                match fs::read_link(ctx.full(&ctx.now(&path))) {
+                    Ok(from) => out.push(Action::Relink {
+                        path,
+                        from,
+                        to: link.clone(),
+                    }),
+                    Err(_) => notes.warn(
+                        "edit-skipped",
+                        "this link is no longer there, so the reader's change was not made",
+                        Some(path.display().to_string()),
+                    ),
+                }
+            }
+            Edit::Rewrite {
+                path,
+                sidecar: Some(sidecar),
+                link: None,
+                mode,
+            } => {
                 let path = below_home(ctx, path)?;
                 let sidecar = if sidecar.is_absolute() {
                     sidecar.clone()
@@ -1479,18 +1641,48 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
                         ),
                     ));
                 }
-                if ctx.stat(&ctx.now(&path)).is_ok_and(|m| m.is_file()) {
-                    out.push(Action::Rewrite {
+                let now = ctx.stat(&ctx.now(&path));
+                match (now, mode) {
+                    (Ok(m), _) if m.is_file() => out.push(Action::Rewrite {
                         saved: ctx.saved(&path),
                         path,
                         with: Content::Sidecar { path: sidecar },
-                    });
-                } else {
-                    notes.warn(
+                    }),
+                    (Err(e), Some(mode)) if e.kind() == io::ErrorKind::NotFound => {
+                        out.push(Action::Create {
+                            path,
+                            with: sidecar,
+                            mode: mode & 0o777,
+                        });
+                    }
+                    _ => notes.warn(
                         "edit-skipped",
                         "this file is no longer a regular file, so the reader's change was not made",
                         Some(path.display().to_string()),
-                    );
+                    ),
+                }
+            }
+            Edit::Rewrite { path, .. } => {
+                let shown = path.display();
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    format!("a rewrite names either its new bytes or a link's new target: {shown}"),
+                ));
+            }
+            Edit::Chmod { path, mode } => {
+                let path = below_home(ctx, path)?;
+                match ctx.stat(&ctx.now(&path)) {
+                    Ok(m) if m.is_file() || m.is_dir() => {
+                        let (from, to) = (m.mode & 0o7777, mode & 0o777);
+                        if from != to {
+                            out.push(Action::Chmod { path, from, to });
+                        }
+                    }
+                    _ => notes.warn(
+                        "edit-skipped",
+                        "this item is no longer a file or a folder, so its mode was not changed",
+                        Some(path.display().to_string()),
+                    ),
                 }
             }
             Edit::Rename { path, to } => {

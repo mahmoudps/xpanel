@@ -68,10 +68,17 @@ impl Server {
         )
         .unwrap();
         assert_eq!(mode_of(&out), 0o600, "the plan file is private");
-        (
-            summary,
-            serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap(),
-        )
+        let bytes = std::fs::read(&out).unwrap();
+        // The adoption program reads the same file.
+        let file: Value = serde_json::from_slice(&bytes).unwrap();
+        let adopt: crate::inplace_adopt::Adopt = serde_json::from_value(file["adopt"].clone())
+            .unwrap_or_else(|e| panic!("the adoption reads the plan: {e}"));
+        assert!(crate::inplace_adopt::plan_adopt(&bytes).is_ok());
+        assert_eq!(
+            adopt.text_rewrites.len(),
+            file["adopt"]["textRewrites"].as_array().map_or(0, Vec::len)
+        );
+        (summary, file)
     }
 }
 
@@ -559,12 +566,12 @@ fn a_live_cpanel_account_reads_as_its_archive_and_the_server_stays_as_it_was() {
     );
     assert!(adopt["owners"]["others"].as_array().unwrap().is_empty());
     assert_eq!(
-        names(&adopt["backups"], &["path"]),
-        [json!(["/backup/2026-12-01/accounts/bob.tar.gz"])]
+        adopt["backups"],
+        json!(["/backup/2026-12-01/accounts/bob.tar.gz"])
     );
     assert_eq!(
-        names(&adopt["logs"], &["path"]),
-        [json!(["/usr/local/apache/domlogs/bob.example"])]
+        adopt["logs"],
+        json!(["/usr/local/apache/domlogs/bob.example"])
     );
     assert!(
         adopt["filesystems"]
@@ -743,10 +750,7 @@ fn a_server_with_no_panel_reads_its_sites_and_names_the_databases_it_cannot_assi
     );
     assert_eq!(adopt["home"], "/srv/site");
     assert_eq!(adopt["homeTarget"], "/home/site");
-    assert_eq!(
-        adopt["textRewrites"],
-        json!([{ "path": "/srv/site/public/index.php", "from": "/srv/site", "to": "/home/site" }])
-    );
+    assert_eq!(adopt["textRewrites"], json!(["/srv/site/public/index.php"]));
 }
 
 #[test]
@@ -872,7 +876,7 @@ fn a_plesk_subscription_reads_live_where_its_folders_lie_and_its_home_moves_besi
     );
     assert_eq!(
         adopt["textRewrites"],
-        json!([{ "path": "/var/www/vhosts/shop.example/httpdocs/config.php", "from": "/var/www/vhosts/shop.example", "to": format!("/home/{user}") }])
+        json!(["/var/www/vhosts/shop.example/httpdocs/config.php"])
     );
     assert!(actions(adopt, "trash").contains(&(
         "/var/www/vhosts/shop.example/conf".into(),
@@ -953,7 +957,7 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
         "/home/vmail/shop.example/info/Maildir"
     );
     assert_eq!(
-        adopt["textRewrites"][0]["path"],
+        adopt["textRewrites"][0],
         "/home/shop.example/public_html/wp-config.php"
     );
     assert!(actions(adopt, "skip").contains(&("/home/shop.example/logs".into(), "web-log".into())));
