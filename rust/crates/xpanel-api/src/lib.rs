@@ -2813,7 +2813,7 @@ impl AppState {
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert(
                         "_servicePasswordHash".to_owned(),
-                        Value::String(crate::auth::hash_service_password(&unknown)),
+                        Value::String(xpanel_os::service_password::hash(&unknown)),
                     );
                     obj.insert("_initialPasswordHash".to_owned(), Value::String(hashed));
                 }
@@ -2831,7 +2831,7 @@ impl AppState {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    let hashed = crate::auth::hash_service_password(pw);
+                    let hashed = xpanel_os::service_password::hash(pw);
                     if let Some(obj) = params.as_object_mut() {
                         obj.insert("_servicePasswordHash".to_owned(), Value::String(hashed));
                     }

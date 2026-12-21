@@ -13,7 +13,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64URL};
 use rand::RngExt;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha512};
 use tokio::sync::{RwLock, Semaphore};
 use totp_rs::{Algorithm as TotpAlgorithm, Builder as TotpBuilder};
 use uuid::Uuid;
@@ -52,6 +51,7 @@ use crate::session::{
     seal_secret_blob, session_token_hash, sha256_hex, unseal_secret_blob,
 };
 use crate::{AppState, AuthContextResponse, external_sign_in};
+use xpanel_os::service_password;
 use xpanel_state::StateStore;
 use xpanel_state::paths::{self, Preference, Scope};
 use xpanel_state::types::{FailureLimit, SignInLockoutConfig};
@@ -293,144 +293,6 @@ fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-// ---- glibc SHA-512 Crypt ($6$) Verification for RHEL Service Accounts ------
-
-const CRYPT_B64: &[u8; 64] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-fn crypt_b64_24(b2: u8, b1: u8, b0: u8, n: usize, out: &mut String) {
-    let mut w: u32 = (u32::from(b2) << 16) | (u32::from(b1) << 8) | u32::from(b0);
-    for _ in 0..n {
-        out.push(CRYPT_B64[(w & 0x3f) as usize] as char);
-        w >>= 6;
-    }
-}
-
-pub fn sha512_crypt(password: &str, salt: &str, rounds: usize) -> String {
-    let rounds_clamped = rounds.clamp(1000, 999_999_999);
-    let clean_salt = &salt.as_bytes()[..salt.len().min(16)];
-    let key = password.as_bytes();
-
-    let mut alt_ctx = Sha512::new();
-    alt_ctx.update(key);
-    alt_ctx.update(clean_salt);
-    alt_ctx.update(key);
-    let mut alt_result = alt_ctx.finalize();
-
-    let mut ctx = Sha512::new();
-    ctx.update(key);
-    ctx.update(clean_salt);
-    let mut cnt = key.len();
-    while cnt > 64 {
-        ctx.update(&alt_result[..]);
-        cnt -= 64;
-    }
-    ctx.update(&alt_result[..cnt]);
-
-    let mut key_len = key.len();
-    while key_len > 0 {
-        if (key_len & 1) != 0 {
-            ctx.update(&alt_result[..]);
-        } else {
-            ctx.update(key);
-        }
-        key_len >>= 1;
-    }
-    let mut result = ctx.finalize();
-
-    let mut dp_ctx = Sha512::new();
-    for _ in 0..key.len() {
-        dp_ctx.update(key);
-    }
-    let dp_result = dp_ctx.finalize();
-    let mut p_bytes = Vec::with_capacity(key.len());
-    while p_bytes.len() < key.len() {
-        let take = (key.len() - p_bytes.len()).min(64);
-        p_bytes.extend_from_slice(&dp_result[..take]);
-    }
-
-    let mut ds_ctx = Sha512::new();
-    for _ in 0..(16 + usize::from(result[0])) {
-        ds_ctx.update(clean_salt);
-    }
-    let ds_result = ds_ctx.finalize();
-    let mut s_bytes = Vec::with_capacity(clean_salt.len());
-    while s_bytes.len() < clean_salt.len() {
-        let take = (clean_salt.len() - s_bytes.len()).min(64);
-        s_bytes.extend_from_slice(&ds_result[..take]);
-    }
-
-    for r in 0..rounds_clamped {
-        let mut c = Sha512::new();
-        if (r & 1) != 0 {
-            c.update(&p_bytes);
-        } else {
-            c.update(&result[..]);
-        }
-        if r % 3 != 0 {
-            c.update(&s_bytes);
-        }
-        if r % 7 != 0 {
-            c.update(&p_bytes);
-        }
-        if (r & 1) != 0 {
-            c.update(&result[..]);
-        } else {
-            c.update(&p_bytes);
-        }
-        alt_result = c.finalize();
-        result = alt_result;
-    }
-
-    let mut out = if rounds_clamped == 5000 {
-        format!("$6${}$", std::str::from_utf8(clean_salt).unwrap_or(""))
-    } else {
-        format!(
-            "$6$rounds={rounds_clamped}${}$",
-            std::str::from_utf8(clean_salt).unwrap_or("")
-        )
-    };
-    let perm: &[(usize, usize, usize, usize)] = &[
-        (0, 21, 42, 4),
-        (22, 43, 1, 4),
-        (44, 2, 23, 4),
-        (3, 24, 45, 4),
-        (25, 46, 4, 4),
-        (47, 5, 26, 4),
-        (6, 27, 48, 4),
-        (28, 49, 7, 4),
-        (50, 8, 29, 4),
-        (9, 30, 51, 4),
-        (31, 52, 10, 4),
-        (53, 11, 32, 4),
-        (12, 33, 54, 4),
-        (34, 55, 13, 4),
-        (56, 14, 35, 4),
-        (15, 36, 57, 4),
-        (37, 58, 16, 4),
-        (59, 17, 38, 4),
-        (18, 39, 60, 4),
-        (40, 61, 19, 4),
-        (62, 20, 41, 4),
-    ];
-    for &(a, b, c, n) in perm {
-        crypt_b64_24(result[a], result[b], result[c], n, &mut out);
-    }
-    crypt_b64_24(0, 0, result[63], 2, &mut out);
-    out
-}
-
-/// Directory Privacy and phpMyAdmin access passwords are stored as SHA-512-crypt, which Apache
-/// and nginx check through crypt(3).
-pub fn sha512_crypt_hash(password: &str) -> String {
-    let mut raw = [0u8; 16];
-    rand::RngExt::fill(&mut rand::rng(), &mut raw);
-    let salt: String = raw
-        .iter()
-        .map(|b| CRYPT_B64[(b & 63) as usize] as char)
-        .collect();
-    sha512_crypt(password, &salt, 5000)
-}
-
 /// When the argon2id hash did not match, checks the SHA-512-crypt password an account kept from the
 /// panel it moved from; on a match it stores that password as argon2id and forgets the moved hash.
 async fn adopt_moved_password(
@@ -468,37 +330,6 @@ async fn adopt_moved_password(
     Ok(adopted)
 }
 
-/// The hash of a mail, FTP or Web Disk password. SHA-512-crypt is the one scheme every supported
-/// Dovecot and Pure-FTPd reads: EL 9's Dovecot is built without libsodium, so not ARGON2ID.
-pub fn hash_service_password(password: &str) -> String {
-    format!("{{SHA512-CRYPT}}{}", sha512_crypt_hash(password))
-}
-
-/// Whether an import keeps this source password hash: SHA-512-crypt, or bcrypt at a cost this
-/// server checks within a sign-in. Dovecot and Pure-FTPd read both; this server checks both.
-pub fn movable_service_hash(hash: &str) -> bool {
-    hash.starts_with("{SHA512-CRYPT}$6$")
-        || hash
-            .strip_prefix("{BLF-CRYPT}")
-            .is_some_and(|h| bcrypt_cost(h).is_some())
-}
-
-const BCRYPT_MAX_COST: u32 = 13;
-
-/// The cost of a `$2a$`, `$2b$` or `$2y$` hash this server accepts.
-fn bcrypt_cost(hash: &str) -> Option<u32> {
-    let rest = ["$2a$", "$2b$", "$2y$"]
-        .iter()
-        .find_map(|p| hash.strip_prefix(p))?;
-    let (cost, body) = rest.split_once('$')?;
-    let cost = (cost.len() == 2)
-        .then(|| cost.parse::<u32>().ok())
-        .flatten()?;
-    let crypt64 = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'/';
-    ((4..=BCRYPT_MAX_COST).contains(&cost) && body.len() == 53 && body.bytes().all(crypt64))
-        .then_some(cost)
-}
-
 pub async fn verify_service_password(password: &str, stored_hash: &str) -> Result<bool, ApiError> {
     if !valid_password(password) {
         return Ok(false);
@@ -507,7 +338,7 @@ pub async fn verify_service_password(password: &str, stored_hash: &str) -> Resul
         return verify_password_argon2id(password, rest).await;
     }
     if let Some(rest) = stored_hash.strip_prefix("{BLF-CRYPT}") {
-        if bcrypt_cost(rest).is_none() {
+        if service_password::bcrypt_cost(rest).is_none() {
             return Ok(false);
         }
         let (password, hash) = (password.to_owned(), rest.to_owned());
@@ -518,33 +349,10 @@ pub async fn verify_service_password(password: &str, stored_hash: &str) -> Resul
         .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "password check failed"));
     }
     if let Some(rest) = stored_hash.strip_prefix("{SHA512-CRYPT}") {
-        let Some(after_prefix) = rest.strip_prefix("$6$") else {
+        let Some((rounds, salt)) = service_password::sha512_crypt_parts(rest) else {
             return Ok(false);
         };
-        let (rounds, salt_part, body) = if let Some(r_rest) = after_prefix.strip_prefix("rounds=") {
-            let Some((r_str, rem)) = r_rest.split_once('$') else {
-                return Ok(false);
-            };
-            let Ok(r) = r_str.parse::<usize>() else {
-                return Ok(false);
-            };
-            if !(1000..=100_000).contains(&r) {
-                return Ok(false);
-            }
-            let Some((salt, hash)) = rem.split_once('$') else {
-                return Ok(false);
-            };
-            (r, salt, hash)
-        } else {
-            let Some((salt, hash)) = after_prefix.split_once('$') else {
-                return Ok(false);
-            };
-            (5000, salt, hash)
-        };
-        if salt_part.is_empty() || salt_part.len() > 16 || body.len() != 86 {
-            return Ok(false);
-        }
-        let actual = sha512_crypt(password, salt_part, rounds);
+        let actual = service_password::sha512_crypt(password, salt, rounds);
         return Ok(constant_time_eq(actual.as_bytes(), rest.as_bytes()));
     }
     Ok(false)
@@ -3103,9 +2911,11 @@ fn _keep_uuid_and_parse_iso(_u: Uuid, _s: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use xpanel_os::service_password;
+
     #[tokio::test]
     async fn a_service_password_hash_is_sha512_crypt_and_verifies() {
-        let hash = super::hash_service_password("Mail-pass-1");
+        let hash = service_password::hash("Mail-pass-1");
         assert!(hash.starts_with("{SHA512-CRYPT}$6$"), "{hash}");
         assert!(
             super::verify_service_password("Mail-pass-1", &hash)
@@ -3129,7 +2939,7 @@ mod tests {
                 .format_for_version(bcrypt::Version::TwoY)
         );
         assert!(hash.starts_with("{BLF-CRYPT}$2y$05$"), "{hash}");
-        assert!(super::movable_service_hash(&hash));
+        assert!(service_password::movable(&hash));
         for (password, good) in [("Mail-pass-1", true), ("Mail-pass-2", false)] {
             assert_eq!(
                 super::verify_service_password(password, &hash)
@@ -3140,15 +2950,15 @@ mod tests {
         }
         // A cost that would stall a sign-in, and a hash of another shape, are not kept.
         let slow = hash.replace("$2y$05$", "$2y$14$");
-        assert!(!super::movable_service_hash(&slow));
+        assert!(!service_password::movable(&slow));
         assert!(
             !super::verify_service_password("Mail-pass-1", &slow)
                 .await
                 .unwrap()
         );
-        assert!(!super::movable_service_hash("{BLF-CRYPT}$2y$05$short"));
-        assert!(!super::movable_service_hash("{MD5-CRYPT}$1$salt$hash"));
-        assert!(super::movable_service_hash(&super::hash_service_password(
+        assert!(!service_password::movable("{BLF-CRYPT}$2y$05$short"));
+        assert!(!service_password::movable("{MD5-CRYPT}$1$salt$hash"));
+        assert!(service_password::movable(&service_password::hash(
             "x"
         )));
     }

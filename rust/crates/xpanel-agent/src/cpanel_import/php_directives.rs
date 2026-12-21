@@ -1,0 +1,380 @@
+//! `php_value` and `php_flag` lines of an imported `.htaccess`.
+//!
+//! Apache here hands PHP to PHP-FPM and loads no PHP module, so it knows none of these
+//! directives: one of them outside an `<IfModule>` that tests a PHP module stops its folder with
+//! a 500. A source that ran PHP inside Apache or LiteSpeed read them. Each run of such lines is
+//! put behind `<IfModule mod_php.c>`, every other byte of the file stays, and the settings go
+//! to the `.user.ini` beside the file, which PHP-FPM reads for that folder and the ones below.
+
+/// The file with its PHP lines guarded, and what became of their settings.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Guarded {
+    pub(super) content: Vec<u8>,
+    /// Setting and value as a `.user.ini` line holds them, in file order.
+    pub(super) carried: Vec<(String, String)>,
+    /// The lines whose setting `.user.ini` cannot hold, as `directive name`.
+    pub(super) not_carried: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    /// Apache reads no PHP line of the file here.
+    Unchanged,
+    Guarded(Guarded),
+    /// Its sections do not pair up, so which lines Apache reads cannot be told.
+    Ambiguous,
+}
+
+const DIRECTIVES: [&str; 4] = ["php_value", "php_flag", "php_admin_value", "php_admin_flag"];
+
+/// A physical line without its line ending, and that ending.
+fn split_eol(line: &[u8]) -> (&[u8], &[u8]) {
+    let end = line
+        .strip_suffix(b"\r\n")
+        .or_else(|| line.strip_suffix(b"\n"))
+        .map_or(line.len(), <[u8]>::len);
+    line.split_at(end)
+}
+
+/// Whether an `<IfModule>` argument names a module that runs PHP inside the web server; none
+/// of them is loaded here, so Apache skips such a section.
+fn php_module(arg: &str) -> bool {
+    let a = arg.trim().trim_matches('"').to_ascii_lowercase();
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let php = |s: &str, tail: &str| {
+        s.strip_prefix("php")
+            .and_then(|r| r.strip_suffix(tail))
+            .is_some_and(digits)
+    };
+    php(a.strip_prefix("mod_").unwrap_or("-"), ".c")
+        || php(&a, "_module")
+        || matches!(
+            a.as_str(),
+            "sapi_apache2.c" | "lsapi_module" | "mod_lsapi.c" | "litespeed" | "mod_litespeed.c"
+        )
+}
+
+/// A PHP line's setting as `.user.ini` writes it; None when it cannot hold the setting.
+fn ini_line(directive: &str, rest: &str) -> Option<(String, String)> {
+    let (key, value) = rest.split_once(|c: char| c.is_ascii_whitespace())?;
+    let key_ok = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+    let value = value.trim();
+    let quoted = value.len() >= 2
+        && [b'"', b'\''].contains(&value.as_bytes()[0])
+        && value.as_bytes()[0] == value.as_bytes()[value.len() - 1];
+    let value = if quoted {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    };
+    if !key_ok || value.chars().any(char::is_control) {
+        return None;
+    }
+    let written = if directive == "php_flag" {
+        match value.to_ascii_lowercase().as_str() {
+            "on" | "1" | "true" | "yes" => "On".to_owned(),
+            "off" | "0" | "false" | "no" => "Off".to_owned(),
+            _ => return None,
+        }
+    } else if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:/+-".contains(&b))
+    {
+        value.to_owned()
+    } else if !value.contains('\'') {
+        format!("'{value}'")
+    } else if !value.contains(['"', '\\', '$']) {
+        format!("\"{value}\"")
+    } else {
+        return None;
+    };
+    Some((key.to_owned(), written))
+}
+
+struct PhpLine {
+    first: usize,
+    last: usize,
+    /// Outside every section but `<IfModule>` ones the source's web server took.
+    whole_folder: bool,
+    directive: String,
+    rest: String,
+}
+
+pub(super) fn guard(bytes: &[u8]) -> Outcome {
+    let lines: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
+    // Each open section: whether Apache skips it here, and whether its lines hold for the
+    // whole folder at the source.
+    let mut open: Vec<(String, bool, bool)> = Vec::new();
+    let mut paired = true;
+    let mut found: Vec<PhpLine> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let first = i;
+        let mut text = String::from_utf8_lossy(split_eol(lines[i]).0).into_owned();
+        while text.trim_end().ends_with('\\') && i + 1 < lines.len() {
+            text.truncate(text.trim_end().len() - 1);
+            i += 1;
+            text.push_str(&String::from_utf8_lossy(split_eol(lines[i]).0));
+        }
+        let last = i;
+        i += 1;
+        let line = text.trim();
+        if let Some(close) = line.strip_prefix("</") {
+            let name = close.trim_end_matches('>').trim().to_ascii_lowercase();
+            paired &= open.pop().is_some_and(|(n, _, _)| n == name) && line.ends_with('>');
+            continue;
+        }
+        if let Some(section) = line.strip_prefix('<') {
+            let inner = section.strip_suffix('>').unwrap_or(section);
+            paired &= line.ends_with('>');
+            let (name, arg) = inner
+                .split_once(|c: char| c.is_ascii_whitespace())
+                .unwrap_or((inner, ""));
+            let name = name.to_ascii_lowercase();
+            let (negated, module) = match arg.trim().strip_prefix('!') {
+                Some(m) => (true, m),
+                None => (false, arg),
+            };
+            let if_module = name == "ifmodule";
+            let skipped = if_module && !negated && php_module(module);
+            let whole_folder = if_module && !negated;
+            open.push((name, skipped, whole_folder));
+            continue;
+        }
+        let (word, rest) = line
+            .split_once(|c: char| c.is_ascii_whitespace())
+            .unwrap_or((line, ""));
+        let directive = word.to_ascii_lowercase();
+        if !DIRECTIVES.contains(&directive.as_str()) || open.iter().any(|(_, skipped, _)| *skipped)
+        {
+            continue;
+        }
+        found.push(PhpLine {
+            first,
+            last,
+            whole_folder: open.iter().all(|(_, _, whole)| *whole),
+            directive,
+            rest: rest.trim().to_owned(),
+        });
+    }
+    if found.is_empty() {
+        return Outcome::Unchanged;
+    }
+    if !paired || !open.is_empty() {
+        return Outcome::Ambiguous;
+    }
+    let blank = |n: usize| {
+        let t = split_eol(lines[n]).0.trim_ascii();
+        t.is_empty() || t.starts_with(b"#")
+    };
+    let (mut carried, mut not_carried) = (Vec::new(), Vec::new());
+    let mut content = Vec::with_capacity(bytes.len() + 64 * found.len());
+    let (mut next, mut at) = (0, 0);
+    while at < found.len() {
+        // A run: PHP lines with only blank and comment lines between them.
+        let mut end = at;
+        while end + 1 < found.len()
+            && (found[end].last + 1..found[end + 1].first).all(blank)
+        {
+            end += 1;
+        }
+        let (first, last) = (found[at].first, found[end].last);
+        for line in &lines[next..first] {
+            content.extend_from_slice(line);
+        }
+        let (text, eol) = split_eol(lines[first]);
+        let eol = if eol.is_empty() { b"\n" } else { eol };
+        let indent = &text[..text.len() - text.trim_ascii_start().len()];
+        content.extend_from_slice(indent);
+        content.extend_from_slice(b"<IfModule mod_php.c>");
+        content.extend_from_slice(eol);
+        for line in &lines[first..=last] {
+            content.extend_from_slice(line);
+        }
+        if split_eol(lines[last]).1.is_empty() {
+            content.extend_from_slice(eol);
+        }
+        content.extend_from_slice(indent);
+        content.extend_from_slice(b"</IfModule>");
+        content.extend_from_slice(eol);
+        for line in &found[at..=end] {
+            let key = line.rest.split_ascii_whitespace().next().unwrap_or("");
+            let named = format!("{} {key}", line.directive);
+            let setting = (line.whole_folder && !line.directive.contains("admin"))
+                .then(|| ini_line(&line.directive, &line.rest))
+                .flatten();
+            match setting {
+                Some(setting) => {
+                    // Apache takes the last line of a setting.
+                    carried.retain(|(k, _)| *k != setting.0);
+                    carried.push(setting);
+                }
+                None if !not_carried.contains(&named) => not_carried.push(named),
+                None => {}
+            }
+        }
+        next = last + 1;
+        at = end + 1;
+    }
+    for line in &lines[next..] {
+        content.extend_from_slice(line);
+    }
+    Outcome::Guarded(Guarded {
+        content,
+        carried,
+        not_carried,
+    })
+}
+
+/// The `.user.ini` of a folder with the carried settings added; a setting the file already
+/// has keeps its value. None when there is nothing to add.
+pub(super) fn merged_user_ini(existing: &[u8], carried: &[(String, String)]) -> Option<Vec<u8>> {
+    let has = |key: &str| {
+        existing.split(|b| *b == b'\n').any(|line| {
+            let line = String::from_utf8_lossy(line);
+            line.split_once('=').is_some_and(|(k, _)| k.trim() == key)
+        })
+    };
+    let added: Vec<&(String, String)> = carried.iter().filter(|(k, _)| !has(k)).collect();
+    if added.is_empty() {
+        return None;
+    }
+    let mut out = existing.to_vec();
+    if !out.is_empty() && !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    out.extend_from_slice(b"; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\n");
+    for (key, value) in added {
+        out.extend_from_slice(format!("{key} = {value}\n").as_bytes());
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guarded(text: &str) -> Guarded {
+        match guard(text.as_bytes()) {
+            Outcome::Guarded(g) => g,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn unguarded_php_lines_go_behind_a_guard_and_into_user_ini() {
+        let g = guarded(
+            "RewriteEngine On\nphp_value memory_limit 300M\n  PHP_Flag display_errors Off\n\n# uploads\nphp_value upload_max_filesize \"64M\"\nOptions -Indexes\nphp_value auto_prepend_file '/home/bob/public_html/waf.php'",
+        );
+        assert_eq!(
+            String::from_utf8(g.content).unwrap(),
+            "RewriteEngine On\n<IfModule mod_php.c>\nphp_value memory_limit 300M\n  PHP_Flag display_errors Off\n\n# uploads\nphp_value upload_max_filesize \"64M\"\n</IfModule>\nOptions -Indexes\n<IfModule mod_php.c>\nphp_value auto_prepend_file '/home/bob/public_html/waf.php'\n</IfModule>\n"
+        );
+        assert_eq!(
+            g.carried,
+            pairs(&[
+                ("memory_limit", "300M"),
+                ("display_errors", "Off"),
+                ("upload_max_filesize", "64M"),
+                ("auto_prepend_file", "/home/bob/public_html/waf.php"),
+            ])
+        );
+        assert!(g.not_carried.is_empty());
+    }
+
+    #[test]
+    fn lines_a_php_module_guard_already_holds_stay_byte_for_byte() {
+        for text in [
+            "<IfModule mod_php7.c>\n  php_value memory_limit 300M\n</IfModule>\n",
+            "<ifmodule php_module>\nphp_flag log_errors on\n</ifmodule>\n",
+            "<IfModule lsapi_module>\r\n<IfModule mod_env.c>\r\nphp_value a 1\r\n</IfModule>\r\n</IfModule>\r\n",
+            "<IfModule LiteSpeed>\nphp_value a 1\n</IfModule>\n<IfModule mod_php.c>\nphp_value a 1\n</IfModule>\n",
+            "# php_value memory_limit 300M\nRewriteEngine On\n",
+            "php_values 1\nphpvalue x\n",
+            // Unpaired sections matter only when a PHP line is read.
+            "<IfModule mod_rewrite.c>\nRewriteEngine On\n",
+        ] {
+            assert_eq!(guard(text.as_bytes()), Outcome::Unchanged, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_mixed_file_keeps_its_guarded_part_and_its_line_endings() {
+        let g = guarded(
+            "<IfModule mod_php8.c>\r\nphp_value memory_limit 128M\r\n</IfModule>\r\n\tphp_value memory_limit 300M\r\n<IfModule mod_rewrite.c>\r\n  php_flag short_open_tag on \\\r\n\r\n  RewriteEngine On\r\n</IfModule>\r\n",
+        );
+        assert_eq!(
+            String::from_utf8(g.content).unwrap(),
+            "<IfModule mod_php8.c>\r\nphp_value memory_limit 128M\r\n</IfModule>\r\n\t<IfModule mod_php.c>\r\n\tphp_value memory_limit 300M\r\n\t</IfModule>\r\n<IfModule mod_rewrite.c>\r\n  <IfModule mod_php.c>\r\n  php_flag short_open_tag on \\\r\n\r\n  </IfModule>\r\n  RewriteEngine On\r\n</IfModule>\r\n"
+        );
+        assert_eq!(
+            g.carried,
+            pairs(&[("memory_limit", "300M"), ("short_open_tag", "On")])
+        );
+    }
+
+    #[test]
+    fn settings_user_ini_cannot_hold_are_guarded_and_named() {
+        let g = guarded(
+            "php_admin_value open_basedir /home/bob\nphp_admin_flag engine off\n<Files \"x.php\">\nphp_value memory_limit 1G\n</Files>\n<IfModule !mod_php.c>\nphp_value a 1\n</IfModule>\nphp_flag b maybe\nphp_value c it's \"x\"\nphp_value d it's\nphp_value memory_limit 300M\nphp_value memory_limit 512M\n",
+        );
+        assert_eq!(
+            g.carried,
+            pairs(&[("d", "\"it's\""), ("memory_limit", "512M")])
+        );
+        assert_eq!(
+            g.not_carried,
+            [
+                "php_admin_value open_basedir",
+                "php_admin_flag engine",
+                "php_value memory_limit",
+                "php_value a",
+                "php_flag b",
+                "php_value c",
+            ]
+        );
+        let text = String::from_utf8(g.content).unwrap();
+        assert_eq!(text.matches("<IfModule mod_php.c>").count(), 4, "{text}");
+        assert!(text.contains("<Files \"x.php\">\n<IfModule mod_php.c>\nphp_value memory_limit 1G\n</IfModule>\n</Files>\n"));
+    }
+
+    #[test]
+    fn sections_that_do_not_pair_up_leave_the_file_alone() {
+        for text in [
+            "<IfModule mod_rewrite.c>\nphp_value a 1\n",
+            "php_value a 1\n</IfModule>\n",
+            "<IfModule mod_php.c>\n<Files x>\n</IfModule>\n</Files>\nphp_value a 1\n",
+            "<IfModule mod_rewrite.c\nphp_value a 1\n</IfModule>\n",
+        ] {
+            assert_eq!(guard(text.as_bytes()), Outcome::Ambiguous, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_existing_user_ini_keeps_its_own_values() {
+        let carried = pairs(&[("memory_limit", "300M"), ("display_errors", "Off")]);
+        assert_eq!(
+            String::from_utf8(merged_user_ini(b"; mine\nmemory_limit = 64M", &carried).unwrap())
+                .unwrap(),
+            "; mine\nmemory_limit = 64M\n; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\ndisplay_errors = Off\n"
+        );
+        assert_eq!(
+            merged_user_ini(b"display_errors=On\r\n memory_limit =1G\r\n", &carried),
+            None
+        );
+        assert_eq!(
+            String::from_utf8(merged_user_ini(b"", &carried[..1]).unwrap()).unwrap(),
+            "; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\nmemory_limit = 300M\n"
+        );
+    }
+}

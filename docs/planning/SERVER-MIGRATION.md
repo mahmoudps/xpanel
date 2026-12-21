@@ -639,9 +639,10 @@ then backed up with the panel's own tool and imported. What the readers and the 
   64 KiB that names that home by its full path names the new home instead (`htaccess-home-path`), so a password
   file or include it points at is found again; a longer folder name is never touched. Other files are not edited:
   a site's own configuration still names the old database prefix after a rename.
-- **Autoresponders** are not imported from any panel; each reader says so once (`autoresponders-not-imported`),
-  cPanel's included, where the autoresponder is a pipe of the address.
-- **HestiaCP.** An alias other than `www.` becomes an alias domain of its site; a wildcard alias is named and left.
+- **Autoresponders** of cPanel, HestiaCP and Plesk are imported (14.8); the DirectAdmin reader says once that its
+  autoresponders and vacation messages are not (`autoresponders-not-imported`).
+- **HestiaCP.** An alias other than `www.` becomes an alias domain of its site; a wildcard alias makes its site
+  answer every name below it (14.8).
 - **Plesk.** One `backup_domainmail` archive holds every mailbox of a domain and each mailbox names its folder
   there (`offset`); an address with `mailbox enabled="false"` and forwarding is a forwarder, not a mailbox, and its
   aliases forward where it does. An SRV record's priority, weight and port come from `opt`. A domain alias gets the
@@ -663,6 +664,77 @@ then backed up with the panel's own tool and imported. What the readers and the 
 
 Not verified against a real source yet: DirectAdmin (needs a licence), a cPanel server with a valid licence (the
 account sign-in of 14.3, the SSH methods, AutoSSL certificates, subdomains and addon domains).
+
+### 14.8 What the first matrix round changed in the readers and the apply step (2026-12-21)
+
+The same plan fields carry these for every panel; a reader fills them from what its panel writes.
+
+- **The account's name.** A source name this server gives no account (capitals, punctuation, more than 16
+  characters, a reserved word) no longer stops the read. Without a name asked for, the account gets the nearest
+  name this server gives: lowercase letters and digits of the source name, the first 16, with a leading `u` when
+  that is still refused. The same source name gives the same name on every read; the review names both
+  (`account-renamed`). Whether the name is free is checked where the account is made.
+- **Password hashes.** One rule, `xpanel_os::service_password`, says which stored hash is kept, for the reader that
+  writes the plan and the API that saves it: SHA-512-crypt (`$6$`, 1000 to 100000 rounds) and bcrypt (`$2a$`,
+  `$2b$`, `$2y$`, cost 4 to 13), with or without a `{SCHEME}` prefix. Dovecot, Pure-FTPd and the panel sign-in
+  check both. A hash of another scheme (yescrypt of a current Debian or Ubuntu, scrypt, MD5-crypt, Argon2) is not
+  kept and the review names the scheme once per kind of login (`password-not-kept`). A password Plesk wrote plain
+  (the system user, a mailbox, an FTP account, as it already was for a database user) is hashed while it is read;
+  only the hash is in the plan. The account then signs in with the Plesk system user's password
+  (`account-password-kept`). A mailbox suspended at the source arrives without its password: no mailbox is
+  suspended on its own here, so nobody signs in until a password is set (`mailbox-suspended`).
+- **PHP version of a HestiaCP site.** `BACKEND` names a pool template, often `default`. The version is then read
+  from the PHP-FPM socket the site's own `conf/apache2.conf` or `conf/nginx.conf` names (`php8.3-fpm-…sock`).
+- **Wildcards.** A HestiaCP alias `*.<domain>` and a Plesk site `*.<domain>` set `wildcard` on that domain. A Plesk
+  wildcard site has a folder of its own; here the wildcard serves its domain's folder and the review says so
+  (`wildcard-docroot`). A zone here holds no wildcard owner name, so a `*` record is named and left
+  (`dns-wildcard-not-imported`).
+- **Redirects.** `domains[].redirect` is `{ to, code }` for a HestiaCP `REDIRECT` with its `REDIRECT_CODE` and a
+  Plesk forwarding site (`shosting`); the apply step saves it as the domain's redirect, which the state checks. A
+  redirect here sends every request to that one address: the path of a request is not added
+  (`redirect-path-not-kept`). A target or status the state refuses is named and left (`redirect-not-imported`). A
+  HestiaCP redirect between a site's name and its `www.` name is the site itself here. A Plesk alias that
+  redirected to the main domain with the path stays an alias that serves the same site, since a redirect without
+  the path would send every deep link to the front page (`alias-redirect-not-kept`).
+- **Autoresponders.** `autoresponders[]` holds `address, enabled, subject, body, htmlBody, startDate, endDate,
+  replyIntervalHours`, checked by the rules a saved one passes. cPanel: the message in `.autorespond/<address>`
+  with its `Subject:` and `Content-type:` headers and the interval, start and stop of `<address>.json`; the files
+  stay in the home. HestiaCP: the text of `mail/<domain>/conf/autoreply.<mailbox>.msg`, under the subject
+  "Autoreply" its Exim used, answering a sender again after one hour. Plesk: subject, text, replies per day (as
+  hours between two replies) and end day of each `autoresponder`. The apply step saves a mailbox's as its vacation
+  and any other address's as an address autoresponder, whether or not the mail routing is imported; one the
+  routing plan refuses is listed in the result (`autorespondersNotImported`) and does not stop the import.
+- **Plesk scheduled tasks** of type `exec` become cron jobs, paused like every imported one. A full path below
+  `/var/www/vhosts/<domain>` names the new home, by the rule that rewrites `.htaccess` paths; the same rule now
+  serves every panel's cron lines. A task that was off at the source, an address Plesk mailed output to, a task of
+  another type and a command that runs a program of the source panel (`/opt/plesk/php/…`, `/opt/cpanel/…`) are
+  each named in the review.
+- **Plesk FTP accounts** become FTP accounts named `<name>@<domain>`, the domain whose folder holds theirs, in
+  their folder under the new home, with the hash of their password.
+- **Suspension.** `account.suspended` and `domains[].suspended` carry a suspended account (cPanel `SUSPENDED=1`,
+  HestiaCP `SUSPENDED='yes'` of the user, a Plesk subscription that is not `enabled`) and a site switched off on
+  its own. The apply step creates such a site suspended and suspends the account through the account suspension
+  itself, after the restore, which runs as the account.
+- **Plesk parts with nothing to import.** The backup's own lists (`.discovered/`, `dump-header`, `dump-index`,
+  `archive-index`), the old server's logs and statistics, and an empty `conf` or `apache-files` part are no longer
+  listed as unsupported. A `conf` part that holds files is named with its site (`web-config-not-imported`). The
+  `key` part is the domain's DKIM private key: the domain keeps signing under its selector and its published
+  record stays.
+- **PHP settings in `.htaccess`.** Apache has no PHP module here, so an unguarded `php_value`, `php_flag`,
+  `php_admin_value` or `php_admin_flag` line answers 500. Every `.htaccess` of the home (up to 64 KiB, outside the
+  mail store) is read: such lines outside an `<IfModule>` that tests a PHP or LiteSpeed module are wrapped, run by
+  run, in `<IfModule mod_php.c>`, every other byte kept. `php_value` and `php_flag` settings that apply to the
+  whole folder are written to the `.user.ini` beside the file, which PHP-FPM reads (`user_ini.filename` is at its
+  default in the pools; Apache denies serving the file). A key the folder's own `.user.ini` already sets keeps its
+  value. `.user.ini` was chosen over the domain's PHP settings because it keeps the folder scope, takes any setting
+  the account could set itself, and needs no map from folder to domain while the home streams. The review names
+  the files (`htaccess-php-settings`), the settings a `.user.ini` cannot hold (`php_admin_*`, a setting inside
+  `<Files>` or another section; `php-settings-not-carried`), a file above every site's folder, where PHP-FPM reads
+  no `.user.ini` (`php-settings-above-site`), and a file whose sections do not pair up, which is left as it is
+  (`htaccess-php-unread`). A sync writes no new `.user.ini`.
+
+Open after this round: a zone cannot hold a wildcard record and the server adds none for a wildcard domain; a
+redirect cannot keep the path; cron jobs have one notification address per account, not one per job.
 
 ## 15. Converting a server that runs another panel (2026-12-21)
 

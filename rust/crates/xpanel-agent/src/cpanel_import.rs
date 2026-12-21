@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tar::EntryType;
 use xpanel_core::{ErrorCode, Result};
+use xpanel_os::service_password;
 use xpanel_os::validate as v;
 
 use crate::error::xpanel_err;
@@ -31,6 +32,7 @@ mod directadmin;
 mod formats;
 mod hestia;
 mod inbox;
+mod php_directives;
 mod plesk;
 mod tar_links;
 
@@ -42,12 +44,20 @@ const META_CAP: u64 = 4 * 1024 * 1024;
 const GRANTS_CAP: u64 = 32 * 1024 * 1024;
 const PEM_CAP: u64 = 256 * 1024;
 const HTACCESS_CAP: u64 = 64 * 1024;
+/// The `.user.ini` files held to be written once with the PHP settings their folder carries.
+const USER_INI_HELD_CAP: u64 = 16 * 1024 * 1024;
+/// The files one notice about `.htaccess` PHP lines names.
+const PHP_NAMED: usize = 40;
 const LEECH_CONF_CAP: u64 = 4 * 1024;
 const QUOTA_CAP: u64 = 4096;
+/// An autoresponder message with its headers; the message itself may be 64 KiB here.
+const RESPONDER_CAP: u64 = 96 * 1024;
+const MAX_RESPONDER_FILES: usize = 2000;
 const MAX_WARNINGS: usize = 1000;
 const MAX_CRON_JOBS: usize = 200;
 const LEECH_MAX_FOLDERS: usize = 100;
 const MB: u64 = 1024 * 1024;
+const PASSWORDS_NOT_KEPT: &str = "mailboxes and FTP accounts without a password this server can keep need new passwords";
 
 /// Top-level pkgacct items that carry nothing an xPanel account uses.
 const IGNORED_TOP: &[&str] = &[
@@ -821,11 +831,25 @@ struct ReadState {
     quota: Option<String>,
     /// The account password's crypt hash, from `shadow`.
     account_shadow: Option<String>,
+    /// The account was suspended at the source and arrives suspended.
+    suspended: bool,
+    /// cPanel's `.autorespond/` files by name: a message, or its `.json` schedule.
+    responder_files: BTreeMap<String, String>,
+    /// The autoresponders of the plan.
+    autoresponders: Vec<Value>,
     cron: Option<String>,
     leech_rules: BTreeMap<String, (u32, String)>,
     leech_conf: BTreeMap<String, (Option<String>, bool)>,
     /// Home paths (relative to it) that were not stored: a hardlink to one is skipped too.
     unstored: HashSet<String>,
+    /// The `.user.ini` of each home folder whose `.htaccess` carried PHP settings to it.
+    php_ini: BTreeMap<String, FolderIni>,
+    user_ini_bytes: u64,
+    /// The `.htaccess` files whose PHP lines were guarded, those left as they are because their
+    /// sections do not pair up, and the settings `.user.ini` cannot hold.
+    php_guarded: Vec<String>,
+    php_unread: Vec<String>,
+    php_not_carried: Vec<String>,
     /// Archive paths of links: an entry below one would be written through it.
     links: HashSet<String>,
     files: u64,
@@ -866,6 +890,30 @@ impl ReadState {
     }
 }
 
+/// What a home folder's `.user.ini` gets from the PHP lines of its `.htaccess`.
+#[derive(Default)]
+struct FolderIni {
+    carried: Vec<(String, String)>,
+    /// The `.htaccess` file's time: a `.user.ini` made for it gets the same.
+    mtime: u64,
+    /// The folder's own `.user.ini`, held to be written once: mode, time and body.
+    held: Option<(u32, u64, Vec<u8>)>,
+    /// Its `.user.ini` is larger than the import merges, and was written as it is.
+    unmerged: bool,
+}
+
+/// A `.user.ini` the restore writes at the end of the home: one the archive holds, with the PHP
+/// settings its folder's `.htaccess` carried, or a new one for them.
+#[derive(Debug, Clone)]
+pub struct UserIniFile {
+    rel: String,
+    mode: u32,
+    mtime: u64,
+    body: Vec<u8>,
+    /// The archive has no `.user.ini` in the folder.
+    made: bool,
+}
+
 /// Where restore writes: the sanitized home tar and the root-only SQL dumps.
 pub struct Sink {
     home: tar::Builder<flate2::write::GzEncoder<std::fs::File>>,
@@ -891,6 +939,22 @@ impl Sink {
             trash: None,
             old_trash: format!(".source-trash-{}", uuid::Uuid::new_v4().simple()),
         }
+    }
+
+    /// Writes each `.user.ini` the read held back or made. A sync that brings only changed files
+    /// makes none: the folder's own `.user.ini` may be one of the files it left out.
+    fn store_user_ini(&mut self, files: &[UserIniFile]) -> Result<()> {
+        for f in files.iter().filter(|f| !(f.made && self.cleanup.delta)) {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(f.mode);
+            h.set_mtime(f.mtime);
+            h.set_size(f.body.len() as u64);
+            h.set_entry_type(EntryType::Regular);
+            self.home
+                .append_data(&mut h, &f.rel, f.body.as_slice())
+                .map_err(io_err)?;
+        }
+        Ok(())
     }
 
     pub fn finish(self) -> Result<()> {
@@ -1152,6 +1216,19 @@ fn on_home(
     } else {
         s.panel_home(&e, body, sink.as_deref_mut())?
     };
+    if folder == ".autorespond"
+        && e.kind == Kind::File
+        && e.size <= RESPONDER_CAP
+        && s.responder_files.len() < MAX_RESPONDER_FILES
+    {
+        // cPanel's autoresponders are read into the plan; their files stay in the home.
+        let mut bytes = Vec::new();
+        body.read_to_end(&mut bytes).map_err(unreadable)?;
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            s.responder_files.insert(name.to_owned(), text.to_owned());
+        }
+        replaced = Some(bytes);
+    }
     if name == ".htaccess"
         && let Some(read) = replaced.take()
     {
@@ -1178,19 +1255,25 @@ fn on_home(
     store_home(s, &e, link, replaced, body, sink)
 }
 
-/// The body of an `.htaccess` that names the source home by its full path, naming the new home
-/// instead: a password file or an include it points at moved with the home.
-fn rehomed_htaccess(
+/// Whether PHP reads a home path's settings: not in the mail store or the old panel's trash.
+fn php_settings_apply(rel: &str) -> bool {
+    !rel.starts_with("mail/") && !rel.starts_with(".trash/")
+}
+
+/// The body of an `.htaccess` as this server takes it: a full path of the source home names the
+/// new one (a password file or an include it points at moved with the home), and PHP lines
+/// Apache does not know here are guarded, their settings carried to the folder's `.user.ini`.
+fn htaccess_for_here(
     s: &mut ReadState,
     e: &HomeEntry<'_>,
     replaced: Option<Vec<u8>>,
     body: &mut impl Read,
 ) -> Result<Option<Vec<u8>>> {
     let named = e.rel == ".htaccess" || e.rel.ends_with("/.htaccess");
-    if e.kind != Kind::File || !named || e.size > HTACCESS_CAP || s.old_homes.is_empty() {
+    if e.kind != Kind::File || !named || e.size > HTACCESS_CAP {
         return Ok(replaced);
     }
-    let bytes = match replaced {
+    let mut bytes = match replaced {
         Some(bytes) => bytes,
         None => {
             let mut bytes = Vec::new();
@@ -1199,21 +1282,43 @@ fn rehomed_htaccess(
         }
     };
     let new_home = format!("/home/{}", s.target);
-    let text = std::str::from_utf8(&bytes)
+    if let Some(text) = std::str::from_utf8(&bytes)
         .ok()
-        .and_then(|t| formats::rehome(t, &s.old_homes, &new_home));
-    Ok(Some(match text {
-        Some(text) => {
-            s.warn_once(
-                "htaccess-home",
-                "htaccess-home-path",
-                "the .htaccess files that named the old home folder by its full path name the new one here",
-                None,
-            );
-            text.into_bytes()
+        .and_then(|t| formats::rehome(t, &s.old_homes, &new_home))
+    {
+        s.warn_once(
+            "htaccess-home",
+            "htaccess-home-path",
+            "the .htaccess files that named the old home folder by its full path name the new one here",
+            None,
+        );
+        bytes = text.into_bytes();
+    }
+    if !php_settings_apply(e.rel) {
+        return Ok(Some(bytes));
+    }
+    let named = |list: &mut Vec<String>, item: String| {
+        if list.len() < PHP_NAMED {
+            list.push(item);
         }
-        None => bytes,
-    }))
+    };
+    match php_directives::guard(&bytes) {
+        php_directives::Outcome::Unchanged => {}
+        php_directives::Outcome::Ambiguous => named(&mut s.php_unread, e.rel.to_owned()),
+        php_directives::Outcome::Guarded(g) => {
+            bytes = g.content;
+            named(&mut s.php_guarded, e.rel.to_owned());
+            for line in g.not_carried {
+                named(&mut s.php_not_carried, format!("{line} ({})", e.rel));
+            }
+            if !g.carried.is_empty() {
+                let ini = s.php_ini.entry(parent_dir(e.rel)).or_default();
+                ini.carried = g.carried;
+                ini.mtime = e.mtime;
+            }
+        }
+    }
+    Ok(Some(bytes))
 }
 
 /// Counts a home entry and, when restoring, writes it into the staged home tar. `link` is a
@@ -1232,7 +1337,17 @@ fn store_home(
         _ => s.files += 1,
     }
     s.bytes += e.size;
-    let replaced = rehomed_htaccess(s, e, replaced, body)?;
+    let mut replaced = htaccess_for_here(s, e, replaced, body)?;
+    let user_ini = e.kind == Kind::File
+        && (e.rel == ".user.ini" || e.rel.ends_with("/.user.ini"))
+        && php_settings_apply(e.rel);
+    if user_ini {
+        s.user_ini_bytes += e.size;
+    }
+    let merged = user_ini && e.size <= HTACCESS_CAP && s.user_ini_bytes <= USER_INI_HELD_CAP;
+    if user_ini && !merged {
+        s.php_ini.entry(parent_dir(e.rel)).or_default().unmerged = true;
+    }
     let Some(sink) = sink else {
         return Ok(());
     };
@@ -1248,6 +1363,20 @@ fn store_home(
         Some(destination) => (destination, 0o600),
         None => (sink.destination(s, e.rel)?, e.mode & 0o777),
     };
+    if merged && dest == e.rel {
+        // Written once, at the end of the home, with what the folder's `.htaccess` carried.
+        let bytes = match replaced.take() {
+            Some(bytes) => bytes,
+            None => {
+                let mut bytes = Vec::new();
+                body.read_to_end(&mut bytes).map_err(unreadable)?;
+                bytes
+            }
+        };
+        s.unstored.insert(e.rel.to_owned());
+        s.php_ini.entry(parent_dir(e.rel)).or_default().held = Some((mode, e.mtime, bytes));
+        return Ok(());
+    }
     let rel = dest.as_str();
     let link = match (e.kind, link) {
         (Kind::Hardlink, Some(path)) => Some(sink.destination(s, &path)?),
@@ -1655,6 +1784,8 @@ pub struct ReadResult {
     pub certificates: Vec<CertificateChoice>,
     /// DKIM selector and private key of each of the account's domains; never part of the plan.
     pub dkim: BTreeMap<String, (String, String)>,
+    /// Each `.user.ini` the restore writes after the home; never part of the plan.
+    pub user_ini: Vec<UserIniFile>,
 }
 
 /// Streams a cPanel account archive once. Traversal, absolute names, writes through links and
@@ -1689,7 +1820,11 @@ pub fn read_archive(
     if s.top.is_empty() {
         return Err(invalid("the archive is empty"));
     }
-    finalize(s, now_iso)
+    let read = finalize(s, now_iso)?;
+    if let Some(sink) = sink {
+        sink.store_user_ini(&read.user_ini)?;
+    }
+    Ok(read)
 }
 
 /// The name an entry of the nested home archive would have in an inline `homedir/`.
@@ -1760,8 +1895,8 @@ fn walk(
         };
         if s.top.is_empty() {
             let (top, user, format) = detect_top(&path)?;
-            // A source name that is reserved here needs a target name: fail before the home streams.
-            s.target = v::validate_username(target_username.unwrap_or(&user))?;
+            // Named before the home streams: a name nobody can be given here fails first.
+            s.target = formats::target_name(s, &user, target_username)?;
             // cPanel keeps homes below /home, or /home2 and on where the server has more disks.
             s.old_homes = std::iter::once(format!("/home/{user}"))
                 .chain((2..=9).map(|n| format!("/home{n}/{user}")))
@@ -1980,10 +2115,11 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
         );
     }
     let ips = source_ips(s);
+    s.suspended = cp.get("SUSPENDED").is_some_and(|v| v.trim() == "1");
     let kept = s
         .account_shadow
         .as_deref()
-        .and_then(|t| sha512_crypt(t.trim()));
+        .and_then(service_password::kept);
     if kept.is_none() {
         s.warn(
             "password-not-kept",
@@ -2014,6 +2150,10 @@ struct PlanDomain {
     server_aliases: Vec<String>,
     php_version: Option<String>,
     wildcard: bool,
+    /// Where the source sent every request of the domain, and with which status.
+    redirect: Option<(String, u16)>,
+    /// The site was switched off at the source and arrives switched off.
+    suspended: bool,
 }
 
 impl PlanDomain {
@@ -2021,6 +2161,8 @@ impl PlanDomain {
         json!({
             "name": self.name, "kind": self.kind, "parent": self.parent, "docRoot": self.doc_root,
             "serverAliases": self.server_aliases, "phpVersion": self.php_version, "wildcard": self.wildcard,
+            "redirect": self.redirect.as_ref().map(|(to, code)| json!({ "to": to, "code": code })),
+            "suspended": self.suspended,
         })
     }
 }
@@ -2103,6 +2245,8 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
                 .collect(),
             php_version: php_version_hint(ud.phpversion.as_deref()),
             wildcard: false,
+            redirect: None,
+            suspended: false,
         });
     };
     add(s, &mut out, primary, "primary", None, primary);
@@ -2145,6 +2289,8 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
             server_aliases: Vec::new(),
             php_version: primary_php.clone(),
             wildcard: false,
+            redirect: None,
+            suspended: false,
         });
     }
     for sub in &main.sub_domains {
@@ -2645,24 +2791,13 @@ fn installed_pair(text: &str) -> (String, String) {
     (key, chain)
 }
 
-/// A SHA-512-crypt hash as Dovecot and Pure-FTPd read it here, when `field` is one.
-fn sha512_crypt(field: &str) -> Option<String> {
-    static HASH: OnceLock<Regex> = OnceLock::new();
-    re(
-        &HASH,
-        r"^\$6\$(?:rounds=[0-9]{1,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$",
-    )
-    .is_match(field)
-    .then(|| format!("{{SHA512-CRYPT}}{field}"))
-}
-
-/// `name:hash:...` lines with a SHA-512-crypt hash; other schemes need a new password.
+/// `name:hash:...` lines with a hash this server keeps; other schemes need a new password.
 fn crypt_hashes(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .filter_map(|l| {
             let mut f = l.split(':');
             let name = f.next()?.to_ascii_lowercase();
-            Some((name, sha512_crypt(f.next()?)?))
+            Some((name, service_password::kept(f.next()?)?))
         })
         .collect()
 }
@@ -2696,7 +2831,7 @@ fn build_ftp(s: &mut ReadState, own: &BTreeSet<String>, mailboxes: &mut [Value])
                     .all(|seg| r.is_empty() || (!seg.is_empty() && seg != "." && seg != ".."))
                     && !has_control(r)
             });
-        let hash = f.get(1).and_then(|h| sha512_crypt(h));
+        let hash = f.get(1).and_then(|h| service_password::kept(h));
         add_ftp(s, own, mailboxes, &mut out, &login, rel, hash);
     }
     out
@@ -2795,12 +2930,7 @@ fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                             to.push(a);
                         }
                     }
-                    Dest::Autoresponder => s.warn_once(
-                        "autoresponders",
-                        "autoresponders-not-imported",
-                        "autoresponders and vacation messages are not imported; set them again",
-                        None,
-                    ),
+                    Dest::Autoresponder => cpanel_responder(s, own, &source),
                     Dest::Pipe | Dest::File => s.warn(
                         "forwarder-unsafe",
                         format!(
@@ -2826,6 +2956,66 @@ fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
         }
     }
     out
+}
+
+/// The autoresponder cPanel keeps for `address` in `.autorespond/`: the message with its
+/// `Subject:` and `Content-type:` headers, and beside it a `.json` with the hours between two
+/// replies to one sender and the times it starts and stops (0 for none).
+fn cpanel_responder(s: &mut ReadState, own: &BTreeSet<String>, address: &str) {
+    let Some(message) = s.responder_files.get(address).cloned() else {
+        s.warn(
+            "autoresponder-not-imported",
+            format!(
+                "the autoresponder of {} has no message this import can read and is not imported; set it again",
+                clip(address, 100)
+            ),
+            None,
+        );
+        return;
+    };
+    if ["%subject%", "%from%", "%email%"]
+        .iter()
+        .any(|tag| message.contains(tag))
+    {
+        s.warn(
+            "autoresponder-tags-kept",
+            format!(
+                "the autoresponder of {} uses cPanel's %subject%, %from% or %email% tags, which are sent as written here; edit its text",
+                clip(address, 100)
+            ),
+            None,
+        );
+    }
+    let (headers, body) = message
+        .split_once("\n\n")
+        .or_else(|| message.split_once("\r\n\r\n"))
+        .unwrap_or(("", message.as_str()));
+    let header = |name: &str| {
+        headers.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+        })
+    };
+    let schedule: Value = s
+        .responder_files
+        .get(&format!("{address}.json"))
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or(Value::Null);
+    let time = |key: &str| schedule[key].as_i64().filter(|t| *t > 0);
+    formats::add_responder(
+        s,
+        own,
+        formats::Responder {
+            address,
+            enabled: true,
+            subject: &header("Subject").unwrap_or_default(),
+            body,
+            html: header("Content-type").is_some_and(|c| c.to_ascii_lowercase().contains("text/html")),
+            start: time("start"),
+            end: time("stop"),
+            interval_hours: schedule["interval"].as_i64(),
+        },
+    );
 }
 
 fn covered_by(domains: &[PlanDomain], name: &str) -> bool {
@@ -2964,10 +3154,19 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
         &SCHEDULE,
         r"^(@(yearly|annually|monthly|weekly|daily|hourly)|[0-9*/,-]{1,64} [0-9*/,-]{1,64} [0-9*/,-]{1,64} [0-9A-Za-z*/,-]{1,64} [0-9A-Za-z*/,-]{1,64})$",
     );
-    let (from, to) = (
-        format!("/home/{}/", s.source_user),
-        format!("/home/{}/", s.target),
-    );
+    let new_home = format!("/home/{}", s.target);
+    // Programs that came with the source panel and are not on this server.
+    const PANEL_PROGRAMS: [&str; 8] = [
+        "/opt/plesk/",
+        "/opt/psa/",
+        "/opt/cpanel/",
+        "/usr/local/cpanel/",
+        "/usr/local/bin/ea-php",
+        "/usr/local/hestia/",
+        "/usr/local/directadmin/",
+        "/usr/local/CyberCP/",
+    ];
+    let mut panel_programs = Vec::new();
     let mut jobs = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
@@ -2989,7 +3188,7 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
             .map(|c| {
                 (
                     c[1].split_whitespace().collect::<Vec<_>>().join(" "),
-                    c[2].replace(&from, &to),
+                    formats::rehome(&c[2], &s.old_homes, &new_home).unwrap_or_else(|| c[2].to_owned()),
                 )
             });
         let ok = parsed.as_ref().is_some_and(|(sched, cmd)| {
@@ -3014,7 +3213,21 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
             );
             break;
         }
+        if PANEL_PROGRAMS.iter().any(|p| command.contains(p)) {
+            panel_programs.push(clip(&command, 80));
+        }
         jobs.push(json!({ "schedule": schedule, "command": command }));
+    }
+    if !panel_programs.is_empty() {
+        s.warn(
+            "cron-source-program",
+            format!(
+                "{} cron jobs run a program of the source panel, which this server does not have; name this server's program before enabling them: {}",
+                panel_programs.len(),
+                clip(&panel_programs.join("; "), 300)
+            ),
+            None,
+        );
     }
     if !jobs.is_empty() {
         let path = format!("cron/{}", s.source_user);
@@ -3139,11 +3352,7 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         .chain(&ftp_accounts)
         .any(|m| m["passwordResetRequired"] == true)
     {
-        s.warn(
-            "password-not-kept",
-            "mailboxes and FTP accounts without a stored SHA-512 password hash need new passwords",
-            None,
-        );
+        s.warn("password-not-kept", PASSWORDS_NOT_KEPT, None);
     }
     let planned = Planned {
         account,
@@ -3175,7 +3384,7 @@ struct Planned {
 /// Certificates, DKIM keys, cron jobs and Leech Protection, then the plan and its notices.
 fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
     let Planned {
-        account,
+        mut account,
         domains,
         databases,
         db_users,
@@ -3208,6 +3417,30 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         );
     }
     let cron = build_cron(&mut s);
+    let user_ini = php_settings(&mut s, &domains);
+    account["suspended"] = json!(s.suspended);
+    if s.suspended {
+        s.warn(
+            "account-suspended",
+            "the account is suspended at the source and arrives suspended; unsuspend it when it may serve again",
+            None,
+        );
+    }
+    let off: Vec<&str> = domains
+        .iter()
+        .filter(|d| d.suspended)
+        .map(|d| d.name.as_str())
+        .collect();
+    if !off.is_empty() {
+        s.warn(
+            "site-suspended",
+            format!(
+                "{} are switched off at the source and arrive suspended; unsuspend each when it may serve again",
+                clip(&off.join(", "), 400)
+            ),
+            None,
+        );
+    }
     let (leech, leech_refused) = build_leech(&s);
     if s.warning_count > s.warnings.len() {
         let more = s.warning_count - s.warnings.len();
@@ -3227,10 +3460,18 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         .iter()
         .map(|w| {
             let tag = match w["code"].as_str().unwrap_or("") {
-                "cron-paused" => "paused",
+                "cron-paused" | "cron-off-at-source" | "cron-source-program" | "account-suspended"
+                | "site-suspended" => "paused",
                 "password-not-kept" | "protected-directory-users" => "reset",
                 "filters-not-imported" => "partial",
                 "htaccess-home-path"
+                | "htaccess-php-settings"
+                | "account-renamed"
+                | "account-password-kept"
+                | "redirect-path-not-kept"
+                | "alias-redirect-not-kept"
+                | "autoresponder-subject-changed"
+                | "autoresponder-tags-kept"
                 | "database-definers"
                 | "database-collations"
                 | "special-mode-bits" => "changed",
@@ -3259,6 +3500,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "ftpAccounts": ftp_accounts,
         "dkimKept": dkim.keys().collect::<Vec<_>>(),
         "mail": mail,
+        "autoresponders": s.autoresponders,
         "certificates": certificates.iter().map(|c| json!({ "names": c.names, "domain": c.domain, "notAfter": c.not_after, "hasKey": c.key_pem.is_some() })).collect::<Vec<_>>(),
         "cronJobs": cron,
         "leechProtection": leech,
@@ -3270,7 +3512,90 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         unmapped,
         certificates,
         dkim,
+        user_ini,
     })
+}
+
+/// The review of the PHP lines found in `.htaccess` files, and each `.user.ini` the restore
+/// writes for them. PHP-FPM reads a `.user.ini` from a script's folder up to its site's folder.
+fn php_settings(s: &mut ReadState, domains: &[PlanDomain]) -> Vec<UserIniFile> {
+    let list = |names: &[String]| clip(&names.join(", "), 600);
+    if !s.php_guarded.is_empty() {
+        s.warn(
+            "htaccess-php-settings",
+            format!(
+                "the PHP settings in {} are behind <IfModule mod_php.c> here and in the .user.ini beside each file: this server runs PHP through PHP-FPM, which reads them there",
+                list(&s.php_guarded)
+            ),
+            None,
+        );
+    }
+    if !s.php_unread.is_empty() {
+        s.warn(
+            "htaccess-php-unread",
+            format!(
+                "{} have PHP settings between sections that do not pair up and were left as they are; their folders may answer 500 until those lines are removed",
+                list(&s.php_unread)
+            ),
+            None,
+        );
+    }
+    let mut not_carried = std::mem::take(&mut s.php_not_carried);
+    let (mut files, mut above) = (Vec::new(), Vec::new());
+    for (folder, ini) in std::mem::take(&mut s.php_ini) {
+        let rel = if folder == "." {
+            ".user.ini".to_owned()
+        } else {
+            format!("{folder}/.user.ini")
+        };
+        if ini.unmerged {
+            if !ini.carried.is_empty() {
+                not_carried.push(format!("every setting of {folder}/.htaccess ({rel} is too large to add to)"));
+            }
+            continue;
+        }
+        let in_site = domains.iter().any(|d| {
+            d.doc_root.is_empty()
+                || folder == d.doc_root
+                || folder.starts_with(&format!("{}/", d.doc_root))
+        });
+        if !ini.carried.is_empty() && !in_site {
+            above.push(rel.clone());
+        }
+        let made = ini.held.is_none();
+        let (mode, mtime, body) = ini.held.unwrap_or((0o644, ini.mtime, Vec::new()));
+        let merged = php_directives::merged_user_ini(&body, &ini.carried);
+        if merged.is_some() || !made {
+            files.push(UserIniFile {
+                rel,
+                mode,
+                mtime,
+                body: merged.unwrap_or(body),
+                made,
+            });
+        }
+    }
+    if !not_carried.is_empty() {
+        s.warn(
+            "php-settings-not-carried",
+            format!(
+                "PHP settings that a .user.ini cannot hold were left out: {}; set them in the PHP settings of the domain",
+                list(&not_carried)
+            ),
+            None,
+        );
+    }
+    if !above.is_empty() {
+        s.warn(
+            "php-settings-above-site",
+            format!(
+                "{} are above every site's folder, where PHP-FPM reads no .user.ini; set their settings in the PHP settings of the domain",
+                list(&above)
+            ),
+            None,
+        );
+    }
+    files
 }
 
 // --- Host side ----------------------------------------------------------------------------------
@@ -3921,10 +4246,6 @@ DROP DATABASE bob_wp;\n";
     #[test]
     fn an_ftp_login_on_a_mailbox_with_the_same_password_becomes_ftp_on_that_mailbox() {
         let h = format!("$6$s${}", "b".repeat(86));
-        assert!(sha512_crypt(&h).is_some());
-        for bad in ["$1$md5$x", "*LOCKED*", "", "$6$s$short"] {
-            assert!(sha512_crypt(bad).is_none(), "{bad}");
-        }
         let shadow = format!("info:{h}:19000::::::\n");
         let ftp = format!(
             "info@bob.example:{h}:1:1:bob:/home/bob/public_html:/bin/ftpsh\nnew@bob.example:$1$x$y:1:1:bob:/home/bob:/bin/ftpsh\n"
@@ -4447,7 +4768,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             (&json!("bob.example"), &json!(true))
         );
         let c = codes(&plan);
-        for code in ["ssl-cert-unusable", "autoresponders-not-imported"] {
+        for code in ["ssl-cert-unusable", "autoresponder-not-imported"] {
             assert!(c.iter().any(|x| x == code), "{code} in {c:?}");
         }
         for code in [

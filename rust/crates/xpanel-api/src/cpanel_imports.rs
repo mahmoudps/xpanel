@@ -19,8 +19,8 @@ use uuid::Uuid;
 use xpanel_core::{Account, DomainKind, ErrorCode, Limit, SiteType, XpanelError};
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
-    DatabaseGrant, DnsRecord, DnsZoneState, DomainPatch, MutationOptions, NewAccount,
-    NewDatabaseUser, NewDomain, NewServiceUser, ServiceUserServices, StateStore,
+    DatabaseGrant, DnsRecord, DnsZoneState, DomainPatch, DomainRedirect, MutationOptions,
+    NewAccount, NewDatabaseUser, NewDomain, NewServiceUser, ServiceUserServices, StateStore,
 };
 
 use crate::routes::{ApiError, CallerContext};
@@ -1064,7 +1064,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     // login checks it beside a password nobody knows, and the first login stores it as argon2id.
     let kept = plan["account"]["authString"]
         .as_str()
-        .filter(|h| crate::auth::movable_service_hash(h))
+        .filter(|h| xpanel_os::service_password::movable(h))
         .map(str::to_owned);
     Ok(json!({
         "account": Account::from(&account),
@@ -1313,6 +1313,14 @@ fn build(
         let rel = d["docRoot"].as_str().unwrap_or_default();
         xpanel_os::validate::validate_doc_root(&home, rel)
     };
+    // Where the source sent every request of a domain; the state checks it as it saves the domain.
+    let redirect = |d: &Value| {
+        let r = &d["redirect"];
+        Some(DomainRedirect {
+            to: r["to"].as_str()?.to_owned(),
+            code: u16::try_from(r["code"].as_u64()?).ok()?,
+        })
+    };
     let mut domains: HashMap<String, (String, String)> = store
         .list_domains(Some(&aid))?
         .into_iter()
@@ -1328,6 +1336,8 @@ fn build(
             &DomainPatch {
                 doc_root: Some(root.clone()),
                 wildcard: Some(p["wildcard"] == true),
+                redirect: redirect(p).map(Some),
+                suspended: (p["suspended"] == true).then_some(true),
                 ..DomainPatch::default()
             },
             &opts,
@@ -1356,11 +1366,11 @@ fn build(
                 doc_root: root,
                 site_type: SiteType::Php,
                 upstream: None,
-                redirect: None,
+                redirect: redirect(&d),
                 php: php_for(store, observed, d["phpVersion"].as_str()),
                 wildcard: d["wildcard"] == true,
                 certificate_id: None,
-                suspended: false,
+                suspended: d["suspended"] == true,
                 expires_at: None,
                 path_quota_mb: Limit::Unlimited,
                 index_files: None,
@@ -1427,7 +1437,7 @@ fn build(
     let hash_of = |m: &Value| {
         m["authString"]
             .as_str()
-            .filter(|h| crate::auth::movable_service_hash(h))
+            .filter(|h| xpanel_os::service_password::movable(h))
             .map_or_else(|| mailbox_hash.clone(), str::to_owned)
     };
     let mailboxes = list(&plan["mailboxes"]);
@@ -1459,7 +1469,7 @@ fn build(
                 account_id: aid.clone(),
                 login: m["address"].as_str().unwrap_or_default().to_owned(),
                 password_hash: if main {
-                    crate::auth::hash_service_password(&crate::auth::random_token_b64url(32))
+                    xpanel_os::service_password::hash(&crate::auth::random_token_b64url(32))
                 } else {
                     hash_of(m)
                 },
@@ -1524,6 +1534,8 @@ fn build(
         )?;
     }
     let (forwarders, default_addresses) = mail::apply(store, account, plan, &opts)?;
+    let (autoresponders, autoresponders_refused) =
+        crate::mail_responders::import(store, &aid, &list(&plan["autoresponders"]), &opts)?;
     let mut names: Vec<&String> = domains.keys().collect();
     names.sort();
     Ok(json!({
@@ -1535,6 +1547,8 @@ fn build(
         "_mainInbox": main_inbox,
         "forwarders": forwarders,
         "defaultAddresses": default_addresses,
+        "autoresponders": autoresponders,
+        "autorespondersNotImported": autoresponders_refused,
         "zones": zones,
         "cronJobsPaused": cron.len(),
         "phpFallback": php_missing(&plan["domains"], observed),
@@ -1819,6 +1833,20 @@ async fn restore_steps(
             )
             .await?;
         applied += 1;
+    }
+    // Suspended last: the restore ran as the account, which a suspended account cannot.
+    if plan["account"]["suspended"] == true {
+        state
+            .store_mutate(
+                caller,
+                "accounts.suspend",
+                json!({
+                    "caller": caller,
+                    "accountId": rec["createdAccountId"],
+                    "body": { "reason": "suspended at the source server" },
+                }),
+            )
+            .await?;
     }
     state
         .store_mutate(

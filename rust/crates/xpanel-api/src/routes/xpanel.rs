@@ -3973,7 +3973,7 @@ async fn directory_privacy_put(
             Some(Value::String(pw))
                 if (8..=1024).contains(&pw.len()) && !pw.chars().any(char::is_control) =>
             {
-                Value::String(crate::auth::sha512_crypt_hash(pw))
+                Value::String(xpanel_os::service_password::sha512_crypt_hash(pw))
             }
             Some(_) => {
                 return Err(ApiError::unchanged(
@@ -8825,7 +8825,7 @@ async fn mail_import_csv(
             .map(|p| {
                 let hash = match p {
                     crate::mail_import::Planned::Mailbox { password, .. } if !dry_run => {
-                        Some(crate::auth::hash_service_password(password))
+                        Some(xpanel_os::service_password::hash(password))
                     }
                     _ => None,
                 };

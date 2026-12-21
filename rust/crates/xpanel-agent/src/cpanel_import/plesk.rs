@@ -5,7 +5,8 @@
 //!
 //! Plesk publishes no schema of these documents; this reader takes only the elements below and
 //! lists what it leaves in the review. A password of type `sym` is encrypted with the source
-//! server's own key and can never be read here.
+//! server's own key and can never be read here. A `plain` one is hashed as it is read: the hash
+//! is all that leaves this reader.
 //!
 //! One `backup_domainmail` archive holds every mailbox of a domain; a mailbox's cid names its
 //! folder there as `offset`. A password-protected directory (`<pdir>`) is kept by Plesk in its
@@ -26,12 +27,13 @@ use serde_json::{Value, json};
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Walk, account_json, add_domain, crypt_hash, db_user, forwarders_json,
-    home_rel, join, name_account, parent_of, password_notices, php_of, under, unpacked,
-    zone_from_records,
+    AccountFacts, Entry, Login, Responder, Walk, account_json, add_domain, add_responder,
+    add_wildcard, db_user, forwarders_json, home_rel, join, kept_hash, name_account, parent_of,
+    password_notices, php_of, set_redirect, under, unpacked, zone_from_records,
 };
 use super::{
-    Kind, Planned, ReadResult, build_databases, build_mailboxes, clip, invalid, is_address,
+    Kind, Planned, ReadResult, ReadState, build_databases, build_mailboxes, clip, invalid,
+    is_address,
 };
 
 #[derive(Debug, Clone)]
@@ -42,6 +44,24 @@ enum Content {
     Mailbox(String, BTreeMap<String, String>),
     /// The users of a site's protected directories.
     Protected(String),
+    /// A domain's DKIM private key, in a file named after its selector.
+    Dkim(String, String),
+    /// The web server settings Plesk keeps outside the site's folder; the site they belong to.
+    WebConfig(String),
+    /// The old server's own logs and statistics.
+    Records,
+}
+
+/// A mailbox's autoresponder as the description holds it.
+struct Reply {
+    on: bool,
+    subject: String,
+    text: String,
+    html: bool,
+    /// How many times a day one sender is answered.
+    per_day: Option<i64>,
+    /// The day it stops answering, as Plesk wrote it.
+    end: Option<String>,
 }
 
 #[derive(Default)]
@@ -53,7 +73,7 @@ struct MailUser {
     hash: Option<String>,
     aliases: Vec<String>,
     redirects: Vec<String>,
-    autoreply: bool,
+    replies: Vec<Reply>,
 }
 
 /// A password-protected directory of a site, below its document root.
@@ -78,17 +98,52 @@ struct Site {
     mail: Vec<MailUser>,
     catch_all: Option<String>,
     protected: Vec<Pdir>,
+    /// Switched off at the source.
+    suspended: bool,
+    /// Where a forwarding site sends its visitors, and with which status.
+    forward: Option<(String, String)>,
+    /// A site that shows another address inside a frame.
+    framed: bool,
+}
+
+/// An additional domain name of the subscription.
+struct Alias {
+    name: String,
+    records: Records,
+    /// Plesk redirected its visitors to the main domain, with the path they asked for.
+    redirects: bool,
+}
+
+/// An additional FTP account: a system user of its own, confined to a folder.
+struct FtpUser {
+    name: String,
+    home: Option<String>,
+    hash: Option<String>,
+}
+
+/// A scheduled task of the subscription's system user.
+struct Task {
+    active: bool,
+    /// `exec` runs a command; `http` fetches an address and `php` runs a script.
+    kind: String,
+    schedule: String,
+    command: String,
+    /// The address Plesk mailed the task's output to.
+    mailed: Option<String>,
 }
 
 #[derive(Default)]
 struct Subscription {
     site: Site,
     sysuser: Option<String>,
+    /// The system user's password, hashed.
+    password: Option<String>,
     ip: Option<String>,
-    aliases: Vec<(String, Records)>,
+    aliases: Vec<Alias>,
     sites: Vec<Site>,
     databases: Vec<(String, String, DbUsers)>,
-    ftp_users: usize,
+    ftp: Vec<FtpUser>,
+    tasks: Vec<Task>,
 }
 
 #[derive(Default)]
@@ -149,6 +204,74 @@ fn stored_hash(n: Option<Node<'_, '_>>) -> Option<String> {
         .flatten()
 }
 
+/// A login's password ready for the scheme check: a `crypt` hash as it is, and a `plain`
+/// password as the hash this server makes of it. A `sym` one cannot be read: None.
+fn login_hash(n: Option<Node<'_, '_>>) -> Option<String> {
+    let n = n?;
+    match n.attribute("type") {
+        Some("plain") => n
+            .text()
+            .filter(|t| !t.is_empty())
+            .map(xpanel_os::service_password::hash),
+        _ => stored_hash(Some(n)),
+    }
+}
+
+/// Text Plesk wrote as base64, when it is UTF-8.
+fn base64_text(raw: &str) -> Option<String> {
+    use base64::Engine;
+    let packed: String = raw.split_whitespace().collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(packed).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn read_reply(a: Node<'_, '_>) -> Reply {
+    let limit = |name: &str| {
+        kids(a, "autoresponder-limit")
+            .find(|l| l.attribute("name") == Some(name))
+            .and_then(body_text)
+    };
+    Reply {
+        on: a.attribute("status") == Some("on"),
+        subject: a
+            .attribute("subject")
+            .and_then(base64_text)
+            .unwrap_or_default(),
+        text: kid(a, &["text"])
+            .and_then(body_text)
+            .and_then(|t| base64_text(&t))
+            .unwrap_or_default(),
+        html: a.attribute("content-type") == Some("text/html"),
+        per_day: limit("ans-freq").and_then(|n| n.parse().ok()),
+        end: limit("end-date"),
+    }
+}
+
+fn read_task(t: Node<'_, '_>) -> Task {
+    let field = |name: &str| t.attribute(name).unwrap_or_default().trim().to_owned();
+    let minute = field("minute");
+    // A keyword (`@daily`) is written in the minute field, with the other fields empty.
+    let schedule = if minute.starts_with('@') {
+        minute
+    } else {
+        ["minute", "hour", "day-of-month", "month", "day-of-week"]
+            .map(field)
+            .join(" ")
+    };
+    let command = [field("command"), field("arguments")]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Task {
+        active: t.attribute("is-active") != Some("false"),
+        kind: field("type"),
+        schedule,
+        command,
+        mailed: attr(t, "email").filter(|_| !matches!(t.attribute("notify"), None | Some("ignore"))),
+    }
+}
+
 /// The cids of `kind` below `n` that are its own, not those of a site nested in it.
 fn own_cids<'a>(n: Node<'a, 'a>, kind: &'a str) -> impl Iterator<Item = Node<'a, 'a>> {
     n.descendants().filter(move |c| {
@@ -207,9 +330,26 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
         www_root: kid(n, &["phosting"]).and_then(|p| attr(p, "www-root")),
         php: kid(n, &["phosting", "limits-and-permissions", "scripting"])
             .and_then(|s| attr(s, "php_handler_id")),
+        suspended: kid(n, &["properties", "status"])
+            .is_some_and(|st| st.children().any(|c| c.is_element() && !c.has_tag_name("enabled"))),
+        forward: kid(n, &["shosting"]).and_then(|h| {
+            let code = kid(h, &["httpcode"]).and_then(body_text);
+            Some((kid(h, &["url"]).and_then(body_text)?, code.unwrap_or_default()))
+        }),
+        framed: kid(n, &["fhosting"]).is_some(),
         ..Site::default()
     };
     site.records = records_of(kid(n, &["properties", "dns-zone"]));
+    for (kind, held) in [
+        ("conf", Content::WebConfig(name.clone())),
+        ("apache-files", Content::WebConfig(name.clone())),
+        ("logs", Content::Records),
+        ("statistics", Content::Records),
+    ] {
+        for path in cids(dir, n, kind) {
+            content.entry(path).or_insert_with(|| held.clone());
+        }
+    }
     if let Some(ph) = kid(n, &["phosting"]) {
         for path in cids(dir, ph, "pd") {
             // A site's own archive keeps its place when a nested site names the same file.
@@ -245,6 +385,22 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
     }
     if let Some(ms) = kid(n, &["mailsystem"]) {
         site.catch_all = kid(ms, &["preferences", "catch-all"]).and_then(body_text);
+        // The domain's mail archive is listed here too; each mailbox names its folder in it.
+        for path in cids(dir, ms, "domainmail") {
+            content
+                .entry(path)
+                .or_insert_with(|| Content::Mailbox(name.clone(), BTreeMap::new()));
+        }
+        if let Some(keys) = kid(ms, &["preferences", "domain-keys"])
+            && keys.attribute("state") == Some("true")
+            && let Some(selector) = attr(keys, "active-selector")
+        {
+            for path in cids(dir, keys, "key") {
+                content
+                    .entry(path)
+                    .or_insert_with(|| Content::Dkim(name.clone(), selector.clone()));
+            }
+        }
         for u in kid(ms, &["mailusers"])
             .into_iter()
             .flat_map(|m| kids(m, "mailuser"))
@@ -281,14 +437,15 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
                 name: local.clone(),
                 mailbox: on(kid(u, &["preferences", "mailbox"]), "enabled", "false"),
                 quota: attr(u, "mailbox-quota").and_then(|q| q.parse().ok()),
-                hash: stored_hash(kid(u, &["properties", "password"])),
+                hash: login_hash(kid(u, &["properties", "password"])),
                 aliases: texts("alias"),
                 redirects,
-                autoreply: prefs.is_some_and(|p| {
-                    p.descendants().any(|a| {
-                        a.has_tag_name("autoresponder") && a.attribute("status") == Some("on")
-                    })
-                }),
+                replies: prefs
+                    .into_iter()
+                    .flat_map(|p| p.descendants())
+                    .filter(|a| a.has_tag_name("autoresponder"))
+                    .map(read_reply)
+                    .collect(),
             });
         }
     }
@@ -331,18 +488,40 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
             }
             let mut site = read_site(d, dir, &mut p.content);
             site.www_root = attr(ph, "www-root");
+            let sysuser = kid(ph, &["preferences", "sysuser"]);
             let mut sub = Subscription {
-                sysuser: kid(ph, &["preferences", "sysuser"]).and_then(|u| attr(u, "name")),
+                sysuser: sysuser.and_then(|u| attr(u, "name")),
+                password: login_hash(sysuser.and_then(|u| kid(u, &["password"]))),
                 ip: kid(d, &["properties", "ip", "ip-address"]).and_then(body_text),
                 aliases: kid(d, &["preferences"])
                     .into_iter()
                     .flat_map(|pr| kids(pr, "domain-alias"))
                     .filter_map(|a| {
-                        let name = attr(a, "name")?.to_ascii_lowercase();
-                        Some((name, records_of(kid(a, &["dns-zone"]))))
+                        Some(Alias {
+                            name: attr(a, "name")?.to_ascii_lowercase(),
+                            records: records_of(kid(a, &["dns-zone"])),
+                            redirects: a.attribute("seo-redirect") == Some("true"),
+                        })
                     })
                     .collect(),
-                ftp_users: kid(ph, &["ftpusers"]).map_or(0, |f| kids(f, "ftpuser").count()),
+                ftp: kid(ph, &["ftpusers"])
+                    .into_iter()
+                    .flat_map(|f| kids(f, "ftpuser"))
+                    .filter_map(|f| {
+                        let user = kid(f, &["sysuser"]);
+                        Some(FtpUser {
+                            name: attr(f, "name")?,
+                            home: user.and_then(|u| attr(u, "home")),
+                            hash: login_hash(user.and_then(|u| kid(u, &["password"]))),
+                        })
+                    })
+                    .collect(),
+                tasks: sysuser
+                    .and_then(|u| kid(u, &["scheduled-tasks"]))
+                    .into_iter()
+                    .flat_map(|t| kids(t, "scheduled-task"))
+                    .map(read_task)
+                    .collect(),
                 ..Subscription::default()
             };
             for path in cids(dir, ph, "user-data") {
@@ -575,6 +754,34 @@ fn on_content(
             }
             Ok(())
         }),
+        Content::Dkim(domain, selector) => w.nested(body, &mut |w, e, body| {
+            if e.kind == Kind::File
+                && e.path.trim_start_matches("./") == selector
+                && let Some(pem) = w.pem(body, &e.path)?
+                && pem.contains("PRIVATE KEY-----")
+            {
+                w.s.dkim.insert(domain.clone(), (selector.clone(), pem));
+            }
+            Ok(())
+        }),
+        Content::WebConfig(site) => {
+            let mut files = 0;
+            w.nested(body, &mut |_, e, _| {
+                files += usize::from(e.kind == Kind::File);
+                Ok(())
+            })?;
+            if files > 0 {
+                w.s.warn(
+                    "web-config-not-imported",
+                    format!(
+                        "{site} has {files} files of web server settings Plesk kept outside its folder; they are not imported, so set what the site needs in its .htaccess or its settings here"
+                    ),
+                    Some(&e.path),
+                );
+            }
+            Ok(())
+        }
+        Content::Records => Ok(()),
         Content::Dump(db) => {
             // The dump is either one compressed SQL file or an archive holding it.
             let mut r = unpacked(body)?;
@@ -634,6 +841,12 @@ fn on_entry(
     }
     if let Some(c) = p.content.get(&e.path) {
         return on_content(p, places, w, c, e, body);
+    }
+    // The backup's own lists of what it holds.
+    if e.path.starts_with(".discovered/")
+        || matches!(e.path.as_str(), "dump-header" | "dump-index" | "archive-index")
+    {
+        return Ok(());
     }
     let name = e.path.rsplit('/').next().unwrap_or(&e.path);
     let kind = name
@@ -750,14 +963,21 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         .first()
         .map(|d| d.doc_root.clone())
         .unwrap_or_default();
+    // A suspended subscription holds its sites by itself.
+    let account_off = sub.site.suspended;
     let mut sites: Vec<&Site> = sub.sites.iter().collect();
     sites.sort_by_key(|x| (x.name.matches('.').count(), x.name.clone()));
+    let mut wildcards = Vec::new();
     for site in &sites {
+        let root = root_of(site.www_root.as_ref(), &site.name);
+        if let Some(base) = site.name.strip_prefix("*.") {
+            wildcards.push((base, root));
+            continue;
+        }
         let (kind, parent) = match parent_of(&domains, &site.name) {
             Some(parent) => ("subdomain", Some(parent)),
             None => ("addon", None),
         };
-        let root = root_of(site.www_root.as_ref(), &site.name);
         add_domain(
             s,
             &mut domains,
@@ -767,17 +987,49 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             &root,
             php(site),
         );
+        if site.suspended
+            && !account_off
+            && let Some(planned) = domains.iter_mut().find(|d| d.name == site.name)
+        {
+            planned.suspended = true;
+        }
+        if let Some((to, code)) = &site.forward {
+            set_redirect(s, &mut domains, &site.name, to, code);
+        }
+        if site.framed {
+            s.warn(
+                "redirect-not-imported",
+                format!(
+                    "{} showed another address inside a frame at the source; it gets an empty site here",
+                    clip(&site.name, 100)
+                ),
+                None,
+            );
+        }
     }
-    for (alias, _) in &sub.aliases {
+    for (base, root) in &wildcards {
+        add_wildcard(s, &mut domains, base, Some(root));
+    }
+    for alias in &sub.aliases {
         add_domain(
             s,
             &mut domains,
-            alias,
+            &alias.name,
             "alias",
             Some(&primary),
             &primary_root,
             None,
         );
+        if alias.redirects {
+            s.warn(
+                "alias-redirect-not-kept",
+                format!(
+                    "{} sent its visitors on to {primary} at the source, keeping the path they asked for; a redirect here keeps no path, so it serves the same site under its own name",
+                    clip(&alias.name, 100)
+                ),
+                None,
+            );
+        }
     }
     if domains.is_empty() {
         return Err(invalid("the archive has no valid main domain"));
@@ -793,11 +1045,28 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             None,
         );
     }
-    s.warn(
-        "password-not-kept",
-        "the account password is not imported; a reset is required",
-        None,
-    );
+    s.suspended = account_off;
+    // Plesk keeps the system user's password, not the customer's sign-in to Plesk.
+    s.account_shadow = sub
+        .password
+        .as_deref()
+        .and_then(|h| kept_hash(s, Login::Account, h));
+    if s.account_shadow.is_some() {
+        s.warn(
+            "account-password-kept",
+            format!(
+                "the account signs in here with the password of the Plesk system user {}",
+                clip(&s.source_user, 64)
+            ),
+            None,
+        );
+    } else if sub.password.is_none() {
+        s.warn(
+            "password-not-kept",
+            "the account password is not imported; a reset is required",
+            None,
+        );
+    }
     let account = account_json(
         s,
         &primary,
@@ -850,7 +1119,7 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let mut zones = Vec::new();
     let mut mail = Vec::new();
     let named = all.iter().map(|site| (&site.name, &site.records));
-    for (zone, held) in named.chain(sub.aliases.iter().map(|(name, r)| (name, r))) {
+    for (zone, held) in named.chain(sub.aliases.iter().map(|a| (&a.name, &a.records))) {
         if !own.contains(zone) {
             continue;
         }
@@ -894,13 +1163,10 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         }
         let mut forwards: Vec<(String, Vec<String>)> = Vec::new();
         for u in &site.mail {
-            if u.autoreply {
-                s.warn_once(
-                    "autoresponders",
-                    "autoresponders-not-imported",
-                    "autoresponders and vacation messages are not imported; set them again",
-                    None,
-                );
+            let address = format!("{}@{}", u.name, site.name);
+            // Plesk writes a switched-off one with no text for a mailbox that never had any.
+            for r in u.replies.iter().filter(|r| r.on || !r.text.trim().is_empty()) {
+                reply(s, &own, &address, r);
             }
             if u.mailbox {
                 s.mail_passwd
@@ -912,7 +1178,11 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                     .entry(site.name.clone())
                     .or_default()
                     .insert(u.name.clone(), quota);
-                if let Some(h) = u.hash.as_deref().and_then(crypt_hash) {
+                if let Some(h) = u
+                    .hash
+                    .as_deref()
+                    .and_then(|h| kept_hash(s, Login::Mailbox, h))
+                {
                     s.mail_shadow
                         .entry(site.name.clone())
                         .or_default()
@@ -944,19 +1214,49 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             mail.push(forwarders_json(s, &site.name, forwards, default));
         }
     }
-    let mailboxes = build_mailboxes(s, &own);
-    if sub.ftp_users > 0 {
+    let mut mailboxes = build_mailboxes(s, &own);
+    let mut ftp_accounts = Vec::new();
+    let vhost = format!("/var/www/vhosts/{primary}");
+    for f in &sub.ftp {
+        let rel = f.home.as_deref().and_then(|h| home_rel(h, &vhost));
+        // An FTP account here is an address: it takes the domain whose folder holds its own.
+        let domain = domains
+            .iter()
+            .filter(|d| d.kind != "alias")
+            .filter(|d| {
+                rel.as_deref().is_some_and(|r| {
+                    r == d.doc_root || r.starts_with(&format!("{}/", d.doc_root))
+                })
+            })
+            .max_by_key(|d| d.doc_root.len())
+            .map_or(primary.as_str(), |d| d.name.as_str());
+        let login = format!("{}@{domain}", f.name.to_ascii_lowercase());
         s.warn(
-            "ftp-accounts-not-imported",
-            "FTP accounts are not imported; recreate them",
+            "ftp-account-renamed",
+            format!(
+                "FTP account {} signs in as {} here",
+                clip(&f.name, 64),
+                clip(&login, 100)
+            ),
             None,
         );
+        let hash = f.hash.as_deref().and_then(|h| kept_hash(s, Login::Ftp, h));
+        super::add_ftp(
+            s,
+            &own,
+            &mut mailboxes,
+            &mut ftp_accounts,
+            &login,
+            rel,
+            hash,
+        );
     }
-    let logins: Vec<&Value> = mailboxes.iter().collect();
+    let logins: Vec<&Value> = mailboxes.iter().chain(&ftp_accounts).collect();
     password_notices(s, &db_users, &logins);
+    tasks(s, &sub.tasks);
     s.warn(
         "plesk-items-not-imported",
-        "Plesk scheduled tasks, limits, mailing lists and web users are not imported; recreate them after the import",
+        "Plesk mailing lists, web users and the limits of the service plan are not imported; set them here after the import",
         None,
     );
     w.dns_leftovers(
@@ -968,8 +1268,16 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                 &["A", "AAAA", "CNAME"],
                 "Plesk's mailing list pages; mailing lists here have no site of their own",
             ),
-            ("default._domainkey", &["TXT"], super::formats::OLD_DKIM),
         ],
+    );
+    // A domain whose key came along keeps signing under the selector its zone publishes.
+    let rekeyed: Vec<&Value> = zones
+        .iter()
+        .filter(|z| z["zone"].as_str().is_none_or(|d| !w.s.dkim.contains_key(d)))
+        .collect();
+    w.dns_leftovers(
+        rekeyed,
+        &[("default._domainkey", &["TXT"], super::formats::OLD_DKIM)],
     );
     let planned = Planned {
         account,
@@ -979,10 +1287,119 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         remote: Vec::new(),
         zones,
         mailboxes,
-        ftp_accounts: Vec::new(),
+        ftp_accounts,
         mail,
     };
     w.finish(planned, now_iso)
+}
+
+/// One autoresponder of `address`. Plesk answers a sender a number of times a day; here a
+/// sender is answered again after a number of hours.
+fn reply(s: &mut ReadState, own: &BTreeSet<String>, address: &str, r: &Reply) {
+    // Plesk's default subject repeats the subject of the message it answers.
+    let own_subject = r.subject.replace("<request_subject>", "");
+    let subject = match own_subject.trim().trim_end_matches(':').trim() {
+        "" | "Re" => "Automatic reply",
+        _ => own_subject.trim(),
+    };
+    if r.subject.contains("<request_subject>") {
+        s.warn(
+            "autoresponder-subject-changed",
+            format!(
+                "the autoresponder of {} answered with the subject of each message; here its subject is \"{subject}\"",
+                clip(address, 100)
+            ),
+            None,
+        );
+    }
+    let end = r.end.as_deref().and_then(|day| match day_end(day) {
+        Some(end) => Some(end),
+        None => {
+            s.warn(
+                "autoresponder-end-not-kept",
+                format!(
+                    "the autoresponder of {} stops on {} at the source; that day is not kept, so switch it off then",
+                    clip(address, 100),
+                    clip(day, 40)
+                ),
+                None,
+            );
+            None
+        }
+    });
+    add_responder(
+        s,
+        own,
+        Responder {
+            address,
+            enabled: r.on,
+            subject,
+            body: &r.text,
+            html: r.html,
+            start: None,
+            end,
+            interval_hours: r.per_day.filter(|n| *n > 0).map(|n| (24 / n).max(1)),
+        },
+    );
+}
+
+/// The end of a `YYYY-MM-DD` day in seconds of the Unix epoch, UTC.
+fn day_end(day: &str) -> Option<i64> {
+    let mut parts = day.trim().splitn(3, '-');
+    let year = parts.next()?.parse().ok()?;
+    let month = time::Month::try_from(parts.next()?.parse::<u8>().ok()?).ok()?;
+    let date = time::Date::from_calendar_date(year, month, parts.next()?.parse().ok()?).ok()?;
+    Some(date.midnight().assume_utc().unix_timestamp() + 86_400)
+}
+
+/// The subscription's scheduled tasks as the cron lines the plan is built from. Each arrives
+/// paused, like every imported cron job.
+fn tasks(s: &mut ReadState, tasks: &[Task]) {
+    let mut lines = Vec::new();
+    let (mut off, mut mailed) = (Vec::new(), BTreeSet::new());
+    for t in tasks {
+        if t.kind != "exec" {
+            s.warn(
+                "scheduled-task-not-imported",
+                format!(
+                    "the Plesk scheduled task \"{}\" of type {} is not imported; recreate it",
+                    clip(&t.command, 80),
+                    clip(&t.kind, 20)
+                ),
+                None,
+            );
+            continue;
+        }
+        if !t.active {
+            off.push(clip(&t.command, 60));
+        }
+        mailed.extend(t.mailed.as_deref().map(|m| clip(m, 100)));
+        lines.push(format!("{} {}", t.schedule, t.command));
+    }
+    if !lines.is_empty() {
+        s.cron = Some(lines.join("\n"));
+    }
+    if !off.is_empty() {
+        s.warn(
+            "cron-off-at-source",
+            format!(
+                "these scheduled tasks were switched off at the source; leave them paused: {}",
+                clip(&off.join("; "), 400)
+            ),
+            None,
+        );
+    }
+    if !mailed.is_empty() {
+        let to: Vec<String> = mailed.into_iter().collect();
+        s.warn(
+            "cron-notify-not-imported",
+            format!(
+                "Plesk mailed the output of some scheduled tasks to {}; here the account has one address for cron mail, so set it in Cron Jobs",
+                clip(&to.join(", "), 300)
+            ),
+            None,
+        );
+    }
 }
 
 /// Plesk's own items in the home.
@@ -1194,7 +1611,7 @@ mod tests {
         let c = codes(plan);
         for code in [
             "dns-record-skipped",
-            "ftp-accounts-not-imported",
+            "ftp-account-skipped",
             "unsupported-item",
             "plesk-items-not-imported",
             "password-not-kept",
@@ -1366,7 +1783,12 @@ mod tests {
             "httpdocs/team/open is protected here; 1 of its 2 users"
         ));
         assert!(warned("protected-directory-open", "httpdocs/my files"));
-        assert!(warned("autoresponders-not-imported", ""));
+        // Switched on without a message: nothing this server could send.
+        assert!(warned(
+            "autoresponder-not-imported",
+            "info@shop.example is not imported: it has no subject or no message"
+        ));
+        assert_eq!(plan["autoresponders"], json!([]));
         assert!(!warned("unsupported-item", "backup_pd"));
     }
 
