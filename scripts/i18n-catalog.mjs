@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Locale catalog validator for apps/ui/src/lib/locales/{en,ar}.json.
+// Locale catalog validator for apps/ui/src/lib/locales/{en,ar}.json and scripts/install-command/{en,ar}.json.
 //
 //   node scripts/i18n-catalog.mjs check   verify EN/AR key parity, non-empty Arabic strings,
 //                                         ASCII 0-9 digits, placeholder parity, and UI key usage.
@@ -11,6 +11,8 @@ const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 export const UI_LOCALES_DIR = join(ROOT, 'apps/ui/src/lib/locales')
 export const UI_SOURCE_DIR = join(ROOT, 'apps/ui/src')
 
+// Catalog pairs outside the SPA, checked the same way: the install command page.
+const OTHER_CATALOG_DIRS = ['scripts/install-command']
 const NON_ASCII_DIGIT_RE = /[\u0660-\u0669\u06F0-\u06F9]/
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g
 
@@ -68,22 +70,9 @@ function extractPlaceholders(text) {
   return [...String(text).matchAll(PLACEHOLDER_RE)].map(m => m[1]).sort()
 }
 
-export function checkI18nCatalog(root = ROOT) {
-  const localesDir = join(root, 'apps/ui/src/lib/locales')
-  const uiSrcDir = join(root, 'apps/ui/src')
-  const enPath = join(localesDir, 'en.json')
-  const arPath = join(localesDir, 'ar.json')
-
+/** EN/AR key parity, non-empty strings, ASCII 0-9 digits and placeholder parity of one catalog pair. */
+export function checkCatalogPair(enFlat, arFlat) {
   const errors = []
-  if (!existsSync(enPath)) {
-    return { passed: false, errors: [`Missing English locale catalog: ${relative(root, enPath)}`] }
-  }
-  if (!existsSync(arPath)) {
-    return { passed: false, errors: [`Missing Arabic locale catalog: ${relative(root, arPath)}`] }
-  }
-
-  const enFlat = flattenLocaleMessages(JSON.parse(readFileSync(enPath, 'utf8')))
-  const arFlat = flattenLocaleMessages(JSON.parse(readFileSync(arPath, 'utf8')))
   const enKeys = Object.keys(enFlat)
   const arKeys = Object.keys(arFlat)
 
@@ -120,6 +109,32 @@ export function checkI18nCatalog(root = ROOT) {
     if (JSON.stringify(enVars) !== JSON.stringify(arVars)) {
       errors.push(`placeholder mismatch for ${key}: en=[${enVars.join(',')}] ar=[${arVars.join(',')}]`)
     }
+  }
+  return errors
+}
+
+export function checkI18nCatalog(root = ROOT) {
+  const localesDir = join(root, 'apps/ui/src/lib/locales')
+  const uiSrcDir = join(root, 'apps/ui/src')
+  const enPath = join(localesDir, 'en.json')
+  const arPath = join(localesDir, 'ar.json')
+
+  const errors = []
+  if (!existsSync(enPath)) {
+    return { passed: false, errors: [`Missing English locale catalog: ${relative(root, enPath)}`] }
+  }
+  if (!existsSync(arPath)) {
+    return { passed: false, errors: [`Missing Arabic locale catalog: ${relative(root, arPath)}`] }
+  }
+
+  const enFlat = flattenLocaleMessages(JSON.parse(readFileSync(enPath, 'utf8')))
+  const arFlat = flattenLocaleMessages(JSON.parse(readFileSync(arPath, 'utf8')))
+  const enKeys = Object.keys(enFlat)
+  const arKeys = Object.keys(arFlat)
+  errors.push(...checkCatalogPair(enFlat, arFlat))
+  for (const dir of OTHER_CATALOG_DIRS) {
+    const read = (locale) => flattenLocaleMessages(JSON.parse(readFileSync(join(root, dir, `${locale}.json`), 'utf8')))
+    errors.push(...checkCatalogPair(read('en'), read('ar')).map((error) => `${dir}: ${error}`))
   }
 
   const usedKeys = new Map()

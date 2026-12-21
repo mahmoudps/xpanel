@@ -1,0 +1,83 @@
+{
+  "page": {
+    "title": "تثبيت xPanel",
+    "lead": "اختر طريقة التثبيت، وتبني لك الصفحة الأمر الذي تشغّله على الخادم بصلاحيات الجذر.",
+    "otherLanguage": "English"
+  },
+  "mode": {
+    "legend": "الخادم",
+    "fresh": "خادم جديد",
+    "freshHint": "خادم جديد مخصّص لـ xPanel وحده.",
+    "convert": "تحويل هذا الخادم في مكانه",
+    "convertHint": "يصبح الخادم الذي يعمل عليه cPanel أو DirectAdmin أو Plesk أو HestiaCP أو CyberPanel، أو لا تعمل عليه أي لوحة، خادمَ xPanel، وتبقى مواقعه وبريده وقواعد بياناته في أماكنها. ابدأ بتشغيل تجريبي.",
+    "cleanup": "إزالة اللوحة القديمة بعد نجاح الفحوص",
+    "noRollback": "إبقاء النتيجة إذا فشل فحص أساسي",
+    "noRollbackHint": "من دون هذا الخيار يعود الخادم كما كان إذا فشل فحص أساسي.",
+    "dryRun": "تشغيل تجريبي",
+    "dryRunHint": "يعرض الخطة ولا يغيّر شيئًا."
+  },
+  "web": {
+    "legend": "خادم الويب",
+    "engine": "محرّك الويب",
+    "engineHint": "يجهّز المثبّت هذا المحرّك، ويمكنك التبديل إلى OpenLiteSpeed لاحقًا من صفحة خادم الويب في xWHM.",
+    "engines": {
+      "apache": "Apache مع mpm-itk خلف nginx"
+    },
+    "php": "إصدار PHP للمجموعة الافتراضية",
+    "phpHint": "أضف إصدارات أخرى لاحقًا في xWHM من البرمجيات ثم PHP.",
+    "ubuntuOnly": "{version} (على Ubuntu فقط)"
+  },
+  "services": {
+    "legend": "الخدمات",
+    "mail": "البريد: Postfix وDovecot وOpenDKIM",
+    "ftp": "نقل الملفات FTP: Pure-FTPd",
+    "mariadb": "MariaDB",
+    "modsecurity": "جدار حماية تطبيقات الويب ModSecurity",
+    "dns": "خادم الأسماء DNS: PowerDNS",
+    "dnsAddress": "عنوان DNS",
+    "dnsAddressHint": "عنوان مُسنَد إلى هذا الخادم، مثل {example}."
+  },
+  "tls": {
+    "legend": "شهادة الإدارة",
+    "enable": "الحصول على شهادة Let's Encrypt للوحة",
+    "enableHint": "وجّه أسماء الإدارة الثلاثة إلى هذا الخادم أولًا.",
+    "hostname": "اسم مضيف الإدارة",
+    "hostnameHint": "مثل {example}، ويعمل عندئذٍ xWHM على {whm} وxMail على {mail}.",
+    "addresses": "عناوين الإدارة",
+    "addressesHint": "العناوين العامة للخادم، تفصل بينها مسافات.",
+    "email": "بريد التواصل الخاص بالشهادة",
+    "accept": "أوافق على شروط خدمة Let's Encrypt"
+  },
+  "release": {
+    "legend": "الإصدار",
+    "version": "رقم الإصدار",
+    "versionHint": "اتركه فارغًا لتثبيت أحدث إصدار.",
+    "archiveKey": "ملف مفتاح الأرشيف",
+    "archiveKeyHint": "فقط عندما لا ينشر الإصدار مفتاح الأرشيف: ملف المفتاح الذي تسلّمته من الناشر، على الخادم."
+  },
+  "output": {
+    "title": "أمر التثبيت",
+    "invalid": "صحّح الحقول المعلَّمة ليظهر الأمر.",
+    "oneLineTitle": "أمر بسطر واحد",
+    "oneLineHint": "شغّله على الخادم بصلاحيات الجذر، أو بمستخدم يملك sudo.",
+    "stepsTitle": "التنزيل ثم التحقق ثم التشغيل",
+    "stepsHint": "يتحقق من {script} مقابل ملف {sums} للإصدار. اقرأ السكربت قبل أن تشغّل السطر الأخير.",
+    "copy": "نسخ",
+    "copied": "تم النسخ",
+    "copyFailed": "تعذّر النسخ. حدّد النص وانسخه يدويًا."
+  },
+  "errors": {
+    "dnsAddress": "أدخل عنوان IPv4 أو IPv6.",
+    "hostname": "أدخل اسم مضيف مثل {example}.",
+    "addresses": "أدخل عنوان IPv4 أو IPv6 واحدًا أو أكثر.",
+    "acmeEmail": "أدخل عنوان بريد إلكتروني.",
+    "acceptAcmeTerms": "وافق على الشروط للحصول على الشهادة.",
+    "version": "أدخل إصدارًا مثل {example}.",
+    "archiveKey": "أدخل مسارًا كاملًا مثل {example}."
+  },
+  "footer": {
+    "note": "ينزّل الأمر {script}، الذي يتحقق من بصمة SHA-256 للإصدار ومن توقيع الناشر قبل أن يشغّل المثبّت. ما زال xPanel قبل الإطلاق، فثبّته فقط على خادم مخصّص له.",
+    "source": "تُقرأ الخيارات وإصدارات PHP من {source}.",
+    "guide": "دليل التثبيت"
+  }
+}

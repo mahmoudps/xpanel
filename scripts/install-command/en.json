@@ -1,0 +1,83 @@
+{
+  "page": {
+    "title": "Install xPanel",
+    "lead": "Choose how to install. The page builds the command you run as root on the server.",
+    "otherLanguage": "العربية"
+  },
+  "mode": {
+    "legend": "Server",
+    "fresh": "A new server",
+    "freshHint": "A fresh server dedicated to xPanel.",
+    "convert": "Convert this server in place",
+    "convertHint": "A server running cPanel, DirectAdmin, Plesk, HestiaCP, CyberPanel or no panel becomes an xPanel server; its sites, mail and databases stay where they are. Start with a dry run.",
+    "cleanup": "Remove the old panel after the checks pass",
+    "noRollback": "Keep the result when a critical check fails",
+    "noRollbackHint": "Without this, a failed critical check puts the server back as it was.",
+    "dryRun": "Dry run",
+    "dryRunHint": "Shows the plan and changes nothing."
+  },
+  "web": {
+    "legend": "Web server",
+    "engine": "Web engine",
+    "engineHint": "The installer sets up this engine. You can switch to OpenLiteSpeed later in xWHM, on the Web Server page.",
+    "engines": {
+      "apache": "Apache with mpm-itk behind nginx"
+    },
+    "php": "PHP version of the default pool",
+    "phpHint": "Add more versions later in xWHM, under Software, PHP.",
+    "ubuntuOnly": "{version} (Ubuntu only)"
+  },
+  "services": {
+    "legend": "Services",
+    "mail": "Mail: Postfix, Dovecot and OpenDKIM",
+    "ftp": "FTP: Pure-FTPd",
+    "mariadb": "MariaDB",
+    "modsecurity": "ModSecurity web application firewall",
+    "dns": "DNS: PowerDNS",
+    "dnsAddress": "DNS address",
+    "dnsAddressHint": "An address assigned to this server, such as {example}."
+  },
+  "tls": {
+    "legend": "Management certificate",
+    "enable": "Get a Let's Encrypt certificate for the panel",
+    "enableHint": "Point the three management names at this server first.",
+    "hostname": "Management host name",
+    "hostnameHint": "Such as {example}. xWHM and xMail then answer at {whm} and {mail}.",
+    "addresses": "Management addresses",
+    "addressesHint": "The server's public addresses, separated by spaces.",
+    "email": "Certificate contact email",
+    "accept": "I accept the Let's Encrypt terms of service"
+  },
+  "release": {
+    "legend": "Release",
+    "version": "Release version",
+    "versionHint": "Leave it empty to install the latest release.",
+    "archiveKey": "Archive key file",
+    "archiveKeyHint": "Only when the release publishes no archive key: the key file you received from the publisher, on the server."
+  },
+  "output": {
+    "title": "Install command",
+    "invalid": "Correct the marked fields to get the command.",
+    "oneLineTitle": "One-line command",
+    "oneLineHint": "Run it on the server as root, or as a user with sudo.",
+    "stepsTitle": "Download, verify, then run",
+    "stepsHint": "Checks {script} against the release's {sums}. Read the script before you run the last line.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Could not copy. Select the text and copy it manually."
+  },
+  "errors": {
+    "dnsAddress": "Enter an IPv4 or IPv6 address.",
+    "hostname": "Enter a host name such as {example}.",
+    "addresses": "Enter one or more IPv4 or IPv6 addresses.",
+    "acmeEmail": "Enter an email address.",
+    "acceptAcmeTerms": "Accept the terms to get the certificate.",
+    "version": "Enter a version such as {example}.",
+    "archiveKey": "Enter a full path such as {example}."
+  },
+  "footer": {
+    "note": "The command downloads {script}, which checks the release's SHA-256 and publisher signature before it runs the installer. xPanel is prelaunch: install it only on a server dedicated to it.",
+    "source": "The options and PHP versions are read from {source}.",
+    "guide": "Installation guide"
+  }
+}

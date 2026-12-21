@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Build the one-line command that installs xPanel from its signed GitHub release.">
+<title>Install xPanel</title>
+<style>
+/* TOKENS */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 14px/22px var(--font-en); }
+html[lang="ar"] body { font-family: var(--font-ar); line-height: 24px; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.page { max-inline-size: 1280px; margin-inline: auto; padding: 16px; }
+@media (min-width: 768px) { .page { padding: 32px 24px; } }
+.top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; margin-block-end: 32px; }
+.top-text { flex: 1 1 320px; min-inline-size: 0; }
+.brand { margin: 0 0 8px; font-weight: 600; color: var(--accent); }
+h1 { margin: 0 0 8px; font-size: 26px; line-height: 34px; font-weight: 600; }
+.lead { margin: 0; max-inline-size: 72ch; color: var(--text-2); }
+.layout { display: grid; gap: 24px; }
+@media (min-width: 960px) {
+  .layout { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: start; }
+  .output { position: sticky; inset-block-start: 24px; }
+}
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card); padding: 16px; }
+@media (min-width: 768px) { .card { padding: 24px; } }
+form { display: grid; gap: 32px; }
+fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: grid; gap: 16px; }
+legend { padding: 0; margin-block-end: 16px; font-size: 16px; line-height: 24px; font-weight: 600; }
+.grid { display: grid; gap: 16px; }
+@media (min-width: 600px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.field { display: grid; gap: 8px; align-content: start; min-inline-size: 0; }
+.field > label { font-weight: 500; }
+.hint, .error { margin: 0; font-size: 13px; line-height: 20px; color: var(--muted); }
+.error { color: var(--bad); }
+input[type="text"], select {
+  inline-size: 100%; min-block-size: var(--target); padding: 8px 12px; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-control);
+}
+input[aria-invalid="true"] { border-color: var(--bad); }
+.choice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; row-gap: 4px; align-items: start; min-block-size: var(--target); padding-block: 10px; }
+.choice input { inline-size: 20px; block-size: 20px; margin: 2px 0 0; accent-color: var(--accent-fill); }
+.choice .hint { grid-column: 2; }
+.choice label { font-weight: 500; }
+.nested { display: grid; gap: 16px; padding-inline-start: 32px; }
+.output { display: grid; gap: 24px; }
+.block { display: grid; gap: 8px; }
+.block h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+.code { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--code); color: var(--code-text); }
+.code-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; background: var(--subtle); border-block-end: 1px solid var(--line); color: var(--text); }
+.code-bar span { flex: 1 1 auto; font: 600 13px/20px var(--font-mono); color: var(--accent); }
+pre { margin: 0; padding: 16px; font: 13px/24px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; unicode-bidi: isolate; }
+pre:focus-visible { outline-offset: -2px; }
+button {
+  min-block-size: var(--target); min-inline-size: var(--target); padding: 8px 16px; font: inherit; font-weight: 500; cursor: pointer;
+  color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-control);
+}
+button:hover { background: var(--sunken); }
+button:disabled { cursor: not-allowed; opacity: 0.6; }
+.invalid { margin: 0; padding: 12px 16px; border: 1px solid var(--warn-line); border-radius: var(--radius-control); background: var(--warn-soft); color: var(--warn); }
+.sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+footer { margin-block-start: 32px; display: grid; gap: 8px; color: var(--muted); font-size: 13px; line-height: 20px; }
+footer p { margin: 0; max-inline-size: 72ch; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="top-text">
+      <p class="brand"><bdi lang="en" dir="ltr">xPanel</bdi></p>
+      <h1 data-i18n="page.title">Install xPanel</h1>
+      <p class="lead" data-i18n="page.lead">Choose how to install. The page builds the command to run as root on the server.</p>
+    </div>
+    <button type="button" id="language" data-i18n="page.otherLanguage">العربية</button>
+  </header>
+  <main class="layout">
+    <form id="options" class="card" novalidate>
+      <fieldset>
+        <legend data-i18n="mode.legend">Server</legend>
+        <div class="choice">
+          <input type="radio" name="mode" id="mode-fresh" value="fresh" checked aria-describedby="mode-fresh-hint">
+          <label for="mode-fresh" data-i18n="mode.fresh">A new server</label>
+          <p class="hint" id="mode-fresh-hint" data-i18n="mode.freshHint">A fresh server dedicated to xPanel.</p>
+        </div>
+        <div class="choice">
+          <input type="radio" name="mode" id="mode-convert" value="convert" aria-describedby="mode-convert-hint">
+          <label for="mode-convert" data-i18n="mode.convert">Convert this server in place</label>
+          <p class="hint" id="mode-convert-hint" data-i18n="mode.convertHint">A server running another panel, or none, becomes an xPanel server.</p>
+        </div>
+        <div class="nested" id="convert-options" hidden>
+          <div class="choice">
+            <input type="checkbox" id="cleanupAfterVerify">
+            <label for="cleanupAfterVerify" data-i18n="mode.cleanup">Remove the old panel after the checks pass</label>
+          </div>
+          <div class="choice">
+            <input type="checkbox" id="noAutoRollback" aria-describedby="noAutoRollback-hint">
+            <label for="noAutoRollback" data-i18n="mode.noRollback">Keep the result when a critical check fails</label>
+            <p class="hint" id="noAutoRollback-hint" data-i18n="mode.noRollbackHint">Without this, a failed critical check puts the server back.</p>
+          </div>
+        </div>
+        <div class="choice">
+          <input type="checkbox" id="dryRun" aria-describedby="dryRun-hint">
+          <label for="dryRun" data-i18n="mode.dryRun">Dry run</label>
+          <p class="hint" id="dryRun-hint" data-i18n="mode.dryRunHint">Shows the plan and changes nothing.</p>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend data-i18n="web.legend">Web server</legend>
+        <div class="grid grid-2">
+          <div class="field">
+            <label for="engine" data-i18n="web.engine">Web engine</label>
+            <select id="engine" aria-describedby="engine-hint"></select>
+            <p class="hint" id="engine-hint" data-i18n="web.engineHint">Switch to OpenLiteSpeed later in xWHM.</p>
+          </div>
+          <div class="field">
+            <label for="php" data-i18n="web.php">PHP version of the default pool</label>
+            <select id="php" aria-describedby="php-hint"></select>
+            <p class="hint" id="php-hint" data-i18n="web.phpHint">Add more versions later.</p>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend data-i18n="services.legend">Services</legend>
+        <div class="grid grid-2">
+          <div class="choice"><input type="checkbox" id="mail"><label for="mail" data-i18n="services.mail">Mail</label></div>
+          <div class="choice"><input type="checkbox" id="ftp"><label for="ftp" data-i18n="services.ftp">FTP</label></div>
+          <div class="choice"><input type="checkbox" id="mariadb"><label for="mariadb" data-i18n="services.mariadb">MariaDB</label></div>
+          <div class="choice"><input type="checkbox" id="modsecurity"><label for="modsecurity" data-i18n="services.modsecurity">ModSecurity</label></div>
+          <div class="choice"><input type="checkbox" id="dns"><label for="dns" data-i18n="services.dns">DNS</label></div>
+        </div>
+        <div class="field" id="dns-field" hidden>
+          <label for="dnsAddress" data-i18n="services.dnsAddress">DNS address</label>
+          <input type="text" id="dnsAddress" dir="ltr" inputmode="text" autocomplete="off" spellcheck="false" aria-describedby="dnsAddress-hint dnsAddress-error">
+          <p class="hint" id="dnsAddress-hint" data-i18n="services.dnsAddressHint" data-example="192.0.2.10">An address assigned to this server.</p>
+          <p class="error" id="dnsAddress-error" data-i18n="errors.dnsAddress" hidden>Enter an IPv4 or IPv6 address.</p>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend data-i18n="tls.legend">Management certificate</legend>
+        <div class="choice">
+          <input type="checkbox" id="tls" aria-describedby="tls-hint">
+          <label for="tls" data-i18n="tls.enable">Get a Let's Encrypt certificate for the panel</label>
+          <p class="hint" id="tls-hint" data-i18n="tls.enableHint">Point the three management names at the server first.</p>
+        </div>
+        <div class="grid grid-2" id="tls-fields" hidden>
+          <div class="field">
+            <label for="hostname" data-i18n="tls.hostname">Management host name</label>
+            <input type="text" id="hostname" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="hostname-hint hostname-error">
+            <p class="hint" id="hostname-hint" data-i18n="tls.hostnameHint" data-example="panel.example.com" data-whm="whm.panel.example.com" data-mail="mail.panel.example.com">Such as panel.example.com.</p>
+            <p class="error" id="hostname-error" data-i18n="errors.hostname" data-example="panel.example.com" hidden>Enter a host name.</p>
+          </div>
+          <div class="field">
+            <label for="addresses" data-i18n="tls.addresses">Management addresses</label>
+            <input type="text" id="addresses" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="addresses-hint addresses-error">
+            <p class="hint" id="addresses-hint" data-i18n="tls.addressesHint">One or more addresses, separated by spaces.</p>
+            <p class="error" id="addresses-error" data-i18n="errors.addresses" hidden>Enter one or more IPv4 or IPv6 addresses.</p>
+          </div>
+          <div class="field">
+            <label for="acmeEmail" data-i18n="tls.email">Certificate contact email</label>
+            <input type="text" id="acmeEmail" dir="ltr" inputmode="email" autocomplete="email" spellcheck="false" aria-describedby="acmeEmail-error">
+            <p class="error" id="acmeEmail-error" data-i18n="errors.acmeEmail" hidden>Enter an email address.</p>
+          </div>
+          <div class="field">
+            <div class="choice">
+              <input type="checkbox" id="acceptAcmeTerms" aria-describedby="acceptAcmeTerms-error">
+              <label for="acceptAcmeTerms" data-i18n="tls.accept">I accept the Let's Encrypt terms of service</label>
+            </div>
+            <p class="error" id="acceptAcmeTerms-error" data-i18n="errors.acceptAcmeTerms" hidden>Accept the terms to get the certificate.</p>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend data-i18n="release.legend">Release</legend>
+        <div class="grid grid-2">
+          <div class="field">
+            <label for="version" data-i18n="release.version">Release version</label>
+            <input type="text" id="version" dir="ltr" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="version-hint version-error">
+            <p class="hint" id="version-hint" data-i18n="release.versionHint">Empty for the latest release.</p>
+            <p class="error" id="version-error" data-i18n="errors.version" data-example="0.1.214" hidden>Enter a version.</p>
+          </div>
+          <div class="field">
+            <label for="archiveKey" data-i18n="release.archiveKey">Archive key file</label>
+            <input type="text" id="archiveKey" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="archiveKey-hint archiveKey-error">
+            <p class="hint" id="archiveKey-hint" data-i18n="release.archiveKeyHint">Only when the release publishes no archive key.</p>
+            <p class="error" id="archiveKey-error" data-i18n="errors.archiveKey" data-example="/root/xpanel-trust/archive.key" hidden>Enter an absolute path.</p>
+          </div>
+        </div>
+      </fieldset>
+    </form>
+    <section class="output card" aria-labelledby="output-title">
+      <h2 class="sr-only" id="output-title" data-i18n="output.title">Command</h2>
+      <p class="invalid" id="invalid" role="status" data-i18n="output.invalid" hidden>Fix the marked fields to get a command.</p>
+      <div class="block">
+        <h2 id="one-line-title" data-i18n="output.oneLineTitle">One-line command</h2>
+        <p class="hint" data-i18n="output.oneLineHint">Run it on the server as root, or with sudo.</p>
+        <div class="code" dir="ltr">
+          <div class="code-bar"><span lang="en">bash</span><button type="button" data-copy="one-line" aria-describedby="one-line-title" data-i18n="output.copy">Copy</button></div>
+          <pre id="one-line" tabindex="0" role="region" aria-labelledby="one-line-title"></pre>
+        </div>
+      </div>
+      <div class="block">
+        <h2 id="steps-title" data-i18n="output.stepsTitle">Download, verify, then run</h2>
+        <p class="hint" data-i18n="output.stepsHint" data-script="xpanel-install.sh" data-sums="SHA256SUMS">Checks the script against the release's SHA256SUMS.</p>
+        <div class="code" dir="ltr">
+          <div class="code-bar"><span lang="en">bash</span><button type="button" data-copy="steps" aria-describedby="steps-title" data-i18n="output.copy">Copy</button></div>
+          <pre id="steps" tabindex="0" role="region" aria-labelledby="steps-title"></pre>
+        </div>
+      </div>
+      <p class="sr-only" id="copy-status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+  <footer>
+    <p data-i18n="footer.note" data-script="xpanel-install.sh">The command runs xpanel-install.sh, which checks the release before it runs the installer.</p>
+    <p data-i18n="footer.source" data-source="scripts/install.sh">The options come from scripts/install.sh.</p>
+    <p><a href="https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md" data-i18n="footer.guide">Installation guide</a></p>
+  </footer>
+</div>
+<script>
+/* SCRIPT */
+</script>
+</body>
+</html>

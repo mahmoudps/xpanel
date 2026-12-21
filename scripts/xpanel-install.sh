@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# Installs xPanel from a GitHub release in one line (docs/INSTALL.md):
+#
+#   curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- [options]
+#
+# It downloads one signed release, checks the archive's SHA-256 and the publisher's Ed25519 signature
+# against the keys pinned in PUBLISHER_KEYS, and only then runs that release's scripts/install.sh with
+# the options. Nothing downloaded runs before both checks pass, and every failure stops the run.
+# The whole script is functions until its last line, so a download cut short runs nothing.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+REPOSITORY_URL="https://github.com/mahmoudps/xpanel"
+DOWNLOAD_PROTOCOLS="=https"
+RELEASE_DIR="/root/xpanel-release"
+OS_RELEASE_FILE="/etc/os-release"
+# The publisher's Ed25519 public keys, one to eight: "<key id> <base64 DER SubjectPublicKeyInfo>".
+# A release signed by a key missing here is refused.
+PUBLISHER_KEYS=()
+ARCHIVE_KEY_ASSET="xpanel-release-archive.key"
+
+die() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+say() {
+  echo "==> $*"
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- [options]
+       sudo bash xpanel-install.sh [options]
+
+Options of this script:
+  --version=X.Y.Z      Install this release instead of the latest one.
+  --archive-key=FILE   The archive key from the publisher, when the release publishes none.
+  --help               Show this text.
+
+Every other option goes to the release's scripts/install.sh, for example --dry-run, --migrate-in-place,
+--php=8.3, --with-mail, --with-dns --dns-address=IP, --with-ftp, --with-mariadb, --with-modsecurity and
+--management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms.
+This script supplies the release inputs (--new-install, --artifact, --artifact-sha256, --release-keys-file,
+--signing-key, --key-id) itself. Build a command at https://mahmoudps.github.io/xpanel/install/.
+USAGE
+}
+
+machine() {
+  uname -m
+}
+
+parse_options() {
+  VERSION=""
+  ARCHIVE_KEY=""
+  INSTALL_ARGS=()
+  INSTALL_MODE=(--new-install)
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --version=*)
+        VERSION="${arg#*=}"
+        ;;
+      --archive-key=*)
+        ARCHIVE_KEY="${arg#*=}"
+        ;;
+      --help|-h)
+        usage
+        exit 0
+        ;;
+      --new-install|--artifact=*|--artifact-sha256=*|--sha256=*|--release-trust-file=*|--release-keys-file=*|--signing-key=*|--key-id=*)
+        die "${arg%%=*} comes from the downloaded release; leave it out."
+        ;;
+      --migrate-in-place|--resume-prepared)
+        INSTALL_MODE=()
+        INSTALL_ARGS+=("$arg")
+        ;;
+      *)
+        INSTALL_ARGS+=("$arg")
+        ;;
+    esac
+  done
+  if [[ -n "$VERSION" && ! "$VERSION" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]; then
+    die "--version takes a release version such as 0.1.214."
+  fi
+  return 0
+}
+
+# The systems scripts/install.sh installs on; test-xpanel-install.test.mjs keeps the two in step.
+check_platform() {
+  [[ "$(uname -s)" == Linux ]] || die "xPanel installs on Linux only."
+  [[ "$(machine)" == x86_64 ]] || die "xPanel releases are built for x86_64; this server is $(machine)."
+  [[ -f "$OS_RELEASE_FILE" ]] || die "Cannot read $OS_RELEASE_FILE to identify the system."
+  local key value id="" version=""
+  OS_FAMILY=""
+  while IFS='=' read -r key value; do
+    value="${value%\"}"
+    value="${value#\"}"
+    case "$key" in
+      ID) id="$value" ;;
+      VERSION_ID) version="$value" ;;
+    esac
+  done < <(grep -E '^(ID|VERSION_ID)=' "$OS_RELEASE_FILE" || true)
+  case "$id" in
+    ubuntu) [[ "$version" == 22.04 || "$version" == 24.04 ]] && OS_FAMILY=debian ;;
+    almalinux|rocky|centos) [[ "${version%%.*}" == 9 || "${version%%.*}" == 10 ]] && OS_FAMILY=rhel ;;
+  esac
+  [[ -n "${OS_FAMILY:-}" ]] \
+    || die "xPanel installs on Ubuntu 22.04 or 24.04, or AlmaLinux, Rocky Linux or CentOS Stream 9 or 10; this server is ${id:-unknown} ${version:-unknown}."
+}
+
+ensure_tools() {
+  local tool missing=()
+  for tool in curl openssl tar gzip sha256sum; do
+    command -v "$tool" > /dev/null || missing+=("$tool")
+  done
+  ((${#missing[@]})) || return 0
+  say "Installing ${missing[*]}"
+  if [[ "$OS_FAMILY" == debian ]]; then
+    apt-get update -q
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${missing[@]}"
+  else
+    dnf install -y -q "${missing[@]}"
+  fi
+}
+
+download() {
+  curl --proto "$DOWNLOAD_PROTOCOLS" --proto-redir "$DOWNLOAD_PROTOCOLS" --tlsv1.2 -fsSL --retry 3 -o "$2" -- "$1"
+}
+
+resolve_version() {
+  [[ -z "$VERSION" ]] || return 0
+  local location
+  location="$(curl --proto "$DOWNLOAD_PROTOCOLS" --proto-redir "$DOWNLOAD_PROTOCOLS" --tlsv1.2 -fsSLI \
+    -o /dev/null -w '%{url_effective}' -- "$REPOSITORY_URL/releases/latest")" \
+    || die "Cannot reach $REPOSITORY_URL/releases/latest."
+  VERSION="${location##*/releases/tag/v}"
+  [[ "$location" == */releases/tag/v* && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "$REPOSITORY_URL has no published release yet."
+}
+
+# The value of one field of the publisher manifest, which must match the pattern.
+manifest_field() {
+  local manifest="$1" name="$2" pattern="$3" content
+  content="$(< "$manifest")"
+  [[ "$content" =~ \"$name\"[[:space:]]*:[[:space:]]*\"?($pattern)\"?[[:space:]]*[,}] ]] \
+    || die "The release manifest has no valid $name."
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
+publisher_key() {
+  local wanted="$1" entry
+  for entry in "${PUBLISHER_KEYS[@]}"; do
+    if [[ "${entry%% *}" == "$wanted" ]]; then
+      printf '%s' "${entry#* }"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The keyring scripts/install.sh reads (--release-keys-file), made from PUBLISHER_KEYS.
+write_keyring() {
+  local entry separator=""
+  printf '{"schemaVersion":1,"keys":['
+  for entry in "${PUBLISHER_KEYS[@]}"; do
+    printf '%s{"keyId":"%s","algorithm":"ed25519","publicKey":"-----BEGIN PUBLIC KEY-----\\n%s\\n-----END PUBLIC KEY-----\\n"}' \
+      "$separator" "${entry%% *}" "${entry#* }"
+    separator=","
+  done
+  printf ']}\n'
+}
+
+# Checks the archive against the signed manifest: its SHA-256, then the Ed25519 signature over
+# `publisher_wire_payload` of rust/crates/xpanel-lifecycle/src/release.rs.
+verify_release() {
+  local stage="$1" archive="$2" manifest="$3"
+  local version schema sha256 bytes key_id signature actual public_key escaped="" i
+  (($(stat -c %s -- "$manifest") <= 4096)) || die "The release manifest is too large."
+  version="$(manifest_field "$manifest" version '[0-9]+\.[0-9]+\.[0-9]+')"
+  schema="$(manifest_field "$manifest" schemaVersion '[0-9]{1,9}')"
+  sha256="$(manifest_field "$manifest" sha256 '[0-9a-f]{64}')"
+  bytes="$(manifest_field "$manifest" bytes '[1-9][0-9]{0,18}')"
+  key_id="$(manifest_field "$manifest" keyId '[A-Za-z0-9][A-Za-z0-9._-]{0,127}')"
+  signature="$(manifest_field "$manifest" signature '[0-9a-f]{128}')"
+  [[ "$version" == "$VERSION" ]] || die "The manifest describes release $version, not $VERSION."
+  actual="$(sha256sum -- "$archive" | cut -d' ' -f1)"
+  [[ "$actual" == "$sha256" ]] || die "The archive's SHA-256 $actual is not the signed $sha256."
+  public_key="$(publisher_key "$key_id")" || die "Release $VERSION is signed by $key_id, a key this script does not trust."
+  printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$public_key" > "$stage/publisher.pem"
+  printf '%s' "xpanel-release-v1:$version:$schema:$sha256:$bytes" > "$stage/signed-payload"
+  for ((i = 0; i < ${#signature}; i += 2)); do escaped+="\\x${signature:i:2}"; done
+  printf '%b' "$escaped" > "$stage/signature"
+  openssl pkeyutl -verify -pubin -inkey "$stage/publisher.pem" -rawin -in "$stage/signed-payload" \
+    -sigfile "$stage/signature" > /dev/null 2>&1 || die "The publisher signature of release $VERSION does not verify."
+  rm -f -- "$stage/publisher.pem" "$stage/signed-payload" "$stage/signature"
+  RELEASE_SHA256="$sha256"
+  RELEASE_KEY_ID="$key_id"
+}
+
+# Downloads, verifies and runs the release with the options parse_options read.
+install_release() {
+  check_platform
+  ((${#PUBLISHER_KEYS[@]})) || die "This copy of xpanel-install.sh pins no publisher key, so it cannot verify a release."
+  ensure_tools
+  resolve_version
+
+  local base="$REPOSITORY_URL/releases/download/v$VERSION"
+  local name="xpanel-release-$VERSION"
+  local stage="$RELEASE_DIR/.$VERSION.download" target="$RELEASE_DIR/$VERSION"
+  install -d -m 0700 -- "$RELEASE_DIR"
+  rm -rf -- "$stage"
+  install -d -m 0700 -- "$stage" "$stage/source"
+
+  say "Downloading xPanel $VERSION"
+  download "$base/$name.tar.gz" "$stage/$name.tar.gz" || die "Cannot download $base/$name.tar.gz."
+  download "$base/$name.manifest.json" "$stage/$name.manifest.json" || die "Cannot download $base/$name.manifest.json."
+  if [[ -n "$ARCHIVE_KEY" ]]; then
+    [[ -f "$ARCHIVE_KEY" ]] || die "Cannot read the archive key $ARCHIVE_KEY."
+    cp -- "$ARCHIVE_KEY" "$stage/archive.key"
+  else
+    download "$base/$ARCHIVE_KEY_ASSET" "$stage/archive.key" \
+      || die "Release $VERSION publishes no archive key; pass --archive-key=FILE with the key from the publisher."
+  fi
+
+  say "Verifying the SHA-256 and the publisher signature"
+  verify_release "$stage" "$stage/$name.tar.gz" "$stage/$name.manifest.json"
+  write_keyring > "$stage/release-keys.json"
+  chmod 0644 -- "$stage/release-keys.json" "$stage/$name.tar.gz" "$stage/$name.manifest.json"
+  chmod 0600 -- "$stage/archive.key"
+  tar --no-same-owner -xzf "$stage/$name.tar.gz" -C "$stage/source"
+  rm -rf -- "$target"
+  mv -T -- "$stage" "$target"
+
+  say "Running the installer of xPanel $VERSION"
+  exec bash "$target/source/scripts/install.sh" "${INSTALL_MODE[@]}" \
+    "--artifact=$target/$name.tar.gz" "--artifact-sha256=$RELEASE_SHA256" \
+    "--release-keys-file=$target/release-keys.json" "--signing-key=$target/archive.key" \
+    "--key-id=$RELEASE_KEY_ID" "${INSTALL_ARGS[@]}"
+}
+
+main() {
+  parse_options "$@"
+  [[ "$EUID" -eq 0 ]] || die "Run xpanel-install.sh as root, for example: curl -fsSL $REPOSITORY_URL/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run"
+  install_release
+}
+
+# Run when executed or piped into bash; a test sources the functions without running them.
+if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

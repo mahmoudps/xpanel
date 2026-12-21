@@ -113,17 +113,17 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## Installation
 
-**No public release exists yet.** Installation needs a signed release archive and its trust material from the release publisher, and this repository does not publish a download location. The installer itself is part of each release.
+Run as root on a fresh server dedicated to xPanel, after its DNS names point at it:
 
-With a release in hand, installation takes these steps:
+```sh
+curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
+```
 
-1. Prepare the host: supported Linux OS, DNS records, open ports (no Node.js or pnpm needed on target hosts).
-2. Inspect the plan: `bash scripts/install.sh --dry-run --new-install ...`.
-3. Install: `bash scripts/install.sh --new-install --artifact=... --artifact-sha256=... --release-trust-file=... --release-keys-file=... --management-hostname=... --management-address=... --acme-email=... --accept-acme-terms`, with optional `--with-mail`, `--with-dns`, `--with-ftp`, `--with-mariadb` and `--with-modsecurity`.
-4. Provision the root identity, start `xpanel-lifecycle.socket`, `xpanel-agent.service`, and `xpanel-api.service`, sign in to xWHM, change the password, and complete first-run setup.
-5. Finalize the installation with `xpanel-ctl install --apply --yes` (which `scripts/install.sh` also runs when artifact flags are supplied) and verify `xpanel-ctl doctor`.
+Drop `--dry-run` to install, and add options such as `--with-mail`, `--with-dns --dns-address=IP`, `--with-ftp`, `--with-mariadb`, `--php=8.3` and the management certificate options; the **[install command generator](https://mahmoudps.github.io/xpanel/install/)** builds the command from your choices (`node scripts/install-command.mjs print [options]` does the same from a checkout). `--migrate-in-place` converts a server that runs another panel, or none, in place.
 
-[docs/INSTALL.md](docs/INSTALL.md) is the complete guide, including release verification, DNS, firewall ports and the management TLS step. A server that already runs cPanel, Plesk, HestiaCP or CyberPanel is converted in place with `scripts/convert-server.sh`: [docs/CONVERT.md](docs/CONVERT.md).
+`xpanel-install.sh` downloads one release, checks its SHA-256 and the publisher's Ed25519 signature against the keys pinned in the script, and only then runs that release's `scripts/install.sh`. **No public release exists yet**, so the command works once the publisher publishes one.
+
+[docs/INSTALL.md](docs/INSTALL.md) is the complete guide: host requirements, DNS, firewall ports, the management TLS step, the download-verify-run form, and the same installation by hand from release files you hold. A server that already runs cPanel, Plesk, HestiaCP or CyberPanel can also be converted with `scripts/convert-server.sh`: [docs/CONVERT.md](docs/CONVERT.md).
 
 ## Upgrade and rollback
 
