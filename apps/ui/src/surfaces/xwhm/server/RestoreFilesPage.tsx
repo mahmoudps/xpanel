@@ -25,6 +25,8 @@ import {
 } from './restore-review.ts'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -98,6 +100,8 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   const canRestore = Boolean(listing.data && preview && filesReady(preview, listing.data.archive, selectedPaths, destinationMode))
   const previewRows = preview?.rows ?? []
 
+  const restoreJob = useJobRun()
+
   const setSelectedUser = (username: string) => {
     setUserChoice(username)
     setSelectedArchive('')
@@ -106,6 +110,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   useEffect(() => {
     setSelectedPaths([])
     setJobProgress(null)
+    restoreJob.clear()
   }, [selectedUser, selectedArchive])
 
   const archivesError = archivesResource.error
@@ -159,12 +164,12 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   const handleRestore = async () => {
     if (submitting || !canRestore || !preview) return
     setRestoring(true)
-    setJobProgress({ status: 'running', message: bi(locale, 'Restoring files…', 'جارٍ استعادة الملفات…') })
+    setJobProgress(null)
     try {
-      const res = await apiPost<RestoreResult>(
+      const res = await restoreJob.follow<RestoreResult>(apiPost<JobStarted>(
         `/api/backups/files/${encodeURIComponent(selectedUser)}/restore`,
         { file: selectedArchive, paths: selectedPaths, destination: destinationMode, expectedRevision: preview.revision },
-      )
+      ))
       if (!restoreVerified(res, preview)) throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
       const restored = formatCount(res.counts.restored, locale)
       const kept = formatCount(res.counts['skipped-exists'], locale)
@@ -350,6 +355,8 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
           },
         ]}
       />
+      {restoreJob.job && <JobProgress job={restoreJob.job} />}
+      <RunningJobs kindPrefix="restore.files" except={restoreJob.job?.id} />
 
       {error ? (
         <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void loadAccounts()} />

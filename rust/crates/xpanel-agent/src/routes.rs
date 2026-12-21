@@ -1117,6 +1117,63 @@ pub(crate) async fn acquire_inflight(
         })
 }
 
+/// Starts `spec` as a job of this agent and answers `202 {"job": …}`. The job keeps the request's
+/// in-flight permit until it ends, so running work counts against the agent's load as the
+/// request did.
+async fn start_job<F>(
+    state: &AgentAppState,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    spec: crate::job_progress::JobSpec,
+    uri: &Uri,
+    work: F,
+) -> RouteResult<Response>
+where
+    F: std::future::Future<Output = xpanel_core::Result<serde_json::Value>> + Send + 'static,
+{
+    let job = state
+        .backups
+        .tracked()
+        .start(spec, async move {
+            let _permit = permit;
+            work.await
+        })
+        .await
+        .map_err(|e| RouteError::from_err(e, uri))?;
+    Ok(json_response(
+        StatusCode::ACCEPTED,
+        &serde_json::json!({ "job": job }),
+    ))
+}
+
+/// Who a job of an account route runs for: the signed-in caller, or the account itself when a
+/// mailbox-scoped service call carries no principal.
+async fn job_actor(state: &AgentAppState, headers: &HeaderMap, acc: &AccountRecord) -> String {
+    if headers.contains_key("x-xpanel-principal-id")
+        && let Ok(caller) =
+            authenticate_caller(headers, state.db.as_ref(), state.store.as_ref()).await
+    {
+        return caller.actor;
+    }
+    format!("account:{}", acc.account.username)
+}
+
+fn account_job(
+    kind: &'static str,
+    acc: &AccountRecord,
+    actor: &str,
+    summary: &str,
+    steps: &'static [&'static str],
+) -> crate::job_progress::JobSpec {
+    crate::job_progress::JobSpec {
+        kind,
+        account_id: Some(acc.account.id.clone()),
+        actor: actor.to_owned(),
+        summary: format!("{summary} {}", acc.account.username),
+        steps,
+        cancellable: false,
+    }
+}
+
 /// Waits up to `timeout_ms` for a route. The work runs in its own task, so a timeout ends only
 /// the wait: a host change it started (a reconcile mid-activate) still runs to its end.
 pub(crate) async fn with_route_timeout<F>(
@@ -4293,7 +4350,7 @@ async fn account_backups_create_handler(
     Path(username): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -4317,23 +4374,32 @@ async fn account_backups_create_handler(
         .read_snapshot()
         .map_err(|e| RouteError::from_err(e, &uri))?;
     let zones = crate::backups::account_zones(&snapshot.domains, &snapshot.zones, &acc.account.id);
-    let archive = create_account_backup(
-        &state.executor,
-        &state.backup_root,
+    let spec = account_job(
+        "backup.account",
         &acc,
-        parsed.exclude_mail,
-        &databases,
-        &crate::backups::ArchiveContent {
-            zones,
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &serde_json::json!({ "backup": archive }),
-    ))
+        &caller.actor,
+        "Back up account",
+        &["databases", "archive", "store"],
+    );
+    let work = {
+        let state = state.clone();
+        async move {
+            let archive = create_account_backup(
+                &state.executor,
+                &state.backup_root,
+                &acc,
+                parsed.exclude_mail,
+                &databases,
+                &crate::backups::ArchiveContent {
+                    zones,
+                    ..Default::default()
+                },
+            )
+            .await?;
+            Ok(serde_json::json!({ "backup": archive }))
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 async fn account_backup_download_handler(
@@ -4492,7 +4558,7 @@ async fn account_backup_restore_handler(
     Path((username, backup)): Path<(String, String)>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -4502,21 +4568,30 @@ async fn account_backup_restore_handler(
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     let parsed: AccountBackupRestoreBody = parse_json_body(&body, &uri)?;
-    let outcome = crate::backup_restore::restore_home(
-        &state.executor,
-        &state.backup_root,
+    let spec = account_job(
+        "restore.home",
         &acc,
-        &backup,
-        &parsed.expected_revision,
-        &parsed.confirmation,
-        state.os.family,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "backup": outcome }),
-    ))
+        &caller.actor,
+        "Restore the home of",
+        &["recovery", "files", "verify"],
+    );
+    let work = {
+        let state = state.clone();
+        async move {
+            let outcome = crate::backup_restore::restore_home(
+                &state.executor,
+                &state.backup_root,
+                &acc,
+                &backup,
+                &parsed.expected_revision,
+                &parsed.confirmation,
+                state.os.family,
+            )
+            .await?;
+            Ok(serde_json::json!({ "backup": outcome }))
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 async fn account_backup_components_handler(
@@ -4527,7 +4602,7 @@ async fn account_backup_components_handler(
     Path((username, action)): Path<(String, String)>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -4554,23 +4629,53 @@ async fn account_backup_components_handler(
         .into_iter()
         .map(|z| z.name)
         .collect();
-    let now = crate::backup_restore::ComponentContext {
-        databases: &databases,
-        users: &users,
-        zones: &zones,
-        disk_limit: account_disk_limit(&state, &acc),
+    let disk_limit = account_disk_limit(&state, &acc);
+    let job = match action.as_str() {
+        "parts" => Some((
+            "restore.databases",
+            "Restore databases of",
+            &["databases"][..],
+        )),
+        "restore" => Some(("restore.mail", "Restore mail of", &[][..])),
+        _ => None,
     };
-    let out = crate::backup_restore::components(
-        &state.executor,
-        &state.backup_root,
-        &acc,
-        &now,
-        &action,
-        &parsed,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    let spec = match job {
+        Some((kind, summary, steps)) => Some(account_job(
+            kind,
+            &acc,
+            &job_actor(&state, &headers, &acc).await,
+            summary,
+            steps,
+        )),
+        None => None,
+    };
+    let work = {
+        let state = state.clone();
+        async move {
+            let now = crate::backup_restore::ComponentContext {
+                databases: &databases,
+                users: &users,
+                zones: &zones,
+                disk_limit,
+            };
+            crate::backup_restore::components(
+                &state.executor,
+                &state.backup_root,
+                &acc,
+                &now,
+                &action,
+                &parsed,
+            )
+            .await
+        }
+    };
+    match spec {
+        Some(spec) => start_job(&state, permit, spec, &uri, work).await,
+        None => {
+            let out = work.await.map_err(|e| RouteError::from_err(e, &uri))?;
+            Ok(json_response(StatusCode::OK, &out))
+        }
+    }
 }
 
 async fn account_backup_files_handler(
@@ -4581,7 +4686,7 @@ async fn account_backup_files_handler(
     Path((username, action)): Path<(String, String)>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
         &state,
         peer.as_deref(),
@@ -4610,17 +4715,52 @@ async fn account_backup_files_handler(
         return Ok(fenced);
     }
     let parsed = parse_json_value(&body, &uri)?;
-    let out = crate::backup_restore::files(
-        &state.executor,
-        &state.backup_root,
-        &acc,
-        account_disk_limit(&state, &acc),
-        &action,
-        &parsed,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    restore_files(&state, permit, &headers, &uri, acc, action, parsed).await
+}
+
+/// Browses or previews an archive's files at once; restores them as a `restore.files` job.
+async fn restore_files(
+    state: &Arc<AgentAppState>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    headers: &HeaderMap,
+    uri: &Uri,
+    acc: AccountRecord,
+    action: String,
+    parsed: serde_json::Value,
+) -> RouteResult<Response> {
+    let disk_limit = account_disk_limit(state, &acc);
+    let spec = if action == "restore" {
+        Some(account_job(
+            "restore.files",
+            &acc,
+            &job_actor(state, headers, &acc).await,
+            "Restore files of",
+            &[],
+        ))
+    } else {
+        None
+    };
+    let work = {
+        let state = state.clone();
+        async move {
+            crate::backup_restore::files(
+                &state.executor,
+                &state.backup_root,
+                &acc,
+                disk_limit,
+                &action,
+                &parsed,
+            )
+            .await
+        }
+    };
+    match spec {
+        Some(spec) => start_job(state, permit, spec, uri, work).await,
+        None => {
+            let out = work.await.map_err(|e| RouteError::from_err(e, uri))?;
+            Ok(json_response(StatusCode::OK, &out))
+        }
+    }
 }
 
 async fn account_file_restoration_handler(
@@ -4684,7 +4824,7 @@ async fn account_file_restoration_action_handler(
     Path((username, action)): Path<(String, String)>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -4698,17 +4838,7 @@ async fn account_file_restoration_action_handler(
     )
     .await?;
     let parsed = parse_json_value(&body, &uri)?;
-    let out = crate::backup_restore::files(
-        &state.executor,
-        &state.backup_root,
-        &acc,
-        account_disk_limit(&state, &acc),
-        &action,
-        &parsed,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    restore_files(&state, permit, &headers, &uri, acc, action, parsed).await
 }
 
 async fn account_website_backups_handler(
@@ -6212,7 +6342,7 @@ async fn host_ssl_autossl_handler(
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let _ = parse_json_value(&body, &uri)?;
     // Certificate requests take seconds each, so the run continues after the response.
     if !crate::autossl::try_start_run() {
@@ -6229,17 +6359,34 @@ async fn host_ssl_autossl_handler(
         }
     };
     let bg = state.clone();
-    tokio::spawn(async move {
-        let _writer_guard = writer_guard;
-        if let Err(err) = crate::autossl::run(&bg, None, true).await {
-            tracing::warn!(error = %err, "manual autossl run failed");
+    let spec = crate::job_progress::JobSpec {
+        kind: "ssl.autossl.run",
+        account_id: None,
+        actor: caller.actor.clone(),
+        summary: "Run AutoSSL for every domain".to_owned(),
+        steps: &[],
+        cancellable: false,
+    };
+    let started = state
+        .backups
+        .tracked()
+        .start(spec, async move {
+            let _writer_guard = writer_guard;
+            let out = crate::autossl::run(&bg, None, true).await;
+            crate::autossl::finish_run();
+            out
+        })
+        .await;
+    match started {
+        Ok(job) => Ok(json_response(
+            StatusCode::ACCEPTED,
+            &serde_json::json!({ "job": job }),
+        )),
+        Err(e) => {
+            crate::autossl::finish_run();
+            Err(RouteError::from_err(e, &uri))
         }
-        crate::autossl::finish_run();
-    });
-    Ok(json_response(
-        StatusCode::ACCEPTED,
-        &serde_json::json!({ "state": "started" }),
-    ))
+    }
 }
 
 async fn host_ssl_cert_install_handler(
@@ -6808,24 +6955,36 @@ async fn panel_backup_restore_handler(
     Path(file): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed: PanelBackupRestoreBody = parse_optional_json_body(&body, &uri)?;
-    let res = restore_panel_snapshot(
-        &state.executor,
-        &state.store,
-        &state.reconciler,
-        &state.backup_root,
-        &file,
-        parsed.overwrite,
-        &caller.actor,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &res))
+    let spec = crate::job_progress::JobSpec {
+        kind: "restore.panel",
+        account_id: None,
+        actor: caller.actor.clone(),
+        summary: format!("Restore the panel snapshot {file}"),
+        steps: &[],
+        cancellable: false,
+    };
+    let work = {
+        let state = state.clone();
+        async move {
+            restore_panel_snapshot(
+                &state.executor,
+                &state.store,
+                &state.reconciler,
+                &state.backup_root,
+                &file,
+                parsed.overwrite,
+                &caller.actor,
+            )
+            .await
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 #[derive(Deserialize)]
@@ -6948,12 +7107,15 @@ async fn backup_runs_start_handler(
     }
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed: BackupRunsStartBody = parse_json_body(&body, &uri)?;
-    let res = state
+    let job = state
         .backups
         .start_accounts(&caller.actor, &parsed.usernames)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::ACCEPTED, &res))
+    Ok(json_response(
+        StatusCode::ACCEPTED,
+        &serde_json::json!({ "job": job }),
+    ))
 }
 
 async fn upgrade_observe_handler(
@@ -8207,6 +8369,19 @@ async fn job_cancel_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // A backup run stops between two accounts; its row says so once it has stopped.
+    if let Some(asked) = state.backups.tracked().cancel(&id) {
+        asked.map_err(|e| RouteError::from_err(e, &uri))?;
+        let job = state
+            .db
+            .get_durable_job(&id)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_response(
+            StatusCode::OK,
+            &serde_json::json!({ "job": job }),
+        ));
+    }
     let job = state
         .jobs
         .cancel(&id, &caller.actor)

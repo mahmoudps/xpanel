@@ -1,6 +1,7 @@
 //! Native CLI client library for `xuapi` and `xwhmapi` over the `xpanel-api` AF_UNIX socket.
 
 pub mod commands;
+mod follow;
 pub mod functions;
 
 use bytes::{Buf, Bytes};
@@ -28,6 +29,8 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 1;
 pub const EXIT_REFUSED: i32 = 2;
 pub const EXIT_FAILED: i32 = 3;
+/// A job the call started was stopped before it finished.
+pub const EXIT_CANCELLED: i32 = 4;
 
 pub const DEFAULT_SOCKET_DIR: &str = "/run/xpanel-api";
 pub const CLI_ACT_AS_HEADER: &str = "x-xpanel-act-as";
@@ -96,6 +99,10 @@ pub struct CliCall {
     /// Path with its parameters filled and, for GET, the query string.
     pub path: String,
     pub body: Option<Map<String, Value>>,
+    /// Follow a job the call starts until it ends; `--no-wait` answers as soon as it started.
+    pub wait: bool,
+    /// Write the progress of a followed job as one JSON object a line (`--json`).
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,6 +127,8 @@ pub trait CliIo {
     fn write_stderr(&mut self, text: &str);
     fn read_stdin(&mut self) -> io::Result<String>;
     fn default_account(&self) -> Option<String>;
+    /// Whether standard error is a terminal, where a job's progress is one redrawn line.
+    fn stderr_is_terminal(&self) -> bool;
 }
 
 /// Resolves the CLI persona (`xuapi` or `xwhmapi`) from `XPANEL_CLI_COMMAND` or `argv[0]` basename.
@@ -190,7 +199,10 @@ pub fn help_text(command: CliApiCommand) -> String {
     lines.extend([
         "key=value sends a string, key:=<json> a JSON value, key=@- one value read from standard input.".to_string(),
         "Passwords, passphrases, secrets and tokens are accepted only through key=@-.".to_string(),
-        "Output is one JSON document. Exit status: 0 done, 1 usage error, 2 refused by the API, 3 API failure or unreachable.".to_string(),
+        "A call that starts a backup, restore or other job waits for it and shows its progress on standard error: one redrawn line on a terminal, one line a step otherwise.".to_string(),
+        "--no-wait answers as soon as the job started; --json writes the progress as one JSON object a line on standard output, then the result.".to_string(),
+        "Stopping the command does not stop the job; read it again with the jobs functions.".to_string(),
+        "Output is one JSON document. Exit status: 0 done, 1 usage error, 2 refused by the API, 3 API failure or unreachable, 4 the job was stopped before it finished.".to_string(),
     ]);
     lines.join("\n")
 }
@@ -436,12 +448,18 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
 ) -> Result<CliInvocation, CliUsageError> {
     let mut act_as: Option<ActAs> = None;
     let mut rest: Vec<&str> = Vec::new();
+    let mut wait = true;
+    let mut json = false;
 
     for arg in argv {
         if arg == "--help" || arg == "-h" {
             return Ok(CliInvocation::Help);
         }
-        if let Some(name) = arg.strip_prefix("--user=") {
+        if arg == "--no-wait" {
+            wait = false;
+        } else if arg == "--json" {
+            json = true;
+        } else if let Some(name) = arg.strip_prefix("--user=") {
             if command != CliApiCommand::Xuapi {
                 return Err(CliUsageError::new(format!(
                     "--user is not an option of {}",
@@ -622,6 +640,8 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
         method,
         path,
         body,
+        wait,
+        json,
     }))
 }
 
@@ -778,9 +798,10 @@ pub async fn run_cli_api<I, T, Fut>(
 ) -> i32
 where
     I: CliIo + ?Sized,
-    T: FnOnce(CliCall) -> Fut,
+    T: FnMut(CliCall) -> Fut,
     Fut: Future<Output = Result<CliResponse, CliTransportError>>,
 {
+    let mut transport = transport;
     let call = {
         let parsed = parse_cli_args(command, argv, io);
         match parsed {
@@ -810,7 +831,7 @@ where
         }
     };
 
-    let response = match transport(call).await {
+    let response = match transport(call.clone()).await {
         Ok(resp) => resp,
         Err(err) => {
             io.write_stderr(&format!(
@@ -852,6 +873,9 @@ where
     } else {
         serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.into_owned()))
     };
+    if call.wait && follow::started_job(response.status, &parsed) {
+        return follow::follow(&call, parsed, io, &mut transport).await;
+    }
 
     let mut wrapper = Map::new();
     wrapper.insert("status".to_string(), Value::from(response.status));
@@ -879,6 +903,7 @@ mod tests {
         account: Option<String>,
         stdout: Vec<u8>,
         stderr: String,
+        terminal: bool,
     }
 
     impl MockIo {
@@ -888,6 +913,7 @@ mod tests {
                 account: account.map(ToString::to_string),
                 stdout: Vec::new(),
                 stderr: String::new(),
+                terminal: false,
             }
         }
 
@@ -915,6 +941,10 @@ mod tests {
         fn default_account(&self) -> Option<String> {
             self.account.clone()
         }
+
+        fn stderr_is_terminal(&self) -> bool {
+            self.terminal
+        }
     }
 
     fn s(items: &[&str]) -> Vec<String> {
@@ -931,6 +961,239 @@ mod tests {
             CliInvocation::Call(c) => Ok(c),
             other => panic!("expected call, got {other:?}"),
         }
+    }
+
+    type Answer = std::future::Ready<Result<CliResponse, CliTransportError>>;
+
+    /// A transport that answers each call with the next reply and keeps the paths it was asked.
+    fn replies(
+        answers: Vec<(u16, Value)>,
+    ) -> (Arc<Mutex<Vec<String>>>, impl FnMut(CliCall) -> Answer) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let mut answers = answers.into_iter();
+        let transport = move |call: CliCall| {
+            log.lock()
+                .unwrap()
+                .push(format!("{} {}", call.method.as_str(), call.path));
+            let (status, body) = answers.next().expect("no more replies");
+            std::future::ready(Ok(CliResponse {
+                status,
+                content_type: "application/json".to_string(),
+                body: body.to_string().into_bytes(),
+            }))
+        };
+        (seen, transport)
+    }
+
+    fn backup_job(status: &str, extra: Value) -> Value {
+        let mut job = json!({
+            "id": "6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11",
+            "kind": "backup.account",
+            "status": status,
+            "summary": "Back up alice",
+            "meter": { "phase": "archive", "bytes": 2048, "steps": [] },
+        });
+        if let (Some(job), Value::Object(extra)) = (job.as_object_mut(), extra) {
+            job.extend(extra);
+        }
+        json!({ "job": job })
+    }
+
+    #[tokio::test]
+    async fn a_started_job_is_followed_to_its_result() {
+        let (seen, transport) = replies(vec![
+            (202, backup_job("running", json!({}))),
+            (
+                200,
+                backup_job(
+                    "succeeded",
+                    json!({ "result": { "backup": { "file": "a.tar.zst" } } }),
+                ),
+            ),
+        ]);
+        let mut io = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["backups", "create"]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                "POST /api/account/backups".to_string(),
+                "GET /api/account/jobs/6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11".to_string(),
+            ]
+        );
+        let out: Value = serde_json::from_str(&io.stdout_str()).unwrap();
+        assert_eq!(
+            out,
+            json!({ "status": 200, "data": { "backup": { "file": "a.tar.zst" } } })
+        );
+        // One line a step when standard error is not a terminal.
+        assert_eq!(
+            io.stderr,
+            "Back up alice: archive · 2.0 KiB\nBack up alice: done\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_sees_one_redrawn_line() {
+        let (_, transport) = replies(vec![
+            (202, backup_job("running", json!({}))),
+            (200, backup_job("succeeded", json!({ "result": {} }))),
+        ]);
+        let mut io = MockIo::new(None, Some("alice"));
+        io.terminal = true;
+        run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["backups", "create"]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(
+            io.stderr,
+            "\r\x1b[2KBack up alice: archive · 2.0 KiB\r\x1b[2KBack up alice: done\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_stopped_job_exits_as_its_request_would() {
+        let failure =
+            json!({ "status": 422, "code": "LIMIT_EXCEEDED", "message": "Disk quota exceeded" });
+        let (_, transport) = replies(vec![
+            (202, backup_job("running", json!({}))),
+            (
+                200,
+                backup_job(
+                    "failed",
+                    json!({ "error": "Disk quota exceeded", "failure": failure }),
+                ),
+            ),
+        ]);
+        let mut io = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["backups", "create"]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(code, EXIT_REFUSED);
+        let out: Value = serde_json::from_str(&io.stdout_str()).unwrap();
+        assert_eq!(out["status"], 422);
+        assert_eq!(out["error"]["code"], "LIMIT_EXCEEDED");
+
+        let (_, transport) = replies(vec![
+            (202, backup_job("running", json!({}))),
+            (200, backup_job("cancelled", json!({}))),
+        ]);
+        let mut io = MockIo::new(None, None);
+        let code = run_cli_api(
+            CliApiCommand::Xwhmapi,
+            &s(&["POST", "/api/backups/workspace/runs"]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(code, EXIT_CANCELLED);
+        assert_eq!(
+            serde_json::from_str::<Value>(&io.stdout_str()).unwrap()["error"]["code"],
+            "CANCELLED"
+        );
+
+        let (_, transport) = replies(vec![
+            (202, backup_job("running", json!({}))),
+            (
+                200,
+                backup_job(
+                    "failed",
+                    json!({ "error": "The agent stopped while this job ran" }),
+                ),
+            ),
+        ]);
+        let mut io = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["backups", "create"]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(code, EXIT_FAILED);
+    }
+
+    #[tokio::test]
+    async fn json_progress_is_one_object_a_line_and_no_wait_answers_at_once() {
+        let (_, transport) = replies(vec![
+            (202, backup_job("running", json!({}))),
+            (
+                200,
+                backup_job("succeeded", json!({ "result": { "ok": true } })),
+            ),
+        ]);
+        let mut io = MockIo::new(None, None);
+        let code = run_cli_api(
+            CliApiCommand::Xwhmapi,
+            &s(&["--json", "POST", "/api/backups/workspace/runs"]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(code, EXIT_OK);
+        let lines: Vec<Value> = io
+            .stdout_str()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["event"], "progress");
+        assert_eq!(lines[0]["job"]["meter"]["phase"], "archive");
+        assert_eq!(lines[1]["job"]["status"], "succeeded");
+        assert_eq!(lines[2], json!({ "status": 200, "data": { "ok": true } }));
+        assert!(io.stderr.is_empty());
+
+        let (seen, transport) = replies(vec![(202, backup_job("running", json!({})))]);
+        let mut io = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["--no-wait", "backups", "create"]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&io.stdout_str()).unwrap()["status"],
+            202
+        );
+    }
+
+    #[tokio::test]
+    async fn a_job_that_cannot_be_read_has_an_unknown_outcome() {
+        let (_, transport) = replies(vec![
+            (202, backup_job("running", json!({}))),
+            (503, json!({})),
+        ]);
+        let mut io = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["backups", "create"]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(code, EXIT_FAILED);
+        assert!(
+            io.stderr
+                .contains("it may still be running: job 6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11")
+        );
+        assert!(io.stdout.is_empty());
     }
 
     #[test]
@@ -991,7 +1254,7 @@ mod tests {
 
     #[test]
     fn catalog_has_complete_unique_entries() {
-        assert_eq!(XUAPI_FUNCTIONS.len(), 330);
+        assert_eq!(XUAPI_FUNCTIONS.len(), 332);
         assert_eq!(XWHMAPI_FUNCTIONS.len(), 858);
         for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
             let list = functions_for(cmd);
@@ -1535,7 +1798,10 @@ mod tests {
                 "password=@-",
             ]),
             &mut io1,
-            |call| async move { send_unix_http_request(&xuapi_sock, &call).await },
+            |call| {
+                let sock = xuapi_sock.clone();
+                async move { send_unix_http_request(&sock, &call).await }
+            },
         )
         .await;
         assert_eq!(code1, EXIT_OK);
@@ -1571,7 +1837,10 @@ mod tests {
             CliApiCommand::Xwhmapi,
             &s(&["--reseller=res1", "accounts", "list", "status=active"]),
             &mut io2,
-            |call| async move { send_unix_http_request(&xwhmapi_sock, &call).await },
+            |call| {
+                let sock = xwhmapi_sock.clone();
+                async move { send_unix_http_request(&sock, &call).await }
+            },
         )
         .await;
         assert_eq!(code2, EXIT_REFUSED);
@@ -1604,7 +1873,10 @@ mod tests {
             CliApiCommand::Xwhmapi,
             &s(&["accounts", "list"]),
             &mut io3,
-            |call| async move { send_unix_http_request(&xwhmapi_sock2, &call).await },
+            |call| {
+                let sock = xwhmapi_sock2.clone();
+                async move { send_unix_http_request(&sock, &call).await }
+            },
         )
         .await;
         assert_eq!(code3, EXIT_FAILED);
@@ -1621,7 +1893,10 @@ mod tests {
             CliApiCommand::Xuapi,
             &s(&["cron", "list"]),
             &mut io4,
-            |call| async move { send_unix_http_request(&missing_sock, &call).await },
+            |call| {
+                let sock = missing_sock.clone();
+                async move { send_unix_http_request(&sock, &call).await }
+            },
         )
         .await;
         assert_eq!(code4, EXIT_FAILED);

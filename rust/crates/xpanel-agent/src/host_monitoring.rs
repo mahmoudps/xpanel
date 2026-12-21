@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
+use xpanel_core::progress::{Outcome, Tracker};
 
 use crate::host_jobs::job_summary;
 use serde_json::{Value, json};
@@ -509,9 +510,11 @@ pub async fn host_monitoring_benchmark_job(
         ));
     }
     let now = now_iso_utc();
+    // The benchmark measures no share while it runs: its meter shows work going on and its time.
+    let meter = Tracker::new(&[], time::OffsetDateTime::now_utc());
     let (summary, detail) = job_summary(
         &StoredMessage::new("Server benchmark", json!({})),
-        json!({}),
+        json!({ "meter": meter.progress() }),
     );
     let job = DurableJobRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -573,6 +576,16 @@ pub async fn host_monitoring_benchmark_job(
                     .map_err(|_| "the benchmark result could not be saved")
             },
         );
+        let mut meter = meter;
+        meter.finish(
+            if recorded.is_ok() {
+                Outcome::Succeeded
+            } else {
+                Outcome::Failed
+            },
+            time::OffsetDateTime::now_utc(),
+        );
+        running.detail["meter"] = json!(meter.progress());
         match recorded {
             Ok(result) => {
                 running.status = "succeeded".to_owned();

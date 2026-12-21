@@ -1,5 +1,5 @@
 use std::ffi::CStr;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use xpanel_cli::{
     CliIo, EXIT_USAGE, resolve_command, run_cli_api, send_unix_http_request, socket_path_for,
@@ -28,6 +28,10 @@ impl CliIo for StdCliIo {
 
     fn default_account(&self) -> Option<String> {
         current_os_username()
+    }
+
+    fn stderr_is_terminal(&self) -> bool {
+        io::stderr().is_terminal()
     }
 }
 

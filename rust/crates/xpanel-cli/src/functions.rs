@@ -781,6 +781,8 @@ pub const XUAPI_FUNCTIONS: &[CliApiFunction] = &[
         POST,
         "/api/account/backups/{backup}/restore",
     ),
+    f("jobs", "list", GET, "/api/account/jobs"),
+    f("jobs", "get_item", GET, "/api/account/jobs/{id}"),
     f("backups", "schedule_get", GET, "/api/backups/schedule"),
     f("backups", "schedule_update", PUT, "/api/backups/schedule"),
     f(

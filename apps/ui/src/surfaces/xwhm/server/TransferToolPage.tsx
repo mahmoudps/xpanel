@@ -26,6 +26,7 @@ import {
 } from '../../../components/index.ts'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { ProgressBar } from '../../../components/ProgressMeter.tsx'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
@@ -137,10 +138,12 @@ export function ArchiveUploadProgress({ locale, received, total }: UploadProgres
   if (!Number.isSafeInteger(received) || !Number.isSafeInteger(total) || received < 0 || received >= total) return null
   const label = bi(locale, 'Archive upload', 'رفع الأرشيف')
   if (received === 0) return <p role="status">{bi(locale, 'Preparing archive upload…', 'جارٍ التحضير لرفع الأرشيف…')}</p>
+  const percent = Math.floor(received * 100 / total)
+  const sent = `${formatBytes(received, locale)} / ${formatBytes(total, locale)} (${percent}%)`
   return (
     <div role="status" className="grid gap-2">
-      <span>{label} <Bdi>{formatBytes(received, locale)} / {formatBytes(total, locale)} ({Math.floor(received * 100 / total)}%)</Bdi></span>
-      <progress aria-label={label} max={total} value={received} className="w-full h-2 rounded-pill overflow-hidden" />
+      <span>{label} <Bdi>{sent}</Bdi></span>
+      <ProgressBar percent={percent} label={label} valueText={sent} />
     </div>
   )
 }

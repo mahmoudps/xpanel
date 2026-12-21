@@ -6,10 +6,11 @@ use crate::backup_transport::{Remote, RemoteArchive};
 use crate::crypto_util::{Sha256, base64_decode, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{HostAction, LinuxHostExecutor};
+use crate::job_progress::{self, JobSpec, TrackedJobs};
 use crate::peer_auth::open_nofollow_readonly;
 use crate::ports::{
-    AccountRecord, AgentDbPort, DatabaseRecord, is_account_home, is_valid_username,
-    now_compact_stamp, now_iso_utc,
+    AccountRecord, AgentDbPort, DatabaseRecord, DurableJobRecord, is_account_home,
+    is_valid_username, now_compact_stamp, now_iso_utc,
 };
 use crate::reconciler::HostReconciler;
 use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
@@ -23,7 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, OsFamily, Result};
 use xpanel_db::NewAuditEntry;
 use xpanel_state::types::BackupDestination;
@@ -729,6 +730,7 @@ pub async fn create_account_backup(
         .map(|_| plain_staging(&staging).to_string());
 
     let create_res: Result<u64> = async {
+        job_progress::phase("archive");
         if content.level.is_none() {
             executor
                 .run_action(&HostAction::Exec {
@@ -741,17 +743,26 @@ pub async fn create_account_backup(
                 })
                 .await?;
         }
-        for argv in steps {
+        let count = steps.len();
+        for (index, argv) in steps.into_iter().enumerate() {
             let argv = match content.local {
                 Some(local) => bounded_writer(argv, local.limit, local.deadline, executor.timeout)?,
                 None => argv,
             };
-            executor
-                .run_action(&HostAction::Exec {
+            // The tar steps of a level archive write the plain tar; the last step writes staging.
+            let written = match &plain {
+                Some(plain) if index + 1 < count => plain.as_str(),
+                _ => staging.as_str(),
+            };
+            job_progress::watch_size(
+                Path::new(written),
+                None,
+                executor.run_action(&HostAction::Exec {
                     argv,
                     run_as_user: Some(acc.username.clone()),
-                })
-                .await?;
+                }),
+            )
+            .await?;
         }
         let mut src = if content.local.is_some() {
             // The account controls its home. A replacement FIFO must not stall this job.
@@ -780,6 +791,7 @@ pub async fn create_account_backup(
         {
             return Err(local_unavailable());
         }
+        job_progress::phase("store");
         stream_copy_atomic_file(
             &mut src,
             &destination,
@@ -1282,7 +1294,8 @@ pub struct BackupRunController {
     backup_root: PathBuf,
     ledger_path: PathBuf,
     transport_paths: crate::backup_transport::TransportPaths,
-    lock: Mutex<()>,
+    lock: Arc<Mutex<()>>,
+    tracked: Arc<TrackedJobs>,
 }
 
 const LOCAL_ACCOUNTS: usize = 32;
@@ -1383,13 +1396,19 @@ impl BackupRunController {
     ) -> Self {
         Self {
             store,
+            tracked: TrackedJobs::new(db.clone()),
             db,
             executor,
             backup_root,
             ledger_path: PathBuf::from(BACKUP_RUN_LEDGER_PATH),
             transport_paths: crate::backup_transport::TransportPaths::host(),
-            lock: Mutex::new(()),
+            lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// The backup and restore jobs of this agent: runs, account archives and restores.
+    pub fn tracked(&self) -> Arc<TrackedJobs> {
+        self.tracked.clone()
     }
 
     #[cfg(test)]
@@ -1398,8 +1417,8 @@ impl BackupRunController {
         self
     }
 
+    /// What the backups page reads. A run in progress is a job; this never waits for it.
     pub async fn view(&self) -> Result<serde_json::Value> {
-        let _guard = self.lock.lock().await;
         let mut archives = Vec::new();
         for acc in self.store.list_account_records()? {
             for a in list_account_backups(&self.backup_root, &acc).unwrap_or_default() {
@@ -1426,7 +1445,6 @@ impl BackupRunController {
             "lastScheduledAt": ledger.last_scheduled_at,
             "scheduler": { "state": "running", "tickSeconds": SCHEDULER_TICK.as_secs() },
             "storage": null,
-            "activeId": null,
             "runs": ledger.runs,
             "recoveries": ledger.recoveries,
             "restores": ledger.restores,
@@ -1438,14 +1456,15 @@ impl BackupRunController {
     /// One extra local account copy. Never opens a destination, applies retention,
     /// advances the normal schedule or includes panel credentials.
     pub(crate) async fn local_copy(
-        &self,
+        self: &Arc<Self>,
         actor: &str,
         expected: Option<&str>,
     ) -> Result<serde_json::Value> {
         // Never queue a previously reviewed snapshot behind another backup.
         let lease = self
             .lock
-            .try_lock()
+            .clone()
+            .try_lock_owned()
             .map_err(|_| xpanel_err(ErrorCode::Conflict, "local backup scope changed"))?;
         let deadline = Instant::now() + LOCAL_TIMEOUT;
         let schedule = self
@@ -1525,11 +1544,13 @@ impl BackupRunController {
             .await
     }
 
+    /// Starts a run of the named accounts as a `backup.run` job and answers the job; the run
+    /// waits for one already running.
     pub async fn start_accounts(
-        &self,
+        self: &Arc<Self>,
         actor: &str,
         usernames: &[String],
-    ) -> Result<serde_json::Value> {
+    ) -> Result<DurableJobRecord> {
         let snapshot = self.store.read_snapshot()?;
         let mut accounts = Vec::new();
         for uname in usernames {
@@ -1561,19 +1582,32 @@ impl BackupRunController {
                 destinations: Vec::new(),
             },
         };
-        self.run(
-            self.lock.lock().await,
-            actor,
-            &accounts,
-            &snapshot,
-            &options,
-            None,
-        )
-        .await
+        let this = self.clone();
+        let who = actor.to_owned();
+        self.tracked
+            .start(run_spec(actor, &accounts, &options), async move {
+                let lease = this.wait_for_lock().await;
+                this.run(lease, &who, &accounts, &snapshot, &options, None)
+                    .await
+            })
+            .await
+    }
+
+    async fn wait_for_lock(&self) -> OwnedMutexGuard<()> {
+        match self.lock.clone().try_lock_owned() {
+            Ok(lease) => lease,
+            Err(_) => {
+                job_progress::phase("waiting");
+                self.lock.clone().lock_owned().await
+            }
+        }
     }
 
     /// Runs the saved schedule when it is due. Returns the run, or `None` when nothing was due.
-    pub async fn run_due(&self, now: OffsetDateTime) -> Result<Option<serde_json::Value>> {
+    pub async fn run_due(
+        self: &Arc<Self>,
+        now: OffsetDateTime,
+    ) -> Result<Option<serde_json::Value>> {
         let Some(schedule) = self.store.backup_schedule()? else {
             return Ok(None);
         };
@@ -1593,21 +1627,33 @@ impl BackupRunController {
             .cloned()
             .collect();
         let options = schedule_options(&schedule, "scheduled", self.store.root_dir());
-        self.run(
-            self.lock.lock().await,
-            "system:scheduler",
-            &accounts,
-            &snapshot,
-            &options,
-            None,
-        )
-        .await
-        .map(Some)
+        let this = self.clone();
+        self.tracked
+            .run(
+                run_spec("system:scheduler", &accounts, &options),
+                async move {
+                    let lease = this.wait_for_lock().await;
+                    this.run(
+                        lease,
+                        "system:scheduler",
+                        &accounts,
+                        &snapshot,
+                        &options,
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+            .map(Some)
     }
 
+    /// Backs up `accounts` one after another and records the run in the ledger. Answers the
+    /// ledger entry. Inside a job it reports each account, and a stop asked for between two
+    /// accounts records the rest as cancelled.
     async fn run(
         &self,
-        _lease: tokio::sync::MutexGuard<'_, ()>,
+        _lease: OwnedMutexGuard<()>,
         actor: &str,
         accounts: &[AccountRecord],
         snapshot: &crate::ports::StateSnapshot,
@@ -1620,7 +1666,20 @@ impl BackupRunController {
         let mut failed = 0usize;
         // Destinations that missed an archive of this run.
         let mut unsent = BTreeSet::<String>::new();
+        let mut cancelled = false;
+        let count = accounts.len() as u64;
         for (index, acc) in accounts.iter().enumerate() {
+            if cancelled || job_progress::cancel_requested() {
+                cancelled = true;
+                rows.push(
+                    serde_json::json!({"username":acc.account.username,"archive":null,
+                    "outcome":"cancelled"}),
+                );
+                continue;
+            }
+            job_progress::phase("accounts");
+            job_progress::units(index as u64, Some(count), "accounts");
+            job_progress::item(Some(&acc.account.username));
             let budget = if let Some(local) = local {
                 let ready = failed == 0
                     && self.store.get_revision().ok() == Some(snapshot.revision)
@@ -1734,7 +1793,10 @@ impl BackupRunController {
                 self.prune(acc, keep).await;
             }
         }
-        let control = if options.include_control {
+        job_progress::units(count, Some(count), "accounts");
+        job_progress::item(None);
+        let control = if options.include_control && !cancelled {
+            job_progress::phase("control");
             Some(
                 match create_panel_backup(&self.executor, &self.backup_root, self.store.root_dir())
                     .await
@@ -1769,7 +1831,10 @@ impl BackupRunController {
         // Each destination's retention after the run, as a local prune is: only when the
         // destination received every archive of the run, unless retention is strict.
         let mut retention = Vec::new();
-        if options.retention.is_some() {
+        if options.retention.is_some() && !cancelled {
+            if !options.destinations.is_empty() {
+                job_progress::phase("retention");
+            }
             for dest in &options.destinations {
                 if unsent.contains(&dest.id) && !options.strict_retention {
                     retention.push(
@@ -1790,29 +1855,31 @@ impl BackupRunController {
         }
         let total = rows.len() + usize::from(control.is_some());
         let state = match (failed, total) {
+            _ if cancelled => "cancelled",
             (0, _) => "succeeded",
             (f, n) if f == n => "failed",
             _ => "partial",
         };
+        if failed > 0 {
+            job_progress::fail_with(format!("{failed} of {total} archives failed"));
+        }
         let mut ledger: BackupRunLedger =
             read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
         if options.trigger == "scheduled" {
             ledger.last_scheduled_at = Some(started_at.clone());
         }
-        ledger.runs.insert(
-            0,
-            serde_json::json!({
-                "id": run_id,
-                "trigger": options.trigger,
-                "state": state,
-                "actor": actor,
-                "startedAt": started_at,
-                "finishedAt": now_iso_utc(),
-                "accounts": rows,
-                "control": control,
-                "retention": retention,
-            }),
-        );
+        let entry = serde_json::json!({
+            "id": run_id,
+            "trigger": options.trigger,
+            "state": state,
+            "actor": actor,
+            "startedAt": started_at,
+            "finishedAt": now_iso_utc(),
+            "accounts": rows,
+            "control": control,
+            "retention": retention,
+        });
+        ledger.runs.insert(0, entry.clone());
         ledger.runs.truncate(50);
         if self
             .ledger_path
@@ -1843,7 +1910,7 @@ impl BackupRunController {
                 ip: None,
             })
             .await;
-        Ok(serde_json::json!({ "id": run_id, "runId": run_id, "state": state }))
+        Ok(entry)
     }
 
     /// Sends one archive to every destination of the run; answers each outcome and whether any
@@ -1856,6 +1923,9 @@ impl BackupRunController {
     ) -> (Vec<serde_json::Value>, bool) {
         let mut rows = Vec::new();
         let mut failed = false;
+        if !options.destinations.is_empty() {
+            job_progress::phase("upload");
+        }
         for dest in &options.destinations {
             let sent = crate::backup_transport::upload(
                 &self.executor,
@@ -2192,6 +2262,25 @@ fn local_options(schedule: &xpanel_state::BackupSchedule) -> RunOptions {
     }
 }
 
+/// The job of a run: its accounts, then the control snapshot and the destinations' retention
+/// when the run has them.
+fn run_spec(actor: &str, accounts: &[AccountRecord], options: &RunOptions) -> JobSpec {
+    let retention = options.retention.is_some() && !options.destinations.is_empty();
+    JobSpec {
+        kind: "backup.run",
+        account_id: None,
+        actor: actor.to_owned(),
+        summary: format!("Back up {} accounts ({})", accounts.len(), options.trigger),
+        steps: match (options.include_control, retention) {
+            (false, false) => &["accounts"],
+            (true, false) => &["accounts", "control"],
+            (false, true) => &["accounts", "retention"],
+            (true, true) => &["accounts", "control", "retention"],
+        },
+        cancellable: true,
+    }
+}
+
 struct RunOptions {
     trigger: &'static str,
     include_databases: bool,
@@ -2486,6 +2575,7 @@ fn stream_copy_atomic_file(
                     format!("failed writing backup archive: {e}"),
                 ));
             }
+            job_progress::bytes(written, Some(expected_max_bytes));
         }
         if let Err(e) = dst.sync_all() {
             let _ = fs::remove_file(&tmp);
@@ -2588,16 +2678,18 @@ mod schedule_tests {
     async fn local_copy_refuses_a_busy_runner_before_reading_any_state() {
         use super::{Arc, BackupRunController, FileDesiredStateStore, LinuxHostExecutor};
         let root = std::env::temp_dir().join(format!("xpanel-local-{}", uuid::Uuid::new_v4()));
-        let controller = BackupRunController::new(
-            Arc::new(FileDesiredStateStore::new(&root)),
-            Arc::new(crate::state_store::LocalAgentDb::new(
-                std::path::Path::new(":memory:"),
-                &root,
-            )),
-            Arc::new(LinuxHostExecutor::default()),
-            root.join("archives"),
-        )
-        .with_ledger_path(root.join("runs.json"));
+        let controller = Arc::new(
+            BackupRunController::new(
+                Arc::new(FileDesiredStateStore::new(&root)),
+                Arc::new(crate::state_store::LocalAgentDb::new(
+                    std::path::Path::new(":memory:"),
+                    &root,
+                )),
+                Arc::new(LinuxHostExecutor::default()),
+                root.join("archives"),
+            )
+            .with_ledger_path(root.join("runs.json")),
+        );
         let _held = controller.lock.lock().await;
         for expected in [None, Some("reviewed")] {
             let err = tokio::time::timeout(

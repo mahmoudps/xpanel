@@ -4,10 +4,10 @@
 use crate::AppState;
 use crate::measured_usage;
 use crate::routes::{
-    ApiError, CallerContext, ensure_allowed_single_query, ensure_no_query,
+    ApiError, CallerContext, agent_reply, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
     normalize_domain_name, parse_json_object, reader_locale, reject_unknown_keys,
-    require_any_entry_point, require_entry_point, translate_items, translate_texts,
+    require_any_entry_point, require_entry_point, started_job, translate_items, translate_texts,
 };
 use crate::session::RequestMeta;
 use axum::Extension;
@@ -5916,7 +5916,7 @@ async fn server_autossl_run(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_ssl_cert_install(
@@ -7686,7 +7686,7 @@ async fn backups_snapshots_create(
             Some(json!({ "excludeMail": exclude_mail, "excludeDatabases": exclude_databases })),
         )
         .await?;
-    Ok(json_status(res, StatusCode::CREATED))
+    agent_reply(&state, &caller, &headers, res, StatusCode::CREATED).await
 }
 
 /// Restores chosen paths of one account archive (`{id}` is its file name) through the same agent
@@ -7736,7 +7736,7 @@ async fn backups_snapshots_restore_file(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn backups_workspace_get(
@@ -7775,6 +7775,7 @@ async fn observe_backup_runs(state: &AppState, caller: &CallerContext) -> Value 
 async fn backups_workspace_run_now(
     state: &AppState,
     caller: &CallerContext,
+    headers: &HeaderMap,
     body: &Map<String, Value>,
 ) -> Result<Response, ApiError> {
     let workspace = state
@@ -7817,10 +7818,7 @@ async fn backups_workspace_run_now(
             Some(json!({ "usernames": usernames })),
         )
         .await?;
-    Ok(json_status(
-        json!({ "runId": res.get("runId"), "state": res.get("state") }),
-        StatusCode::ACCEPTED,
-    ))
+    agent_reply(state, caller, headers, res, StatusCode::ACCEPTED).await
 }
 
 async fn backups_workspace_sub_get(
@@ -7941,7 +7939,7 @@ async fn backups_workspace_sub_post(
     .await?;
     let parsed = parse_json_object(&body)?;
     if rest == "runs" {
-        return backups_workspace_run_now(&state, &caller, &parsed).await;
+        return backups_workspace_run_now(&state, &caller, &headers, &parsed).await;
     }
     if rest == "credentials" {
         let res = state
@@ -8189,7 +8187,7 @@ async fn backups_files_action_post(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn backups_components_action(
@@ -8219,7 +8217,7 @@ async fn backups_components_action(
         .await?;
     let parsed = parse_json_object(&body)?;
     if action == "parts" {
-        return restore_backup_parts(&state, &caller, &acc, parsed).await;
+        return restore_backup_parts(&state, &caller, &headers, &acc, parsed).await;
     }
     let res = state
         .forward_agent_json(
@@ -8229,15 +8227,18 @@ async fn backups_components_action(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
-/// Databases are loaded by the agent; zones are saved state: the agent reads and validates their
-/// archived saved records, which are saved here over the account's current zones of the same
-/// name, so the reconciler renders and serves them (a failed apply comes back as an error).
+/// Databases are loaded by the agent as a `restore.databases` job; zones are saved state: the
+/// agent reads and validates their archived saved records, which are saved here over the
+/// account's current zones of the same name, so the reconciler renders and serves them (a failed
+/// apply comes back as an error). With databases chosen the answer is `202` with the job and
+/// the zones already restored.
 async fn restore_backup_parts(
     state: &AppState,
     caller: &CallerContext,
+    headers: &HeaderMap,
     acc: &Account,
     mut parsed: Map<String, Value>,
 ) -> Result<Response, ApiError> {
@@ -8335,7 +8336,6 @@ async fn restore_backup_parts(
             restored_zones.push(name.to_owned());
         }
     }
-    let mut restored_databases = Vec::new();
     if !databases.is_empty() {
         parsed.insert("zones".into(), json!([]));
         let res = state
@@ -8346,30 +8346,32 @@ async fn restore_backup_parts(
                 Some(Value::Object(parsed.clone())),
             )
             .await;
-        match res {
-            Ok(v) => restored_databases = names_of(&v["restored"]["databases"]),
+        return match res {
+            Ok(mut v) => match started_job(state, caller, headers, &v).await? {
+                Some(job) => Ok(json_status(
+                    json!({ "job": job, "restored": { "zones": restored_zones } }),
+                    StatusCode::ACCEPTED,
+                )),
+                // An agent that answered at once: its reply with the zones restored here.
+                None => {
+                    v["restored"]["zones"] = json!(restored_zones);
+                    Ok(json_response(v))
+                }
+            },
             Err(mut e) => {
                 if !restored_zones.is_empty() {
                     e.detail.insert("stateChanged".into(), json!(true));
                     e.detail
                         .insert("restoredZones".into(), json!(restored_zones));
                 }
-                return Err(e);
+                Err(e)
             }
-        }
+        };
     }
     Ok(json_response(json!({
         "file": parsed.get("file"),
-        "restored": { "databases": restored_databases, "zones": restored_zones },
+        "restored": { "databases": [], "zones": restored_zones },
     })))
-}
-
-fn names_of(v: &Value) -> Vec<String> {
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|n| n.as_str().map(str::to_owned))
-        .collect()
 }
 
 async fn backups_account_get(
@@ -8435,7 +8437,7 @@ async fn backups_account_post(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn transfers_credentials_list(
@@ -16463,7 +16465,7 @@ async fn server_panel_backups_post(
             ));
         }
     };
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_panel_backups_download(

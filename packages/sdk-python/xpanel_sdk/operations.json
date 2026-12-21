@@ -168,6 +168,8 @@
 "git.view_list": {"method":"GET","path":"/api/git/view","scope":"git:read","effect":"read","idempotent":true,"roles":["user","team"],"summary":"Git: view list"},
 "images.run": {"method":"POST","path":"/api/account/images","scope":"images:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Images: run"},
 "images.status": {"method":"GET","path":"/api/account/images","scope":"images:read","effect":"read","idempotent":true,"roles":["user","team"],"summary":"Images: status"},
+"jobs.get_item": {"method":"GET","path":"/api/account/jobs/{id}","scope":"jobs:read","effect":"read","idempotent":true,"roles":["user","team"],"summary":"Jobs: get item"},
+"jobs.list": {"method":"GET","path":"/api/account/jobs","scope":"jobs:read","effect":"read","idempotent":true,"roles":["user","team"],"summary":"Jobs: list"},
 "logs.access": {"method":"GET","path":"/api/account/logs/{domainId}/access","scope":"logs:read","effect":"read","idempotent":true,"roles":["user","team"],"summary":"Logs: access"},
 "logs.access_download": {"method":"GET","path":"/api/account/logs/{domainId}/access/download","scope":"logs:read","effect":"read","idempotent":true,"roles":["user","team"],"summary":"Logs: access download"},
 "logs.archive_download": {"method":"GET","path":"/api/account/logs/archives/{archive}","scope":"logs:read","effect":"read","idempotent":true,"roles":["user","team"],"summary":"Logs: archive download"},

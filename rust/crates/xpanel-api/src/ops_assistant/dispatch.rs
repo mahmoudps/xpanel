@@ -337,7 +337,7 @@ pub(super) async fn execute(
             )
             .await?;
             if reply["state"] != "succeeded"
-                || !reply["runId"]
+                || !reply["id"]
                     .as_str()
                     .is_some_and(crate::routes::is_canonical_uuid)
             {

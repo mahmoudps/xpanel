@@ -19,10 +19,12 @@ import {
 import { useWizardReview } from '../../../components/Wizard.tsx'
 import {
   componentsReady, inspected, mailReady, partsVerified, restoreVerified, useArchiveInspection,
-  type InspectedArchive, type MailPreview, type PartsResult, type RestoreResult,
+  type InspectedArchive, type MailPreview, type PartsReply, type PartsResult, type RestoreResult,
 } from './restore-review.ts'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { isJobStarted, useJobRun, type JobStarted } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -103,6 +105,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
     selectedUser, selectedArchive, inventory?.archive.sha256, selectedMailboxes,
   )
   const [restoring, setRestoring] = useState(false)
+  const restoreJob = useJobRun()
   const submitting = restoring || inspection.pending
   const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed' | 'warning'; message: string } | null>(null)
   const hasSelection = selectedMailboxes.length + selectedDbs.length + selectedZones.length > 0
@@ -121,6 +124,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   useEffect(() => {
     clearSelection()
     setJobProgress(null)
+    restoreJob.clear()
   }, [selectedUser, selectedArchive])
 
   const archivesError = archivesResource.error
@@ -174,21 +178,27 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const handleRestore = async () => {
     if (submitting || !inventory || !canRestore || (selectedMailboxes.length && !preview)) return
     setRestoring(true)
-    setJobProgress({ status: 'running', message: bi(locale, 'Restoring selected components…', 'جارٍ استعادة المكونات المحددة…') })
+    setJobProgress(null)
     const path = `/api/backups/components/${encodeURIComponent(selectedUser)}`
     let mailRestored = false
     try {
       if (selectedMailboxes.length && preview) {
-        const result = await apiPost<RestoreResult>(`${path}/restore`, {
+        const result = await restoreJob.follow<RestoreResult>(apiPost<JobStarted>(`${path}/restore`, {
           file: selectedArchive, mailboxes: selectedMailboxes, expectedRevision: preview.revision,
-        })
+        }))
         if (!restoreVerified(result, preview)) throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
         mailRestored = true
       }
       if (selectedDbs.length || selectedZones.length) {
-        const parts = await apiPost<PartsResult>(`${path}/parts`, {
+        const reply = await apiPost<PartsReply>(`${path}/parts`, {
           file: selectedArchive, expectedArchiveSha256: inventory.archive.sha256, databases: selectedDbs, zones: selectedZones,
         })
+        // Zones are restored at once; the databases load as a job.
+        const loaded = isJobStarted(reply) ? await restoreJob.follow<PartsResult>(Promise.resolve(reply)) : null
+        const parts: PartsResult = {
+          file: loaded?.file ?? reply.file ?? '',
+          restored: { databases: loaded?.restored.databases ?? reply.restored.databases ?? [], zones: reply.restored.zones },
+        }
         if (!partsVerified(parts, selectedArchive, selectedDbs, selectedZones)) {
           throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
         }
@@ -421,6 +431,8 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
           },
         ]}
       />
+      {restoreJob.job && <JobProgress job={restoreJob.job} />}
+      <RunningJobs kindPrefix="restore." except={restoreJob.job?.id} />
 
       {error ? (
         <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void loadAccounts()} />

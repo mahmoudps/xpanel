@@ -1271,13 +1271,14 @@ async fn set_phase(
     result: Option<Value>,
 ) -> Result<()> {
     change(&state.store, id, |s| {
+        let live = s.live;
         let p = s.progress.get_mut(source).ok_or_else(|| {
             fail(
                 ErrorCode::NotFound,
                 "the account is not part of this transfer",
             )
         })?;
-        p.enter(phase, error.clone());
+        p.enter(phase, error.clone(), live);
         if let Some(r) = result {
             s.results.insert(source.to_owned(), r);
         }
@@ -1801,6 +1802,8 @@ async fn fetch_package(
     fetches: &mut Vec<String>,
 ) -> std::result::Result<String, ApiError> {
     let mut last = None;
+    // The copy's own meter, so its rate spans the whole copy.
+    let mut copy: Option<xpanel_core::progress::Tracker> = None;
     let (fid, _) = host_task_watched(
         state,
         caller,
@@ -1818,6 +1821,11 @@ async fn fetch_package(
             let saved = change(&state.store, run, |s| {
                 if let Some(p) = s.progress.get_mut(&account.source) {
                     p.copied = Some(received);
+                    let meter = copy.get_or_insert_with(|| {
+                        xpanel_core::progress::Tracker::resume(p.meter.clone().unwrap_or_default())
+                    });
+                    meter.bytes(received, p.bytes, time::OffsetDateTime::now_utc());
+                    p.meter = Some(meter.progress().clone());
                 }
                 Ok(())
             });

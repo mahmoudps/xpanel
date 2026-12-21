@@ -20,8 +20,10 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { jobStatusBadge, pick } from './i18n.ts'
-import type { HostJobLogPayload, HostJobView, WorkspacePageProps } from './types.ts'
+import type { HostJobLogPayload, WorkspacePageProps } from './types.ts'
+import type { JobView } from '../../../lib/jobs.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { ProgressBar } from '../../../components/ProgressMeter.tsx'
 
 export default function JobsPage(props: WorkspacePageProps) {
   const { title, breadcrumbs, capabilityState } = useWhmPageMeta(props)
@@ -34,20 +36,20 @@ export default function JobsPage(props: WorkspacePageProps) {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
   const [cancelingId, setCancelingId] = useState<string | null>(null)
 
-  const jobsResource = useLiveResource<{ readonly jobs: readonly HostJobView[] } | null>(
+  const jobsResource = useLiveResource<{ readonly jobs: readonly JobView[] } | null>(
     async (signal) => {
       if (!isRoot) return null
       const params = new URLSearchParams({ limit: '100' })
       if (statusFilter !== 'all') params.set('status', statusFilter)
-      return apiGet<{ readonly jobs: readonly HostJobView[] }>(`/api/jobs?${params.toString()}`, { signal })
+      return apiGet<{ readonly jobs: readonly JobView[] }>(`/api/jobs?${params.toString()}`, { signal })
     },
     { deps: [isRoot, statusFilter, locale], topics: ['state', 'job'] },
   )
 
-  const detailResource = useLiveResource<{ readonly job: HostJobView } | null>(
+  const detailResource = useLiveResource<{ readonly job: JobView } | null>(
     async (signal) => {
       if (!isRoot || !selectedJobId) return null
-      return apiGet<{ readonly job: HostJobView }>(`/api/jobs/${selectedJobId}`, { signal })
+      return apiGet<{ readonly job: JobView }>(`/api/jobs/${selectedJobId}`, { signal })
     },
     { deps: [isRoot, selectedJobId, locale], topics: ['state', 'job'] },
   )
@@ -74,10 +76,10 @@ export default function JobsPage(props: WorkspacePageProps) {
     return () => window.clearInterval(timer)
   }, [selectedJobId, activeJob, refreshSelectedJob])
 
-  const handleCancelJob = useCallback(async (job: HostJobView) => {
+  const handleCancelJob = useCallback(async (job: JobView) => {
     setCancelingId(job.id)
     try {
-      const res = await apiPost<{ readonly job: HostJobView }>(`/api/jobs/${job.id}/cancel`)
+      const res = await apiPost<{ readonly job: JobView }>(`/api/jobs/${job.id}/cancel`)
       pushToast({
         title: pick(locale, 'Cancellation requested. The running step finishes first.', 'طُلب الإلغاء. تنتهي الخطوة الجارية أولًا.'),
         description: res.job.referenceCode ?? job.id,
@@ -96,7 +98,7 @@ export default function JobsPage(props: WorkspacePageProps) {
     }
   }, [jobsResource, locale, pushToast, selectedJobId, refreshSelectedJob, t])
 
-  const columns = useMemo<DataTableColumn<HostJobView>[]>(() => [
+  const columns = useMemo<DataTableColumn<JobView>[]>(() => [
     {
       id: 'reference',
       header: pick(locale, 'Reference', 'المرجع'),
@@ -126,11 +128,15 @@ export default function JobsPage(props: WorkspacePageProps) {
       cell: (row) => {
         const badge = jobStatusBadge(row.status, locale)
         return (
-          <div className="inline-flex items-center gap-2">
+          <div className="grid gap-2">
             <StatusBadge tone={badge.tone} label={badge.label} />
-            <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-              {formatPercent(row.progress, locale, 0)}
-            </span>
+            {(row.status === 'running' || row.status === 'queued') && (
+              <ProgressBar
+                percent={row.meter?.percent ?? (row.progress > 0 ? row.progress : undefined)}
+                label={badge.label}
+                valueText={row.meter?.percent !== undefined ? `${formatPercent(row.meter.percent, locale, 0)}, ${badge.label}` : badge.label}
+              />
+            )}
           </div>
         )
       },

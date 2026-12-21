@@ -35,6 +35,8 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useSslStore } from '../../SslStore.tsx'
 
 interface CertWorkspaceCert {
@@ -211,6 +213,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
   const setAutoExcludedDomains = (value: string) => autoSslForm.set('excludedDomains', value)
   const [savingAutoSsl, setSavingAutoSsl] = useState(false)
   const [runningAutoSsl, setRunningAutoSsl] = useState(false)
+  const autoSslJob = useJobRun()
 
   const issueDomains = useMemo(() => {
     if (!workspace || !issueAccount) return []
@@ -229,12 +232,8 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     if (runningAutoSsl) return
     setRunningAutoSsl(true)
     try {
-      await apiPost('/api/server/ssl/autossl/run', {})
-      pushToast({
-        title: bi(locale, 'Automatic SSL queued', 'تمت جدولة تشغيل SSL التلقائي'),
-        description: bi(locale, 'The next scheduler tick will process due certificates.', 'ستتم معالجة الشهادات المستحقة في الدورة القادمة.'),
-        tone: 'ok',
-      })
+      // The run is a job: its meter shows each domain it checks, then the outcome.
+      await autoSslJob.follow(apiPost<JobStarted>('/api/server/ssl/autossl/run', {}))
       if (autoSsl) await loadAutoSsl()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -658,6 +657,8 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           },
         ]}
       />
+      {autoSslJob.job && <JobProgress job={autoSslJob.job} />}
+      {isRoot && <RunningJobs kindPrefix="ssl.autossl" except={autoSslJob.job?.id} />}
 
       {isRoot ? (
         <Tabs

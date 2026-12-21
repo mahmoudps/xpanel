@@ -1,6 +1,6 @@
 import { Gauge, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
+import { Bdi } from '../../../components/Bdi.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -14,9 +14,11 @@ import { formatDateTime, formatRate } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { jobStatusBadge, pick } from './i18n.ts'
-import type { BenchmarkResult, BenchmarkView, HostJobView, WorkspacePageProps } from './types.ts'
+import { pick } from './i18n.ts'
+import type { BenchmarkResult, BenchmarkView, WorkspacePageProps } from './types.ts'
+import type { JobView } from '../../../lib/jobs.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { JobProgress } from '../../../components/ProgressMeter.tsx'
 
 export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -25,7 +27,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
 
   const [starting, setStarting] = useState(false)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
-  const [activeJob, setActiveJob] = useState<HostJobView | null>(null)
+  const [activeJob, setActiveJob] = useState<JobView | null>(null)
 
   const benchResource = useLiveResource<BenchmarkView>(
     (signal) => apiGet<BenchmarkView>('/api/server/monitoring/benchmark', { signal }),
@@ -37,7 +39,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     let cancelled = false
     const poll = async () => {
       try {
-        const res = await apiGet<{ readonly job: HostJobView }>(`/api/jobs/${activeJobId}`)
+        const res = await apiGet<{ readonly job: JobView }>(`/api/jobs/${activeJobId}`)
         if (cancelled) return
         setActiveJob(res.job)
         if (res.job.status !== 'queued' && res.job.status !== 'running') {
@@ -239,10 +241,9 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
               <CardHeader
                 title={pick(locale, 'Active benchmark job', 'مهمة قياس الأداء الجارية')}
                 subtitle={<span className="font-mono"><Bdi>{activeJob.referenceCode ?? activeJob.id}</Bdi></span>}
-                actions={<StatusBadge {...jobStatusBadge(activeJob.status, locale)} />}
               />
-              <CardBody className="text-[13px] text-text-2">
-                <IsolatedText text={activeJob.summary} tokens={activeJob.summaryValues} />
+              <CardBody>
+                <JobProgress job={activeJob} title={activeJob.summary} />
               </CardBody>
             </Card>
           )}

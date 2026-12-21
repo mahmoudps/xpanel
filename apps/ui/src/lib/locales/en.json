@@ -1156,5 +1156,77 @@
     "noHistory": "No tasks yet",
     "firstTask": "Start a task to see its replies, evidence and proposed changes here.",
     "pickRun": "Task history"
+  },
+  "progress": {
+    "label": "Progress",
+    "status": {
+      "queued": "Waiting to start",
+      "running": "In progress",
+      "succeeded": "Done",
+      "failed": "Failed",
+      "cancelled": "Stopped"
+    },
+    "kind": {
+      "backup_account": "Account backup",
+      "backup_run": "Server backup run",
+      "restore_home": "Home folder restore",
+      "restore_files": "File restore",
+      "restore_mail": "Mail restore",
+      "restore_databases": "Database restore",
+      "restore_panel": "Panel settings restore",
+      "transfer_account": "Moving {account}",
+      "backup_website": "Website backup",
+      "restore_website": "Website restore",
+      "restore_website-extract": "Website copy to a new folder",
+      "ssl_autossl_run": "AutoSSL run"
+    },
+    "phase": {
+      "waiting": "Waiting for the running backup",
+      "accounts": "Backing up accounts",
+      "control": "Panel settings snapshot",
+      "retention": "Removing expired remote archives",
+      "upload": "Sending to destinations",
+      "databases": "Databases",
+      "archive": "Writing the archive",
+      "store": "Saving the archive",
+      "recovery": "Recovery archive of the current files",
+      "files": "Restoring files",
+      "verify": "Checking the restored files",
+      "exporting": "Packing on the source server",
+      "copying": "Copying to this server",
+      "importing": "Importing",
+      "reconciling": "Setting up services",
+      "verifying": "Checking the sites",
+      "freezing": "Freezing the source",
+      "syncing": "Syncing the latest changes",
+      "cutting-over": "Switching over"
+    },
+    "step": {
+      "pending": "not started",
+      "running": "running",
+      "done": "done",
+      "failed": "failed",
+      "skipped": "skipped"
+    },
+    "unit": {
+      "accounts": "Accounts",
+      "databases": "Databases",
+      "files": "Files",
+      "steps": "Steps",
+      "domains": "Domains",
+      "mailboxes": "Mailboxes"
+    },
+    "of": "{done} of {total}",
+    "item": "Working on",
+    "bytes": "Data",
+    "rate": "Speed",
+    "elapsed": "Elapsed",
+    "eta": "Time left",
+    "steps": "Steps",
+    "valueText": "{percent}, {phase}",
+    "unmeasured": "{phase}, total not known yet",
+    "announceFailed": "Failed: {reason}",
+    "stop": "Stop",
+    "stopping": "Stopping after the current account"
   }
 }

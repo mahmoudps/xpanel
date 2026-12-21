@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
+use xpanel_core::progress::{Progress, ProgressStep, StepState};
 use xpanel_core::{ErrorCode, Locale, Result, StoredMessage};
 use xpanel_db::repos::jobs::{SUMMARY_MESSAGE_KEY, UPGRADE_JOB_KIND};
 
@@ -549,9 +550,13 @@ impl HostJobRunner {
     }
 
     async fn save(&self, job: &mut DurableJobRecord, rows: &[Value], progress: usize) {
+        let meter = meter(job, rows, progress);
         if let Value::Object(m) = &mut job.detail {
             m.insert("steps".to_owned(), json!(rows));
             m.insert("progress".to_owned(), json!(progress));
+            m.insert("meter".to_owned(), json!(meter));
+            // Every runner job stops before its next step, a package transaction at once.
+            m.insert("cancellable".to_owned(), json!(true));
             m.insert("cancelRequested".to_owned(), json!(self.cancelled(&job.id)));
         }
         job.updated_at = now_iso_utc();
@@ -787,6 +792,58 @@ pub mod testing {
     }
 }
 
+/// The job's progress in the shared model, from the runner's own step rows. A share is given only
+/// where it is measured: the package manager's own percent while it works, the steps done of a
+/// plan of several, all of it once the job succeeded. A one-step job shows work going on without
+/// a share until it ends.
+fn meter(job: &DurableJobRecord, rows: &[Value], progress: usize) -> Progress {
+    let steps: Vec<ProgressStep> = rows
+        .iter()
+        .map(|row| ProgressStep {
+            id: row["id"].as_str().unwrap_or_default().to_owned(),
+            state: match row["state"].as_str() {
+                Some("running") => StepState::Running,
+                Some("succeeded") => StepState::Done,
+                Some("failed") => StepState::Failed,
+                Some("skipped") => StepState::Skipped,
+                _ => StepState::Pending,
+            },
+        })
+        .collect();
+    let total = steps.len() as u64;
+    let done = steps.iter().filter(|s| s.state == StepState::Done).count() as u64;
+    let phase = steps
+        .iter()
+        .find(|s| s.state == StepState::Running)
+        .map(|s| s.id.clone());
+    let several = total > 1;
+    let percent = if job.status == "succeeded" {
+        Some(100)
+    } else if phase.is_some() && job.kind.starts_with("packages.") {
+        u8::try_from(progress.min(99)).ok()
+    } else if several {
+        u8::try_from(done * 100 / total).ok()
+    } else {
+        None
+    };
+    Progress {
+        phase,
+        done: several.then_some(done),
+        total: several.then_some(total),
+        unit: several.then(|| "steps".to_owned()),
+        percent,
+        // The first save is when the job starts running; later saves keep that time.
+        started_at: job
+            .detail
+            .pointer("/meter/startedAt")
+            .and_then(Value::as_str)
+            .map_or_else(now_iso_utc, str::to_owned),
+        updated_at: now_iso_utc(),
+        steps,
+        ..Progress::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::testing::{RecordingRunner, settle};
@@ -853,6 +910,12 @@ mod tests {
                 .contains("$ /usr/bin/true b")
         );
         assert_eq!(done.detail["packages"][0], "git");
+        // The shared meter: every step done, all of the share, and the job can be stopped.
+        assert_eq!(done.detail["meter"]["percent"], 100);
+        assert_eq!(done.detail["meter"]["done"], 2);
+        assert_eq!(done.detail["meter"]["unit"], "steps");
+        assert_eq!(done.detail["meter"]["steps"][1]["state"], "done");
+        assert_eq!(done.detail["cancellable"], true);
     }
 
     #[tokio::test]
@@ -877,6 +940,9 @@ mod tests {
                 .starts_with("step a failed: exit code 100")
         );
         assert_eq!(done.detail["steps"][1]["state"], "skipped");
+        // A failed plan keeps the share of the steps it finished, none here.
+        assert_eq!(done.detail["meter"]["percent"], 0);
+        assert_eq!(done.detail["meter"]["steps"][0]["state"], "failed");
         let ids: Vec<_> = rec
             .calls
             .lock()

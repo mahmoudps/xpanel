@@ -7,6 +7,7 @@ pub mod authz;
 pub mod catalog;
 pub mod display;
 pub mod i18n;
+pub mod progress;
 pub mod security;
 pub mod telemetry;
 pub mod validation;

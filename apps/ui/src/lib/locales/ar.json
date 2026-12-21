@@ -1156,5 +1156,77 @@
     "noHistory": "لا توجد مهام بعد",
     "firstTask": "ابدأ مهمة لتظهر هنا الردود والأدلة والتغييرات المقترحة.",
     "pickRun": "سجل المهام"
+  },
+  "progress": {
+    "label": "التقدّم",
+    "status": {
+      "queued": "بانتظار البدء",
+      "running": "قيد التنفيذ",
+      "succeeded": "اكتمل",
+      "failed": "فشل",
+      "cancelled": "أُوقف"
+    },
+    "kind": {
+      "backup_account": "نسخ احتياطي للحساب",
+      "backup_run": "تشغيل النسخ الاحتياطي للخادم",
+      "restore_home": "استعادة مجلد المنزل",
+      "restore_files": "استعادة الملفات",
+      "restore_mail": "استعادة البريد",
+      "restore_databases": "استعادة قواعد البيانات",
+      "restore_panel": "استعادة إعدادات اللوحة",
+      "transfer_account": "نقل الحساب {account}",
+      "backup_website": "نسخ احتياطي للموقع",
+      "restore_website": "استعادة الموقع",
+      "restore_website-extract": "نسخ الموقع إلى مجلد جديد",
+      "ssl_autossl_run": "تشغيل SSL التلقائي"
+    },
+    "phase": {
+      "waiting": "بانتظار انتهاء النسخ الجاري",
+      "accounts": "نسخ الحسابات احتياطيًا",
+      "control": "لقطة إعدادات اللوحة",
+      "retention": "حذف الأرشيفات البعيدة المنتهية",
+      "upload": "الإرسال إلى الوجهات",
+      "databases": "قواعد البيانات",
+      "archive": "كتابة الأرشيف",
+      "store": "حفظ الأرشيف",
+      "recovery": "أرشيف استرداد للملفات الحالية",
+      "files": "استعادة الملفات",
+      "verify": "فحص الملفات المستعادة",
+      "exporting": "التحزيم على الخادم المصدر",
+      "copying": "النسخ إلى هذا الخادم",
+      "importing": "الاستيراد",
+      "reconciling": "إعداد الخدمات",
+      "verifying": "فحص المواقع",
+      "freezing": "تجميد المصدر",
+      "syncing": "مزامنة آخر التغييرات",
+      "cutting-over": "التحويل"
+    },
+    "step": {
+      "pending": "لم تبدأ",
+      "running": "قيد التنفيذ",
+      "done": "اكتملت",
+      "failed": "فشلت",
+      "skipped": "تُخطّيت"
+    },
+    "unit": {
+      "accounts": "الحسابات",
+      "databases": "قواعد البيانات",
+      "files": "الملفات",
+      "steps": "الخطوات",
+      "domains": "النطاقات",
+      "mailboxes": "صناديق البريد"
+    },
+    "of": "{done} من {total}",
+    "item": "يعمل الآن على",
+    "bytes": "البيانات",
+    "rate": "السرعة",
+    "elapsed": "المدة المنقضية",
+    "eta": "الوقت المتبقي",
+    "steps": "الخطوات",
+    "valueText": "{percent}، {phase}",
+    "unmeasured": "{phase}، الحجم الكلي غير معروف بعد",
+    "announceFailed": "فشل: {reason}",
+    "stop": "إيقاف",
+    "stopping": "سيتوقف بعد الحساب الحالي"
   }
 }

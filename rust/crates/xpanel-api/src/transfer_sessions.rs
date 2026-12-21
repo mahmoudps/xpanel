@@ -201,7 +201,30 @@ pub(crate) struct Progress {
     /// What happened to this account, oldest first, earlier attempts included.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Step>,
+    /// The attempt's live progress in the shared model: its steps, and while it copies the bytes,
+    /// rate and time left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meter: Option<xpanel_core::progress::Progress>,
 }
+
+/// The steps of one account's transfer; a live transfer then freezes, syncs and cuts over.
+const STEPS: [&str; 5] = [
+    "exporting",
+    "copying",
+    "importing",
+    "reconciling",
+    "verifying",
+];
+const LIVE_STEPS: [&str; 8] = [
+    "exporting",
+    "copying",
+    "importing",
+    "reconciling",
+    "verifying",
+    "freezing",
+    "syncing",
+    "cutting-over",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Step {
@@ -215,7 +238,19 @@ pub(crate) struct Step {
 const MAX_STEPS: usize = 60;
 
 impl Progress {
-    pub(crate) fn enter(&mut self, phase: &str, error: Option<String>) {
+    pub(crate) fn enter(&mut self, phase: &str, error: Option<String>, live: bool) {
+        use xpanel_core::progress::{Outcome, Tracker};
+        let now = time::OffsetDateTime::now_utc();
+        let mut meter = match self.meter.take() {
+            Some(saved) => Tracker::resume(saved),
+            None => Tracker::new(if live { &LIVE_STEPS } else { &STEPS }, now),
+        };
+        match phase {
+            "done" => meter.finish(Outcome::Succeeded, now),
+            "failed" => meter.finish(Outcome::Failed, now),
+            _ => meter.phase(phase, now),
+        }
+        self.meter = Some(meter.progress().clone());
         let at = crate::session::now_iso_utc();
         self.history.push(Step {
             at: at.clone(),
@@ -1142,7 +1177,7 @@ pub(crate) fn fail_unfinished(s: &mut Session) {
             "The transfer stopped before completion. Review this account before retrying."
                 .to_owned()
         };
-        p.enter("failed", Some(why));
+        p.enter("failed", Some(why), s.live);
     }
 }
 
