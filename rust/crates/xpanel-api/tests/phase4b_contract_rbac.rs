@@ -158,6 +158,46 @@ fn taken_mongodb_database_answer(head: &str) -> Option<(u16, String)> {
     ))
 }
 
+/// What a database rename may drop on the host: the agent's own decision, on the state the API
+/// saved in the sandbox. Each call is logged.
+fn rename_leftover_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
+    if !head.starts_with("POST /accounts/") || !head.contains("/databases/rename-leftover ") {
+        return None;
+    }
+    let body = head.split("\r\n\r\n").nth(1).unwrap_or_default();
+    let line = head.lines().next().unwrap_or_default();
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(drop_log)
+        .expect("open drop log");
+    std::io::Write::write_all(&mut log, format!("{line} {body}\n").as_bytes()).unwrap();
+    let req: Value = serde_json::from_str(body).unwrap_or_default();
+    let snap = xpanel_agent::state_store::FileDesiredStateStore::new(drop_log.parent().unwrap())
+        .read_snapshot()
+        .expect("the saved state");
+    let username = head.split('/').nth(2).unwrap_or_default();
+    let acc = snap
+        .accounts
+        .iter()
+        .find(|a| a.account.username == username)
+        .expect("the account");
+    Some(
+        match xpanel_agent::mariadb_ops::rename_leftover(
+            acc,
+            &snap.databases,
+            req["database"].as_str().unwrap_or_default(),
+            req["leftover"].as_str().unwrap_or_default(),
+        ) {
+            Ok(_) => (200, json!({ "dropped": true }).to_string()),
+            Err(e) => (
+                xpanel_agent::error::agent_status_for_code(e.code).as_u16(),
+                json!({ "code": e.code, "detail": e.message, "details": e.detail }).to_string(),
+            ),
+        },
+    )
+}
+
 /// The agent's live quota read: user quotas enforced on /home.
 fn quota_answer(head: &str) -> Option<(u16, String)> {
     if head.starts_with("GET /host/quota ") || head.starts_with("GET /host/quota?") {
@@ -308,6 +348,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         .or_else(|| drift_answer(&head))
                         .or_else(|| assistant_agent_answer(&drop_log, &head))
                         .or_else(|| identity_provider_answer(&drop_log, &head))
+                        .or_else(|| rename_leftover_answer(&drop_log, &head))
                         .or_else(|| quota_answer(&head)),
                 };
                 if let Some((status, body)) = answer {
@@ -504,6 +545,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     let body = if head.starts_with("POST /host/databases/ownership/inspect ") {
                         // The server holds alice_legacy and a user granted on it with bare underscores.
                         r#"{"databases":["alice_legacy"],"users":[{"name":"alice_lu","authPlugin":"mysql_native_password","authString":"*0123456789ABCDEF0123456789ABCDEF01234567","grants":{"alice_legacy":["SELECT","INSERT"]}}]}"#
+                    } else if head.starts_with("GET /host/databases/names ") {
+                        r#"{"databases":["mysql","left_by_hand"],"users":["root","mariadb.sys"]}"#
                     } else if head.starts_with("GET /host/php-installed ") {
                         r#"{"versions":["8.2","8.3"]}"#
                     } else if head.starts_with("GET /host/php/manage ") {
@@ -644,7 +687,33 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         let req: Value =
                             serde_json::from_str(head.split("\r\n\r\n").nth(1).unwrap_or("{}"))
                                 .unwrap_or_else(|_| json!({}));
-                        let read = xpanel_agent::cpanel_import::inspect(&root, &id, &req).unwrap();
+                        // The names the saved state holds, and MariaDB as `/host/databases/names`
+                        // answers it below.
+                        let snap = xpanel_agent::state_store::FileDesiredStateStore::new(&root)
+                            .read_snapshot()
+                            .unwrap();
+                        let server = xpanel_agent::cpanel_import::ServerNames {
+                            accounts: snap
+                                .accounts
+                                .iter()
+                                .map(|a| a.account.username.clone())
+                                .collect(),
+                            databases: snap
+                                .databases
+                                .iter()
+                                .map(|d| d.name.to_ascii_lowercase())
+                                .chain(["mysql".to_owned(), "left_by_hand".to_owned()])
+                                .collect(),
+                            users: snap
+                                .database_users
+                                .iter()
+                                .map(|u| u.name.to_ascii_lowercase())
+                                .chain(["root".to_owned()])
+                                .collect(),
+                            mariadb_read: true,
+                        };
+                        let read = xpanel_agent::cpanel_import::inspect(&root, &id, &req, &server)
+                            .unwrap();
                         Box::leak(read.to_string().into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/")
                         && head.contains("/fetch ")
@@ -6871,8 +6940,9 @@ async fn database_rename_copies_moves_state_then_drops_the_old_copy() {
     let copy = log
         .find(r#""from":"alice_old","to":"alice_new""#)
         .expect("copied on the host");
+    // The host decides the drop from the saved state, which holds the new name by then.
     let drop = log
-        .find(r#""databases":["alice_old"]"#)
+        .find(r#""database":"alice_new","leftover":"alice_old""#)
         .expect("old copy dropped");
     assert!(
         copy < drop,
@@ -6889,6 +6959,12 @@ async fn database_rename_copies_moves_state_then_drops_the_old_copy() {
     )
     .await;
     assert!(!st.is_success(), "a name outside the account is refused");
+    // The saved rename failed, so the copy under the refused name is the one that goes.
+    let log = std::fs::read_to_string(fix._sandbox.root.join("agent-drops.log")).unwrap();
+    assert!(
+        log.contains(r#""database":"alice_new","leftover":"bob_x""#),
+        "{log}"
+    );
 }
 
 #[tokio::test]

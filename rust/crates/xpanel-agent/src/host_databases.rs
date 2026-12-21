@@ -123,6 +123,10 @@ pub async fn dispatch_databases(
         ("PUT", "quota") => crate::db_quota::put(state, body).await,
         ("POST", "maintenance") => Box::pin(handle_maintenance(state, body)).await,
         ("POST", "ownership/inspect") => crate::db_admin::inspect_for_map(state, body).await,
+        // What MariaDB holds, for a name an import or a transfer keeps as the source wrote it.
+        ("GET", "names") => crate::mariadb_ops::names_held(&state.executor)
+            .await
+            .map(|(databases, users)| json!({ "databases": databases, "users": users })),
         ("GET", "users") => Box::pin(handle_users(state)).await,
         ("GET", "processes") => Box::pin(handle_processes(state)).await,
         ("POST", "processes/kill") => Box::pin(handle_process_kill(state, body)).await,

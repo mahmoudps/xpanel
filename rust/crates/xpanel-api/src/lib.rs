@@ -2800,9 +2800,11 @@ impl AppState {
                     .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
                     .await
                     .unwrap_or(Value::Null);
+                let held = self.mariadb_names(caller).await;
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert("_initialPasswordHash".to_owned(), Value::String(hashed));
                     obj.insert("_observedPhp".to_owned(), observed);
+                    obj.insert("_mariadbNames".to_owned(), held);
                 }
             }
             "transfers.cpanel_imports.import" => {
@@ -2821,8 +2823,10 @@ impl AppState {
                 let observed = self
                     .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
                     .await?;
+                let held = self.mariadb_names(caller).await;
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert("_observedPhp".to_owned(), observed);
+                    obj.insert("_mariadbNames".to_owned(), held);
                 }
             }
             "service_users.create" | "service_users.update" => {
@@ -3688,6 +3692,15 @@ impl AppState {
                 "reason": err.message,
             }),
         }
+    }
+
+    /// The schema and user names MariaDB on this host holds, for the names an import or a
+    /// transfer saves; `Null` when the host did not answer, which refuses every such name
+    /// (`server_databases::assert_kept_name_free`).
+    async fn mariadb_names(&self, caller: &CallerContext) -> Value {
+        self.forward_agent_json(Some(caller), Method::GET, "/host/databases/names", None)
+            .await
+            .unwrap_or(Value::Null)
     }
 
     pub async fn forward_agent_json(

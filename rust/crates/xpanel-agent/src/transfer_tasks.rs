@@ -508,8 +508,9 @@ pub fn dump_reader_argv(archive: &str, source_database: &str) -> Vec<String> {
     ]
 }
 
-/// `[{ source, target }]`: each target belongs to `username` (the renamed account).
-pub fn parse_database_map(raw: &Value, username: &str) -> Result<Vec<(String, String)>> {
+/// `[{ source, target }]` in names a database can have. Whose a target is comes from the saved
+/// state: the restore loads only into a database of its account (`load_into_database`).
+pub fn parse_database_map(raw: &Value) -> Result<Vec<(String, String)>> {
     let list = match raw {
         Value::Null => return Ok(Vec::new()),
         Value::Array(a) if a.len() <= 1000 => a,
@@ -522,13 +523,26 @@ pub fn parse_database_map(raw: &Value, username: &str) -> Result<Vec<(String, St
                 .filter(|s| crate::backup_restore::valid_db_name(s));
             let target = item["target"]
                 .as_str()
-                .and_then(|t| xpanel_os::validate::assert_db_name_owned(username, t).ok());
+                .and_then(|t| xpanel_os::db::assert_database_name(t).ok());
             match (source, target) {
                 (Some(s), Some(t)) => Ok((s.to_owned(), t)),
                 _ => Err(invalid("invalid database mapping")),
             }
         })
         .collect()
+}
+
+/// Every target of a database map is a saved MariaDB database of `account`. Asked before the
+/// restore writes or empties anything: an incremental restore empties its targets first.
+fn assert_targets_owned(
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    map: &[(String, String)],
+) -> Result<()> {
+    for (_, target) in map {
+        crate::mariadb_ops::owned_database(account, databases, target)?;
+    }
+    Ok(())
 }
 
 async fn exec(executor: &LinuxHostExecutor, argv: Vec<String>, user: Option<&str>) -> Result<()> {
@@ -614,6 +628,7 @@ pub async fn restore(
     incremental: bool,
 ) -> Result<Value> {
     crate::backups::assert_backup_account_target(account)?;
+    assert_targets_owned(account, databases, map)?;
     let fetched = succeeded(root, fetch_id, "fetch").await?;
     if fetched.username != account.account.username {
         return Err(invalid("the fetched package belongs to another account"));
@@ -1058,20 +1073,66 @@ mod tests {
     }
 
     #[test]
-    fn renamed_databases_must_belong_to_the_new_account() {
-        let map = parse_database_map(
-            &json!([{ "source": "carol_shop", "target": "carol2_shop" }]),
-            "carol2",
-        )
+    fn a_restore_takes_only_targets_its_account_s_state_holds() {
+        let account = crate::account_software::tests::account();
+        let db = |account: &str, name: &str, engine: &str, trashed: bool| DatabaseRecord {
+            id: name.to_owned(),
+            account_id: account.to_owned(),
+            name: name.to_owned(),
+            engine: engine.to_owned(),
+            trashed_at: trashed.then(|| "2026-01-01T00:00:00Z".to_owned()),
+        };
+        let saved = [
+            db("acc-1", "alice_shop", "mariadb", false),
+            db("acc-1", "wordpress", "", false),
+            db("acc-1", "alice_old", "mariadb", true),
+            db("acc-1", "alice_pg", "postgresql", false),
+            db("acc-2", "bob_shop", "mariadb", false),
+        ];
+        let map = |targets: &[&str]| -> Vec<(String, String)> {
+            targets
+                .iter()
+                .map(|t| ("src".to_owned(), (*t).to_owned()))
+                .collect()
+        };
+        assert!(assert_targets_owned(&account, &saved, &map(&["alice_shop", "wordpress"])).is_ok());
+        assert!(assert_targets_owned(&account, &saved, &[]).is_ok());
+        for other in [
+            "bob_shop",
+            "alice_old",
+            "alice_pg",
+            "alice_unsaved",
+            "mysql",
+        ] {
+            assert!(
+                assert_targets_owned(&account, &saved, &map(&["alice_shop", other])).is_err(),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_database_map_holds_names_a_database_can_have() {
+        let map = parse_database_map(&json!([
+            { "source": "carol_shop", "target": "carol2_shop" },
+            { "source": "wordpress", "target": "wordpress" },
+        ]))
         .unwrap();
-        assert_eq!(map, [("carol_shop".to_owned(), "carol2_shop".to_owned())]);
+        assert_eq!(
+            map,
+            [
+                ("carol_shop".to_owned(), "carol2_shop".to_owned()),
+                ("wordpress".to_owned(), "wordpress".to_owned())
+            ]
+        );
         for bad in [
-            json!([{ "source": "carol_shop", "target": "dave_shop" }]),
+            json!([{ "source": "carol_shop", "target": "mysql" }]),
+            json!([{ "source": "carol_shop", "target": "shop`x" }]),
             json!([{ "source": "../x", "target": "carol2_shop" }]),
             json!([{ "source": "carol_shop" }]),
             json!({ "source": "carol_shop" }),
         ] {
-            assert!(parse_database_map(&bad, "carol2").is_err(), "{bad}");
+            assert!(parse_database_map(&bad).is_err(), "{bad}");
         }
     }
 

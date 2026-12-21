@@ -80,7 +80,7 @@ accounts/<username>/
   domains/<domain>.json                the domain with its PHP settings and certificate reference
   userdata/<domain id>.json            the domain's custom web server directives
   users/<id>.json                      service users (mail, FTP, WebDAV logins)
-  databases/mariadb/<db>.json
+  databases/mariadb/<db>.json          the account owns the names recorded here, prefixed or not
   databases/mariadb/users/<user>.json
   databases/postgresql/<db>.json
   databases/postgresql/users/<user>.json

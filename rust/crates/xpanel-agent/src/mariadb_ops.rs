@@ -26,7 +26,7 @@ const CHARSETS: &[(&str, &[&str])] = &[
 ];
 
 /// The account's live (not trashed) MariaDB database called `name`.
-fn owned_database(
+pub(crate) fn owned_database(
     acc: &AccountRecord,
     databases: &[crate::ports::DatabaseRecord],
     name: &str,
@@ -41,6 +41,29 @@ fn owned_database(
         })
         .map(|d| d.name.clone())
         .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "database not found"))
+}
+
+/// The statements that remove what a rename left behind. `database` is the side this account's
+/// state holds: the new name once the rename is saved, the old one when it was not. `leftover`
+/// is the other copy, and it goes only when no account's state holds it. `databases` are those
+/// of every account.
+pub fn rename_leftover(
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    database: &str,
+    leftover: &str,
+) -> Result<Vec<String>> {
+    owned_database(acc, databases, database)?;
+    if databases
+        .iter()
+        .any(|d| d.name.eq_ignore_ascii_case(leftover))
+    {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("{leftover} is a saved database; it was not removed"),
+        ));
+    }
+    xpanel_os::db::drop_database(leftover)
 }
 
 /// Reads `CHECK TABLE` / `REPAIR TABLE` output (Table, Op, Msg_type, Msg_text per row)
@@ -226,6 +249,28 @@ pub(crate) fn admin_args(bin: &str) -> Vec<String> {
     v
 }
 
+/// Every schema and every user name MariaDB holds, whoever made them.
+pub async fn names_held(exec: &LinuxHostExecutor) -> Result<(Vec<String>, Vec<String>)> {
+    let rows = exec
+        .run_mariadb(
+            "SELECT 'D', SCHEMA_NAME FROM information_schema.SCHEMATA;\n\
+             SELECT DISTINCT 'U', User FROM mysql.user;",
+        )
+        .await?;
+    Ok(held_names(&rows))
+}
+
+fn held_names(rows: &str) -> (Vec<String>, Vec<String>) {
+    let of = |kind: &str| {
+        rows.lines()
+            .filter_map(|l| l.split_once('\t'))
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, name)| name.to_owned())
+            .collect()
+    };
+    (of("D"), of("U"))
+}
+
 async fn schema_exists(exec: &LinuxHostExecutor, name: &str) -> Result<bool> {
     let out = exec
         .run_mariadb(&format!(
@@ -253,7 +298,9 @@ pub async fn copy_database(
         ));
     }
     xpanel_os::validate::db_grant_pattern(to)?;
-    if databases.iter().any(|d| d.name == to) || schema_exists(exec, to).await? {
+    // Capitals make no other name: a copy beside a saved name that differs only in them could
+    // never be dropped again (`rename_leftover`).
+    if databases.iter().any(|d| d.name.eq_ignore_ascii_case(to)) || schema_exists(exec, to).await? {
         return Err(xpanel_err(
             ErrorCode::Conflict,
             format!("database {to} already exists"),
@@ -581,7 +628,75 @@ async fn retire_definer(exec: &LinuxHostExecutor, db: &str, target: &str) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::table_results;
+    use super::{ErrorCode, LinuxHostExecutor, table_results};
+
+    #[test]
+    fn a_rename_drops_only_the_copy_that_no_account_s_state_holds() {
+        let acc = crate::account_software::tests::account();
+        let db = |account: &str, name: &str, engine: &str| crate::ports::DatabaseRecord {
+            id: name.to_owned(),
+            account_id: account.to_owned(),
+            name: name.to_owned(),
+            engine: engine.to_owned(),
+            trashed_at: None,
+        };
+        // The rename is saved: alice_new is the record, the kept name psrc1_shop the old copy.
+        let saved = [
+            db("acc-1", "alice_new", "mariadb"),
+            db("acc-1", "alice_pg", "postgresql"),
+            db("acc-2", "bob_shop", ""),
+        ];
+        let stmts = super::rename_leftover(&acc, &saved, "alice_new", "psrc1_shop").unwrap();
+        assert_eq!(stmts[0], "DROP DATABASE IF EXISTS `psrc1_shop`;");
+        // The saved rename failed: the old name is still the record, the new copy goes.
+        let unsaved = [db("acc-1", "psrc1_shop", "mariadb")];
+        assert!(super::rename_leftover(&acc, &unsaved, "psrc1_shop", "alice_new").is_ok());
+        // Never a name some state holds, in any case, and only beside this account's database.
+        for (database, leftover) in [
+            ("alice_new", "bob_shop"),
+            ("alice_new", "BOB_SHOP"),
+            ("alice_new", "alice_new"),
+            ("alice_new", "alice_pg"),
+            ("alice_new", "mysql"),
+            ("bob_shop", "old"),
+            ("alice_pg", "old"),
+            ("alice_gone", "old"),
+        ] {
+            assert!(
+                super::rename_leftover(&acc, &saved, database, leftover).is_err(),
+                "{database} {leftover}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_never_lands_beside_a_saved_name_that_differs_only_in_capitals() {
+        let acc = crate::account_software::tests::account();
+        let db = |account: &str, name: &str| crate::ports::DatabaseRecord {
+            id: name.to_owned(),
+            account_id: account.to_owned(),
+            name: name.to_owned(),
+            engine: "mariadb".to_owned(),
+            trashed_at: None,
+        };
+        // Refused before MariaDB is asked anything: this account's name and another's.
+        let saved = [db("acc-1", "alice_old"), db("acc-2", "alice_Shop")];
+        let exec = LinuxHostExecutor::with_limits(1_000, 1024);
+        for to in ["alice_OLD", "alice_shop"] {
+            let err = super::copy_database(&exec, &acc, &saved, "alice_old", to)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Conflict, "{to}");
+        }
+    }
+
+    #[test]
+    fn the_names_mariadb_holds_are_read_by_kind() {
+        let (databases, users) =
+            super::held_names("D\tmysql\nD\tpsrc1_shop\nU\troot\nU\tmariadb.sys\nU\tshop user\n");
+        assert_eq!(databases, ["mysql", "psrc1_shop"]);
+        assert_eq!(users, ["root", "mariadb.sys", "shop user"]);
+    }
 
     #[test]
     fn a_database_load_keeps_the_longer_bound_of_a_restore_from_another_server() {

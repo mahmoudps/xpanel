@@ -4,14 +4,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use xpanel_core::rules::DB_USER_MAX;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
 use crate::crypto::{hex_upper, sha1};
 use crate::types::{HostAction, SqlEngine};
 use crate::validate::{
-    assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6, db_grant_pattern, invalid,
-    parse_cidr_strict, validate_username, validation_err,
+    assert_mariadb_user_name, assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6,
+    db_grant_pattern, invalid, parse_cidr_strict, validation_err,
 };
 
 pub const MARIADB_PRIVILEGES: &[&str] = &[
@@ -80,22 +79,12 @@ pub fn quote_string(val: &str) -> Result<String> {
 }
 
 pub fn assert_database_name(name: &str) -> Result<String> {
-    let trimmed = name.trim();
-    let _ = db_grant_pattern(trimmed)?;
-    Ok(trimmed.to_string())
+    db_grant_pattern(name)?;
+    Ok(name.to_owned())
 }
 
 pub fn assert_db_user(user: &str) -> Result<String> {
-    let trimmed = user.trim();
-    if trimmed.is_empty() || trimmed.len() > DB_USER_MAX {
-        return Err(invalid(
-            "database user",
-            user,
-            &format!("must be 1..={DB_USER_MAX} characters"),
-        ));
-    }
-    let _ = db_grant_pattern(trimmed)?;
-    Ok(trimmed.to_string())
+    assert_mariadb_user_name(user)
 }
 
 /// A MariaDB account host the panel manages: localhost, an exact IP address, or an IPv4
@@ -325,68 +314,6 @@ pub fn revoke_privileges(
         quote_string(&u)?,
         quote_string(&h)?
     )])
-}
-
-pub fn account_database_pattern(username: &str) -> Result<String> {
-    let u = validate_username(username)?;
-    Ok(format!("{u}\\_%"))
-}
-
-pub fn account_wildcard_grant(username: &str, host: Option<&str>) -> Result<Vec<String>> {
-    let u = validate_username(username)?;
-    let h = assert_db_host(host.unwrap_or("localhost"))?;
-    let pat = account_database_pattern(&u)?;
-    Ok(vec![format!(
-        "GRANT {} ON {}.* TO {}@{};",
-        DEFAULT_DB_PRIVILEGES.join(", "),
-        quote_ident(&pat)?,
-        quote_string(&u)?,
-        quote_string(&h)?
-    )])
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DbGrantSpec {
-    pub db: String,
-    pub user: String,
-    #[serde(default = "default_localhost")]
-    pub host: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub privileges: Option<Vec<String>>,
-}
-
-fn default_localhost() -> String {
-    "localhost".to_string()
-}
-
-pub fn account_user_grants(username: &str, grants: &[DbGrantSpec]) -> Result<Vec<String>> {
-    let u = validate_username(username)?;
-    let prefix = format!("{u}_");
-    let mut stmts = Vec::new();
-    for g in grants {
-        if !g.db.starts_with(&prefix) {
-            return Err(invalid(
-                "database",
-                &g.db,
-                &format!("must belong to account \"{u}\""),
-            ));
-        }
-        if !g.user.starts_with(&prefix) && g.user != u {
-            return Err(invalid(
-                "db user",
-                &g.user,
-                &format!("must belong to account \"{u}\""),
-            ));
-        }
-        stmts.extend(grant_privileges(
-            &g.db,
-            &g.user,
-            &g.host,
-            g.privileges.as_deref(),
-        )?);
-    }
-    Ok(stmts)
 }
 
 /// The MariaDB user that the views, routines, triggers and events of a loaded dump run as. It

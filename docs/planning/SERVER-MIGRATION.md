@@ -299,7 +299,7 @@ sections of section 7 came on 2026-12-20.
 - A database user keeps its password: the `mysql_native_password` hash in `mysql.sql-auth.json` moves as it is
   (the `localhost` entry first), so the site's own configuration still connects. A user with another plugin or no hash
   gets a new password and the review says so. The hash stays in the import record for the build and is removed from
-  every answer a page reads. Database names keep their capitals, as on cPanel (PostgreSQL names stay lowercase); a name with `-` becomes `_`, and the review names the new name to write in the site's configuration.
+  every answer a page reads. Database names keep their capitals, as on cPanel (PostgreSQL names stay lowercase); a name with `-` becomes `_`, and the review names the new name to write in the site's configuration. A name outside the account's prefix stays as the source wrote it (section 17).
   cPanel grants each user the source server's own name (`meta/hostname`) and address (`IP` in the `cp` file) beside
   `localhost`; the database is local here, so those grants become `localhost` and the review does not list them.
 - Mailboxes and FTP accounts keep their passwords too: a SHA-512-crypt hash from `etc/<domain>/shadow` or
@@ -1051,3 +1051,57 @@ lab release checks, on Ubuntu 24.04 with PHP 5.6 and on Enterprise Linux 9 with 
    version is installed and the site answers on it; the same with a version the target cannot build, where the site
    answers on the nearest version.
 7. phpMyAdmin still opens with PHP 8.5 or 8.6 installed beside an older version.
+
+## 17. Database names of a moved site (2026-12-21)
+
+A site's own configuration names its MariaDB database and its database user. Plesk, CyberPanel and a cPanel server
+with prefixing off name them freely, so an import that moved every name into `<account>_` left the site answering
+500: in the lab a Plesk site that names `psrc1_shop` got `psrc1ftp_psrc1_shop`, and CyberPanel's `ydb1_main` became
+`ydbcy3008_ydb1_main`.
+
+### 17.1 The rule
+
+- An account owns the MariaDB databases and users its saved state records
+  (`accounts/<username>/databases/mariadb/`), whatever they are called. A name is nobody's because of how it starts.
+- A name made in the panel (create, rename, the database of an installed application) is `<username>_<suffix>`, as
+  before. Renaming a kept name gives a prefixed one.
+- A name that comes with an import, a transfer between xPanel servers or the Database Map Tool stays as written when
+  all of these hold:
+  1. MariaDB can hold it: letters, digits and `_`, starting with a letter or digit; 64 characters for a database
+     with each `_` counted twice, 32 for a user. Capitals stay.
+  2. It is not MariaDB's own: the schemas `mysql`, `information_schema`, `performance_schema`, `sys`; the users
+     `root`, `mysql`, `public`, and for a new user `event_scheduler` (one saved earlier still reads).
+  3. This server does not reserve it: its part before the first `_` is none of the reserved usernames or reserved
+     username prefixes (`RESERVED_USERNAMES`, `RESERVED_USERNAME_PREFIXES`). That covers `test` and `test_...`, which
+     a default MariaDB opens to every user, and names such as `xpanel_...`, `root_...` and `mysql_...`.
+  4. No account's saved state records it, for either engine, and MariaDB does not hold it.
+  5. Its part before the first `_` is not the username of another account.
+- Capitals make no other name: conditions 4 and 5 and every uniqueness check compare without regard to ASCII case,
+  so `Bob_Shop` is not kept beside the account `bob` or beside `bob_shop`.
+- The store asks whether a name is taken inside the locked write that saves it, so two writers cannot both keep it.
+- A new account may not take a username that is, or is the part before the first `_` of, a MariaDB name another
+  account's state records.
+- On an import or a transfer that renames the account, `<source>_x` becomes `<target>_x` with no notice, as before.
+  That name is asked of the server like every other: a schema left under `<target>_` is not adopted, the archive's
+  database becomes `<target>_<target>_x` with the notice.
+- The three validators (`xpanel-core`, `xpanel-os`, `xpanel-state`) accept the same names, with no trimming; one
+  table of names in each crate's tests holds them together.
+- PostgreSQL names are unchanged: every one carries the account prefix.
+
+### 17.2 Where it is decided
+
+| Place | What it does |
+|---|---|
+| State store (`keep_database`, `keep_database_user`) | Conditions 1, 2, 3 and 5, and under its lock a name no account records. `create_database`, `create_database_user` and `rename_database` keep the prefix. `create_account` refuses a username that heads a recorded name. |
+| Import review (`cpanel_import/db_names.rs`) | Reads the saved state and MariaDB. A name with no room becomes `<target>_<name>` with `database-renamed` or `database-user-renamed`, which names the old name, the new one and says the site's configuration must use the new one; grants follow the database. When the prefixed name has no room either, the name is left out with `database-skipped` or `database-user-skipped`. Every name of the plan is asked, and of two names that differ only in capitals the second one moves. A name the server reserves (condition 3) is given the prefix when the archive is read. With MariaDB unread the review is refused while the archive names a database or a database user. |
+| Import and transfer build (`server_databases::assert_kept_name_free`) | The API reads `GET /host/databases/names` again just before the state write and asks every name of it, prefixed or not. A name MariaDB holds by then, or an unread MariaDB, stops the build with nothing changed. A transfer has no review notices, so a name with no room fails that account with the name in the message; it is not renamed. |
+| Import batch (`server_databases::plan_name_conflicts`) | A review lists a database or database user name as a conflict when the saved state records it or an import read earlier and not built yet names it too; the import step refuses it before anything is saved. Reading the archive again after the earlier import is built gives the name its prefix. |
+| Database rename (`mariadb_ops::rename_leftover`) | After the copy and the saved rename, the host drops the old copy: the one beside the account's saved database that no account records. The same step removes the new copy when the saved rename failed. |
+| Transfer restore (`transfer_tasks::restore`) | Checks that the account's state records every target of the database map before the first statement. |
+| Host | The SQL builders take any name MariaDB can hold. The drop route, the cleanup of a removed account and the phpMyAdmin sign-on decide by the saved state, not by the prefix. |
+
+### 17.3 Open
+
+- The cPanel account sign-in and the source with no panel still offer only `<user>_` databases to choose from.
+- The readers' own tests for Plesk and CyberPanel still expect the old names.
+- Not run on the lab machines yet: a Plesk and a CyberPanel import whose sites answer with no edit.

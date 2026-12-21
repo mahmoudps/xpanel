@@ -20,6 +20,13 @@ pub const DOMAIN_MAX: usize = 253;
 pub const DOMAIN_LABEL_MAX: usize = 63;
 pub const DB_NAME_MAX: usize = 64;
 pub const DB_USER_MAX: usize = 32;
+const MARIADB_SYSTEM_SCHEMAS: [&str; 4] =
+    ["mysql", "information_schema", "performance_schema", "sys"];
+/// `root` and `mysql` sign in over the socket and `PUBLIC` is the role of everyone. No name the
+/// panel holds is one of them (`mariadb.sys` has a dot, so it is no name here at all).
+const MARIADB_ACCOUNTS: [&str; 3] = ["root", "mysql", "public"];
+/// No new user takes this name; one saved before that rule stays readable.
+pub const MARIADB_EVENT_SCHEDULER: &str = "event_scheduler";
 pub const EMAIL_LOCAL_MAX: usize = 64;
 pub const EMAIL_MAX: usize = 254;
 pub const MAX_CUSTOM_INCLUDE_CHARS: usize = 64 * 1024;
@@ -1061,20 +1068,72 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
             "database name suffix may contain only letters, digits and _, starting with a letter or digit",
         ));
     }
-    let full = format!("{user}_{suffix}");
-    let grant_len = full.len() + full.bytes().filter(|&b| b == b'_').count();
+    assert_mariadb_name(&format!("{user}_{suffix}"))
+}
+
+/// A MariaDB database name the panel can hold: letters, digits and `_` after a letter or digit,
+/// within MariaDB's length with each `_` counted twice (GRANT stores it escaped), and no system
+/// schema. A name made in the panel also carries its account's prefix (`assert_db_name_owned`);
+/// a name that came with an import, a transfer or a map of the server is held as it was written.
+pub fn assert_mariadb_name(name: &str) -> Result<String> {
+    let b = name.as_bytes();
+    if b.is_empty()
+        || !b[0].is_ascii_alphanumeric()
+        || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    {
+        return Err(validation(
+            "database name may contain only letters, digits and _, starting with a letter or digit",
+        ));
+    }
+    let grant_len = name.len() + b.iter().filter(|&&c| c == b'_').count();
     if grant_len > DB_NAME_MAX {
         return Err(validation(format!(
             "database name exceeds {DB_NAME_MAX} characters when underscores are escaped"
         )));
     }
-    if matches!(
-        full.as_str(),
-        "mysql" | "information_schema" | "performance_schema" | "sys"
-    ) {
-        return Err(validation(format!("\"{full}\" is a MariaDB system schema")));
+    if MARIADB_SYSTEM_SCHEMAS
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name))
+    {
+        return Err(validation(format!("\"{name}\" is a MariaDB system schema")));
     }
-    Ok(full)
+    Ok(name.to_owned())
+}
+
+/// A MariaDB user name the panel can hold: a database name's letters within the user length,
+/// and none of MariaDB's own accounts.
+pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
+    let name = assert_mariadb_name(name)?;
+    if name.len() > DB_USER_MAX {
+        return Err(validation(format!(
+            "database user name exceeds {DB_USER_MAX} characters"
+        )));
+    }
+    if MARIADB_ACCOUNTS
+        .iter()
+        .any(|u| u.eq_ignore_ascii_case(&name))
+    {
+        return Err(validation(format!(
+            "{name} is an account of MariaDB itself"
+        )));
+    }
+    Ok(name)
+}
+
+/// Whether a database or database user name that came from a source may stay as it was written.
+/// A default MariaDB opens `test` and `test_...` to every user, and a head (the part before the
+/// first `_`) that no account may take reads as a name of the panel or of the system; the event
+/// scheduler shows under its own name in the process list. Such a name moves under the account's
+/// prefix, like any other name this server has no room for.
+pub fn mariadb_name_keeps(name: &str) -> bool {
+    let head = name
+        .split('_')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    !RESERVED_USERNAMES.contains(&head.as_str())
+        && !RESERVED_USERNAME_PREFIXES.contains(&head.as_str())
+        && !name.eq_ignore_ascii_case(MARIADB_EVENT_SCHEDULER)
 }
 
 pub fn db_user_name(username: &str, suffix: &str) -> Result<String> {
@@ -2266,7 +2325,7 @@ pub fn validate_database_file(d: &Database, account: &StoredAccount) -> Result<D
         id: assert_id(&d.id, "id")?,
         account_id,
         engine: DatabaseEngine::Mariadb,
-        name: assert_db_name_owned(&account.username, &d.name)?,
+        name: assert_mariadb_name(&d.name)?,
         owner: None,
         trashed_at: match &d.trashed_at {
             Some(ts) => Some(parse_iso_utc(ts, "trashedAt")?),
@@ -2284,8 +2343,7 @@ pub fn validate_database_user_file(
     if account_id != account.id {
         return Err(validation("database user accountId mismatch"));
     }
-    let owned = assert_db_name_owned(&account.username, &u.name)?;
-    let name = db_user_name(&account.username, &owned[account.username.len() + 1..])?;
+    let name = assert_mariadb_user_name(&u.name)?;
     let (auth_plugin, auth_string) = assert_db_auth(Some(&u.auth_plugin), &u.auth_string)?;
     let mut grants = Vec::with_capacity(u.grants.len());
     for g in &u.grants {
@@ -4263,6 +4321,76 @@ mod tests {
     use xpanel_core::ShellAccess;
 
     #[test]
+    fn a_mariadb_name_is_held_and_kept_by_one_rule_in_every_crate() {
+        // The same names pass and fail in xpanel-core, xpanel-os and xpanel-state.
+        let long = "a".repeat(65);
+        for bad in [
+            "",
+            " wordpress",
+            "wordpress ",
+            "_x",
+            "shop-db",
+            "a.b",
+            "a`b",
+            "MySQL",
+            "sys",
+            &long,
+        ] {
+            assert!(assert_mariadb_name(bad).is_err(), "{bad:?}");
+            assert!(assert_mariadb_user_name(bad).is_err(), "{bad:?}");
+        }
+        for held in [
+            "wordpress",
+            "psrc1_shop",
+            "WP_Main",
+            "9lives",
+            "test_shop",
+            "event_scheduler",
+        ] {
+            assert!(assert_mariadb_name(held).is_ok(), "{held}");
+            assert!(assert_mariadb_user_name(held).is_ok(), "{held}");
+        }
+        assert!(assert_mariadb_name(&format!("a_{}", "b".repeat(61))).is_ok());
+        assert!(assert_mariadb_name(&format!("a_{}", "b".repeat(62))).is_err());
+        assert!(assert_mariadb_user_name(&"a".repeat(32)).is_ok());
+        for bad in ["root", "Mysql", "PUBLIC", &"a".repeat(33), &"a".repeat(40)] {
+            assert!(assert_mariadb_user_name(bad).is_err(), "{bad}");
+        }
+        for kept in [
+            "wordpress",
+            "psrc1_shop",
+            "WP_Main",
+            "testimonials",
+            "eventscheduler",
+        ] {
+            assert!(mariadb_name_keeps(kept), "{kept}");
+        }
+        // `test` and `test_...` are open to every user of a default MariaDB; the others start
+        // with a name no account may take, or are the event scheduler's.
+        for folded in [
+            "test",
+            "TEST",
+            "test_shop",
+            "Test_Shop",
+            "xpanel_data",
+            "root_db",
+            "mysql_backup",
+            "systemd_x",
+            "admin",
+            "event_scheduler",
+            "Event_Scheduler",
+        ] {
+            assert!(!mariadb_name_keeps(folded), "{folded}");
+        }
+        assert!(assert_mariadb_user_name("xpsso-1-ab").is_err());
+        // A PostgreSQL role is the account's prefixed name and nothing of MariaDB's.
+        assert_eq!(
+            assert_postgresql_role_name("event", "event_scheduler").unwrap(),
+            "event_scheduler"
+        );
+    }
+
+    #[test]
     fn database_names_keep_capitals_except_in_postgresql() {
         assert_eq!(
             assert_db_name_owned("alice", "alice_ShopDB").unwrap(),
@@ -4270,6 +4398,7 @@ mod tests {
         );
         assert!(assert_db_name_owned("alice", "alice__x").is_err());
         assert!(assert_db_name_owned("alice", "alice_-x").is_err());
+        assert!(assert_db_name_owned("alice", "wordpress").is_err());
         assert!(assert_postgresql_name("alice", "alice_ShopDB").is_err());
         assert_eq!(
             assert_postgresql_role_name("alice", "alice_shop").unwrap(),

@@ -45,12 +45,13 @@ use crate::types::{
     StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState, WebExtrasConfig,
 };
 use crate::validate::{
-    MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_abs_path, assert_cap_available, assert_db_auth,
-    assert_db_name_owned, assert_db_privileges, assert_email, assert_id, assert_line, assert_name,
+    MARIADB_EVENT_SCHEDULER, MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_abs_path,
+    assert_cap_available, assert_db_auth, assert_db_name_owned, assert_db_privileges, assert_email,
+    assert_id, assert_line, assert_mariadb_name, assert_mariadb_user_name, assert_name,
     assert_postgresql_role_name, assert_postgresql_verifier, assert_service_hash,
     assert_sha256_hex, checksum_state_tree, db_user_name, effective_plan, format_short_reference,
-    panel_config_revision, parse_service_login, reseller_policy, sum_limits, validate_account_file,
-    validate_certificate_file, validate_cron_job, validate_database_file,
+    mariadb_name_keeps, panel_config_revision, parse_service_login, reseller_policy, sum_limits,
+    validate_account_file, validate_certificate_file, validate_cron_job, validate_database_file,
     validate_database_user_file, validate_dns_zone_file, validate_domain_custom_config,
     validate_domain_file, validate_domain_name, validate_feature_keys, validate_feature_list,
     validate_firewall_rule, validate_ip_pool, validate_ipv6_ranges, validate_mail_ip_config,
@@ -1738,6 +1739,27 @@ impl StateStore {
                 "domain \"{primary_domain}\" already exists"
             )));
         }
+        // `<username>` and `<username>_...` become this account's names, so no saved MariaDB
+        // name of another account may be one of them already.
+        let held = self
+            .list_databases(None)?
+            .into_iter()
+            .map(|d| d.name)
+            .chain(
+                self.list_stored_database_users(None)?
+                    .into_iter()
+                    .map(|u| u.name),
+            )
+            .find(|n| {
+                n.split('_')
+                    .next()
+                    .is_some_and(|head| head.eq_ignore_ascii_case(&username))
+            });
+        if let Some(name) = held {
+            return Err(already_exists(format!(
+                "{name}, a MariaDB name another account holds, starts with \"{username}\"; choose another username"
+            )));
+        }
 
         if let Some(owner_id) = &input.owner_id {
             self.reseller_room(owner_id, &plan)?;
@@ -3057,13 +3079,21 @@ impl StateStore {
     // Databases & Users (MariaDB + PostgreSQL)
     // -----------------------------------------------------------------------
 
-    /// Database names are unique across MariaDB and PostgreSQL, so one name means one database.
-    fn database_name_taken(&self, name: &str) -> Result<bool> {
-        Ok(self.list_databases(None)?.iter().any(|d| d.name == name)
-            || self
-                .list_postgresql_databases(None)?
-                .iter()
-                .any(|d| d.name == name))
+    /// Database names are unique across MariaDB and PostgreSQL whatever their capitals, so one
+    /// name means one database; a rename that changes only capitals is refused too. Asked inside
+    /// the locked mutation that saves the name, so two writers cannot both pass.
+    fn assert_database_name_free(&self, name: &str) -> Result<()> {
+        let taken = self
+            .list_databases(None)?
+            .into_iter()
+            .chain(self.list_postgresql_databases(None)?)
+            .any(|d| d.name.eq_ignore_ascii_case(name));
+        if taken {
+            return Err(already_exists(format!(
+                "database \"{name}\" already exists"
+            )));
+        }
+        Ok(())
     }
 
     pub fn list_databases(&self, account_id: Option<&str>) -> Result<Vec<Database>> {
@@ -3095,10 +3125,55 @@ impl StateStore {
             .find(|d| d.id == valid_id))
     }
 
+    /// A name that came with an import, a transfer or a map of the server stays as it was
+    /// written, outside the names this server reserves (`mariadb_name_keeps`) and the names of
+    /// every other account: its username and `<username>_...`, whatever their capitals.
+    pub fn kept_name(&self, acc: &StoredAccount, name: String) -> Result<String> {
+        if !mariadb_name_keeps(&name) {
+            let prefix = &acc.username;
+            return Err(validation(format!(
+                "{name} cannot be kept as it is: this server reserves that name; rename it to start with {prefix}_"
+            )));
+        }
+        let head = name.split('_').next().unwrap_or_default();
+        if !head.eq_ignore_ascii_case(&acc.username)
+            && self
+                .list_stored_accounts(None)?
+                .iter()
+                .any(|a| a.username.eq_ignore_ascii_case(head))
+        {
+            return Err(validation(format!(
+                "{name} is among the names of account {head}"
+            )));
+        }
+        Ok(name)
+    }
+
+    /// A database made in the panel: its name carries the account's prefix.
     pub fn create_database(
         &self,
         account_id: &str,
         name: &str,
+        opts: &MutationOptions,
+    ) -> Result<Database> {
+        self.add_database(account_id, name, false, opts)
+    }
+
+    /// A database that came with an import, a transfer or a map of the server: its name is kept.
+    pub fn keep_database(
+        &self,
+        account_id: &str,
+        name: &str,
+        opts: &MutationOptions,
+    ) -> Result<Database> {
+        self.add_database(account_id, name, true, opts)
+    }
+
+    fn add_database(
+        &self,
+        account_id: &str,
+        name: &str,
+        kept: bool,
         opts: &MutationOptions,
     ) -> Result<Database> {
         let acc = self
@@ -3111,12 +3186,11 @@ impl StateStore {
         let existing = self.list_databases(Some(&acc.id))?;
         assert_cap_available(eff.caps.databases, existing.len() as u64, 1, "databases")?;
 
-        let db_name = assert_db_name_owned(&acc.username, name)?;
-        if self.database_name_taken(&db_name)? {
-            return Err(already_exists(format!(
-                "database \"{db_name}\" already exists"
-            )));
-        }
+        let db_name = if kept {
+            self.kept_name(&acc, assert_mariadb_name(name)?)?
+        } else {
+            assert_db_name_owned(&acc.username, name)?
+        };
 
         let db = validate_database_file(
             &Database {
@@ -3135,6 +3209,7 @@ impl StateStore {
             &db.name,
         );
         self.run_locked_mutation_value("create-database", opts, |lease| {
+            self.assert_database_name_free(&db.name)?;
             Self::write_entity_locked(
                 lease,
                 &self.config.root,
@@ -3202,11 +3277,6 @@ impl StateStore {
             ));
         }
         let name = assert_db_name_owned(&acc.username, new_name)?;
-        if self.database_name_taken(&name)? {
-            return Err(already_exists(format!(
-                "database \"{name}\" already exists"
-            )));
-        }
         let old_rel = crate::paths::account_database(
             &acc.username,
             crate::paths::DatabaseEngine::Mariadb,
@@ -3220,6 +3290,7 @@ impl StateStore {
             &db.name,
         );
         self.run_locked_mutation_value("rename-database", opts, |lease| {
+            self.assert_database_name_free(&db.name)?;
             lease.record_intent(
                 "rename-database",
                 Vec::new(),
@@ -3337,26 +3408,46 @@ impl StateStore {
             .find(|u| u.id == valid_id))
     }
 
+    /// A database user made in the panel: its name carries the account's prefix.
     pub fn create_database_user(
         &self,
         input: &NewDatabaseUser,
         opts: &MutationOptions,
     ) -> Result<StoredDatabaseUser> {
+        self.add_database_user(input, false, opts)
+    }
+
+    /// A database user that came with an import, a transfer or a map of the server: its name
+    /// is kept.
+    pub fn keep_database_user(
+        &self,
+        input: &NewDatabaseUser,
+        opts: &MutationOptions,
+    ) -> Result<StoredDatabaseUser> {
+        self.add_database_user(input, true, opts)
+    }
+
+    fn add_database_user(
+        &self,
+        input: &NewDatabaseUser,
+        kept: bool,
+        opts: &MutationOptions,
+    ) -> Result<StoredDatabaseUser> {
         let acc = self
             .get_account_by_id(&input.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
-        let suffix = input
-            .name
-            .strip_prefix(&format!("{}_", acc.username))
-            .unwrap_or(&input.name);
-        let name = db_user_name(&acc.username, suffix)?;
-        if self
-            .list_stored_database_users(None)?
-            .iter()
-            .any(|u| u.name == name)
-        {
-            return Err(already_exists(format!(
-                "database user \"{name}\" already exists"
+        let name = if kept {
+            self.kept_name(&acc, assert_mariadb_user_name(&input.name)?)?
+        } else {
+            let suffix = input
+                .name
+                .strip_prefix(&format!("{}_", acc.username))
+                .unwrap_or(&input.name);
+            db_user_name(&acc.username, suffix)?
+        };
+        if name.eq_ignore_ascii_case(MARIADB_EVENT_SCHEDULER) {
+            return Err(validation(format!(
+                "{name} is an account of MariaDB itself"
             )));
         }
         let (auth_plugin, auth_string) =
@@ -3390,7 +3481,18 @@ impl StateStore {
             crate::paths::DatabaseEngine::Mariadb,
             &valid.name,
         );
+        // Asked under the lock, so two writers cannot both save one name.
         self.run_locked_mutation_value("create-database-user", opts, |lease| {
+            if self
+                .list_stored_database_users(None)?
+                .iter()
+                .any(|u| u.name.eq_ignore_ascii_case(&valid.name))
+            {
+                return Err(already_exists(format!(
+                    "database user \"{}\" already exists",
+                    valid.name
+                )));
+            }
             Self::write_entity_locked(
                 lease,
                 &self.config.root,
@@ -3719,11 +3821,6 @@ impl StateStore {
             .or_else(|| pg_users.first().map(|u| u.name.clone()))
             .ok_or_else(|| validation("create a PostgreSQL user before creating a database"))?;
         let db_name = assert_db_name_owned(&acc.username, name)?;
-        if self.database_name_taken(&db_name)? {
-            return Err(already_exists(format!(
-                "database \"{db_name}\" already exists"
-            )));
-        }
 
         let valid = validate_postgresql_database_file(
             &Database {
@@ -3743,6 +3840,7 @@ impl StateStore {
             &valid.name,
         );
         self.run_locked_mutation_value("create-postgresql-database", opts, |lease| {
+            self.assert_database_name_free(&valid.name)?;
             Self::write_entity_locked(
                 lease,
                 &self.config.root,

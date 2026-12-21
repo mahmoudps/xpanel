@@ -36,6 +36,8 @@ for native qualification. The script's protocol output, the wrapper, the view an
 - **Database Map Tool.** The saved model holds database grants only, and reconciling a saved user removes what it does
   not list. A user with global grants, or grants outside the account, is refused before any change, so mapping never
   takes access away. The stored hash is read once for the saved user and reaches no browser, log or audit record.
+  A database or user is mapped under the name it has: any name MariaDB can hold, except one that starts with another
+  account's username (`docs/planning/SERVER-MIGRATION.md`, section 17).
 - **Access hosts.** The push adds each saved host to every active account's remote-access list in the saved state, and
   the host apply in the same request writes the MariaDB users and grants, so no second grant writer exists. An account
   that already lists every host reports `unchanged`.

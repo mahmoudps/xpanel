@@ -74,7 +74,7 @@ interface CpanelImportRecord {
   readonly syncReviewRequired?: boolean
   readonly bytes: number | null
   readonly sha256: string | null
-  readonly conflicts: readonly { readonly kind: 'username' | 'domain'; readonly value: string }[]
+  readonly conflicts: readonly { readonly kind: 'username' | 'domain' | 'database' | 'database-user'; readonly value: string }[]
   readonly unmapped: readonly { readonly tag: string; readonly code: string; readonly message: string }[]
   readonly error: string | null
   readonly plan?: {

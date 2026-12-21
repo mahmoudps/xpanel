@@ -28,6 +28,7 @@ use crate::ports::{AccountRecord, DatabaseRecord};
 pub mod check;
 mod cleanup;
 mod cyberpanel;
+mod db_names;
 mod directadmin;
 mod formats;
 mod hestia;
@@ -35,6 +36,8 @@ mod inbox;
 mod php_directives;
 mod plesk;
 mod tar_links;
+
+pub use db_names::ServerNames;
 
 /// Root-owned parent of the per-import staging folders; 0711 so an account reaches only its own.
 pub const IMPORT_STAGING_DIR: &str = "/var/lib/xpanel-import-staging";
@@ -2347,63 +2350,41 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
     out
 }
 
-/// `<source>_x` -> `<target>_x`; unprefixed or mixed-case names fold into the target's prefix.
+/// The name a source database or database user has here. `<source>_x` is `<target>_x`. Any other
+/// name stays as it was written, so the site's own configuration keeps naming it; one that
+/// cannot stay (`db_names::holds`) moves into the target's prefix. `db_names::settle` then moves
+/// the names this server has no room for.
 fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<String> {
-    let prefix = format!("{}_", s.source_user);
-    let mut rest = match src.strip_prefix(&prefix) {
-        Some(r) => r.to_owned(),
-        None => {
-            s.warn(
-                &format!("{what}-renamed"),
-                format!("{} was not prefixed with {prefix}", clip(src, 80)),
-                None,
-            );
-            src.to_owned()
-        }
-    };
-    let folded = rest.contains('-');
-    if folded {
-        rest = rest.replace('-', "_");
+    let own = src.strip_prefix(&format!("{}_", s.source_user));
+    if own.is_none() && db_names::holds(what, src) {
+        return Some(src.to_owned());
     }
-    let name = format!("{}_{rest}", s.target);
-    if folded {
-        // The site's own configuration names the old one; say what to write there instead.
-        s.warn(
-            &format!("{what}-renamed"),
+    let moved = db_names::prefixed(what, &s.target, &own.unwrap_or(src).replace('-', "_"), max);
+    let (code, message) = match &moved {
+        Ok(name) if src.contains('-') => (
+            "renamed",
             format!(
                 "{} is {} here, since names here have no -; use the new name in the site's configuration",
                 clip(src, 80),
-                clip(&name, 80)
+                clip(name, 80)
             ),
-            None,
-        );
-    }
-    match v::assert_db_name_owned(&s.target, &name) {
-        Ok(n) if n.len() <= max => Some(n),
-        Ok(_) => {
-            s.warn(
-                &format!("{what}-skipped"),
-                format!(
-                    "{} cannot be mapped to a valid name: it is longer than {max} characters",
-                    clip(src, 80)
-                ),
-                None,
-            );
-            None
-        }
-        Err(e) => {
-            s.warn(
-                &format!("{what}-skipped"),
-                format!(
-                    "{} cannot be mapped to a valid name: {}",
-                    clip(src, 80),
-                    clip(&e.message, 200)
-                ),
-                None,
-            );
-            None
-        }
-    }
+        ),
+        Ok(name) if own.is_none() => (
+            "renamed",
+            format!(
+                "{} is {} here, since that name cannot be kept here as it is; use the new name in the site's configuration",
+                clip(src, 80),
+                clip(name, 80)
+            ),
+        ),
+        Ok(_) => return moved.ok(),
+        Err(why) => (
+            "skipped",
+            format!("{} cannot be mapped to a valid name: {why}", clip(src, 80)),
+        ),
+    };
+    s.warn(&format!("{what}-{code}"), message, None);
+    moved.ok()
 }
 
 /// name, source name, hosts, and (database, privileges) grants of one planned database user.
@@ -3650,7 +3631,7 @@ fn now_iso() -> String {
 }
 
 /// Reads the archive without writing anything: its size, digest, plan and unmapped items.
-pub fn inspect(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
+pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) -> Result<Value> {
     let target = match body.get("targetUsername") {
         None | Some(Value::Null) => None,
         Some(Value::String(t)) => Some(t.as_str()),
@@ -3658,7 +3639,8 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     };
     let (path, mut f) = open_archive(state_root, id)?;
     let (bytes, sha256) = sha256_of(&mut f)?;
-    let read = formats::read_path(&path, target, Limits::default(), None, &now_iso())?;
+    let mut read = formats::read_path(&path, target, Limits::default(), None, &now_iso())?;
+    db_names::settle(&mut read, server)?;
     Ok(
         json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
     )
@@ -3785,7 +3767,7 @@ fn verify_restore_account(account_id: &str, other_id: Option<&str>) -> Result<()
     Ok(())
 }
 
-fn parse_restore(body: &Value, username: &str, account_id: &str) -> Result<RestoreRequest> {
+fn parse_restore(body: &Value, account_id: &str) -> Result<RestoreRequest> {
     verify_restore_account(account_id, body["accountId"].as_str())?;
     let obj = body
         .as_object()
@@ -3828,9 +3810,11 @@ fn parse_restore(body: &Value, username: &str, account_id: &str) -> Result<Resto
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         });
+        // Whose a target is comes from the saved state: a dump loads only into a database of
+        // this account (`load_into_database`).
         let target = item["target"]
             .as_str()
-            .and_then(|t| v::assert_db_name_owned(username, t).ok());
+            .and_then(|t| xpanel_os::db::assert_database_name(t).ok());
         match (source, target) {
             (Some(s), Some(t)) => databases.push((s.to_owned(), t)),
             _ => return Err(invalid("invalid database mapping")),
@@ -3881,9 +3865,8 @@ pub(crate) async fn restore(
 ) -> Result<Value> {
     use crate::staging::StagingFiles;
     let acc = &account.account;
-    let user = acc.username.clone();
     let state_root = store.root_dir();
-    let mut req = parse_restore(body, &user, &acc.id).map_err(before_restore)?;
+    let mut req = parse_restore(body, &acc.id).map_err(before_restore)?;
     req.inbox = inbox::Inbox::resolve(store, executor, account, body)
         .await
         .map_err(before_restore)?;
@@ -4143,10 +4126,10 @@ mod tests {
     fn restore_rejects_reuse_of_an_imported_username_for_another_account() {
         for delta in [false, true] {
             let mut body = json!({"username":"bob", "sha256":"a".repeat(64), "delta":delta});
-            assert!(parse_restore(&body, "bob", "original").is_err());
+            assert!(parse_restore(&body, "original").is_err());
             body["accountId"] = json!("original");
-            assert!(parse_restore(&body, "bob", "original").is_ok());
-            let Err(error) = parse_restore(&body, "bob", "replacement") else {
+            assert!(parse_restore(&body, "original").is_ok());
+            let Err(error) = parse_restore(&body, "replacement") else {
                 panic!("a different account cannot receive the archive");
             };
             assert_eq!(error.code, ErrorCode::PreconditionFailed);
@@ -4342,6 +4325,16 @@ DROP DATABASE bob_wp;\n";
                     "cpmove-bob/mysql/bob_my-db.sql",
                     b"CREATE TABLE t (id int);\n",
                 ),
+                // A server with prefixing off: the name stays as the site's configuration has it.
+                Item::File(
+                    "cpmove-bob/mysql/wordpress.sql",
+                    b"CREATE TABLE t (id int);\n",
+                ),
+                Item::File("cpmove-bob/mysql/sys.sql", b"CREATE TABLE t (id int);\n"),
+                Item::File(
+                    "cpmove-bob/mysql/test_shop.sql",
+                    b"CREATE TABLE t (id int);\n",
+                ),
             ])
             .as_slice(),
             None,
@@ -4361,6 +4354,19 @@ DROP DATABASE bob_wp;\n";
         let warnings = read.plan["warnings"].to_string();
         assert!(!warnings.contains("bob_ShopDB"), "{warnings}");
         assert!(warnings.contains("bob_my_db"), "{warnings}");
+        assert!(names.contains(&"wordpress".to_owned()), "{names:?}");
+        assert!(!warnings.contains("wordpress"), "{warnings}");
+        // MariaDB's own schema name and a name a default MariaDB opens to everyone get the
+        // prefix, and the review says which name to use.
+        assert!(names.contains(&"bob_sys".to_owned()), "{names:?}");
+        assert!(names.contains(&"bob_test_shop".to_owned()), "{names:?}");
+        assert!(
+            warnings.contains(
+                "sys is bob_sys here, since that name cannot be kept here as it is; use the new \
+                 name in the site's configuration"
+            ),
+            "{warnings}"
+        );
     }
 
     #[test]
