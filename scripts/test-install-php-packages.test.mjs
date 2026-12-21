@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 const script = fileURLToPath(new URL('./install.sh', import.meta.url))
 const linux = { skip: process.platform !== 'linux' }
 const systems = {
+  jammy: 'ID=ubuntu\nVERSION_ID="22.04"\nID_LIKE=debian\nVERSION_CODENAME=jammy\n',
   ubuntu: 'ID=ubuntu\nVERSION_ID="24.04"\nID_LIKE=debian\nVERSION_CODENAME=noble\n',
   resolute: 'ID=ubuntu\nVERSION_ID="26.04"\nID_LIKE=debian\nVERSION_CODENAME=resolute\nPRETTY_NAME="Ubuntu 26.04 LTS"\n',
   bookworm: 'ID=debian\nVERSION_ID="12"\nVERSION_CODENAME=bookworm\nPRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\n',
@@ -114,4 +115,17 @@ test('the installer refuses Debian and Ubuntu releases it does not install on', 
     assert.equal(run.status, 1)
     assert.match(run.stderr, refusal)
   }
+})
+
+// Jammy builds libmodsecurity3 but no libnginx-mod-http-modsecurity (jammy, -updates, -security and
+// ppa:ondrej/php read on 2026-12-21); `assert_modsecurity_packaged` in rust/crates/xpanel-os agrees.
+test('the installer refuses ModSecurity on Ubuntu 22.04 before anything is installed', linux, (t) => {
+  const jammy = dryRun(t, 'jammy', '8.3', '--with-modsecurity')
+  assert.equal(jammy.status, 1)
+  assert.match(jammy.stderr, /ModSecurity for nginx is not packaged for Ubuntu 22\.04/)
+  assert.equal(jammy.all.length, 0, 'no package list is planned')
+  assert.equal(dryRun(t, 'jammy', '8.3').status, 0)
+  const noble = dryRun(t, 'ubuntu', '8.3', '--with-modsecurity')
+  assert.equal(noble.status, 0, noble.stderr)
+  for (const name of ['libnginx-mod-http-modsecurity', 'modsecurity-crs']) assert.ok(noble.all.includes(name), name)
 })

@@ -321,6 +321,11 @@ case "$PHP_VERSION" in
     exit 1
     ;;
 esac
+# Jammy builds libmodsecurity3 but no nginx connector; `assert_modsecurity_packaged` in rust/crates/xpanel-os refuses the same.
+if [[ "$WITH_MODSECURITY" -eq 1 && "$OS_ID" == ubuntu && "$OS_VERSION_ID" == "22.04" ]]; then
+  echo "ERROR: ModSecurity for nginx is not packaged for Ubuntu 22.04: its archive builds no libnginx-mod-http-modsecurity. Install without --with-modsecurity." >&2
+  exit 1
+fi
 PHP_COMPACT="${PHP_VERSION//./}"
 # Sury's PHP source for Debian (https://packages.sury.org/php/README.txt). The key in its keyring
 # package must carry this primary fingerprint before apt trusts the source.
