@@ -56,12 +56,13 @@ interface DeliveryEvent {
 }
 
 interface DeliveryMessage {
-  queueId: string;
+  /** Null for a message refused before it was queued (NOQUEUE). */
+  queueId: string | null;
   firstSeen: string;
   lastSeen: string;
   sender: string;
   size: number | null;
-  recipientCount: number;
+  recipientCount: number | null;
   messageId: string | null;
   client: string | null;
   saslUsername: string | null;
@@ -199,7 +200,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
       header: bi(locale, 'Recipients', 'المستلمون'),
       cell: (r) => {
         const first = r.recipients[0];
-        const extra = r.recipientCount - 1;
+        const extra = (r.recipientCount ?? r.recipients.length) - 1;
         return (
           <div className="flex flex-wrap items-center gap-2">
             <Bdi>{first ? first.address : '-'}</Bdi>
@@ -293,11 +294,11 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <DataTable
                   rows={data?.messages ?? []}
                   columns={columns}
-                  getRowId={(r) => r.queueId}
+                  getRowId={(r) => r.queueId ?? `refused-${(data?.messages ?? []).indexOf(r)}`}
                   searchable
                   searchPlaceholder={bi(locale, 'Filter table rows', 'تصفية صفوف الجدول')}
                   searchMatcher={(r, q) =>
-                    r.queueId.toLowerCase().includes(q) ||
+                    (r.queueId?.toLowerCase().includes(q) ?? false) ||
                     r.sender.toLowerCase().includes(q) ||
                     r.recipients.some((rec) => rec.address.toLowerCase().includes(q))
                   }
@@ -475,7 +476,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
         onOpenChange={(open) => {
           if (!open) setSelectedMessage(null);
         }}
-        title={selectedMessage ? selectedMessage.queueId : ''}
+        title={selectedMessage ? selectedMessage.queueId ?? bi(locale, 'Refused before queueing', 'رُفضت قبل دخول الطابور') : ''}
         description={selectedMessage ? formatTimestamp(selectedMessage.lastSeen, locale) : undefined}
       >
         {selectedMessage ? (

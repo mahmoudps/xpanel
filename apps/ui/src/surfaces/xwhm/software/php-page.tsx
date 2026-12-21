@@ -19,13 +19,12 @@ import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
+import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import { PhpGuardian } from '../server/HostWatch.tsx'
 import {
   ApiErrorBanner,
-  FactGrid,
   JobReceiptBanner,
   parseApiFailure,
   stateTone,
@@ -47,11 +46,6 @@ interface FpmSettings {
   readonly maxSpareServers: number
   readonly maxRequests: number
   readonly processIdleTimeoutSec: number
-}
-
-interface PhpFpmSummaryPayload {
-  readonly fpmPoolDefaults: FpmSettings | null
-  readonly fpmPoolCount: number
 }
 
 interface PhpInventoryVersion {
@@ -141,17 +135,15 @@ export function PhpPage(props: WorkspacePageProps) {
 
   const { data, loading, error: loadError, reload } = useLiveResource(
     async (signal) => {
-      const [fpmRes, invRes, mngRes, iniRes] = await Promise.all([
-        apiGet<PhpFpmSummaryPayload>('/api/server/php/fpm-summary', { signal }).catch(() => null),
+      const [invRes, mngRes, iniRes] = await Promise.all([
         apiGet<PhpInventoryPayload>('/api/server/php/inventory', { signal }).catch(() => null),
         apiGet<PhpManagePayload>('/api/server/php/manage', { signal }).catch(() => null),
         apiGet<PhpIniPayload>('/api/server/php/ini', { signal }).catch(() => null),
       ])
-      return { fpmSummary: fpmRes, inventory: invRes, manage: mngRes, iniData: iniRes }
+      return { inventory: invRes, manage: mngRes, iniData: iniRes }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
-  const fpmSummary = data?.fpmSummary ?? null
   const inventory = data?.inventory ?? null
   const manage = data?.manage ?? null
   const iniData = data?.iniData ?? null
@@ -181,7 +173,7 @@ export function PhpPage(props: WorkspacePageProps) {
 
   // FPM pool form
   const savedPool = useMemo(() => {
-    const pool = manage?.poolDefaults?.pool ?? fpmSummary?.fpmPoolDefaults
+    const pool = manage?.poolDefaults?.pool
     if (!pool) return null
     return {
       poolMode: pool.mode,
@@ -193,7 +185,7 @@ export function PhpPage(props: WorkspacePageProps) {
       poolMaxRequests: String(pool.maxRequests),
       revision: manage?.poolDefaults?.revision ?? '',
     }
-  }, [fpmSummary, manage])
+  }, [manage])
   const poolForm = useLiveForm(savedPool, {
     poolMode: 'ondemand' as 'ondemand' | 'dynamic' | 'static',
     poolMaxChildren: '5',
@@ -228,14 +220,14 @@ export function PhpPage(props: WorkspacePageProps) {
   } | null>(null)
 
   const capState: CapabilityState = useMemo(() => {
-    if (!manage && !inventory && !fpmSummary) return error ? 'unavailable' : 'verified'
+    if (!manage && !inventory) return error ? 'unavailable' : 'verified'
     if (manage?.state === 'unavailable' || inventory?.state === 'unavailable') return 'host-gated'
     return 'verified'
-  }, [error, fpmSummary, inventory, manage])
+  }, [error, inventory, manage])
 
   const stats = useMemo<StatItem[]>(() => {
-    const poolCount = manage?.poolDefaults?.poolCount ?? fpmSummary?.fpmPoolCount
-    const poolModeLabel = manage?.poolDefaults?.pool.mode ?? fpmSummary?.fpmPoolDefaults?.mode
+    const poolCount = manage?.poolDefaults?.poolCount
+    const poolModeLabel = manage?.poolDefaults?.pool.mode
     return [
       {
         id: 'default-php',
@@ -264,7 +256,7 @@ export function PhpPage(props: WorkspacePageProps) {
           : undefined,
       },
     ]
-  }, [fpmSummary, inventory, locale, manage])
+  }, [inventory, locale, manage])
 
   const runChange = async (work: () => Promise<void>) => {
     setBusy(true)
@@ -585,7 +577,7 @@ export function PhpPage(props: WorkspacePageProps) {
         <JobReceiptBanner jobId={jobReceipt.id} referenceCode={jobReceipt.referenceCode} locale={locale} />
       )}
 
-      {loading && !manage && !fpmSummary ? (
+      {loading && !manage ? (
         <TableSkeleton rows={6} columns={5} />
       ) : (
         <div className="space-y-4">
@@ -742,22 +734,11 @@ export function PhpPage(props: WorkspacePageProps) {
                     <CardHeader
                       title={bi(locale, 'PHP-FPM global pool defaults', 'الإعدادات العامة لتجمعات PHP-FPM')}
                       subtitle={biTpl(locale, 'Active pools reported by server: {count}', 'التجمعات النشطة على الخادم: {count}', {
-                        count: formatNumber(manage?.poolDefaults?.poolCount ?? fpmSummary?.fpmPoolCount ?? 0, locale),
+                        count: formatNumber(manage?.poolDefaults?.poolCount ?? 0, locale),
                       })}
                     />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={poolForm} />
-                      {fpmSummary?.fpmPoolDefaults && (
-                        <FactGrid
-                          columns={4}
-                          items={[
-                            { id: 'pm-mode', label: 'pm', value: fpmSummary.fpmPoolDefaults.mode, technical: true },
-                            { id: 'pm-max', label: 'pm.max_children', value: formatNumber(fpmSummary.fpmPoolDefaults.maxChildren, locale), technical: true },
-                            { id: 'pm-idle', label: 'pm.process_idle_timeout', value: formatDuration(fpmSummary.fpmPoolDefaults.processIdleTimeoutSec, locale), technical: true },
-                            { id: 'pm-req', label: 'pm.max_requests', value: formatNumber(fpmSummary.fpmPoolDefaults.maxRequests, locale), technical: true },
-                          ]}
-                        />
-                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
                         <Field label="pm">
                           {({ id }) => (

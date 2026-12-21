@@ -39,7 +39,7 @@ interface SpamSettingsState {
   readonly autoDeleteScore: number
   readonly allowlist: readonly string[]
   readonly blocklist: readonly string[]
-  readonly updatedAt: string
+  readonly updatedAt: string | null
 }
 
 interface MailboxSpamToolRow {

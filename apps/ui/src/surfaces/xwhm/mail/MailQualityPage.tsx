@@ -103,7 +103,8 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
   const qualityResource = useLiveResource(async (signal) => {
     const [quality, ips] = await Promise.all([
       apiGet<MailQualityResponse>('/api/server/mail-quality', { signal }),
-      apiGet<MailIpPolicy>('/api/mail/ips', { signal }),
+      // Null until a policy is saved; the form then shows the server default.
+      apiGet<MailIpPolicy | null>('/api/mail/ips', { signal }),
     ]);
     return { quality, ips };
   });

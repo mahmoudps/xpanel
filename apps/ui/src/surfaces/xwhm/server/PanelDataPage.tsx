@@ -41,8 +41,6 @@ interface PanelBackupRow {
 }
 
 interface PanelBackupsResponse {
-  readonly folder: string
-  readonly canBuild: boolean
   readonly backups: readonly PanelBackupRow[]
 }
 
@@ -309,7 +307,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
           label: bi(locale, 'Create control snapshot', 'إنشاء لقطة تحكم'),
           icon: <Plus className="size-4" />,
           onClick: () => void handleCreateSnapshot(),
-          disabled: loading || creatingBackup || !backupsData?.canBuild,
+          disabled: loading || creatingBackup || backupsData === null,
         }}
         secondaryActions={[
           {
@@ -364,7 +362,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
                       'Create an on-demand snapshot of xPanel control state files before major changes.',
                       'أنشئ لقطة عند الطلب لحالة ملفات التحكم قبل إجراء تغييرات كبيرة.',
                     )}
-                    emptyAction={backupsData?.canBuild ? (
+                    emptyAction={backupsData !== null ? (
                       <Button variant="primary" onClick={() => void handleCreateSnapshot()}>
                         {bi(locale, 'Create control snapshot', 'إنشاء لقطة تحكم')}
                       </Button>
