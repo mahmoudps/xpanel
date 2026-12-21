@@ -30,14 +30,22 @@ fn read_backup(file: &std::ffi::OsStr) -> ExitCode {
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("read-backup")) {
-        return match (args.next(), args.next()) {
-            (Some(file), None) => read_backup(&file),
-            _ => {
-                eprintln!("usage: xpanel-agent read-backup <file>");
-                ExitCode::FAILURE
-            }
-        };
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("read-backup") => {
+            return match (args.next(), args.next()) {
+                (Some(file), None) => read_backup(&file),
+                _ => {
+                    eprintln!("usage: xpanel-agent read-backup <file>");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        // Prints the script a transfer runs on a source panel, with no server running.
+        Some("panel-stream-script") => {
+            print!("{}", xpanel_agent::cpanel_fetch::panel_stream_script());
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     // SAFETY: Configure glibc malloc arenas, mmap threshold, and trim threshold before spawning threads.
     unsafe {

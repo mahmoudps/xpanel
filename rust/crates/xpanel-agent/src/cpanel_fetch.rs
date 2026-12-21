@@ -348,6 +348,14 @@ pub mod inbox;
 mod inventory;
 use export::Method;
 
+/// The script that writes one account of a HestiaCP, Plesk or CyberPanel server to its output as
+/// a single gzip tar, as a transfer runs it on a source server. The in-place converter runs the
+/// same one on the server it converts (`xpanel-agent panel-stream-script`): with this on its
+/// input, `/bin/bash -s -- <panel> <account> <private folder> 0`.
+pub fn panel_stream_script() -> &'static str {
+    export::PANEL_STREAM
+}
+
 /// A read-only probe of this pinned source and the destination's staging capacity.
 pub async fn accounts(body: &Value, state_root: &Path) -> Result<Value> {
     inventory::discover(body, state_root).await
