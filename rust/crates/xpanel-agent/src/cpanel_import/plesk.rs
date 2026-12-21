@@ -753,12 +753,12 @@ fn on_content(
                 .path
                 .strip_prefix("d..httpdocs@")
                 .or_else(|| e.path.strip_prefix("d..httpsdocs@"));
-            if let (Kind::File, Some(dir)) = (e.kind, dir) {
-                if let Some(text) = w.text(body, HTACCESS_MAX, &e.path)? {
-                    p.passwords
-                        .borrow_mut()
-                        .insert((site.clone(), dir.replace('@', "/")), text);
-                }
+            if let (Kind::File, Some(dir)) = (e.kind, dir)
+                && let Some(text) = w.text(body, HTACCESS_MAX, &e.path)?
+            {
+                p.passwords
+                    .borrow_mut()
+                    .insert((site.clone(), dir.replace('@', "/")), text);
             }
             Ok(())
         }),

@@ -1147,10 +1147,10 @@ pub(super) fn zone_from_records(
 ) -> Value {
     let mut ok = Vec::new();
     for mut r in records.into_iter().take(5000) {
-        if r.record_type.eq_ignore_ascii_case("TXT") {
-            if let Some(split) = long_txt(&r.content) {
-                r.content = split;
-            }
+        if r.record_type.eq_ignore_ascii_case("TXT")
+            && let Some(split) = long_txt(&r.content)
+        {
+            r.content = split;
         }
         if r.name == "*" || r.name.starts_with("*.") {
             // A zone here holds no wildcard owner name.

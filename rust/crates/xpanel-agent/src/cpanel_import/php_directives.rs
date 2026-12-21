@@ -63,7 +63,7 @@ fn ini_line(directive: &str, rest: &str) -> Option<(String, String)> {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
     let value = value.trim();
     let quoted = value.len() >= 2
-        && [b'"', b'\''].contains(&value.as_bytes()[0])
+        && b"\"'".contains(&value.as_bytes()[0])
         && value.as_bytes()[0] == value.as_bytes()[value.len() - 1];
     let value = if quoted {
         &value[1..value.len() - 1]

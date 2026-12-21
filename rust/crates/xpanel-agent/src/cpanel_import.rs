@@ -406,8 +406,8 @@ fn parse_dest(raw: &str) -> Dest {
         .and_then(|x| x.strip_suffix('"'))
         .unwrap_or(t);
     let lower = d.to_ascii_lowercase();
-    if d.starts_with('|') {
-        match d[1..].trim_start().split(' ').next() {
+    if let Some(command) = d.strip_prefix('|') {
+        match command.trim_start().split(' ').next() {
             Some("/usr/local/cpanel/bin/autorespond") => Dest::Autoresponder,
             _ => Dest::Pipe,
         }
