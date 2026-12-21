@@ -774,7 +774,7 @@ mod tests {
                 "endDate": null, "replyIntervalHours": 1,
             }])
         );
-        assert!(!codes(&plan).iter().any(|c| c.starts_with("autoresponder")));
+        assert!(!codes(plan).iter().any(|c| c.starts_with("autoresponder")));
         assert_eq!(d[1]["name"], "blog.bob.example");
         assert_eq!(d[1]["kind"], "subdomain");
         assert_eq!(d[1]["docRoot"], "web/bob.example/public_html/blog");

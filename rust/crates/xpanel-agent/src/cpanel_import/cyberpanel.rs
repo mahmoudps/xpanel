@@ -1175,10 +1175,7 @@ mod tests {
             json!(["203.0.113.7", "localhost"])
         );
         assert_eq!(privileges(&user("shope_ro")), ["SELECT"]);
-        assert_eq!(
-            user("shope_ro")["grants"][0]["database"],
-            "shope_wp"
-        );
+        assert_eq!(user("shope_ro")["grants"][0]["database"], "shope_wp");
         assert_eq!(user("shope_ro")["authString"], NATIVE);
         assert_eq!(plan["remoteDbHosts"], json!(["203.0.113.7"]));
 

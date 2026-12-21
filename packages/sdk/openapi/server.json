@@ -77915,6 +77915,8 @@
                             "properties": {
                               "kind": {
                                 "examples": [
+                                  "database",
+                                  "database-user",
                                   "domain",
                                   "username"
                                 ],
@@ -80131,6 +80133,8 @@
                               "properties": {
                                 "kind": {
                                   "examples": [
+                                    "database",
+                                    "database-user",
                                     "domain",
                                     "username"
                                   ],
