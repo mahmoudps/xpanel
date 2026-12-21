@@ -456,7 +456,7 @@ pub(crate) fn fetch_create(
                 "actor": caller.username(), "createdAt": now, "updatedAt": now,
                 "state": if n < workers { "fetching" } else { "queued" },
                 // Another panel's account name may not be one this server takes.
-                "targetUsername": target.clone().or_else(|| (source["method"] == "panel")
+                "targetUsername": target.clone().or_else(|| source["panel"].is_string()
                     .then(|| source["cpanelUser"].as_str().unwrap_or_default().to_owned())),
                 "bytes": null, "sha256": null, "plan": null,
                 "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
@@ -1613,9 +1613,8 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
     }
     let rec = update(store, &id, |rec| {
         rec["state"] = json!("imported");
-        // Without a source clock there is no sync: another panel only makes whole backups.
-        if (rec["ssh"].is_object() && rec["ssh"]["method"] != "panel") || rec["account"].is_object()
-        {
+        // Without a source clock there is no sync.
+        if syncs(rec) {
             rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
         }
         rec["result"]["certificates"] = json!(bound);
@@ -1773,6 +1772,15 @@ async fn restore_steps(
     Ok(())
 }
 
+/// Whether the source of an import can send what changed since its fetch: an account sign-in, a
+/// cPanel or plain server, or a panel whose accounts are streamed as they lie on its disk. A
+/// panel that only packs whole backups cannot.
+fn syncs(rec: &Value) -> bool {
+    let panel = &rec["ssh"]["panel"];
+    rec["account"].is_object()
+        || (rec["ssh"].is_object() && (panel.is_null() || source_plan::streams(panel)))
+}
+
 /// `transfers.cpanel_imports.sync`: marks an account imported over SSH for a sync of what
 /// changed on the source since its last successful restore. The host work runs in [`sync`].
 pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
@@ -1797,7 +1805,7 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
             "only an imported account that is not running can be synced",
         ));
     }
-    if rec["ssh"]["method"] == "panel" {
+    if rec["ssh"].is_object() && !syncs(rec) {
         return Err(unchanged(
             ErrorCode::PreconditionFailed,
             "this account came from the source panel's own backup, which cannot tell what changed since; it cannot be synced",
@@ -2041,6 +2049,22 @@ mod tests {
         assert!(read["plan"]["mailboxes"][0].get("authString").is_none());
         assert_eq!(read["plan"]["mailboxes"][0]["address"], "a@b.test");
         assert_eq!(read["plan"]["ftpAccounts"], Value::Null);
+    }
+
+    #[test]
+    fn a_panel_account_syncs_where_the_panel_can_be_streamed() {
+        let from = |ssh: Value| json!({ "ssh": ssh });
+        for panel in ["hestia", "plesk", "cyberpanel"] {
+            for method in ["panel", "panelStream"] {
+                assert!(syncs(&from(json!({"method": method, "panel": panel}))));
+            }
+        }
+        assert!(!syncs(&from(
+            json!({"method": "panel", "panel": "directadmin"})
+        )));
+        assert!(syncs(&from(json!({"method": "tar"}))));
+        assert!(syncs(&json!({"account": {"host": "source.example.test"}})));
+        assert!(!syncs(&json!({"origin": "upload"})));
     }
 
     #[test]

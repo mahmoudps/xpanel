@@ -14,6 +14,14 @@ use xpanel_state::validate::panel_config_revision;
 const RESERVE: u64 = 256 << 20;
 const FULL_LIMIT: u64 = 1 << 30;
 
+/// Whether the agent can send an account of `panel` as it lies on the source disk, with no
+/// backup packed there first: such an account needs no room on the source and can be synced.
+pub(super) fn streams(panel: &Value) -> bool {
+    ["plesk", "hestia", "cyberpanel"]
+        .iter()
+        .any(|p| *panel == *p)
+}
+
 pub(crate) fn endpoint(body: &Value) -> Result<Value> {
     let host = body["host"]
         .as_str()
@@ -227,12 +235,20 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         } else if own_backup {
             job["panel"] = source["panel"].clone();
             job["sourceAccount"] = row["sourceAccount"].clone();
-            if row["exportable"] != true {
-                blocking.insert("panelBackup");
-            }
             // The panel gathers the account first and packs it afterwards.
-            export_bytes = bytes.unwrap_or_default().saturating_mul(2);
-            "panel"
+            let packed = bytes.unwrap_or_default().saturating_mul(2);
+            if streams(&source["panel"])
+                && (row["exportable"] != true || packed > free.saturating_sub(RESERVE))
+            {
+                // Only the settings and the database dumps are staged on the source.
+                "panelStream"
+            } else {
+                if row["exportable"] != true {
+                    blocking.insert("panelBackup");
+                }
+                export_bytes = packed;
+                "panel"
+            }
         } else if let Some(size) = bytes.filter(|n| {
             *n > 0 && *n <= FULL_LIMIT && n.saturating_mul(2) <= free.saturating_sub(RESERVE)
         }) {
@@ -456,6 +472,7 @@ mod tests {
         assert_eq!(job["method"], "panel");
         assert_eq!(job["panel"], "hestia");
         assert_eq!(job["sourceAccount"], "bob.smith");
+        inventory["source"]["panel"] = json!("directadmin");
         inventory["accounts"][0]["exportable"] = json!(false);
         assert_eq!(plan(&inventory).view["blocking"], json!(["panelBackup"]));
         inventory["source"]["tools"] = json!(["tar", "gzip", "nice", "ionice", "sha256sum"]);
@@ -463,6 +480,69 @@ mod tests {
             plan(&inventory).view["blocking"],
             json!(["panelBackup", "tools"])
         );
+    }
+
+    #[test]
+    fn an_account_the_panel_cannot_pack_is_streamed_where_the_panel_allows() {
+        let mut request = request();
+        let mut inventory = inventory();
+        request["cpanelUsers"] = json!(["shop"]);
+        inventory["source"]["tools"] = json!([
+            "tar",
+            "gzip",
+            "nice",
+            "ionice",
+            "sha256sum",
+            "account-backup"
+        ]);
+        inventory["accounts"] = json!([{"user":"shop","sourceAccount":"shop.example.test","domain":"shop.example.test",
+            "plan":"default","diskBytes":50_000_000u64,"suspended":false,"exportable":true}]);
+        let method = |inv: &Value| {
+            let plan = review(Selection::parse(&request).unwrap(), inv).unwrap();
+            (
+                plan.queue["sources"][0]["method"].clone(),
+                plan.view["blocking"].clone(),
+            )
+        };
+        for panel in ["hestia", "plesk", "cyberpanel"] {
+            inventory["source"]["panel"] = json!(panel);
+            inventory["source"]["freeBytes"] = json!(10_000_000_000u64);
+            inventory["accounts"][0]["exportable"] = json!(true);
+            assert_eq!(method(&inventory), (json!("panel"), json!([])));
+            // The backup limit is reached there.
+            inventory["accounts"][0]["exportable"] = json!(false);
+            assert_eq!(method(&inventory), (json!("panelStream"), json!([])));
+            // Twice the account does not fit beside the reserve.
+            inventory["accounts"][0]["exportable"] = json!(true);
+            inventory["source"]["freeBytes"] = json!(RESERVE + 99_000_000);
+            assert_eq!(method(&inventory), (json!("panelStream"), json!([])));
+        }
+        inventory["source"]["panel"] = json!("directadmin");
+        assert_eq!(method(&inventory), (json!("panel"), json!(["sourceSpace"])));
+    }
+
+    #[test]
+    fn a_suspended_hestia_account_is_streamed_since_its_panel_refuses_to_pack_it() {
+        let mut request = request();
+        let mut inventory = inventory();
+        request["cpanelUsers"] = json!(["bob"]);
+        inventory["source"]["panel"] = json!("hestia");
+        inventory["source"]["tools"] = json!([
+            "tar",
+            "gzip",
+            "nice",
+            "ionice",
+            "sha256sum",
+            "account-backup"
+        ]);
+        // The inventory reads `v-backup-user`'s own rule: a suspended user is not packed.
+        inventory["accounts"] = json!([{"user":"bob","sourceAccount":"bob","domain":"bob.example.test",
+            "plan":"default","diskBytes":5_000_000u64,"suspended":true,"exportable":false}]);
+        let plan = review(Selection::parse(&request).unwrap(), &inventory).unwrap();
+        assert_eq!(plan.queue["sources"][0]["method"], "panelStream");
+        assert_eq!(plan.view["blocking"], json!([]));
+        assert_eq!(plan.view["warnings"], json!(["suspended"]));
+        assert_eq!(plan.view["accounts"][0]["suspended"], true);
     }
 
     #[test]

@@ -11,6 +11,11 @@
 //! folder there as `offset`. A password-protected directory (`<pdir>`) is kept by Plesk in its
 //! own web server configuration, with the users in `backup_pd`; here it becomes Directory
 //! Privacy: the block in the folder's `.htaccess` and the users below `~/.htpasswds`.
+//!
+//! A stream from a live server holds a backup made without content (`pleskbackup -c`) and, in
+//! place of the content archives, the folders themselves: `home/` is the subscription's folder,
+//! `mail/<domain>/` a domain's mail folder with `<mailbox>/Maildir`, and
+//! `databases/<database>.sql.gz` a dump.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +27,8 @@ use xpanel_core::Result;
 
 use super::formats::{
     AccountFacts, Entry, Walk, account_json, add_domain, crypt_hash, db_user, forwarders_json,
-    home_rel, join, name_account, parent_of, password_notices, php_of, unpacked, zone_from_records,
+    home_rel, join, name_account, parent_of, password_notices, php_of, under, unpacked,
+    zone_from_records,
 };
 use super::{
     Kind, Planned, ReadResult, build_databases, build_mailboxes, clip, invalid, is_address,
@@ -456,71 +462,104 @@ fn mailbox_of<'a>(boxes: &'a BTreeMap<String, String>, path: &str) -> Option<(&'
     })
 }
 
+/// What the walk needs of the descriptions, worked out once.
+struct Places<'a> {
+    protected: Vec<(String, &'a Site, &'a Pdir)>,
+    /// The maildir folder of each mailbox by domain, as a domain's mail folder holds them.
+    boxes: BTreeMap<&'a str, BTreeMap<String, String>>,
+}
+
+impl<'a> Places<'a> {
+    fn of(p: &'a Plesk) -> Self {
+        let boxes = std::iter::once(&p.sub.site)
+            .chain(&p.sub.sites)
+            .map(|site| {
+                let boxes = site.mail.iter().filter(|m| m.mailbox);
+                let folders = boxes.map(|m| (format!("{}/Maildir", m.name), m.name.clone()));
+                (site.name.as_str(), folders.collect())
+            })
+            .collect();
+        Self {
+            protected: p.protected(),
+            boxes,
+        }
+    }
+}
+
+/// Where a path of a domain's mail folder goes in the new home; None beside the maildirs, where
+/// Plesk keeps its own delivery files.
+fn mail_place(domain: &str, boxes: &BTreeMap<String, String>, path: &str) -> Option<String> {
+    let (local, inner) = mailbox_of(boxes, path)?;
+    Some(join(&format!("mail/{domain}/{local}"), &inner))
+}
+
+/// Puts one entry of the subscription's folder at `rel` in the new home. The old server's web
+/// logs stay behind, and the `.htaccess` of a protected folder gets this server's block.
+fn home_entry(
+    p: &Plesk,
+    places: &Places<'_>,
+    w: &mut Walk<'_>,
+    rel: &str,
+    e: &Entry,
+    body: &mut dyn Read,
+    link: &dyn Fn(&str) -> Option<String>,
+) -> Result<()> {
+    if rel == "logs" || rel.starts_with("logs/") {
+        return Ok(());
+    }
+    let block = rel
+        .strip_suffix("/.htaccess")
+        .filter(|_| e.kind == Kind::File)
+        .and_then(|folder| places.protected.iter().find(|(f, ..)| f == folder))
+        .and_then(|(folder, _, d)| Some((folder, privacy_block(&w.s.target, folder, &d.title)?)));
+    let Some((folder, block)) = block else {
+        return w.home(rel, e, body, link);
+    };
+    let mut head = Vec::new();
+    (&mut *body)
+        .take(HTACCESS_MAX + 1)
+        .read_to_end(&mut head)
+        .map_err(super::unreadable)?;
+    let text = match String::from_utf8(head) {
+        Ok(t) if t.len() as u64 <= HTACCESS_MAX => t,
+        // Not a file to edit: it passes as it is and `protect` names the folder.
+        other => {
+            let head = other.map_or_else(|e| e.into_bytes(), String::into_bytes);
+            p.blocked.borrow_mut().insert(format!("{folder}/"));
+            return w.home(rel, e, &mut Cursor::new(head).chain(body), link);
+        }
+    };
+    let text = crate::htaccess_blocks::Htaccess::parse(&text)
+        .with_block(crate::directory_privacy::BLOCK, &block);
+    p.blocked.borrow_mut().insert(folder.clone());
+    let e = Entry {
+        size: text.len() as u64,
+        ..e.clone()
+    };
+    w.home(rel, &e, &mut text.as_bytes(), link)
+}
+
 fn on_content(
     p: &Plesk,
+    places: &Places<'_>,
     w: &mut Walk<'_>,
     c: &Content,
     e: &Entry,
     body: &mut dyn Read,
 ) -> Result<()> {
     match c {
-        Content::Home => {
-            let protected = p.protected();
-            w.nested(body, &mut |w, e, body| {
-                // The old server's web logs are not part of the account.
-                if e.path == "logs" || e.path.starts_with("logs/") {
-                    return Ok(());
-                }
-                let same = |t: &str| Some(t.to_owned());
-                let block = e
-                    .path
-                    .strip_suffix("/.htaccess")
-                    .filter(|_| e.kind == Kind::File)
-                    .and_then(|folder| protected.iter().find(|(f, ..)| f == folder))
-                    .and_then(|(folder, _, d)| {
-                        Some((folder, privacy_block(&w.s.target, folder, &d.title)?))
-                    });
-                let Some((folder, block)) = block else {
-                    return w.home(&e.path, e, body, &same);
-                };
-                let mut head = Vec::new();
-                (&mut *body)
-                    .take(HTACCESS_MAX + 1)
-                    .read_to_end(&mut head)
-                    .map_err(super::unreadable)?;
-                let text = match String::from_utf8(head) {
-                    Ok(t) if t.len() as u64 <= HTACCESS_MAX => t,
-                    // Not a file to edit: it passes as it is and `protect` names the folder.
-                    other => {
-                        let head = other.map_or_else(|e| e.into_bytes(), String::into_bytes);
-                        p.blocked.borrow_mut().insert(format!("{folder}/"));
-                        return w.home(&e.path, e, &mut Cursor::new(head).chain(body), &same);
-                    }
-                };
-                let text = crate::htaccess_blocks::Htaccess::parse(&text)
-                    .with_block(crate::directory_privacy::BLOCK, &block);
-                p.blocked.borrow_mut().insert(folder.clone());
-                let e = Entry {
-                    size: text.len() as u64,
-                    ..e.clone()
-                };
-                w.home(&e.path, &e, &mut text.as_bytes(), &same)
+        Content::Home => w.nested(body, &mut |w, e, body| {
+            home_entry(p, places, w, &e.path, e, body, &|t: &str| {
+                Some(t.to_owned())
             })
-        }
-        Content::Mailbox(domain, boxes) => {
-            let base = format!("mail/{domain}");
-            w.nested(body, &mut |w, e, body| {
-                let Some((local, inner)) = mailbox_of(boxes, &e.path) else {
-                    // Beside each maildir Plesk keeps its own delivery files.
-                    return Ok(());
-                };
-                let rel = join(&join(&base, local), &inner);
-                let map = |t: &str| {
-                    mailbox_of(boxes, t).map(|(local, inner)| join(&join(&base, local), &inner))
-                };
-                w.home(&rel, e, body, &map)
-            })
-        }
+        }),
+        Content::Mailbox(domain, boxes) => w.nested(body, &mut |w, e, body| {
+            let place = |t: &str| mail_place(domain, boxes, t);
+            match place(&e.path) {
+                Some(rel) => w.home(&rel, e, body, &place),
+                None => Ok(()),
+            }
+        }),
         Content::Protected(site) => w.nested(body, &mut |w, e, body| {
             // `d..httpdocs@<directory>`, with `@` for each `/` of the directory.
             let dir = e
@@ -561,12 +600,40 @@ fn on_content(
     }
 }
 
-fn on_entry(p: &Plesk, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Result<()> {
+fn on_entry(
+    p: &Plesk,
+    places: &Places<'_>,
+    w: &mut Walk<'_>,
+    e: &Entry,
+    body: &mut dyn Read,
+) -> Result<()> {
+    // A stream sends the content as it lies on the source: the subscription's folder, each
+    // domain's mail folder, and a dump named after its database.
+    if let Some(rel) = under(&e.path, "home") {
+        let link = |t: &str| under(t, "home").map(str::to_owned);
+        return home_entry(p, places, w, rel, e, body, &link);
+    }
+    if under(&e.path, "mail").is_some() {
+        let place = |t: &str| {
+            let (domain, inner) = under(t, "mail")?.split_once('/')?;
+            mail_place(domain, places.boxes.get(domain)?, inner)
+        };
+        return match place(&e.path) {
+            Some(rel) => w.home(&rel, e, body, &place),
+            None => Ok(()),
+        };
+    }
     if e.kind != Kind::File || e.path.ends_with(".xml") {
         return Ok(());
     }
+    let streamed_dump = under(&e.path, "databases")
+        .and_then(|name| name.strip_suffix(".sql.gz"))
+        .filter(|db| !db.contains('/'));
+    if let Some(db) = streamed_dump {
+        return on_content(p, places, w, &Content::Dump(db.to_owned()), e, body);
+    }
     if let Some(c) = p.content.get(&e.path) {
-        return on_content(p, w, c, e, body);
+        return on_content(p, places, w, c, e, body);
     }
     let name = e.path.rsplit('/').next().unwrap_or(&e.path);
     let kind = name
@@ -598,7 +665,8 @@ pub(super) fn read(
         .ok_or_else(|| invalid("the archive has no account name"))?;
     let vhost = format!("/var/www/vhosts/{}", p.sub.site.name);
     name_account(&mut w.s, "plesk", &source, target, &vhost)?;
-    w.tar(src, &mut |w, e, body| on_entry(&p, w, e, body))?;
+    let places = Places::of(&p);
+    w.tar(src, &mut |w, e, body| on_entry(&p, &places, w, e, body))?;
     protect(&p, &mut w)?;
     finish(p, w, now_iso)
 }
@@ -608,6 +676,9 @@ pub(super) fn read(
 fn protect(p: &Plesk, w: &mut Walk<'_>) -> Result<()> {
     use crate::directory_privacy as privacy;
     let (passwords, blocked) = (p.passwords.borrow(), p.blocked.borrow());
+    // A sync holds only what changed: the import wrote the block of a folder whose `.htaccess`
+    // is not in it, and writing a bare block again would replace that file.
+    let delta = w.sink.as_ref().is_some_and(|s| s.cleanup.delta);
     let file = |path: String, text: &str, mode: u32| Entry {
         path,
         kind: Kind::File,
@@ -627,7 +698,7 @@ fn protect(p: &Plesk, w: &mut Walk<'_>) -> Result<()> {
             );
             continue;
         };
-        if !blocked.contains(&folder) {
+        if !blocked.contains(&folder) && !delta {
             let text =
                 crate::htaccess_blocks::Htaccess::parse("").with_block(privacy::BLOCK, &block);
             let e = file(format!("{folder}/.htaccess"), &text, 0o644);
@@ -926,7 +997,9 @@ fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::formats::tests::{Item, codes, plan_of, staged, tar_of, zst};
+    use super::super::formats::tests::{
+        Item, codes, gz, plan_of, staged, staged_sync, tar_of, zst,
+    };
     use serde_json::json;
 
     fn dump_xml(subscriptions: &str) -> String {
@@ -1311,5 +1384,162 @@ mod tests {
                 .message
                 .contains("2 subscriptions")
         );
+    }
+
+    /// One subscription as `pleskbackup` describes it, with or without its content archives.
+    fn described(content: bool) -> String {
+        let cid = |kind: &str, attributes: &str, file: &str| {
+            let cid = format!(
+                r#"<content><cid type="{kind}" {attributes}><content-file>{file}</content-file></cid></content>"#
+            );
+            if content { cid } else { String::new() }
+        };
+        let mailbox = cid(
+            "mailbox",
+            r#"path="" offset="info/Maildir""#,
+            "backup_domainmail_1.tzst",
+        );
+        let dump = cid(
+            "sqldump",
+            r#"path="databases/shop_db_1""#,
+            "backup_sqldump_1.tzst",
+        );
+        let data = if content {
+            r#"<cid type="user-data" path=""><content-file>backup_user-data_1.tzst</content-file></cid>"#
+        } else {
+            ""
+        };
+        dump_xml(&format!(
+            r#"<domain name="shop.example" www="true">
+  <mailsystem><mailusers>
+    <mailuser name="info" mailbox-quota="-1"><preferences><mailbox enabled="true" type="mdir">{mailbox}</mailbox></preferences></mailuser>
+  </mailusers></mailsystem>
+  <databases><database name="shop_db" type="mysql">{dump}<dbuser name="shop_user"><password type="plain">secret</password></dbuser></database></databases>
+  <phosting www-root="httpdocs">
+    <preferences>
+      <sysuser name="shopuser"/>
+      <pdir name="private" title="Members"><pduser name="member"/></pdir>
+      <pdir name="open" title="Team"><pduser name="member"/></pdir>
+    </preferences>
+    <content>{data}<cid type="pd" path=""><content-file>backup_pd_1.tzst</content-file></cid></content>
+    <sites><site name="blog.shop.example"><phosting www-root="blog.shop.example"/></site></sites>
+  </phosting>
+</domain>"#
+        ))
+    }
+
+    fn passwords() -> Vec<u8> {
+        let apr1 = format!("$apr1$abcdefgh${}", "h".repeat(22));
+        let users = format!("member:{apr1}\n");
+        zst(&tar_of(&[
+            Item::File("d..httpdocs@private", users.as_bytes()),
+            Item::File("d..httpdocs@open", users.as_bytes()),
+        ]))
+    }
+
+    #[test]
+    fn a_stream_puts_the_folders_where_the_content_archives_of_a_backup_put_them() {
+        let sql = b"CREATE TABLE t (id int);\n";
+        let pd = passwords();
+        let user_data = zst(&tar_of(&[
+            Item::File("httpdocs/index.php", b"<?php echo 1;"),
+            Item::Hardlink("httpdocs/same.php", "httpdocs/index.php"),
+            Item::File("httpdocs/feed.xml", b"<rss/>"),
+            Item::File("httpdocs/private/.htaccess", b"Options -Indexes\n"),
+            Item::File("blog.shop.example/index.html", b"blog"),
+            Item::File("logs/access_log", b"x"),
+        ]));
+        let mail = zst(&tar_of(&[
+            Item::File("info/.qmail", b"| true"),
+            Item::File("info/Maildir/cur/1", b"Subject: one\n"),
+        ]));
+        let (with_content, bare) = (described(true), described(false));
+        let (packed_sql, streamed_sql) = (zst(sql), gz(sql));
+        let backup = tar_of(&[
+            Item::File("backup_user-data_1.tzst", &user_data),
+            Item::File("backup_pd_1.tzst", &pd),
+            Item::File("backup_domainmail_1.tzst", &mail),
+            Item::File("databases/shop_db_1/backup_sqldump_1.tzst", &packed_sql),
+            Item::File("backup_info_1.xml", with_content.as_bytes()),
+        ]);
+        // A backup made without content, then the folders as tar reads them from the disk.
+        let stream = gz(&tar_of(&[
+            Item::Dir("./"),
+            Item::Dir("./databases"),
+            Item::File("./databases/shop_db.sql.gz", &streamed_sql),
+            Item::File("./backup_pd_1.tzst", &pd),
+            Item::File("./backup_info_1.xml", bare.as_bytes()),
+            Item::File("./dump-header", b"x"),
+            Item::Dir("home/httpdocs"),
+            Item::File("home/httpdocs/index.php", b"<?php echo 1;"),
+            Item::Hardlink("home/httpdocs/same.php", "home/httpdocs/index.php"),
+            Item::File("home/httpdocs/feed.xml", b"<rss/>"),
+            Item::Dir("home/httpdocs/private"),
+            Item::File("home/httpdocs/private/.htaccess", b"Options -Indexes\n"),
+            Item::Dir("home/blog.shop.example"),
+            Item::File("home/blog.shop.example/index.html", b"blog"),
+            Item::Dir("mail/shop.example"),
+            Item::Dir("mail/shop.example/info"),
+            Item::File("mail/shop.example/info/.qmail", b"| true"),
+            Item::Dir("mail/shop.example/info/Maildir"),
+            Item::Dir("mail/shop.example/info/Maildir/cur"),
+            Item::File("mail/shop.example/info/Maildir/cur/1", b"Subject: one\n"),
+            Item::Dir("mail/blog.shop.example"),
+        ]));
+        let (from_backup, packed) = staged(&backup);
+        let (from_stream, streamed) = staged(&stream);
+        assert_eq!(from_stream.plan["format"], "plesk");
+        for part in ["account", "domains", "dbUsers", "mailboxes", "mail"] {
+            assert_eq!(from_stream.plan[part], from_backup.plan[part], "{part}");
+        }
+        // The dump lies at another place in a stream; it is the same database and the same SQL.
+        let (streamed_db, packed_db) = (
+            &from_stream.plan["databases"],
+            &from_backup.plan["databases"],
+        );
+        assert_eq!(streamed_db.as_array().map(Vec::len), Some(1));
+        assert_eq!(streamed_db[0]["name"], packed_db[0]["name"]);
+        assert_eq!(
+            streamed_db[0]["sql"]["sha256"],
+            packed_db[0]["sql"]["sha256"]
+        );
+        for (path, bytes) in &packed {
+            assert_eq!(streamed.get(path), Some(bytes), "{path}");
+        }
+        assert_eq!(streamed["httpdocs/feed.xml"], b"<rss/>");
+        assert_eq!(streamed["mail/shop.example/info/cur/1"], b"Subject: one\n");
+        let block = String::from_utf8(streamed["httpdocs/private/.htaccess"].clone()).unwrap();
+        assert!(block.contains("AuthName \"Members\"") && block.ends_with("Options -Indexes\n"));
+        assert!(streamed.contains_key("httpdocs/open/.htaccess"));
+        assert!(
+            !streamed
+                .keys()
+                .any(|k| k.contains("qmail") || k.starts_with("logs"))
+        );
+    }
+
+    #[test]
+    fn a_sync_leaves_the_file_of_a_protected_folder_the_source_did_not_change() {
+        let pd = passwords();
+        let bare = described(false);
+        let dump = gz(b"CREATE TABLE t (id int);\n");
+        // Only one folder's `.htaccess` changed on the source since the import.
+        let delta = gz(&tar_of(&[
+            Item::File("./databases/shop_db.sql.gz", &dump),
+            Item::File("./backup_pd_1.tzst", &pd),
+            Item::File("./backup_info_1.xml", bare.as_bytes()),
+            Item::Dir("home/httpdocs"),
+            Item::Dir("home/httpdocs/private"),
+            Item::File("home/httpdocs/private/.htaccess", b"Options +Indexes\n"),
+        ]));
+        let (_, home) = staged_sync(&delta);
+        let changed = String::from_utf8(home["httpdocs/private/.htaccess"].clone()).unwrap();
+        assert!(
+            changed.contains("AuthName \"Members\"") && changed.ends_with("Options +Indexes\n")
+        );
+        assert!(!home.contains_key("httpdocs/open/.htaccess"));
+        assert!(home.contains_key(".htpasswds/httpdocs/open/passwd"));
+        // The same archive as a first import protects both folders.
+        assert!(staged(&delta).1.contains_key("httpdocs/open/.htaccess"));
     }
 }

@@ -37,7 +37,7 @@ export interface SourceInventory {
 
 interface PlannedAccount extends Omit<SourceAccount, 'databases'> {
   readonly databases: readonly string[] | null
-  readonly method: 'pkgacct' | 'rsync' | 'tar' | 'site' | 'panel'
+  readonly method: 'pkgacct' | 'rsync' | 'tar' | 'site' | 'panel' | 'panelStream'
 }
 
 interface TransferReview {
