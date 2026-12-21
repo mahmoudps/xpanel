@@ -6,9 +6,9 @@ use xpanel_core::{ApacheMpm, Engine, ErrorCode, OsFamily, Result, XpanelError};
 
 use crate::os_release::{classify_release, parse_os_release, read_os_release};
 use crate::types::{
-    HostAction, InstallWarning, InstallWarningCode, OsBinaries, OsPaths, PackageManager,
-    PackageRole, ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions, ServiceRole,
-    SystemdVerb, XpanelOsProfile,
+    DovecotSyntax, HostAction, InstallWarning, InstallWarningCode, OsBinaries, OsPaths,
+    PackageManager, PackageRole, ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions,
+    ServiceRole, SystemdVerb, XpanelOsProfile,
 };
 use crate::validate::{
     LSPHP_VERSIONS, SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR, assert_absolute_path,
@@ -107,15 +107,6 @@ fn postgresql_major(os: &SupportedOs) -> Result<u16> {
     }
 }
 
-/// Ubuntu 26.04 and Debian 13 ship Dovecot 2.4, which refuses the 2.3 configuration xPanel
-/// writes: these systems get no mail packages, and an install with mail is refused.
-fn ships_dovecot_24(os: &SupportedOs) -> bool {
-    matches!(
-        (os.id, os.version_id.as_str()),
-        (SupportedOsId::Ubuntu, "26.04") | (SupportedOsId::Debian, "13")
-    )
-}
-
 /// Webalizer left Ubuntu 26.04 and Debian 13; AWStats remains their web statistics.
 fn ships_webalizer(os: &SupportedOs) -> bool {
     !matches!(
@@ -146,22 +137,20 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     packages.insert(PackageRole::Openlitespeed, str_vec(&["openlitespeed"]));
     packages.insert(PackageRole::Mariadb, str_vec(&["mariadb-server"]));
     packages.insert(PackageRole::Postgresql, str_vec(&["postgresql"]));
-    if !ships_dovecot_24(os) {
-        packages.insert(PackageRole::Postfix, str_vec(&["postfix"]));
-        packages.insert(PackageRole::Opendkim, str_vec(&["opendkim"]));
-        packages.insert(
-            PackageRole::Dovecot,
-            str_vec(&[
-                "dovecot-core",
-                "dovecot-imapd",
-                "dovecot-pop3d",
-                "dovecot-lmtpd",
-                "dovecot-sieve",
-                "dovecot-managesieved",
-                "dovecot-fts-xapian",
-            ]),
-        );
-    }
+    packages.insert(PackageRole::Postfix, str_vec(&["postfix"]));
+    packages.insert(PackageRole::Opendkim, str_vec(&["opendkim"]));
+    packages.insert(
+        PackageRole::Dovecot,
+        str_vec(&[
+            "dovecot-core",
+            "dovecot-imapd",
+            "dovecot-pop3d",
+            "dovecot-lmtpd",
+            "dovecot-sieve",
+            "dovecot-managesieved",
+            "dovecot-fts-xapian",
+        ]),
+    );
     packages.insert(
         PackageRole::Powerdns,
         str_vec(&[
@@ -504,6 +493,16 @@ impl XpanelOsProfile {
         self.packages.get(&role).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Ubuntu 26.04 and Debian 13 ship Dovecot 2.4; every other supported system ships 2.3.
+    pub fn dovecot_syntax(&self) -> DovecotSyntax {
+        match (self.id, self.version_id.as_str()) {
+            (SupportedOsId::Ubuntu, "26.04") | (SupportedOsId::Debian, "13") => {
+                DovecotSyntax::Named
+            }
+            _ => DovecotSyntax::Unnamed,
+        }
+    }
+
     /// The PHP versions this system's package source builds, oldest first: every known version
     /// from the Ubuntu PPA and the Sury repository on Debian, PHP 7.4 and later from Remi on
     /// Enterprise Linux, and the one version a system without such a source ships itself.
@@ -722,15 +721,6 @@ fn assert_engine_available(p: &XpanelOsProfile, o: &ResolvedInstallOptions) -> R
         ));
     }
     assert_mpm_available(p, o.apache_mpm)?;
-    if o.with_mail && p.role_packages(PackageRole::Dovecot).is_empty() {
-        return Err(XpanelError::new(
-            ErrorCode::EngineUnavailable,
-            format!(
-                "mail is not available on {:?} {}: it ships Dovecot 2.4, whose configuration xPanel does not write yet",
-                p.id, p.version_id
-            ),
-        ));
-    }
     Ok(())
 }
 
@@ -1635,10 +1625,6 @@ pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
             daemons_off: Vec::new(),
         },
     ];
-    // A system that ships no Dovecot xPanel configures has no mail feature to install.
-    if p.role_packages(PackageRole::Dovecot).is_empty() {
-        out.retain(|f| f.id != "mail");
-    }
     for &version in p.php_versions() {
         let pkgs = p.php_packages(version)?;
         let selected_by = pkgs.iter().take(1).cloned().collect();

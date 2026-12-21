@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_os::XpanelOsProfile;
 use xpanel_os::mail_policy::{self, MailPolicy, SpamEngine};
 
 use crate::executor::LinuxHostExecutor;
@@ -213,9 +214,9 @@ pub async fn observe(
     executor: &LinuxHostExecutor,
     state_root: &Path,
     snapshot: &StateSnapshot,
-    postfix_dir: &str,
-    dovecot_dir: &str,
+    os: &XpanelOsProfile,
 ) -> Result<Value> {
+    let postfix_dir = &os.paths.postfix_dir;
     let mut policy = read_saved(state_root, snapshot)?;
     admit_archives(&mut policy, snapshot);
     let engine = spam_engine();
@@ -253,7 +254,7 @@ pub async fn observe(
     let render = mail_policy::render(
         &policy,
         &format!("{postfix_dir}/xpanel/mailx"),
-        &format!("{dovecot_dir}/conf.d"),
+        Some(os),
         engine.as_ref(),
         &Default::default(),
     );
@@ -349,10 +350,9 @@ pub async fn account_state(
     executor: &LinuxHostExecutor,
     state_root: &Path,
     snapshot: &StateSnapshot,
-    postfix_dir: &str,
-    dovecot_dir: &str,
+    os: &XpanelOsProfile,
 ) -> Result<Value> {
-    let all = observe(executor, state_root, snapshot, postfix_dir, dovecot_dir).await?;
+    let all = observe(executor, state_root, snapshot, os).await?;
     let learning = spam_engine().is_some_and(|e| {
         binary_present(match e {
             SpamEngine::Rspamd => mail_policy::RSPAMC,
@@ -974,7 +974,7 @@ mod tests {
         let rendered = mail_policy::render(
             &policy,
             "/etc/postfix/xpanel/mailx",
-            "/etc/dovecot/conf.d",
+            None,
             None,
             &Default::default(),
         );

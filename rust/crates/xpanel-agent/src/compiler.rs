@@ -2962,19 +2962,21 @@ pub(crate) fn compile_mail_stack(
                         .clone()
                         .unwrap_or_else(|| "*LOCKED*".to_string())
                 };
-                let quota_str = match mb.mail_quota_mb {
-                    Some(Limit::Bounded(mb_val)) => {
-                        format!("userdb_quota_rule=*:storage={mb_val}M")
-                    }
-                    _ => "userdb_quota_rule=*:bytes=0".to_string(),
-                };
+                let userdb = mail::dovecot_userdb_fields(
+                    os_prof,
+                    &format!("~/mail/{dom_name}/{local}"),
+                    match mb.mail_quota_mb {
+                        Some(Limit::Bounded(mb_val)) => Some(mb_val),
+                        _ => None,
+                    },
+                );
                 let nologin = match &moved_to {
                     Some(ip) => mail::dovecot_proxy_fields(ip),
                     None if locked => " nopassword nologin".to_string(),
                     None => String::new(),
                 };
                 passwd_lines.push(format!(
-                    "{addr}:{hash}:{}:{}::{home}::userdb_mail=maildir:~/mail/{dom_name}/{local} {quota_str}{nologin}",
+                    "{addr}:{hash}:{}:{}::{home}::{userdb}{nologin}",
                     acc.account.uid,
                     acc.account.gid,
                     home = acc.account.home,
@@ -3055,8 +3057,15 @@ pub(crate) fn compile_mail_stack(
         )];
         for (local, quota_mb) in locals {
             passwd_lines.push(format!(
-                "{local}@{domain}:*LOCKED*:{}:{}::{}::userdb_mail=maildir:~/mail/{domain}/{local} userdb_quota_rule=*:storage={quota_mb}M nologin",
-                acc.account.uid, acc.account.gid, acc.account.home,
+                "{local}@{domain}:*LOCKED*:{}:{}::{}::{} nologin",
+                acc.account.uid,
+                acc.account.gid,
+                acc.account.home,
+                mail::dovecot_userdb_fields(
+                    os_prof,
+                    &format!("~/mail/{domain}/{local}"),
+                    Some(*quota_mb)
+                ),
             ));
             vmailboxes.push(format!("{local}@{domain}\tOK"));
         }
@@ -3155,7 +3164,7 @@ pub(crate) fn compile_mail_stack(
     let rendered_policy = xpanel_os::mail_policy::render(
         &policy,
         &policy_maps,
-        &format!("{dovecot_dir}/conf.d"),
+        Some(os_prof),
         engine.as_ref(),
         &backup_recipients(snapshot, &all_aliases),
     );

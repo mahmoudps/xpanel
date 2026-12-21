@@ -290,6 +290,18 @@ pub struct ReleaseFeature {
     pub daemons_off: Vec<String>,
 }
 
+/// The settings syntax of the Dovecot a system ships, as `XpanelOsProfile::dovecot_syntax`
+/// gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DovecotSyntax {
+    /// Dovecot 2.3: `driver` and `args` in unnamed `passdb` and `userdb` blocks, `%Lu`
+    /// variables, and plugin settings inside `plugin {}`.
+    Unnamed,
+    /// Dovecot 2.4: named `passdb`, `userdb`, `sieve_script` and `quota` blocks,
+    /// `%{user | lower}` variables, and plugin settings at the top level.
+    Named,
+}
+
 /// Complete OS profile matching `XpanelOsProfile` from `packages/os/src/types.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

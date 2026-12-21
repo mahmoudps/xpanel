@@ -227,12 +227,13 @@ PKG_MGR=""
 OS_MAJOR="${OS_VERSION_ID%%.*}"
 # What each system's archives hold, as `apt_profile_for_os` in rust/crates/xpanel-os reads it:
 # PHP_SOURCE is where PHP comes from (the Ubuntu PPA, Sury on Debian, Remi on Enterprise Linux, or
-# the system's own PHP where no source builds for it); Ubuntu 26.04 and Debian 13 ship Dovecot 2.4,
-# whose configuration xPanel does not write yet, and no Webalizer; only Ubuntu 22.04 and 24.04 keep
-# the quota modules in linux-modules-extra.
+# the system's own PHP where no source builds for it); DOVECOT_SYNTAX is how its Dovecot reads
+# settings (`named` for the Dovecot 2.4 of Ubuntu 26.04 and Debian 13, as
+# `XpanelOsProfile::dovecot_syntax` gives it); Ubuntu 26.04 and Debian 13 ship no Webalizer; only
+# Ubuntu 22.04 and 24.04 keep the quota modules in linux-modules-extra.
 PHP_SOURCE=""
 PHP_DEFAULT="8.3"
-MAIL_PACKAGED=1
+DOVECOT_SYNTAX=unnamed
 WEBALIZER_PACKAGED=1
 QUOTA_EXTRA_MODULES=0
 
@@ -241,7 +242,7 @@ case "$OS_ID" in
     case "$OS_VERSION_ID" in
       22.04|24.04) PHP_SOURCE=ppa QUOTA_EXTRA_MODULES=1 ;;
       # shortcut: the PPA's resolute index was empty on 2026-12-21; add it here once it builds there.
-      26.04) PHP_SOURCE=distribution PHP_DEFAULT=8.5 MAIL_PACKAGED=0 WEBALIZER_PACKAGED=0 ;;
+      26.04) PHP_SOURCE=distribution PHP_DEFAULT=8.5 DOVECOT_SYNTAX=named WEBALIZER_PACKAGED=0 ;;
       *)
         echo "ERROR: Unsupported Ubuntu version '$OS_VERSION_ID' (supported: 22.04, 24.04, 26.04)" >&2
         exit 1
@@ -254,7 +255,7 @@ case "$OS_ID" in
   debian)
     case "$OS_VERSION_ID" in
       12) debian_codename=bookworm ;;
-      13) debian_codename=trixie MAIL_PACKAGED=0 WEBALIZER_PACKAGED=0 ;;
+      13) debian_codename=trixie DOVECOT_SYNTAX=named WEBALIZER_PACKAGED=0 ;;
       *)
         echo "ERROR: Unsupported Debian version '$OS_VERSION_ID' (supported: 12, 13)" >&2
         exit 1
@@ -288,11 +289,6 @@ esac
 
 if [[ -n "$KERNEL_SNAPSHOT" && "$QUOTA_EXTRA_MODULES" -ne 1 ]]; then
   echo "ERROR: Historical kernel snapshots are supported only for Ubuntu 22.04 and 24.04." >&2
-  exit 1
-fi
-
-if [[ "$WITH_MAIL" -eq 1 && "$MAIL_PACKAGED" -ne 1 ]]; then
-  echo "ERROR: --with-mail is not available on ${OS_PRETTY_NAME:-$OS_ID $OS_VERSION_ID}: it ships Dovecot 2.4, whose configuration xPanel does not write yet." >&2
   exit 1
 fi
 
@@ -726,34 +722,56 @@ provision_credential() {
   chmod 0640 "$target"
 }
 
+# Dovecot's settings as `render_dovecot_auth_conf` and `render_dovecot_mailbox_conf` in
+# rust/crates/xpanel-os write them; the agent's first generation replaces these files.
 render_dovecot_auth() {
-  cat <<'EOF'
+  local cleartext="disable_plaintext_auth = yes" user="%Lu"
+  if [[ "$DOVECOT_SYNTAX" == named ]]; then
+    cleartext="auth_allow_cleartext = no"
+    user="%{user | lower}"
+  fi
+  cat <<EOF
 # managed by xPanel: disable the distribution PAM passdb
-disable_plaintext_auth = yes
+$cleartext
 auth_mechanisms = plain login
-auth_username_format = %Lu
+auth_username_format = $user
 auth_username_chars = abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890.-_@
 EOF
 }
 
 render_dovecot_mailboxes() {
-  cat <<'EOF'
+  local passwd="/etc/dovecot/xpanel/domains/%Ld.passwd" databases vsz_limit=0
+  if [[ "$DOVECOT_SYNTAX" == named ]]; then
+    passwd="/etc/dovecot/xpanel/domains/%{user | domain | lower}.passwd"
+    vsz_limit=unlimited
+    databases="passdb passwd-file {
+  passwd_file_path = $passwd
+  result_success = return-ok
+}
+
+userdb passwd-file {
+  passwd_file_path = $passwd
+}"
+  else
+    databases="passdb {
+  driver = passwd-file
+  args = username_format=%Lu $passwd
+  result_success = return-ok
+}
+
+userdb {
+  driver = passwd-file
+  args = username_format=%Lu $passwd
+}"
+  fi
+  cat <<EOF
 # managed by xPanel: per-domain passwd-file, Postfix SASL, and LMTP delivery
 first_valid_uid = 1000
 last_valid_uid = 60000
 first_valid_gid = 1000
 last_valid_gid = 60000
 
-passdb {
-  driver = passwd-file
-  args = username_format=%Lu /etc/dovecot/xpanel/domains/%Ld.passwd
-  result_success = return-ok
-}
-
-userdb {
-  driver = passwd-file
-  args = username_format=%Lu /etc/dovecot/xpanel/domains/%Ld.passwd
-}
+$databases
 
 service auth {
   unix_listener /var/spool/postfix/private/auth {
@@ -764,7 +782,7 @@ service auth {
 }
 
 service lmtp {
-  vsz_limit = 0
+  vsz_limit = $vsz_limit
   unix_listener /var/spool/postfix/private/dovecot-lmtp {
     mode = 0600
     user = postfix

@@ -13,6 +13,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use serde_json::{Map, Value, json};
 
 use crate::RenderedFile;
+use crate::types::{DovecotSyntax, XpanelOsProfile};
 
 pub const SECTIONS: [&str; 11] = [
     "spam",
@@ -881,6 +882,9 @@ pub struct PolicyRender {
     /// Certificate ids: `smtp` for every smtpd service, `submission` for the mail-client ports.
     pub smtp_certificate: Option<String>,
     pub submission_certificate: Option<String>,
+    /// The server section's Dovecot settings under the names the policy saves (Dovecot 2.3's),
+    /// with the mail-client certificate as `ssl_cert` and `ssl_key`.
+    pub dovecot: Vec<(String, String)>,
     /// The spam filter's files changed by this render need its configuration test and a reload.
     pub engine_files: bool,
     /// The scanner startup settings changed, so the scanner restarts instead of reloading.
@@ -943,12 +947,30 @@ pub fn rbl_restrictions(zones: &[String], country: Option<&str>) -> String {
     items.join(", ")
 }
 
-/// Renders every saved section. `maps` is the policy table directory, `dovecot_conf_d` the
-/// Dovecot conf.d directory, `recipients` the known recipients of each backup MX domain.
+/// One saved Dovecot server setting as the host's Dovecot reads it.
+fn dovecot_server_line(syntax: DovecotSyntax, key: &str, value: &str) -> String {
+    let (key, value) = match (syntax, key) {
+        (DovecotSyntax::Unnamed, _) => (key, value),
+        (DovecotSyntax::Named, "ssl_prefer_server_ciphers") => (
+            "ssl_server_prefer_ciphers",
+            if value == "yes" { "server" } else { "client" },
+        ),
+        (DovecotSyntax::Named, "ssl_cert") => {
+            ("ssl_server_cert_file", value.trim_start_matches('<'))
+        }
+        (DovecotSyntax::Named, "ssl_key") => ("ssl_server_key_file", value.trim_start_matches('<')),
+        (DovecotSyntax::Named, _) => (key, value),
+    };
+    format!("{key} = {value}")
+}
+
+/// Renders every saved section. `maps` is the policy table directory, `dovecot` the host whose
+/// Dovecot gets the server section's file (none for a preview, which reads `dovecot` settings),
+/// `recipients` the known recipients of each backup MX domain.
 pub fn render(
     policy: &MailPolicy,
     maps: &str,
-    dovecot_conf_d: &str,
+    dovecot: Option<&XpanelOsProfile>,
     engine: Option<&SpamEngine>,
     recipients: &BTreeMap<String, Vec<String>>,
 ) -> PolicyRender {
@@ -1177,27 +1199,34 @@ pub fn render(
         }
         out.smtp_certificate = s["certificates"]["smtp"].as_str().map(str::to_owned);
         out.submission_certificate = s["certificates"]["submission"].as_str().map(str::to_owned);
-        let mut lines: Vec<String> = s["dovecot"]
+        let mut pairs: Vec<(String, String)> = s["dovecot"]
             .as_object()
             .into_iter()
             .flatten()
-            .map(|(k, v)| format!("{k} = {}", v.as_str().unwrap_or("")))
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
             .collect();
         if let Some(Ok((cert, key))) = s["certificates"]["imap"]
             .as_str()
             .map(crate::web::cert_paths)
         {
-            lines.push(format!("ssl_cert = <{cert}"));
-            lines.push(format!("ssl_key = <{key}"));
+            pairs.push(("ssl_cert".to_string(), format!("<{cert}")));
+            pairs.push(("ssl_key".to_string(), format!("<{key}")));
         }
-        // sorts after the reconciler's own conf.d files, so it wins
-        files.push(policy_file(
-            "server",
-            format!("{dovecot_conf_d}/99-xpanel-server.conf"),
-            &lines,
-            0o644,
-            "root",
-        ));
+        if let Some(os) = dovecot {
+            let lines: Vec<String> = pairs
+                .iter()
+                .map(|(k, v)| dovecot_server_line(os.dovecot_syntax(), k, v))
+                .collect();
+            // sorts after the reconciler's own conf.d files, so it wins
+            files.push(policy_file(
+                "server",
+                format!("{}/conf.d/99-xpanel-server.conf", os.paths.dovecot_dir),
+                &lines,
+                0o644,
+                "root",
+            ));
+        }
+        out.dovecot = pairs;
     }
     if let Some(c) = policy.get("country") {
         let blocked = strs(&c["blocked"]);
@@ -1531,16 +1560,8 @@ pub fn preview(
         if let Some(c) = &r.submission_certificate {
             m.insert(("submission".into(), "certificate".into()), c.clone());
         }
-        for f in r
-            .files
-            .iter()
-            .filter(|f| f.file.path.ends_with("99-xpanel-server.conf"))
-        {
-            for line in f.file.content.lines().filter(|l| !l.starts_with('#')) {
-                if let Some((k, v)) = line.split_once(" = ") {
-                    m.insert(("dovecot".into(), k.into()), v.into());
-                }
-            }
+        for (k, v) in &r.dovecot {
+            m.insert(("dovecot".into(), k.clone()), v.clone());
         }
         for row in rows["domains"].as_array().into_iter().flatten() {
             m.insert(
@@ -1564,6 +1585,48 @@ pub fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{SupportedOs, SupportedOsId, profiles::profile_for_supported_os};
+    use xpanel_core::OsFamily;
+
+    fn os(id: SupportedOsId, version_id: &str, major: u16, codename: &str) -> XpanelOsProfile {
+        profile_for_supported_os(&SupportedOs {
+            family: OsFamily::Debian,
+            id,
+            version_id: version_id.to_string(),
+            major,
+            codename: codename.to_string(),
+        })
+        .unwrap()
+    }
+
+    fn sample_os() -> XpanelOsProfile {
+        os(SupportedOsId::Ubuntu, "24.04", 24, "noble")
+    }
+
+    #[test]
+    fn dovecot_server_settings_follow_the_host_dovecot_and_the_preview_keeps_saved_names() {
+        let server = json!({ "postfix": {}, "dovecot": { "protocols": "imap lmtp", "ssl_prefer_server_ciphers": "yes", "ssl_min_protocol": "TLSv1.2" }, "rbl": null, "certificates": { "smtp": null, "submission": null, "imap": "abc" } });
+        let p = policy(&[("server", server)]);
+        let content = |o: &XpanelOsProfile| {
+            let r = render(&p, "/m", Some(o), None, &BTreeMap::new());
+            let f = r.files.iter().find(|f| f.section == "server").unwrap();
+            assert_eq!(f.file.path, "/etc/dovecot/conf.d/99-xpanel-server.conf");
+            f.file.content.clone()
+        };
+        assert!(content(&sample_os()).ends_with(
+            "protocols = imap lmtp\nssl_min_protocol = TLSv1.2\nssl_prefer_server_ciphers = yes\nssl_cert = </etc/xpanel/ssl/abc/fullchain.pem\nssl_key = </etc/xpanel/ssl/abc/privkey.pem\n"
+        ));
+        assert!(content(&os(SupportedOsId::Debian, "13", 13, "trixie")).ends_with(
+            "protocols = imap lmtp\nssl_min_protocol = TLSv1.2\nssl_server_prefer_ciphers = server\nssl_server_cert_file = /etc/xpanel/ssl/abc/fullchain.pem\nssl_server_key_file = /etc/xpanel/ssl/abc/privkey.pem\n"
+        ));
+        let preview = render(&p, "/m", None, None, &BTreeMap::new());
+        assert!(preview.files.is_empty());
+        assert!(
+            preview
+                .dovecot
+                .contains(&("ssl_prefer_server_ciphers".to_string(), "yes".to_string()))
+        );
+    }
 
     fn policy(items: &[(&str, Value)]) -> MailPolicy {
         MailPolicy {
@@ -1591,7 +1654,7 @@ mod tests {
         let r = render(
             &p,
             "/etc/postfix/xpanel/mailx",
-            "/etc/dovecot/conf.d",
+            Some(&sample_os()),
             None,
             &BTreeMap::new(),
         );
@@ -1619,7 +1682,7 @@ mod tests {
         );
         // nothing blocked: the restriction keeps only the zones and no table is written
         let p = policy(&[("country", json!({ "blocked": [] }))]);
-        let r = render(&p, "/m", "/d", None, &BTreeMap::new());
+        let r = render(&p, "/m", None, None, &BTreeMap::new());
         assert!(r.files.is_empty());
         assert_eq!(
             r.settings,
@@ -1646,7 +1709,7 @@ mod tests {
         let mut p = MailPolicy::default();
         p.archives
             .insert("acc-1".into(), archive("a.example", "keep@a.example"));
-        let out = render(&p, "/m", "/d", None, &BTreeMap::new());
+        let out = render(&p, "/m", None, None, &BTreeMap::new());
         assert!(out.settings.contains(&(
             "archive",
             "recipient_bcc_maps".into(),
@@ -1666,7 +1729,7 @@ mod tests {
             "bcc".into(),
             parse("bcc", &json!({ "alwaysBcc": null, "recipient": [{ "match": "@a.example", "copyTo": "audit@c.example" }], "sender": [] })).unwrap(),
         );
-        let out = render(&p, "/m", "/d", None, &BTreeMap::new());
+        let out = render(&p, "/m", None, None, &BTreeMap::new());
         assert!(file(&out, "recipient_bcc").ends_with("\n@a.example audit@c.example\n"));
         assert!(file(&out, "sender_bcc").ends_with("\n@a.example keep@a.example\n"));
         assert_eq!(
@@ -1792,7 +1855,7 @@ mod tests {
         let r = render(
             &p,
             "/etc/postfix/xpanel/mailx",
-            "/etc/dovecot/conf.d",
+            Some(&sample_os()),
             Some(&SpamEngine::Rspamd),
             &recipients,
         );
@@ -1862,7 +1925,7 @@ mod tests {
             ("spam", defaults("spam")),
             ("greylist", json!({ "domains": ["a.example"] })),
         ]);
-        let r = render(&p, "/m", "/d", None, &BTreeMap::new());
+        let r = render(&p, "/m", None, None, &BTreeMap::new());
         assert!(r.files.is_empty() && !r.engine_files);
         assert!(needs_engine(
             "greylist",
@@ -1875,12 +1938,12 @@ mod tests {
 
     #[test]
     fn preview_lists_changed_values() {
-        let before = render(&MailPolicy::default(), "/m", "/d", None, &BTreeMap::new());
+        let before = render(&MailPolicy::default(), "/m", None, None, &BTreeMap::new());
         let p = policy(&[(
             "server",
             json!({ "postfix": { "myhostname": "mail.example.com" }, "dovecot": {}, "rbl": null, "certificates": { "smtp": null, "submission": null, "imap": null } }),
         )]);
-        let after = render(&p, "/m", "/d", None, &BTreeMap::new());
+        let after = render(&p, "/m", None, None, &BTreeMap::new());
         let changes = preview(&before, &after, (&Value::Null, &Value::Null));
         assert_eq!(
             changes,

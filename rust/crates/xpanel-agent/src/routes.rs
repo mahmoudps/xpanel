@@ -3069,15 +3069,9 @@ async fn host_mailx_state_handler(
         .store
         .read_snapshot()
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let body = crate::mail_policy::observe(
-        &state.executor,
-        state.store.root_dir(),
-        &snapshot,
-        &os.paths.postfix_dir,
-        &os.paths.dovecot_dir,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let body = crate::mail_policy::observe(&state.executor, state.store.root_dir(), &snapshot, &os)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &body))
 }
 
@@ -11317,15 +11311,10 @@ async fn host_mailx_account_state_handler(
         .store
         .read_snapshot()
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let body = crate::mail_policy::account_state(
-        &state.executor,
-        state.store.root_dir(),
-        &snapshot,
-        &os.paths.postfix_dir,
-        &os.paths.dovecot_dir,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let body =
+        crate::mail_policy::account_state(&state.executor, state.store.root_dir(), &snapshot, &os)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &body))
 }
 
