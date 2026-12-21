@@ -13,11 +13,12 @@ use super::model::{
 };
 use super::parts::{Adoption, Parts, Pass, RunCtx};
 use super::system::{
-    CRON_SPOOL, DATA_PATHS, FREEZE_UNITS, IDENTITY_FILES, JOURNAL_DIR, JOURNAL_FILE, Packager,
-    QUARANTINE_BASE, SCHEDULER_UNITS, SERVICE_SETTINGS, SNAPSHOT_BASE, START_ORDER, UnitState,
-    WORK_BASE, XPANEL_PATHS, XPANEL_START, exists, expand, guard, is_database_server_package,
-    move_path, now, private_dir, quarantine_target, run_ok, server_path, unit_state, valid_package,
-    valid_unit,
+    CRON_SPOOL, DATA_PATHS, DNS_UNITS, FTP_UNITS, IDENTITY_FILES, JOURNAL_DIR, JOURNAL_FILE,
+    MAIL_UNITS, Packager, QUARANTINE_BASE, SCHEDULER_UNITS, SERVICE_SETTINGS, SNAPSHOT_BASE,
+    START_SERVERS, START_SITES, UnitState, WEB_UNITS, WORK_BASE, XPANEL_PATHS, XPANEL_START,
+    exists, expand, guard, is_database_server_package, move_path, now, php_units, private_dir,
+    quarantine_target, run_ok, same_filesystem, server_path, unit_state, valid_database,
+    valid_package, valid_unit, xpanel_php_units,
 };
 use super::{cleanup, lock, rollback, snapshot};
 use crate::error::{LifecycleError, Result};
@@ -89,6 +90,11 @@ fn push_unique(list: &mut Vec<String>, name: &str) {
 pub struct UnitGroups {
     pub monitor: Vec<String>,
     pub panel: Vec<String>,
+    /// The shared servers the cutover stops, in its order (after the scheduler and the panel's
+    /// daemons): mail, web, PHP-FPM, FTP, DNS.
+    pub frozen: Vec<String>,
+    /// Every shared server whose state the snapshot records: the scheduler, `frozen`, and the
+    /// servers xPanel starts.
     pub shared: Vec<String>,
 }
 
@@ -121,10 +127,8 @@ pub struct Planned<'p> {
 
 pub enum Act<'p> {
     ProbeBefore,
-    StopUnits {
-        stop: Vec<UnitState>,
-        pause: Vec<UnitState>,
-    },
+    /// Each unit in order; the scheduler is only stopped, every other one also disabled.
+    StopUnits(Vec<(UnitState, bool)>),
     Quarantine {
         from: PathBuf,
         to: PathBuf,
@@ -165,6 +169,11 @@ impl Planner<'_> {
             kept.extend(a.mailboxes.iter().map(|m| m.maildir.clone()));
         }
         kept.extend(self.plan.adopted.iter().filter_map(|i| i.path.clone()));
+        kept.extend(self.plan.backups.iter().cloned());
+        if !cleanup {
+            // A mail store outside the homes is kept until the verification passed (G1).
+            kept.extend(self.plan.mail_roots.iter().cloned());
+        }
         kept.extend(DATA_PATHS.iter().chain(XPANEL_PATHS).map(PathBuf::from));
         kept.push(PathBuf::from("/etc/letsencrypt"));
         if cleanup {
@@ -204,6 +213,20 @@ impl Planner<'_> {
         }
         for p in &self.plan.retired.packages {
             valid_package(p)?;
+            if is_database_server_package(p) {
+                return Err(LifecycleError::prerequisite(
+                    "INPLACE_PROTECTED_PACKAGE",
+                    format!("{p} is the database server's: the migration keeps it"),
+                ));
+            }
+        }
+        for db in &self.plan.retired.databases {
+            if !valid_database(db) {
+                return Err(LifecycleError::prerequisite(
+                    "INPLACE_INVALID_DATABASE",
+                    format!("{db} is not a valid database name"),
+                ));
+            }
         }
         let protected = self.protected(false);
         for p in self.quarantine_paths()? {
@@ -222,6 +245,9 @@ impl Planner<'_> {
             if let Some(p) = &item.path {
                 server_path(p)?;
             }
+        }
+        for p in self.plan.mail_roots.iter().chain(&self.plan.backups) {
+            server_path(p)?;
         }
         Ok(())
     }
@@ -242,16 +268,54 @@ impl Planner<'_> {
                 push_unique(&mut g.panel, u);
             }
         }
-        for u in START_ORDER
+        let php = php_units(self.host);
+        let mine = |u: &str| g.monitor.iter().chain(&g.panel).any(|m| m == u);
+        let mut frozen = Vec::new();
+        for u in MAIL_UNITS
             .iter()
-            .chain(FREEZE_UNITS)
-            .chain(SCHEDULER_UNITS)
+            .chain(WEB_UNITS)
+            .copied()
+            .chain(php.iter().map(String::as_str))
+            .chain(FTP_UNITS.iter().copied())
+            .chain(DNS_UNITS.iter().copied())
         {
-            if !g.monitor.iter().chain(&g.panel).any(|m| m == u) {
-                push_unique(&mut g.shared, u);
+            if !mine(u) {
+                push_unique(&mut frozen, u);
             }
         }
+        let mut shared = Vec::new();
+        for u in SCHEDULER_UNITS
+            .iter()
+            .copied()
+            .chain(frozen.iter().map(String::as_str))
+            .chain(START_SERVERS.iter().copied())
+            .chain(START_SITES.iter().copied())
+        {
+            if !mine(u) {
+                push_unique(&mut shared, u);
+            }
+        }
+        g.frozen = frozen;
+        g.shared = shared;
         Ok(g)
+    }
+
+    /// The accounts' own crontabs, moved aside at the cutover so no job runs twice: from cron and
+    /// from xPanel's units (O5).
+    pub fn account_crontabs(&self) -> Vec<PathBuf> {
+        self.plan
+            .inventory
+            .accounts
+            .iter()
+            .filter(|a| valid_user(&a.user))
+            .flat_map(|a| {
+                [
+                    Path::new(CRON_SPOOL).join("crontabs").join(&a.user),
+                    Path::new(CRON_SPOOL).join(&a.user),
+                ]
+            })
+            .filter(|p| exists(self.host, p))
+            .collect()
     }
 
     /// Every settings path the snapshot's archive keeps, without one inside another.
@@ -328,11 +392,7 @@ impl Planner<'_> {
         let installed = packager.installed(self.host, &self.plan.retired.packages)?;
         Ok(Packages {
             remove: installed.iter().map(|(n, _)| n.clone()).collect(),
-            cached: installed
-                .iter()
-                .filter(|(n, _)| !is_database_server_package(n))
-                .map(|(n, v)| format!("{n}={v}"))
-                .collect(),
+            cached: installed.iter().map(|(n, v)| format!("{n}={v}")).collect(),
         })
     }
 
@@ -348,23 +408,19 @@ impl Planner<'_> {
     ) -> Result<Vec<Planned<'p>>> {
         let groups = self.unit_groups()?;
         let state = |u: &String| units.iter().find(|s| &s.unit == u && s.loaded()).cloned();
-        let stop: Vec<UnitState> = groups
+        let scheduler: Vec<String> = SCHEDULER_UNITS
+            .iter()
+            .filter(|u| groups.shared.iter().any(|s| s == *u))
+            .map(|u| (*u).to_owned())
+            .collect();
+        let stop: Vec<(UnitState, bool)> = groups
             .monitor
             .iter()
-            .chain(&groups.panel)
-            .chain(
-                groups
-                    .shared
-                    .iter()
-                    .filter(|u| FREEZE_UNITS.contains(&u.as_str())),
-            )
-            .filter_map(state)
-            .collect();
-        let pause: Vec<UnitState> = groups
-            .shared
-            .iter()
-            .filter(|u| SCHEDULER_UNITS.contains(&u.as_str()))
-            .filter_map(state)
+            .map(|u| (u, true))
+            .chain(scheduler.iter().map(|u| (u, false)))
+            .chain(groups.panel.iter().map(|u| (u, true)))
+            .chain(groups.frozen.iter().map(|u| (u, true)))
+            .filter_map(|(u, disable)| state(u).map(|s| (s, disable)))
             .collect();
         let mut steps = vec![
             Planned {
@@ -377,10 +433,14 @@ impl Planner<'_> {
                 undo: Undo::Units {
                     units: groups.restore_order(),
                 },
-                act: Act::StopUnits { stop, pause },
+                act: Act::StopUnits(stop),
             },
         ];
-        for from in self.quarantine_paths()? {
+        let moved = self
+            .account_crontabs()
+            .into_iter()
+            .chain(self.quarantine_paths()?);
+        for from in moved {
             let name = format!("quarantine {}", from.display());
             let undo = match known(&name)? {
                 Some(undo) => undo,
@@ -464,17 +524,87 @@ fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     kept
 }
 
-fn check_change(account: &Account, changes: &[Adoption]) -> Result<()> {
+fn check_change(host: &dyn Host, account: &Account, changes: &[Adoption]) -> Result<()> {
+    let invalid = || {
+        LifecycleError::prerequisite(
+            "INPLACE_INVALID_ADOPTION",
+            format!("the adoption of {} lists an invalid change", account.user),
+        )
+    };
     for (i, c) in changes.iter().enumerate() {
-        let ok = !c.name.is_empty()
+        let named = !c.name.is_empty()
             && c.name.len() <= 200
             && !c.name.chars().any(char::is_control)
             && !changes[..i].iter().any(|o| o.name == c.name);
-        if !ok {
-            return Err(LifecycleError::prerequisite(
-                "INPLACE_INVALID_ADOPTION",
-                format!("the adoption of {} lists an invalid change", account.user),
-            ));
+        if !named {
+            return Err(invalid());
+        }
+        match &c.undo {
+            Undo::None => {}
+            Undo::Rename { from, to } => {
+                server_path(from)?;
+                server_path(to)?;
+                // A rename across filesystems would be a copy: stop before anything changes.
+                if !same_filesystem(host, from, to)? {
+                    return Err(LifecycleError::prerequisite(
+                        "INPLACE_CROSS_FILESYSTEM",
+                        format!(
+                            "{} and {} are on different filesystems",
+                            from.display(),
+                            to.display()
+                        ),
+                    ));
+                }
+            }
+            Undo::Restore { paths } | Undo::Owners { paths } => {
+                for p in paths {
+                    server_path(p)?;
+                }
+            }
+            Undo::Units { units } => {
+                for u in units {
+                    valid_unit(u)?;
+                }
+            }
+            Undo::Packages { packages } => {
+                for p in packages {
+                    valid_package(p)?;
+                }
+            }
+            Undo::Adoption { account: a, change } => {
+                if a != &account.user || change != &c.name {
+                    return Err(invalid());
+                }
+            }
+            Undo::Database {
+                from,
+                to,
+                tables,
+                definitions,
+                grants,
+            } => {
+                let table = |t: &String| !t.is_empty() && t.len() <= 64 && !t.contains('\0');
+                let statement = |text: &str, head: &str| {
+                    text.get(..head.len())
+                        .is_some_and(|h| h.eq_ignore_ascii_case(head))
+                        && !text.contains(rollback::DELIMITER)
+                };
+                // A grant names no password or hash, and is one statement.
+                let plain = |g: &String| {
+                    let g = g.to_ascii_uppercase();
+                    !g.contains("IDENTIFIED") && !g.contains("PASSWORD") && !g.contains(';')
+                };
+                let ok = valid_database(from)
+                    && valid_database(to)
+                    && from != to
+                    && tables.iter().all(table)
+                    && definitions.iter().all(|d| statement(d, "CREATE "))
+                    && grants.iter().all(|g| statement(g, "GRANT ") && plain(g));
+                if !ok {
+                    return Err(invalid());
+                }
+            }
+            Undo::Install => return Err(invalid()),
         }
     }
     Ok(())
@@ -525,6 +655,10 @@ const CRITICAL_MAPPING: &[&str] = &[
     "grant",
     "domain",
     "limit",
+    "webmail",
+    "dav",
+    "mailing-list",
+    "backup",
 ];
 
 /// A run with its journal.
@@ -671,8 +805,13 @@ impl<'a> Engine<'a> {
             to_json(&packages).map(Some)
         })?;
         self.step(Phase::Snapshot, "snapshot-owners", &none, || {
-            snapshot::record_owners(host, dir, &planner.adopted_trees())?;
-            Ok(None)
+            let users: Vec<&str> = (self.run.plan.inventory.accounts.iter())
+                .map(|a| a.user.as_str())
+                .collect();
+            let uids = snapshot::account_uids(host, &users)?;
+            let own = [PathBuf::from(JOURNAL_DIR), PathBuf::from(SNAPSHOT_BASE)];
+            let files = snapshot::record_owners(host, dir, &planner.adopted_trees(), &uids, &own)?;
+            Ok(Some(format!("{files} files outside the adopted trees")))
         })?;
         self.step(Phase::Snapshot, "snapshot-manifest", &none, || {
             let files = snapshot::seal(host, dir)?;
@@ -702,7 +841,7 @@ impl<'a> Engine<'a> {
             let changes = self
                 .parts
                 .adoption(self.host, &self.ctx, &self.run.plan, account)?;
-            check_change(account, &changes)?;
+            check_change(self.host, account, &changes)?;
             to_json(&changes).map(Some)
         })?;
         from_json(detail.as_deref())
@@ -750,15 +889,12 @@ impl<'a> Engine<'a> {
                 self.journal.save_checks(self.id(), Pass::Before, &checks)?;
                 Ok(Some(format!("{} checks", checks.len())))
             }
-            Act::StopUnits { stop, pause } => {
-                for u in stop {
+            Act::StopUnits(units) => {
+                for (u, disable) in units {
                     run_ok(host, &["systemctl", "stop", &u.unit])?;
-                    if u.is_enabled() {
+                    if *disable && u.is_enabled() {
                         run_ok(host, &["systemctl", "disable", &u.unit])?;
                     }
-                }
-                for u in pause {
-                    run_ok(host, &["systemctl", "stop", &u.unit])?;
                 }
                 Ok(None)
             }
@@ -798,9 +934,15 @@ impl<'a> Engine<'a> {
             }
             Act::StartUnits => {
                 run_ok(host, &["systemctl", "daemon-reload"])?;
-                for u in START_ORDER {
+                let php = xpanel_php_units(host);
+                let order = START_SERVERS
+                    .iter()
+                    .copied()
+                    .chain(php.iter().map(String::as_str))
+                    .chain(START_SITES.iter().copied());
+                for u in order {
                     let s = unit_state(host, u)?;
-                    if s.loaded() && s.is_enabled() {
+                    if s.loaded() && s.is_enabled() && !s.running() {
                         run_ok(host, &["systemctl", "start", u])?;
                     }
                 }
@@ -1013,7 +1155,7 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
         .iter()
         .map(|a| {
             let changes = parts.adoption(host, &ctx, &plan, a)?;
-            check_change(a, &changes)?;
+            check_change(host, a, &changes)?;
             Ok((a, changes))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1039,9 +1181,15 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
     for planned in &steps {
         let mut action = json!({ "phase": "cutover", "step": planned.name, "undo": planned.undo });
         match &planned.act {
-            Act::StopUnits { stop, pause } => {
-                action["stop"] = json!(stop.iter().map(|u| &u.unit).collect::<Vec<_>>());
-                action["pause"] = json!(pause.iter().map(|u| &u.unit).collect::<Vec<_>>());
+            Act::StopUnits(units) => {
+                action["stop"] = json!(units.iter().map(|(u, _)| &u.unit).collect::<Vec<_>>());
+                action["pause"] = json!(
+                    units
+                        .iter()
+                        .filter(|(_, disable)| !disable)
+                        .map(|(u, _)| &u.unit)
+                        .collect::<Vec<_>>()
+                );
             }
             Act::Quarantine { to, .. } => quarantine.push(quarantine_folder(to, &id)),
             Act::RemovePackages(names) => action["packages"] = json!(names),
@@ -1054,8 +1202,12 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
     if req.cleanup_after_verify {
         quarantine.sort();
         quarantine.dedup();
-        for r in cleanup::removals(&planner, &ctx, &quarantine, true)? {
+        let lists = cleanup::removals(&planner, &ctx, &quarantine, true, &[])?;
+        for r in lists.removals {
             actions.push(json!({ "phase": "cleanup", "step": "remove", "removal": r }));
+        }
+        for r in lists.kept {
+            actions.push(json!({ "phase": "cleanup", "step": "keep", "kept": r }));
         }
         actions.push(json!({ "phase": "cleanup", "step": "verify-final" }));
     }

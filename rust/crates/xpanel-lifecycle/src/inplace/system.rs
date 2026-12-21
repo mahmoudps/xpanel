@@ -30,49 +30,107 @@ pub const MOUNT_QUARANTINE: &str = ".xpanel-inplace-quarantine";
 /// `<base>/<run>/`: files the parts stage for a run (rendered settings checked before use).
 pub const WORK_BASE: &str = "/var/lib/xpanel-inplace/work";
 
-/// Web, mail, FTP and DNS servers the panels run: stopped and disabled at the cutover, so nothing
-/// changes while the accounts are adopted.
-pub const FREEZE_UNITS: &[&str] = &[
-    "httpd.service",
-    "apache2.service",
-    "nginx.service",
-    "lsws.service",
-    "lshttpd.service",
+/// The services every panel shares, in the order the cutover stops them after the panel's monitor
+/// (section 10, O4): the scheduler first (stopped and left enabled, so the accounts' jobs run again
+/// after it), then the panel's own daemons, mail ([`MAIL_UNITS`]), the web ([`WEB_UNITS`]), the
+/// system's PHP-FPM units ([`php_units`]), FTP ([`FTP_UNITS`]) and DNS ([`DNS_UNITS`]) last, each
+/// stopped and disabled so nothing changes while the accounts are adopted. The database server
+/// keeps running.
+pub const SCHEDULER_UNITS: &[&str] = &["cron.service", "crond.service"];
+/// The MTA first, then IMAP and POP.
+pub const MAIL_UNITS: &[&str] = &[
     "exim.service",
     "exim4.service",
     "postfix.service",
+    "qmail.service",
+    "sendmail.service",
     "dovecot.service",
     "courier-imap.service",
     "courier-authdaemon.service",
-    "pure-ftpd.service",
-    "proftpd.service",
-    "vsftpd.service",
-    "named.service",
-    "bind9.service",
-    "pdns.service",
 ];
+pub const WEB_UNITS: &[&str] = &[
+    "nginx.service",
+    "httpd.service",
+    "apache2.service",
+    "lsws.service",
+    "lshttpd.service",
+];
+pub const FTP_UNITS: &[&str] = &["pure-ftpd.service", "proftpd.service", "vsftpd.service"];
+pub const DNS_UNITS: &[&str] = &["named.service", "bind9.service", "pdns.service"];
 
-/// The scheduler: stopped at the cutover and left enabled, so the accounts' jobs run again after it.
-pub const SCHEDULER_UNITS: &[&str] = &["cron.service", "crond.service"];
-
-/// The servers xPanel runs, started in this order after the install where installed and enabled:
-/// databases, DNS, mail, FTP, web, the scheduler. The agent starts each account's PHP-FPM unit
-/// itself when it serves the account.
-pub const START_ORDER: &[&str] = &[
+/// The servers xPanel runs, started in this order after the install where installed and enabled
+/// (section 10, O14): the database server (it kept running), DNS, DKIM signing and mail; then each
+/// account's PHP-FPM unit ([`xpanel_php_units`]), then [`START_SITES`].
+pub const START_SERVERS: &[&str] = &[
     "mariadb.service",
     "mysql.service",
     "mysqld.service",
     "pdns.service",
-    "exim4.service",
-    "exim.service",
+    "opendkim.service",
+    "postfix.service",
     "dovecot.service",
-    "pure-ftpd.service",
-    "httpd.service",
+];
+
+/// Started after the accounts' PHP-FPM units: the web servers (Apache and OpenLiteSpeed before
+/// nginx, which sends requests to them), FTP and the scheduler.
+pub const START_SITES: &[&str] = &[
     "apache2.service",
+    "httpd.service",
+    "lsws.service",
     "nginx.service",
+    "pure-ftpd.service",
     "cron.service",
     "crond.service",
 ];
+
+/// A database server's unit: never restarted by the engine, only started when it is stopped.
+pub fn is_database_unit(name: &str) -> bool {
+    START_SERVERS[..3].contains(&name)
+}
+
+/// Where systemd reads unit files, the administrator's first.
+pub const UNIT_FOLDERS: &[&str] = &[
+    "/etc/systemd/system",
+    "/usr/lib/systemd/system",
+    "/lib/systemd/system",
+];
+
+/// The unit files in [`UNIT_FOLDERS`] whose name passes `keep`, each name once, sorted.
+fn unit_files_named(host: &dyn Host, folders: &[&str], keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for folder in folders {
+        let Ok(entries) = fs::read_dir(host.path(Path::new(folder))) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if keep(&name) && valid_unit(&name).is_ok() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+/// The PHP-FPM units the source runs (`php8.1-fpm`, `ea-php81-php-fpm`, `plesk-php81-fpm`), read
+/// from the unit files, since their names follow the PHP versions installed.
+pub fn php_units(host: &dyn Host) -> Vec<String> {
+    unit_files_named(host, UNIT_FOLDERS, |n| {
+        n.ends_with(".service")
+            && n.contains("php")
+            && n.contains("fpm")
+            && !n.contains('@')
+            && !n.starts_with("xpanel")
+    })
+}
+
+/// The accounts' PHP-FPM units xPanel wrote (`xpanel-php-fpm-<user>-<version>.service`).
+pub fn xpanel_php_units(host: &dyn Host) -> Vec<String> {
+    unit_files_named(host, &UNIT_FOLDERS[..1], |n| {
+        n.starts_with("xpanel-php") && n.contains("fpm") && n.ends_with(".service")
+    })
+}
 
 /// xPanel's own units, started last, as its installer enables them.
 pub const XPANEL_START: &[&str] = &[
@@ -196,6 +254,114 @@ pub fn is_database_server_package(name: &str) -> bool {
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
+}
+
+/// A database name the engine puts into a statement: what MariaDB and the panels allow without
+/// quoting tricks.
+pub fn valid_database(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-'))
+}
+
+/// `name` as a quoted identifier.
+pub fn ident(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+/// `text` as a quoted string.
+pub fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
+}
+
+/// Runs SQL statements with the server's client as root, given on standard input so no statement
+/// shows in the process list. Returns the rows, one line each, columns split by tabs.
+pub fn sql(host: &dyn Host, statements: &str) -> Result<Vec<Vec<String>>> {
+    let client = if exists(host, Path::new("/usr/bin/mariadb")) {
+        "mariadb"
+    } else {
+        "mysql"
+    };
+    let argv = [client, "--batch", "--skip-column-names"];
+    let out = host
+        .run(&argv, Some(statements.as_bytes()))
+        .map_err(|e| LifecycleError::io(format!("run {client}"), e))?;
+    if !out.ok() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let said: String = said.trim().chars().take(300).collect();
+        return Err(LifecycleError::prerequisite(
+            "INPLACE_COMMAND_FAILED",
+            format!("{client} ended with status {}: {said}", out.status),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.split('\t').map(unescape_batch).collect())
+        .collect())
+}
+
+/// A value as the client's batch mode writes it, with `\t`, `\n`, `\0` and `\\` escaped.
+fn unescape_batch(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('0') => out.push('\0'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Whether two server paths, or the nearest folders above them that exist, lie on one
+/// filesystem: only then is a rename between them a rename and not a copy.
+pub fn same_filesystem(host: &dyn Host, a: &Path, b: &Path) -> Result<bool> {
+    Ok(nearest_device(host, a)? == nearest_device(host, b)?)
+}
+
+/// A package source of the database server (MariaDB's own repository): the server keeps it, as it
+/// keeps the server (F7).
+pub fn is_database_server_source(host: &dyn Host, path: &Path) -> bool {
+    let named = |t: &str| {
+        let t = t.to_ascii_lowercase();
+        t.contains("mariadb") || t.contains("mysql")
+    };
+    path.file_name()
+        .is_some_and(|n| named(&n.to_string_lossy()))
+        || fs::read_to_string(host.path(path)).is_ok_and(|t| named(&t))
+}
+
+/// The mount points of the local filesystems, from `/proc/self/mounts`, each once.
+pub fn local_mounts(host: &dyn Host) -> Result<Vec<PathBuf>> {
+    const LOCAL: &[&str] = &[
+        "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiserfs", "tmpfs",
+    ];
+    let table = Path::new("/proc/self/mounts");
+    let text = fs::read_to_string(host.path(table))
+        .map_err(|e| LifecycleError::io(format!("read {}", table.display()), e))?;
+    let mut mounts: Vec<PathBuf> = Vec::new();
+    for line in text.lines() {
+        let mut cols = line.split(' ');
+        let (Some(_), Some(at), Some(kind)) = (cols.next(), cols.next(), cols.next()) else {
+            continue;
+        };
+        // The table writes a space in a path as `\040`.
+        let at = PathBuf::from(at.replace("\\040", " "));
+        if LOCAL.contains(&kind) && at.is_absolute() && !mounts.contains(&at) {
+            mounts.push(at);
+        }
+    }
+    mounts.sort();
+    Ok(mounts)
 }
 
 pub fn now() -> String {
@@ -689,7 +855,16 @@ pub fn move_path(host: &dyn Host, from: &Path, to: &Path) -> Result<()> {
 
 /// Walks a tree below `real` without following links or crossing into another filesystem, in name
 /// order, giving each entry's path relative to `real` (empty for the top) and its metadata.
-pub fn walk(real: &Path, mut each: impl FnMut(&Path, &fs::Metadata) -> Result<()>) -> Result<()> {
+pub fn walk(real: &Path, each: impl FnMut(&Path, &fs::Metadata) -> Result<()>) -> Result<()> {
+    walk_pruned(real, |_| false, each)
+}
+
+/// [`walk`], without entering a folder `prune` names (by its path below `real`).
+pub fn walk_pruned(
+    real: &Path,
+    prune: impl Fn(&Path) -> bool,
+    mut each: impl FnMut(&Path, &fs::Metadata) -> Result<()>,
+) -> Result<()> {
     let top = fs::symlink_metadata(real)
         .map_err(|e| LifecycleError::io(format!("read {}", real.display()), e))?;
     each(Path::new(""), &top)?;
@@ -708,6 +883,9 @@ pub fn walk(real: &Path, mut each: impl FnMut(&Path, &fs::Metadata) -> Result<()
         let mut folders = Vec::new();
         for name in names {
             let child = rel.join(&name);
+            if prune(&child) {
+                continue;
+            }
             let meta = match fs::symlink_metadata(real.join(&child)) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -816,6 +994,24 @@ mod tests {
         assert!(valid_package("-y").is_err());
         assert!(valid_package("cpanel-*").is_err());
         assert!(valid_package("a;b").is_err());
+    }
+
+    #[test]
+    fn a_rename_is_allowed_only_within_one_filesystem() {
+        let dir = crate::test_dir::TestDir::new("xpanel-inplace-fs");
+        let here = dir.join("a");
+        fs::write(&here, "x").unwrap();
+        let host = SystemHost;
+        assert!(same_filesystem(&host, &here, &dir.join("missing/below")).unwrap());
+        // procfs is never the filesystem of a folder on the disk.
+        assert!(!same_filesystem(&host, &here, Path::new("/proc/self/status")).unwrap());
+    }
+
+    #[test]
+    fn the_database_client_batch_output_is_read_back_as_written() {
+        assert_eq!(unescape_batch("a\\tb\\nc\\\\d"), "a\tb\nc\\d");
+        assert_eq!(literal("it's \\ ok"), "'it''s \\\\ ok'");
+        assert_eq!(ident("a`b"), "`a``b`");
     }
 
     #[test]

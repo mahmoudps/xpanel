@@ -9,8 +9,8 @@ use super::model::{Phase, RunState, StepState, Undo};
 use super::parts::Pass;
 use super::snapshot;
 use super::system::{
-    XPANEL_PATHS, XPANEL_START, exists, move_path, quarantine_target, run_ok, unique, unit_state,
-    valid_unit,
+    XPANEL_PATHS, XPANEL_START, exists, ident, is_database_unit, literal, move_path,
+    quarantine_target, run_ok, sql, unique, unit_state, valid_unit,
 };
 use crate::error::{LifecycleError, Result};
 use crate::units::{COORDINATOR_UNIT_NAMES, MANAGED_UNIT_NAMES};
@@ -95,12 +95,117 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
             .reinstall(host, &snapshot::package_files(host, dir)?),
         Undo::Owners { paths } => paths
             .iter()
-            .try_for_each(|p| snapshot::restore_owners(host, dir, p)),
+            .try_for_each(|p| snapshot::restore_owners(host, dir, &recorded_as(engine, p)?, p)),
         Undo::Install => remove_install(engine),
         Undo::Adoption { account, change } => {
             engine.parts.unadopt(host, &engine.ctx, account, change)
         }
+        Undo::Database {
+            from,
+            to,
+            tables,
+            definitions,
+            grants,
+        } => undo_database(engine, from, to, tables, definitions, grants),
     }
+}
+
+/// Where the snapshot recorded what now lies at `path`: before the run's renames moved it.
+fn recorded_as(engine: &Engine<'_>, path: &Path) -> Result<PathBuf> {
+    let mut best: Option<(PathBuf, PathBuf)> = None;
+    for step in engine.journal.steps(engine.id())? {
+        if let Undo::Rename { from, to } = step.undo
+            && path.starts_with(&to)
+            && best
+                .as_ref()
+                .is_none_or(|(_, t)| to.as_os_str().len() > t.as_os_str().len())
+        {
+            best = Some((from, to));
+        }
+    }
+    Ok(match best {
+        Some((from, to)) => from.join(path.strip_prefix(&to).unwrap_or(Path::new(""))),
+        None => path.to_path_buf(),
+    })
+}
+
+/// Ends each recreated definition in the client's input; a definition never holds it.
+pub const DELIMITER: &str = "$xpanel_inplace$";
+
+/// Puts a database the adoption moved back under its old name: `from` again, the tables renamed
+/// back from `to`, the definitions created again, the grants applied. `to` is dropped once no
+/// table of its own is left. Run again, it does only what is left.
+fn undo_database(
+    engine: &Engine<'_>,
+    from: &str,
+    to: &str,
+    tables: &[String],
+    definitions: &[String],
+    grants: &[String],
+) -> Result<()> {
+    let host = engine.host;
+    let rows = sql(
+        host,
+        &format!(
+            "SELECT 'table', TABLE_NAME, '' FROM information_schema.TABLES WHERE TABLE_SCHEMA = {to} \
+             AND TABLE_TYPE = 'BASE TABLE' UNION ALL SELECT 'trigger', TRIGGER_NAME, \
+             EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = {to};\n",
+            to = literal(to)
+        ),
+    )?;
+    let there: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.first().is_some_and(|k| k == "table"))
+        .filter_map(|r| r.get(1).map(String::as_str))
+        .collect();
+    let moving: Vec<&String> = tables
+        .iter()
+        .filter(|t| there.contains(&t.as_str()))
+        .collect();
+    let mut s = format!("CREATE DATABASE IF NOT EXISTS {};\n", ident(from));
+    // A table with triggers cannot move to another database: its triggers are made again below.
+    for r in &rows {
+        if let [kind, name, table] = &r[..]
+            && kind == "trigger"
+            && moving.contains(&table)
+        {
+            s.push_str(&format!(
+                "DROP TRIGGER IF EXISTS {}.{};\n",
+                ident(to),
+                ident(name)
+            ));
+        }
+    }
+    if !moving.is_empty() {
+        let pairs: Vec<String> = moving
+            .iter()
+            .map(|t| format!("{}.{} TO {}.{}", ident(to), ident(t), ident(from), ident(t)))
+            .collect();
+        s.push_str(&format!("RENAME TABLE {};\n", pairs.join(", ")));
+    }
+    s.push_str(&format!("USE {};\nDELIMITER {DELIMITER}\n", ident(from)));
+    for d in definitions {
+        let body = d.trim_start();
+        let rest = &body[body.len().min(6)..];
+        let replace = rest
+            .trim_start()
+            .get(..10)
+            .is_some_and(|w| w.eq_ignore_ascii_case("OR REPLACE"));
+        if replace {
+            s.push_str(body);
+        } else {
+            s.push_str(&format!("CREATE OR REPLACE{rest}"));
+        }
+        s.push_str(&format!("{DELIMITER}\n"));
+    }
+    s.push_str("DELIMITER ;\n");
+    for g in grants {
+        s.push_str(&format!("{g};\n"));
+    }
+    if moving.len() == there.len() {
+        s.push_str(&format!("DROP DATABASE IF EXISTS {};\n", ident(to)));
+    }
+    sql(host, &s).map(|_| ())
 }
 
 /// Moves what is at a server path now into the run's `<run>.replaced` quarantine.
@@ -174,7 +279,12 @@ fn restore_units(engine: &Engine<'_>, units: &[String]) -> Result<()> {
             }
             _ => {}
         }
-        if was.running() {
+        if was.running() && is_database_unit(name) {
+            // The database server is never restarted: it kept running through the cutover.
+            if !now.running() {
+                run_ok(host, &["systemctl", "start", name])?;
+            }
+        } else if was.running() {
             run_ok(host, &["systemctl", "restart", name])?;
         } else if now.running() {
             run_ok(host, &["systemctl", "stop", name])?;

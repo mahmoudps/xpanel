@@ -542,18 +542,27 @@ pub fn run(
                 journal = Journal::open(host)?;
             }
             let engine = Engine::load(host, parts, &journal, &id)?;
-            let (_, removals) = cleanup::clean(&engine, a.dry_run)?;
+            let (_, lists) = cleanup::clean(&engine, a.dry_run)?;
             if a.dry_run {
                 let mut d = detail(host, parts, &journal, &id)?;
-                d["removals"] = json!(removals);
-                let mut text = String::from("The cleanup removes, in this order:\n");
-                for r in &removals {
+                d["removals"] = json!(lists.removals);
+                d["kept"] = json!(lists.kept);
+                let line = |r: &cleanup::Removal| {
                     let v = json!(r);
                     let target = ["path", "unit", "database"]
                         .iter()
                         .find_map(|k| v[k].as_str().map(str::to_owned))
                         .unwrap_or_default();
-                    text.push_str(&format!("  {:<16} {target}\n", r.kind));
+                    match r.reason {
+                        Some(reason) => format!("  {:<16} {target}  ({reason})\n", r.kind),
+                        None => format!("  {:<16} {target}\n", r.kind),
+                    }
+                };
+                let mut text = String::from("The cleanup removes, in this order:\n");
+                text.extend(lists.removals.iter().map(line));
+                if !lists.kept.is_empty() {
+                    text.push_str("It keeps:\n");
+                    text.extend(lists.kept.iter().map(line));
                 }
                 return Ok((
                     outcome(
@@ -594,16 +603,23 @@ fn dry_text(d: &Value) -> String {
     }
     let mut rows = vec![["PHASE", "STEP", "UNDO"].map(String::from).to_vec()];
     for a in d["actions"].as_array().into_iter().flatten() {
-        let step = match a["removal"].as_object() {
-            Some(r) => format!(
-                "remove {} {}",
-                s(&a["removal"]["kind"]),
-                ["path", "unit", "database"]
-                    .iter()
-                    .find_map(|k| r.get(*k).map(s))
-                    .unwrap_or_default()
-            ),
-            None => s(&a["step"]),
+        let named = |verb: &str, r: &Value| {
+            let target = ["path", "unit", "database"]
+                .iter()
+                .find_map(|k| r.get(*k).map(s))
+                .unwrap_or_default();
+            format!("{verb} {} {target}", s(&r["kind"]))
+        };
+        let step = if a["removal"].is_object() {
+            named("remove", &a["removal"])
+        } else if a["kept"].is_object() {
+            format!(
+                "{} ({})",
+                named("keep", &a["kept"]),
+                s(&a["kept"]["reason"])
+            )
+        } else {
+            s(&a["step"])
         };
         rows.push(vec![s(&a["phase"]), step, s(&a["undo"]["kind"])]);
     }

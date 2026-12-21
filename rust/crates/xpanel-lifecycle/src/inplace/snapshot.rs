@@ -1,8 +1,9 @@
 //! The run's snapshot in `/var/backups/xpanel-inplace/<run>/` (0700, files 0600): the settings
-//! archive, the units' states, the package files of every package the cutover removes and the
-//! owners of every adopted tree. Never a home, a mail folder or a database's data (18.4).
+//! archive, the units' states, the package files of every package the cutover removes, the owners
+//! of every adopted tree and of every other file a source account owns on a local filesystem.
+//! Never a home, a mail folder or a database's data (18.4).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -12,8 +13,8 @@ use std::path::{Component, Path, PathBuf};
 use super::journal::SnapshotFile;
 use super::model::Host;
 use super::system::{
-    Packager, UnitState, exists, move_path, private_dir, quarantine_target, run_ok, sha256_file,
-    unique, unit_state, walk, write_private,
+    IDENTITY_FILES, Packager, UnitState, exists, local_mounts, move_path, private_dir,
+    quarantine_target, run_ok, sha256_file, unique, unit_state, walk, walk_pruned, write_private,
 };
 use crate::error::{LifecycleError, Result};
 
@@ -302,9 +303,37 @@ fn unescape(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The uids of the accounts' users, from `/etc/passwd`; root is never one.
+pub fn account_uids(host: &dyn Host, users: &[&str]) -> Result<Vec<u32>> {
+    let passwd = Path::new(IDENTITY_FILES[0]);
+    let text =
+        fs::read_to_string(host.path(passwd)).map_err(io(format!("read {}", passwd.display())))?;
+    let mut uids: Vec<u32> = text
+        .lines()
+        .filter_map(|l| {
+            let mut cols = l.split(':');
+            let name = cols.next()?;
+            let uid = cols.nth(1)?.parse().ok()?;
+            (users.contains(&name) && uid != 0).then_some(uid)
+        })
+        .collect();
+    uids.sort_unstable();
+    uids.dedup();
+    Ok(uids)
+}
+
 /// `owners.tsv`: for each adopted tree a `T uid gid path` line with the owner of its top, then a
-/// `P uid gid path` line (path below the top) for each entry whose owner differs from it.
-pub fn record_owners(host: &dyn Host, dir: &Path, trees: &[PathBuf]) -> Result<()> {
+/// `P uid gid path` line (path below the top) for each entry whose owner differs from it; then a
+/// `U uid gid path` line for every other entry one of `uids` owns on a local filesystem, as
+/// `find <mount> -xdev -uid` lists them, outside the trees and `skip` (G14). Returns the number of
+/// `U` lines.
+pub fn record_owners(
+    host: &dyn Host,
+    dir: &Path,
+    trees: &[PathBuf],
+    uids: &[u32],
+    skip: &[PathBuf],
+) -> Result<usize> {
     let mut out = String::new();
     for tree in trees {
         let real = host.path(tree);
@@ -335,7 +364,36 @@ pub fn record_owners(host: &dyn Host, dir: &Path, trees: &[PathBuf]) -> Result<(
             Ok(())
         })?;
     }
-    write_private(&host.path(&dir.join(OWNERS)), out.as_bytes())
+    let mut seen: HashSet<(u64, u64)> = HashSet::new();
+    let mut files = 0;
+    if !uids.is_empty() {
+        let left_out = |server: &Path| trees.iter().chain(skip).any(|t| server.starts_with(t));
+        for mount in local_mounts(host)? {
+            let real = host.path(&mount);
+            if fs::symlink_metadata(&real).is_err() || left_out(&mount) {
+                continue;
+            }
+            walk_pruned(
+                &real,
+                |rel| left_out(&mount.join(rel)),
+                |rel, meta| {
+                    // A bind mount shows the same file twice.
+                    if uids.contains(&meta.uid()) && seen.insert((meta.dev(), meta.ino())) {
+                        out.push_str(&format!(
+                            "U\t{}\t{}\t{}\n",
+                            meta.uid(),
+                            meta.gid(),
+                            escape(real_of(&mount, rel).as_os_str().as_bytes())
+                        ));
+                        files += 1;
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+    }
+    write_private(&host.path(&dir.join(OWNERS)), out.as_bytes())?;
+    Ok(files)
 }
 
 struct Owners {
@@ -343,7 +401,13 @@ struct Owners {
     differs: HashMap<PathBuf, (u32, u32)>,
 }
 
-fn read_owners(host: &dyn Host, dir: &Path) -> Result<HashMap<PathBuf, Owners>> {
+/// The owner list: each tree's owners, and each file of a source uid outside the trees.
+struct OwnerList {
+    trees: HashMap<PathBuf, Owners>,
+    files: Vec<(PathBuf, (u32, u32))>,
+}
+
+fn read_owners(host: &dyn Host, dir: &Path) -> Result<OwnerList> {
     let text =
         fs::read_to_string(host.path(&dir.join(OWNERS))).map_err(io(format!("read {OWNERS}")))?;
     let bad = || {
@@ -352,7 +416,10 @@ fn read_owners(host: &dyn Host, dir: &Path) -> Result<HashMap<PathBuf, Owners>> 
             format!("{OWNERS} holds a damaged line"),
         )
     };
-    let mut trees: HashMap<PathBuf, Owners> = HashMap::new();
+    let mut list = OwnerList {
+        trees: HashMap::new(),
+        files: Vec::new(),
+    };
     let mut current: Option<PathBuf> = None;
     for line in text.lines() {
         let cols: Vec<&str> = line.splitn(4, '\t').collect();
@@ -366,7 +433,7 @@ fn read_owners(host: &dyn Host, dir: &Path) -> Result<HashMap<PathBuf, Owners>> 
         let path = PathBuf::from(OsStr::from_bytes(&unescape(name)?));
         match kind {
             "T" => {
-                trees.insert(
+                list.trees.insert(
                     path.clone(),
                     Owners {
                         top: ids,
@@ -378,34 +445,57 @@ fn read_owners(host: &dyn Host, dir: &Path) -> Result<HashMap<PathBuf, Owners>> 
             "P" => {
                 let tree = current
                     .as_ref()
-                    .and_then(|c| trees.get_mut(c))
+                    .and_then(|c| list.trees.get_mut(c))
                     .ok_or_else(bad)?;
                 tree.differs.insert(path, ids);
             }
+            "U" => list.files.push((path, ids)),
             _ => return Err(bad()),
         }
     }
-    Ok(trees)
+    Ok(list)
 }
 
-/// Gives every entry of `tree` back the owner `owners.tsv` recorded (the top's, unless listed).
-pub fn restore_owners(host: &dyn Host, dir: &Path, tree: &Path) -> Result<()> {
-    let trees = read_owners(host, dir)?;
-    let owners = trees.get(tree).ok_or_else(|| {
-        LifecycleError::attention(
+/// Gives back the owners `owners.tsv` recorded for `recorded` (a tree, or a path at or above files
+/// of the source's uids) to what lies at `at` now: `recorded` itself, or where a rename of the run
+/// moved it. Every entry of a tree gets the top's owner unless listed; each listed file its own.
+pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -> Result<()> {
+    let list = read_owners(host, dir)?;
+    let tree = list.trees.get(recorded);
+    let files: Vec<&(PathBuf, (u32, u32))> = list
+        .files
+        .iter()
+        .filter(|(p, _)| p.starts_with(recorded))
+        .collect();
+    if tree.is_none() && files.is_empty() {
+        return Err(LifecycleError::attention(
             "INPLACE_NO_OWNER_RECORD",
-            format!("the snapshot holds no owners of {}", tree.display()),
-        )
-    })?;
-    let real = host.path(tree);
-    walk(&real, |rel, meta| {
-        let want = owners.differs.get(rel).copied().unwrap_or(owners.top);
+            format!("the snapshot holds no owners of {}", recorded.display()),
+        ));
+    }
+    let give = |real: &Path, meta: &fs::Metadata, want: (u32, u32)| -> Result<()> {
         if (meta.uid(), meta.gid()) != want {
-            std::os::unix::fs::lchown(real_of(&real, rel), Some(want.0), Some(want.1))
-                .map_err(io(format!("give {} back to its owner", tree.display())))?;
+            std::os::unix::fs::lchown(real, Some(want.0), Some(want.1))
+                .map_err(io(format!("give {} back to its owner", at.display())))?;
         }
         Ok(())
-    })
+    };
+    let real = host.path(at);
+    if let Some(owners) = tree {
+        walk(&real, |rel, meta| {
+            let want = owners.differs.get(rel).copied().unwrap_or(owners.top);
+            give(&real_of(&real, rel), meta, want)
+        })?;
+    }
+    for (path, want) in files {
+        let below = path.strip_prefix(recorded).unwrap_or(Path::new(""));
+        let file = real_of(&real, below);
+        // A file gone since the snapshot (a session, a mail read and deleted) has no owner left.
+        if let Ok(meta) = fs::symlink_metadata(&file) {
+            give(&file, &meta, *want)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes `manifest.sha256` for every file of the snapshot, then reads each file back against it.

@@ -308,6 +308,15 @@ pub struct Plan {
     pub refusals: Vec<Notice>,
     /// Bytes the snapshot and the package cache need, against `detection.free_bytes`.
     pub needed_bytes: u64,
+    /// The source's mail stores outside the homes (`/home/vmail`, `/var/qmail/mailnames`): never
+    /// quarantined, and kept by the cleanup until the verification passed and while one holds a
+    /// message.
+    #[serde(default)]
+    pub mail_roots: Vec<PathBuf>,
+    /// Folders and files holding customers' backup archives: never moved or removed; the cleanup
+    /// lists them.
+    #[serde(default)]
+    pub backups: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +338,12 @@ pub struct Retired {
     pub system_users: Vec<String>,
     /// The panel's own databases (`psa`, `cyberpanel`), never an account's.
     pub databases: Vec<String>,
+    /// Of `databases`, those that also hold customers' rows (a Roundcube database: contacts,
+    /// identities, settings). The cleanup drops one only when the verification's mapping report
+    /// carried its rows: at least one row whose `source` is `<database>` or `<database>.<table>`,
+    /// none of them `not-carried`.
+    #[serde(default)]
+    pub customer_databases: Vec<String>,
     /// Lines of root's schedule that call the panel.
     pub cron_mark: Option<String>,
 }
@@ -397,13 +412,26 @@ pub enum Undo {
     Units { units: Vec<String> },
     /// Install these packages again from the snapshot's package cache.
     Packages { packages: Vec<String> },
-    /// Give these trees back to their owners, as the snapshot's ownership list records.
+    /// Give these paths back to their owners, as the snapshot's owner list records: an adopted
+    /// tree, or a file a source uid owns elsewhere on a local filesystem (or a folder above such
+    /// files). A path a rename of the run moved is named where it lies now.
     Owners { paths: Vec<PathBuf> },
     /// Stop and disable xPanel's units and remove what its installer put in place.
     Install,
     /// Put back one change the adoption of an account made that is not a rename or an owner
     /// change (a database renamed in place, a file the readers edited): the adoption undoes it.
     Adoption { account: String, change: String },
+    /// A database the adoption moved to its xPanel name (`RENAME TABLE`, then the old one dropped):
+    /// create `from` again, rename `tables` back from `to`, create `definitions` again (the views,
+    /// routines, triggers and events as `SHOW CREATE` gave them in `from`), then run `grants`
+    /// (`GRANT` statements, without a password or hash).
+    Database {
+        from: String,
+        to: String,
+        tables: Vec<String>,
+        definitions: Vec<String>,
+        grants: Vec<String>,
+    },
 }
 
 /// One check of the server, before or after the cutover.
@@ -437,7 +465,9 @@ pub enum CheckState {
 pub struct Mapping {
     pub account: String,
     /// `account`, `owner`, `shell`, `limit`, `feature`, `domain`, `mailbox`, `quota`, `forwarder`,
-    /// `autoresponder`, `database`, `database-user`, `grant`, `ftp`, `cron`, `zone`, `certificate`.
+    /// `autoresponder`, `database`, `database-user`, `grant`, `ftp`, `cron`, `zone`, `certificate`,
+    /// `ssh-key`, `ip`, `web-config`, `php-setting`, `protected-directory`, `log`, `bandwidth`,
+    /// `dkim`, `spam`, `mail-filter`, `mailing-list`, `webmail`, `dav`, `app`, `backup`.
     pub kind: String,
     /// The item's name at the source (`info@a.test`, `bob_wp`, `MAXADDON`).
     pub subject: String,

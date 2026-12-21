@@ -1,7 +1,10 @@
 //! Cleanup (section 18.3, phase 5): once a run is verified, removes the quarantined panel, the
-//! package cache, the old panel's package sources, its lines in root's schedule, its unit files and
-//! its own databases. Every removal is checked against what the migration keeps before any is
-//! made; the final checks decide whether the run is `cleaned`.
+//! package cache, the old panel's package sources, its lines in root's schedule, its unit files,
+//! its own databases and the emptied mail stores. It never removes a backup archive, MariaDB's
+//! package source, an account's database, a mail store that still holds a message, or a panel
+//! database whose customers' rows are not carried: it lists what it keeps. Every removal is checked
+//! against what the migration keeps before any is made; the final checks decide whether the run is
+//! `cleaned`.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -10,16 +13,18 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::machine::{Engine, Planner};
-use super::model::{Phase, RunState, Undo};
+use super::model::{Host, Mapping, MappingState, Phase, RunState, Undo};
 use super::parts::{Pass, RunCtx};
 use super::snapshot::PACKAGES;
 use super::system::{
-    ROOT_CRONTABS, START_ORDER, XPANEL_START, exists, expand, guard, run_ok, valid_unit,
+    ROOT_CRONTABS, START_SERVERS, START_SITES, UNIT_FOLDERS, XPANEL_START, exists, expand, guard,
+    ident, is_database_server_source, run_ok, sql, valid_database, valid_unit, walk,
 };
 use crate::error::{LifecycleError, Result};
 
-/// One thing the cleanup removes. `kind` is `unit`, `cron-lines`, `package-source`, `database`,
-/// `package-cache`, `stage-files` or `quarantine`; one of `path`, `unit` and `database` names it.
+/// One thing the cleanup removes, or keeps with its `reason`. `kind` is `unit`, `cron-lines`,
+/// `package-source`, `database`, `package-cache`, `stage-files`, `quarantine`, `mail-root` or
+/// `backup`; one of `path`, `unit` and `database` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Removal {
@@ -30,6 +35,15 @@ pub struct Removal {
     pub unit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+/// What the cleanup removes, in order, and what it keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Lists {
+    pub removals: Vec<Removal>,
+    pub kept: Vec<Removal>,
 }
 
 impl Removal {
@@ -39,6 +53,24 @@ impl Removal {
             path: Some(path),
             unit: None,
             database: None,
+            reason: None,
+        }
+    }
+
+    fn database(name: String) -> Self {
+        Removal {
+            kind: "database",
+            path: None,
+            unit: None,
+            database: Some(name),
+            reason: None,
+        }
+    }
+
+    fn kept(self, reason: &'static str) -> Self {
+        Removal {
+            reason: Some(reason),
+            ..self
         }
     }
 
@@ -52,14 +84,8 @@ impl Removal {
     }
 }
 
-const UNIT_FOLDERS: &[&str] = &[
-    "/etc/systemd/system",
-    "/usr/lib/systemd/system",
-    "/lib/systemd/system",
-];
-
 /// The files that still define a unit: its own and its links in `*.wants` folders.
-fn unit_files(host: &dyn super::model::Host, unit: &str) -> Vec<PathBuf> {
+fn unit_files(host: &dyn Host, unit: &str) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = UNIT_FOLDERS
         .iter()
         .map(|d| Path::new(d).join(unit))
@@ -91,16 +117,52 @@ fn crontab_mark(planner: &Planner<'_>) -> Result<Option<String>> {
         .filter(|m| !m.trim().is_empty()))
 }
 
-/// What the cleanup removes, in the order it removes it. A dry run of `apply` lists the run's own
-/// folders as the run would have made them (`planned`).
+/// Whether a mail store still holds a message: a file in a Maildir's `cur` or `new` folder.
+fn holds_mail(host: &dyn Host, root: &Path) -> Result<bool> {
+    let real = host.path(root);
+    if fs::symlink_metadata(&real).is_err() {
+        return Ok(false);
+    }
+    let mut found = false;
+    walk(&real, |rel, meta| {
+        let in_mail = rel
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "cur" || n == "new");
+        found |= meta.is_file() && in_mail;
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// Whether the last verification carried a panel database's customers' rows: at least one row
+/// whose source is the database or one of its tables, none of them `not-carried`.
+fn rows_carried(database: &str, mapping: &[Mapping]) -> bool {
+    let table = format!("{database}.");
+    let rows: Vec<&Mapping> = mapping
+        .iter()
+        .filter(|m| {
+            m.source
+                .as_deref()
+                .is_some_and(|s| s == database || s.starts_with(&table))
+        })
+        .collect();
+    !rows.is_empty() && rows.iter().all(|m| m.state != MappingState::NotCarried)
+}
+
+/// What the cleanup removes, in the order it removes it, and what it keeps. `mapping` is the last
+/// verification's report. A dry run of `apply` lists the run's own folders as the run would have
+/// made them (`planned`).
 pub fn removals(
     planner: &Planner<'_>,
     ctx: &RunCtx,
     quarantine: &[PathBuf],
     planned: bool,
-) -> Result<Vec<Removal>> {
+    mapping: &[Mapping],
+) -> Result<Lists> {
     let (host, plan, facts) = (planner.host, planner.plan, planner.facts()?);
-    let mut list = Vec::new();
+    let mut lists = Lists::default();
+    let list = &mut lists.removals;
     let mut units: Vec<String> = Vec::new();
     for u in facts
         .monitor_units
@@ -110,8 +172,8 @@ pub fn removals(
         .chain(plan.retired.units.iter().map(String::as_str))
     {
         // The servers xPanel runs now keep their units, whoever installed them first.
-        if !units.iter().any(|n| n == u) && !START_ORDER.contains(&u) && !XPANEL_START.contains(&u)
-        {
+        let served = START_SERVERS.contains(&u) || START_SITES.contains(&u);
+        if !units.iter().any(|n| n == u) && !served && !XPANEL_START.contains(&u) {
             units.push(u.to_owned());
         }
     }
@@ -123,6 +185,7 @@ pub fn removals(
                 path: None,
                 unit: Some(unit),
                 database: None,
+                reason: None,
             });
         }
     }
@@ -165,12 +228,17 @@ pub fn removals(
             databases.push(d.to_owned());
         }
     }
-    list.extend(databases.into_iter().map(|d| Removal {
-        kind: "database",
-        path: None,
-        unit: None,
-        database: Some(d),
-    }));
+    for d in databases {
+        let customers = plan.retired.customer_databases.iter().any(|c| c == &d);
+        if customers && !rows_carried(&d, mapping) {
+            lists
+                .kept
+                .push(Removal::database(d).kept("its customers' rows are not shown carried"));
+        } else {
+            lists.removals.push(Removal::database(d));
+        }
+    }
+    let list = &mut lists.removals;
     let present = |p: &Path| planned || exists(host, p);
     let cache = ctx.snapshot.join(PACKAGES);
     if present(&cache) {
@@ -184,20 +252,36 @@ pub fn removals(
             list.push(Removal::path("quarantine", q.clone()));
         }
     }
-    Ok(list)
-}
-
-fn valid_database(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-'))
+    for root in &plan.mail_roots {
+        if !exists(host, root) {
+            continue;
+        }
+        let mail = Removal::path("mail-root", root.clone());
+        if guard(root, &[]).is_err() {
+            // A folder of the system such as `/var/mail` stays; the adoption emptied it.
+            lists.kept.push(mail.kept("it is a folder of the system"));
+        } else if planned || holds_mail(host, root)? {
+            lists.kept.push(mail.kept("it still holds mail"));
+        } else {
+            lists.removals.push(mail);
+        }
+    }
+    for backup in &plan.backups {
+        if exists(host, backup) {
+            lists.kept.push(
+                Removal::path("backup", backup.clone()).kept("a backup archive is never removed"),
+            );
+        }
+    }
+    Ok(lists)
 }
 
 /// Refuses the whole list when one removal falls on what the migration keeps.
 fn check(planner: &Planner<'_>, list: &[Removal]) -> Result<()> {
-    let protected = planner.protected(true);
+    let host = planner.host;
+    // Removing a path can harm only what is there: a mailbox the cutover moved away is not.
+    let mut protected = planner.protected(true);
+    protected.retain(|p| exists(host, p));
     let account_databases: Vec<String> = planner
         .plan
         .inventory
@@ -208,6 +292,15 @@ fn check(planner: &Planner<'_>, list: &[Removal]) -> Result<()> {
     for r in list {
         if let Some(path) = &r.path {
             guard(path, &protected)?;
+            if r.kind == "package-source" && is_database_server_source(host, path) {
+                return Err(LifecycleError::prerequisite(
+                    "INPLACE_PROTECTED_SOURCE",
+                    format!(
+                        "{} is the database server's package source, which the server keeps",
+                        path.display()
+                    ),
+                ));
+            }
         }
         if let Some(unit) = &r.unit {
             for f in unit_files(planner.host, unit) {
@@ -250,7 +343,7 @@ fn mount_below(real: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-fn remove_tree(host: &dyn super::model::Host, path: &Path) -> Result<()> {
+fn remove_tree(host: &dyn Host, path: &Path) -> Result<()> {
     let real = host.path(path);
     let Ok(meta) = fs::symlink_metadata(&real) else {
         return Ok(());
@@ -274,7 +367,7 @@ fn remove_tree(host: &dyn super::model::Host, path: &Path) -> Result<()> {
 }
 
 /// Takes the lines that hold the mark out of a crontab, keeping its mode and owner.
-fn remove_cron_lines(host: &dyn super::model::Host, path: &Path, mark: &str) -> Result<()> {
+fn remove_cron_lines(host: &dyn Host, path: &Path, mark: &str) -> Result<()> {
     let real = host.path(path);
     let text = fs::read_to_string(&real)
         .map_err(LifecycleError::io_with(format!("read {}", path.display())))?;
@@ -324,13 +417,7 @@ fn remove(engine: &Engine<'_>, r: &Removal) -> Result<()> {
             None => Ok(()),
         },
         ("database", _, _, Some(db)) => {
-            let client = if exists(host, Path::new("/usr/bin/mariadb")) {
-                "mariadb"
-            } else {
-                "mysql"
-            };
-            let statement = format!("DROP DATABASE IF EXISTS `{}`", db.replace('`', "``"));
-            run_ok(host, &[client, "--batch", "--execute", &statement]).map(|_| ())
+            sql(host, &format!("DROP DATABASE IF EXISTS {};\n", ident(db))).map(|_| ())
         }
         (_, Some(path), _, _) => remove_tree(host, path),
         _ => Ok(()),
@@ -338,8 +425,8 @@ fn remove(engine: &Engine<'_>, r: &Removal) -> Result<()> {
 }
 
 /// Removes the old panel (or, with `dry_run`, only lists what it would remove). Returns the run's
-/// state after the final checks, and the list.
-pub fn clean(engine: &Engine<'_>, dry_run: bool) -> Result<(RunState, Vec<Removal>)> {
+/// state after the final checks, and the lists.
+pub fn clean(engine: &Engine<'_>, dry_run: bool) -> Result<(RunState, Lists)> {
     let run = engine.journal.run(engine.id())?;
     match run.state {
         RunState::Verified => {}
@@ -357,13 +444,20 @@ pub fn clean(engine: &Engine<'_>, dry_run: bool) -> Result<(RunState, Vec<Remova
         }
     }
     let planner = engine.planner();
-    let list = removals(&planner, &engine.ctx, &engine.quarantine_folders()?, false)?;
-    check(&planner, &list)?;
+    let mapping = engine.journal.mapping(engine.id())?;
+    let lists = removals(
+        &planner,
+        &engine.ctx,
+        &engine.quarantine_folders()?,
+        false,
+        &mapping,
+    )?;
+    check(&planner, &lists.removals)?;
     if dry_run {
-        return Ok((RunState::Verified, list));
+        return Ok((RunState::Verified, lists));
     }
     engine.journal.set_phase(engine.id(), Phase::Cleanup)?;
-    for r in &list {
+    for r in &lists.removals {
         let name = format!("remove {} {}", r.kind, r.target());
         engine.step(Phase::Cleanup, &name, &Undo::None, || {
             remove(engine, r).map(|_| None)
@@ -388,5 +482,5 @@ pub fn clean(engine: &Engine<'_>, dry_run: bool) -> Result<(RunState, Vec<Remova
         RunState::Verified
     };
     engine.journal.set_state(engine.id(), state)?;
-    Ok((state, list))
+    Ok((state, lists))
 }

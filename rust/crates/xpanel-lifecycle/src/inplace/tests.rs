@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::cli;
@@ -25,7 +25,8 @@ struct Unit {
 
 struct Fixture {
     root: TestDir,
-    calls: RefCell<Vec<Vec<String>>>,
+    /// Every command with its standard input.
+    calls: RefCell<Vec<(Vec<String>, String)>>,
     units: RefCell<BTreeMap<String, Unit>>,
     installed: RefCell<BTreeMap<String, String>>,
 }
@@ -43,11 +44,12 @@ impl Host for Fixture {
         &self.root
     }
 
-    fn run(&self, argv: &[&str], _: Option<&[u8]>) -> std::io::Result<Output> {
+    fn run(&self, argv: &[&str], input: Option<&[u8]>) -> std::io::Result<Output> {
         let root = self.root.to_string_lossy().into_owned();
         let argv: Vec<String> = argv.iter().map(|a| a.replace(&root, "")).collect();
-        self.calls.borrow_mut().push(argv.clone());
-        Ok(self.simulate(&argv))
+        let input = String::from_utf8_lossy(input.unwrap_or_default()).into_owned();
+        self.calls.borrow_mut().push((argv.clone(), input.clone()));
+        Ok(self.simulate(&argv, &input))
     }
 }
 
@@ -59,10 +61,16 @@ impl Fixture {
             units: RefCell::new(BTreeMap::new()),
             installed: RefCell::new(BTreeMap::new()),
         };
+        // bob is the user that runs the tests, so the files of the fixture are his.
+        let uid = fs::metadata(&*f.root).unwrap().uid();
+        f.write(
+            "etc/passwd",
+            &format!("root:x:0:0::/root:/bin/bash\nbob:x:{uid}:{uid}::/home/bob:/bin/bash\n"),
+        );
         for (path, body) in [
             (
-                "etc/passwd",
-                "root:x:0:0::/root:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\n",
+                "proc/self/mounts",
+                "/dev/md2 / ext4 rw 0 0\nproc /proc proc rw 0 0\n",
             ),
             ("etc/group", "root:x:0:\nbob:x:1001:\n"),
             (
@@ -90,7 +98,22 @@ impl Fixture {
             ("var/cpanel/users/bob", "DNS=a.test\n"),
             ("var/cpanel/ssl/installed/certs/a_test.crt", "certificate\n"),
             ("home/bob/public_html/index.html", "<h1>bob</h1>\n"),
-            ("home/bob/Maildir-info/cur/1.msg", "Subject: one\n"),
+            ("var/vmail/a.test/info/Maildir/cur/1.msg", "Subject: one\n"),
+            (
+                "var/mailleft/b.test/sales/Maildir/new/2.msg",
+                "Subject: two\n",
+            ),
+            ("backup/bob.2026-12-20.tar", "archive\n"),
+            (
+                "var/spool/cron/crontabs/bob",
+                "5 * * * * php /home/bob/cron.php\n",
+            ),
+            ("var/mail/bob", "From root\n"),
+            ("lib/systemd/system/php8.1-fpm.service", "[Service]\n"),
+            (
+                "etc/apt/sources.list.d/mariadb.list",
+                "deb https://dlm.mariadb.com/repo/mariadb-server/11.4/repo/ubuntu noble main\n",
+            ),
             ("var/lib/mysql/bob_wp/t.ibd", "rows\n"),
         ] {
             f.write(path, body);
@@ -113,6 +136,7 @@ impl Fixture {
             "dovecot.service",
             "cron.service",
             "mariadb.service",
+            "php8.1-fpm.service",
         ] {
             f.units.borrow_mut().insert(
                 unit.into(),
@@ -125,7 +149,7 @@ impl Fixture {
         }
         f.installed.borrow_mut().extend([
             ("cpanel-perl".to_owned(), "5.36-1".to_owned()),
-            ("MariaDB-server".to_owned(), "10.11.8-1".to_owned()),
+            ("MariaDB-server".to_owned(), "11.4.4-1".to_owned()),
         ]);
         f
     }
@@ -136,9 +160,12 @@ impl Fixture {
         fs::write(path, body).unwrap();
     }
 
-    fn simulate(&self, argv: &[String]) -> Output {
+    fn simulate(&self, argv: &[String], input: &str) -> Output {
         let args: Vec<&str> = argv.iter().map(String::as_str).collect();
         match args.as_slice() {
+            ["mysql", "--batch", "--skip-column-names"] if input.starts_with("SELECT 'table'") => {
+                ok("table\twp_posts\t\ntable\twp_users\t\ntrigger\tt1\twp_posts\n")
+            }
             ["systemctl", "show", _, unit] => {
                 let units = self.units.borrow();
                 let u = units.get(*unit);
@@ -231,7 +258,21 @@ impl Fixture {
     }
 
     fn calls(&self) -> Vec<Vec<String>> {
-        self.calls.borrow().clone()
+        self.calls
+            .borrow()
+            .iter()
+            .map(|(argv, _)| argv.clone())
+            .collect()
+    }
+
+    /// What each run of the database client read on its standard input.
+    fn statements(&self) -> Vec<String> {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|(argv, _)| argv[0] == "mysql")
+            .map(|(_, input)| input.clone())
+            .collect()
     }
 
     fn index(&self, argv: &[&str]) -> usize {
@@ -337,7 +378,7 @@ fn plan() -> Plan {
         }],
         mailboxes: vec![Mailbox {
             address: "info@a.test".into(),
-            maildir: "/home/bob/mail/a.test/info".into(),
+            maildir: "/var/vmail/a.test/info/Maildir".into(),
             password: Some(HashScheme::Sha512Crypt),
             quota_bytes: None,
             messages: Some(1),
@@ -395,16 +436,23 @@ fn plan() -> Plan {
         converted: Vec::new(),
         retired: Retired {
             units: vec!["cpanel.service".into()],
-            packages: vec!["cpanel-perl".into(), "MariaDB-server".into()],
+            packages: vec!["cpanel-perl".into()],
             package_sources: vec!["/etc/apt/sources.list.d/cpanel.list".into()],
             paths: vec!["/usr/local/cpanel".into(), "/var/cpanel".into()],
             system_users: Vec::new(),
-            databases: vec!["cphulkd".into()],
+            databases: vec!["cphulkd".into(), "roundcube".into(), "horde".into()],
+            customer_databases: vec!["roundcube".into(), "horde".into()],
             cron_mark: Some("/usr/local/cpanel/".into()),
         },
         notices: Vec::new(),
         refusals: Vec::new(),
         needed_bytes: 1024,
+        mail_roots: vec![
+            "/var/vmail".into(),
+            "/var/mailleft".into(),
+            "/var/mail".into(),
+        ],
+        backups: vec!["/backup".into()],
     }
 }
 
@@ -415,6 +463,8 @@ struct Fake {
     after: Cell<&'static str>,
     /// The change whose first adoption stops the process.
     crash_at: RefCell<Option<String>>,
+    /// More changes for bob's adoption.
+    extra: RefCell<Vec<Adoption>>,
 }
 
 impl Fake {
@@ -424,6 +474,7 @@ impl Fake {
             log: RefCell::new(Vec::new()),
             after: Cell::new("200"),
             crash_at: RefCell::new(None),
+            extra: RefCell::new(Vec::new()),
         }
     }
 
@@ -476,15 +527,26 @@ impl Parts for Fake {
         Ok(site(pass, answer))
     }
     fn mapping(&self, _: &dyn Host, _: &Plan) -> Result<Vec<Mapping>> {
-        Ok(vec![Mapping {
-            account: "bob".into(),
-            kind: "mailbox".into(),
-            subject: "info@a.test".into(),
-            source: Some("/home/bob/Maildir-info".into()),
-            xpanel: Some("/home/bob/mail/a.test/info".into()),
-            state: MappingState::Converted,
-            note: Some("moved into the account's mail folder".into()),
-        }])
+        Ok(vec![
+            Mapping {
+                account: "bob".into(),
+                kind: "mailbox".into(),
+                subject: "info@a.test".into(),
+                source: Some("/var/vmail/a.test/info/Maildir".into()),
+                xpanel: Some("/home/bob/mail/a.test/info".into()),
+                state: MappingState::Converted,
+                note: Some("moved into the account's mail folder".into()),
+            },
+            Mapping {
+                account: "bob".into(),
+                kind: "webmail".into(),
+                subject: "contacts of info@a.test".into(),
+                source: Some("roundcube.contacts".into()),
+                xpanel: Some("/home/bob/.caldav/collection-root/info@a.test/contacts".into()),
+                state: MappingState::Converted,
+                note: Some("2 contacts".into()),
+            },
+        ])
     }
     fn install(&self, host: &dyn Host, _: &RunCtx, _: &Plan, args: &[String]) -> Result<()> {
         self.log
@@ -506,6 +568,10 @@ impl Parts for Fake {
         w("etc/xpanel/server.secret", "secret");
         w("var/lib/xpanel/state/accounts/bob.json", "{}");
         w("etc/systemd/system/xpanel-api.service", "[Service]\n");
+        w(
+            "etc/systemd/system/xpanel-php-fpm-bob-8.3.service",
+            "[Service]\n",
+        );
         w("etc/nginx/conf.d/xpanel.conf", "server { listen 2083; }\n");
         w("etc/nginx/nginx.conf", "events {} # xpanel\n");
         let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap();
@@ -515,8 +581,10 @@ impl Parts for Fake {
         );
         for unit in [
             "pdns.service",
-            "exim4.service",
+            "opendkim.service",
+            "postfix.service",
             "dovecot.service",
+            "xpanel-php-fpm-bob-8.3.service",
             "nginx.service",
             "xpanel-lifecycle.socket",
             "xpanel-agent.service",
@@ -527,28 +595,45 @@ impl Parts for Fake {
         Ok(())
     }
     fn adoption(&self, _: &dyn Host, _: &RunCtx, _: &Plan, a: &Account) -> Result<Vec<Adoption>> {
-        Ok(vec![
+        let mut changes = vec![
             Adoption {
                 name: "owner".into(),
                 undo: Undo::Owners {
-                    paths: vec![a.home.clone()],
+                    paths: vec![a.home.clone(), "/var/mail".into()],
                 },
             },
             Adoption {
                 name: "maildir info@a.test".into(),
                 undo: Undo::Rename {
-                    from: "/home/bob/Maildir-info".into(),
+                    from: "/var/vmail/a.test/info/Maildir".into(),
                     to: "/home/bob/mail/a.test/info".into(),
                 },
             },
             Adoption {
                 name: "database bob_wp".into(),
-                undo: Undo::Adoption {
-                    account: a.user.clone(),
-                    change: "database bob_wp".into(),
+                undo: Undo::Database {
+                    from: "bob_wp".into(),
+                    to: "bob_site".into(),
+                    tables: vec!["wp_posts".into(), "wp_users".into()],
+                    definitions: vec![
+                        "CREATE ALGORITHM=UNDEFINED VIEW `recent` AS select 1".into(),
+                        "CREATE DEFINER=`bob`@`localhost` TRIGGER `t1` BEFORE INSERT ON \
+                         `wp_posts` FOR EACH ROW SET NEW.id = NEW.id"
+                            .into(),
+                    ],
+                    grants: vec!["GRANT ALL PRIVILEGES ON `bob_wp`.* TO `bob`@`localhost`".into()],
                 },
             },
-        ])
+            Adoption {
+                name: "wp-config path".into(),
+                undo: Undo::Adoption {
+                    account: a.user.clone(),
+                    change: "wp-config path".into(),
+                },
+            },
+        ];
+        changes.extend(self.extra.borrow().iter().cloned());
+        Ok(changes)
     }
     fn adopt(
         &self,
@@ -643,26 +728,36 @@ fn a_dry_run_changes_nothing_and_lists_every_step_in_order() {
     let at = |s: &str| steps.iter().position(|x| *x == s).unwrap();
     assert!(at("snapshot-archive") < at("stage"));
     assert!(at("stage") < at("probe-before"));
-    assert!(at("stop-units") < at("quarantine /usr/local/cpanel"));
+    assert!(at("stop-units") < at("quarantine /var/spool/cron/crontabs/bob"));
+    assert!(at("quarantine /var/spool/cron/crontabs/bob") < at("quarantine /usr/local/cpanel"));
     assert!(at("quarantine /var/cpanel") < at("remove-packages"));
     assert!(at("remove-packages") < at("install"));
     assert!(at("install") < at("adopt bob owner"));
     assert!(at("adopt bob database bob_wp") < at("start-units"));
     assert!(at("verify") < at("remove"));
-    assert!(at("remove") < at("verify-final"));
+    assert!(at("remove") < at("keep"));
+    assert!(at("keep") < at("verify-final"));
     assert_eq!(
         actions[at("snapshot-packages")]["packages"]["cached"],
         serde_json::json!(["cpanel-perl=5.36-1"])
     );
+    // The monitor first, then the scheduler, the panel, mail, the web and PHP; the database
+    // server keeps running.
     assert_eq!(
         actions[at("stop-units")]["stop"],
         serde_json::json!([
             "tailwatchd.service",
+            "cron.service",
             "cpanel.service",
             "exim4.service",
             "dovecot.service",
-            "nginx.service"
+            "nginx.service",
+            "php8.1-fpm.service"
         ])
+    );
+    assert_eq!(
+        actions[at("stop-units")]["pause"],
+        serde_json::json!(["cron.service"])
     );
 }
 
@@ -674,7 +769,7 @@ fn a_run_ends_verified_with_its_commands_in_order() {
     assert_eq!(state(&host, &id), RunState::Verified);
 
     let download = format!("{SNAPSHOT_BASE}/{id}/packages");
-    let order: [&[&str]; 18] = [
+    let order: [&[&str]; 21] = [
         &[
             "env",
             "-C",
@@ -686,9 +781,12 @@ fn a_run_ends_verified_with_its_commands_in_order() {
         ],
         &["systemctl", "stop", "tailwatchd.service"],
         &["systemctl", "disable", "tailwatchd.service"],
-        &["systemctl", "stop", "cpanel.service"],
-        &["systemctl", "stop", "nginx.service"],
         &["systemctl", "stop", "cron.service"],
+        &["systemctl", "stop", "cpanel.service"],
+        &["systemctl", "stop", "exim4.service"],
+        &["systemctl", "stop", "dovecot.service"],
+        &["systemctl", "stop", "nginx.service"],
+        &["systemctl", "stop", "php8.1-fpm.service"],
         &[
             "env",
             "DEBIAN_FRONTEND=noninteractive",
@@ -697,28 +795,38 @@ fn a_run_ends_verified_with_its_commands_in_order() {
             "-q",
             "remove",
             "cpanel-perl",
-            "MariaDB-server",
         ],
         &["systemctl", "enable", "xpanel-api.service"],
         &["systemctl", "daemon-reload"],
-        &["systemctl", "start", "mariadb.service"],
         &["systemctl", "start", "pdns.service"],
-        &["systemctl", "start", "exim4.service"],
+        &["systemctl", "start", "opendkim.service"],
+        &["systemctl", "start", "postfix.service"],
         &["systemctl", "start", "dovecot.service"],
+        &["systemctl", "start", "xpanel-php-fpm-bob-8.3.service"],
         &["systemctl", "start", "nginx.service"],
         &["systemctl", "start", "cron.service"],
         &["systemctl", "start", "xpanel-lifecycle.socket"],
-        &["systemctl", "start", "xpanel-agent.service"],
         &["systemctl", "start", "xpanel-api.service"],
     ];
     let at: Vec<usize> = order.iter().map(|argv| host.index(argv)).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
     assert_eq!(host.count(&["systemctl", "disable", "cron.service"]), 0);
+    for verb in ["stop", "start", "restart"] {
+        assert_eq!(
+            host.count(&["systemctl", verb, "mariadb.service"]),
+            0,
+            "{verb}"
+        );
+    }
+    assert!(host.installed.borrow().contains_key("MariaDB-server"));
     assert!(!host.exists("usr/local/cpanel"));
     assert!(host.exists(&quarantine(&id, "usr/local/cpanel/cpanel")));
     assert!(host.exists(&quarantine(&id, "var/cpanel/users/bob")));
+    assert!(host.exists(&quarantine(&id, "var/spool/cron/crontabs/bob")));
+    assert!(!host.exists("var/spool/cron/crontabs/bob"));
     assert!(host.exists("home/bob/mail/a.test/info/cur/1.msg"));
     assert_eq!(host.unit("tailwatchd.service"), (false, false));
+    assert_eq!(host.unit("php8.1-fpm.service"), (false, false));
     assert_eq!(parts.logged("install --with-mail"), 1);
     assert_eq!(parts.logged("probe after"), 1);
 
@@ -735,10 +843,26 @@ fn a_run_ends_verified_with_its_commands_in_order() {
     ] {
         assert_eq!(host.mode(&snapshot(&id, f)), 0o600, "{f}");
     }
-    assert!(!host.exists(&snapshot(
-        &id,
-        "packages/MariaDB-server_10.11.8-1_amd64.deb"
-    )));
+
+    // The owner list holds the adopted trees and every other file of bob's uid (G14), never the
+    // engine's own folders.
+    let owners = fs::read_to_string(host.root.join(snapshot(&id, "owners.tsv"))).unwrap();
+    let uid = fs::metadata(&*host.root).unwrap().uid();
+    assert!(owners.contains(&format!("T\t{uid}\t{uid}\t/home/bob\n")));
+    for file in [
+        "/var/mail/bob",
+        "/var/spool/cron/crontabs/bob",
+        "/backup/bob.2026-12-20.tar",
+    ] {
+        assert!(
+            owners.contains(&format!("U\t{uid}\t{uid}\t{file}\n")),
+            "{file}"
+        );
+    }
+    let outside: Vec<&str> = owners.lines().filter(|l| l.starts_with("U\t")).collect();
+    assert!(outside.iter().all(|l| !l.contains("/home/bob")
+        && !l.contains("/var/lib/xpanel-inplace")
+        && !l.contains("/var/backups/xpanel-inplace")));
 
     // The status keeps the shapes the xWHM view reads.
     let (list, _) = cli::run(&strings(&["status", "--json"]), &host, &parts).unwrap();
@@ -841,16 +965,27 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
         "nginx.service",
         "exim4.service",
         "cron.service",
+        "php8.1-fpm.service",
+        "mariadb.service",
     ] {
         assert_eq!(host.unit(unit), (true, true), "{unit}");
     }
-    assert_eq!(host.unit("pdns.service"), (false, false));
-    assert_eq!(host.unit("xpanel-api.service"), (false, false));
+    for unit in [
+        "pdns.service",
+        "postfix.service",
+        "opendkim.service",
+        "xpanel-api.service",
+        "xpanel-php-fpm-bob-8.3.service",
+    ] {
+        assert_eq!(host.unit(unit), (false, false), "{unit}");
+    }
     assert!(
         host.index(&["systemctl", "restart", "cpanel.service"])
             < host.index(&["systemctl", "restart", "tailwatchd.service"])
     );
-    assert_eq!(parts.logged("unadopt bob database bob_wp"), 1);
+    // The database server ran through it all and is never restarted.
+    assert_eq!(host.count(&["systemctl", "restart", "mariadb.service"]), 0);
+    assert_eq!(parts.logged("unadopt bob wp-config path"), 1);
     assert_eq!(parts.logged("probe before-again"), 1);
     assert_eq!(
         host.installed
@@ -859,6 +994,28 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
             .map(String::as_str),
         Some("5.36-1")
     );
+
+    // The moved database is put back under its old name, as the adoption recorded it (G5).
+    let statements = host.statements();
+    let back = statements
+        .iter()
+        .find(|s| s.starts_with("CREATE DATABASE"))
+        .unwrap();
+    let expected = [
+        "CREATE DATABASE IF NOT EXISTS `bob_wp`;",
+        "DROP TRIGGER IF EXISTS `bob_site`.`t1`;",
+        "RENAME TABLE `bob_site`.`wp_posts` TO `bob_wp`.`wp_posts`, `bob_site`.`wp_users` TO \
+         `bob_wp`.`wp_users`;",
+        "USE `bob_wp`;",
+        "DELIMITER $xpanel_inplace$",
+        "CREATE OR REPLACE ALGORITHM=UNDEFINED VIEW `recent` AS select 1$xpanel_inplace$",
+        "CREATE OR REPLACE DEFINER=`bob`@`localhost` TRIGGER `t1` BEFORE INSERT ON `wp_posts` FOR \
+         EACH ROW SET NEW.id = NEW.id$xpanel_inplace$",
+        "DELIMITER ;",
+        "GRANT ALL PRIVILEGES ON `bob_wp`.* TO `bob`@`localhost`;",
+        "DROP DATABASE IF EXISTS `bob_site`;",
+    ];
+    assert_eq!(back.lines().collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -899,10 +1056,15 @@ fn cleanup_after_verify_removes_the_old_panel_and_keeps_every_adopted_path() {
     assert!(host.exists(&snapshot(&id, "config.tar.zst")));
     assert!(!host.exists("etc/apt/sources.list.d/cpanel.list"));
     assert!(!host.exists("etc/systemd/system/cpanel.service"));
+    // The mail store the adoption emptied goes; the one that still holds mail stays (G1).
+    assert!(!host.exists("var/vmail"));
     for kept in [
         "home/bob/public_html/index.html",
         "home/bob/mail/a.test/info/cur/1.msg",
         "var/lib/mysql/bob_wp/t.ibd",
+        "var/mailleft/b.test/sales/Maildir/new/2.msg",
+        "backup/bob.2026-12-20.tar",
+        "etc/apt/sources.list.d/mariadb.list",
         "opt/xpanel/current",
         "etc/systemd/system/xpanel-api.service",
     ] {
@@ -910,12 +1072,13 @@ fn cleanup_after_verify_removes_the_old_panel_and_keeps_every_adopted_path() {
     }
     let tab = fs::read_to_string(host.root.join("var/spool/cron/crontabs/root")).unwrap();
     assert_eq!(tab, "15 2 * * * /root/backup.sh\n");
-    host.index(&[
-        "mysql",
-        "--batch",
-        "--execute",
-        "DROP DATABASE IF EXISTS `cphulkd`",
-    ]);
+    // Panel databases go; a webmail one only with its rows carried.
+    let statements = host.statements();
+    for db in ["cphulkd", "roundcube"] {
+        let drop = format!("DROP DATABASE IF EXISTS `{db}`;\n");
+        assert!(statements.contains(&drop), "{db}");
+    }
+    assert!(!statements.iter().any(|s| s.contains("`horde`")));
     assert_eq!(parts.logged("probe final"), 1);
     let (out, _) = cli::run(&strings(&["status", &id, "--json"]), &host, &parts).unwrap();
     assert_eq!(out.details["rollback"]["possible"], false);
@@ -923,30 +1086,47 @@ fn cleanup_after_verify_removes_the_old_panel_and_keeps_every_adopted_path() {
     assert!(cli::run(&strings(&["rollback", &id]), &host, &parts).is_err());
 }
 
-#[test]
-fn cleanup_refuses_a_removal_inside_a_home_and_removes_nothing() {
-    let host = Fixture::new();
-    host.write("home/bob/public_html/cpanel.list", "deb x\n");
-    let mut p = plan();
-    p.retired
-        .package_sources
-        .push("/home/bob/public_html/cpanel.list".into());
-    let parts = Fake::new(p);
-    let id = run_id(apply(&host, &parts, &request()).unwrap());
-    assert_eq!(state(&host, &id), RunState::Verified);
+type PlanChange = fn(&mut Plan);
 
-    let refused = cli::run(&strings(&["cleanup", &id, "--dry-run"]), &host, &parts).unwrap_err();
-    assert_eq!(refused.code(), "INPLACE_PROTECTED_PATH");
-    let refused = cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap_err();
-    assert_eq!(refused.code(), "INPLACE_PROTECTED_PATH");
-    assert!(host.exists("home/bob/public_html/cpanel.list"));
-    assert!(host.exists(&quarantine(&id, "usr/local/cpanel")));
-    assert!(host.exists("etc/apt/sources.list.d/cpanel.list"));
-    assert_eq!(state(&host, &id), RunState::Verified);
+#[test]
+fn cleanup_refuses_what_the_migration_keeps_and_removes_nothing() {
+    let cases: [(&str, PlanChange); 3] = [
+        ("INPLACE_PROTECTED_PATH", |p| {
+            p.retired
+                .package_sources
+                .push("/home/bob/public_html/cpanel.list".into())
+        }),
+        ("INPLACE_PROTECTED_SOURCE", |p| {
+            p.retired
+                .package_sources
+                .push("/etc/apt/sources.list.d/mariadb.list".into())
+        }),
+        ("INPLACE_PROTECTED_DATABASE", |p| {
+            p.retired.databases.push("bob_wp".into())
+        }),
+    ];
+    for (code, change) in cases {
+        let host = Fixture::new();
+        host.write("home/bob/public_html/cpanel.list", "deb x\n");
+        let mut p = plan();
+        change(&mut p);
+        let parts = Fake::new(p);
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        assert_eq!(state(&host, &id), RunState::Verified);
+        let before = host.tree();
+        for args in [vec!["cleanup", &id, "--dry-run"], vec!["cleanup", &id]] {
+            let refused = cli::run(&strings(&args), &host, &parts).unwrap_err();
+            assert_eq!(refused.code(), code);
+        }
+        assert_eq!(host.tree(), before, "{code}");
+        assert!(host.exists(&quarantine(&id, "usr/local/cpanel")));
+        assert!(!host.statements().iter().any(|s| s.starts_with("DROP")));
+        assert_eq!(state(&host, &id), RunState::Verified);
+    }
 }
 
 #[test]
-fn a_cleanup_dry_run_lists_its_removals_and_removes_nothing() {
+fn a_cleanup_dry_run_lists_its_removals_and_what_it_keeps() {
     let host = Fixture::new();
     let parts = Fake::new(plan());
     let id = run_id(apply(&host, &parts, &request()).unwrap());
@@ -958,29 +1138,60 @@ fn a_cleanup_dry_run_lists_its_removals_and_removes_nothing() {
     )
     .unwrap();
     assert_eq!(dry.code, "INPLACE_CLEANUP_PLANNED");
-    let kinds: Vec<&str> = dry.details["removals"]
+    let names = |key: &str| -> Vec<String> {
+        dry.details[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let target = ["path", "unit", "database"]
+                    .iter()
+                    .find_map(|k| r[*k].as_str())
+                    .unwrap();
+                format!("{} {target}", r["kind"].as_str().unwrap())
+            })
+            .collect()
+    };
+    assert_eq!(
+        names("removals"),
+        [
+            "unit cpanel.service".to_owned(),
+            "cron-lines /var/spool/cron/crontabs/root".to_owned(),
+            "package-source /etc/apt/sources.list.d/cpanel.list".to_owned(),
+            "database cphulkd".to_owned(),
+            "database roundcube".to_owned(),
+            format!("package-cache {SNAPSHOT_BASE}/{id}/packages"),
+            format!("stage-files /var/lib/xpanel-inplace/work/{id}"),
+            format!("quarantine {QUARANTINE_BASE}/{id}"),
+            "mail-root /var/vmail".to_owned(),
+        ]
+    );
+    assert_eq!(
+        names("kept"),
+        [
+            "database horde",
+            "mail-root /var/mailleft",
+            "mail-root /var/mail",
+            "backup /backup"
+        ]
+    );
+    let reasons: Vec<&str> = dry.details["kept"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["kind"].as_str().unwrap())
+        .map(|r| r["reason"].as_str().unwrap())
         .collect();
     assert_eq!(
-        kinds,
+        reasons,
         [
-            "unit",
-            "cron-lines",
-            "package-source",
-            "database",
-            "package-cache",
-            "stage-files",
-            "quarantine"
+            "its customers' rows are not shown carried",
+            "it still holds mail",
+            "it is a folder of the system",
+            "a backup archive is never removed"
         ]
     );
-    assert_eq!(dry.details["removals"][0]["unit"], "cpanel.service");
-    assert_eq!(dry.details["removals"][3]["database"], "cphulkd");
-    assert!(text.contains("quarantine"));
+    assert!(text.contains("It keeps:"));
     assert_eq!(host.tree(), before);
-    assert!(host.exists(&quarantine(&id, "usr/local/cpanel")));
 }
 
 #[test]
@@ -1000,27 +1211,65 @@ fn a_second_command_refuses_while_one_holds_the_lock() {
 
 #[test]
 fn a_refused_plan_ends_the_run_before_anything_changes() {
+    let refusal = |p: &mut Plan| {
+        p.refusals.push(Notice {
+            code: "home-on-another-filesystem".into(),
+            message: "/home/bob and /var/www/vhosts are on different filesystems".into(),
+            subject: Some("bob".into()),
+        })
+    };
+    let database_server = |p: &mut Plan| p.retired.packages.push("MariaDB-server".into());
+    for (change, said) in [
+        (&refusal as &dyn Fn(&mut Plan), "home-on-another-filesystem"),
+        (&database_server, "MariaDB-server is the database server's"),
+    ] {
+        let host = Fixture::new();
+        let mut p = plan();
+        change(&mut p);
+        let parts = Fake::new(p);
+        let before = host.tree();
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        assert_eq!(state(&host, &id), RunState::Failed);
+        assert_eq!(host.tree(), before);
+        assert!(!host.exists(&snapshot(&id, "")));
+        let step = Journal::open(&host)
+            .unwrap()
+            .step(&id, "preflight")
+            .unwrap()
+            .unwrap();
+        assert!(step.error.unwrap().contains(said), "{said}");
+        let (out, _) = cli::run(&strings(&["status", &id, "--json"]), &host, &parts).unwrap();
+        assert_eq!(out.details["rollback"]["possible"], false);
+    }
+}
+
+#[test]
+fn an_adoption_change_that_would_leak_a_hash_ends_the_run_before_the_cutover() {
     let host = Fixture::new();
-    let mut p = plan();
-    p.refusals.push(Notice {
-        code: "two-panels".into(),
-        message: "two panels".into(),
-        subject: None,
+    let parts = Fake::new(plan());
+    parts.extra.borrow_mut().push(Adoption {
+        name: "database grants".into(),
+        undo: Undo::Database {
+            from: "bob_old".into(),
+            to: "bob_new".into(),
+            tables: Vec::new(),
+            definitions: Vec::new(),
+            grants: vec![
+                "GRANT USAGE ON *.* TO `bob`@`localhost` IDENTIFIED BY PASSWORD 'x'".into(),
+            ],
+        },
     });
-    let parts = Fake::new(p);
     let before = host.tree();
     let id = run_id(apply(&host, &parts, &request()).unwrap());
     assert_eq!(state(&host, &id), RunState::Failed);
     assert_eq!(host.tree(), before);
-    assert!(!host.exists(&snapshot(&id, "")));
+    assert_eq!(parts.logged("probe before"), 0);
     let step = Journal::open(&host)
         .unwrap()
-        .step(&id, "preflight")
+        .step(&id, "adoption bob")
         .unwrap()
         .unwrap();
-    assert!(step.error.unwrap().contains("two-panels"));
-    let (out, _) = cli::run(&strings(&["status", &id, "--json"]), &host, &parts).unwrap();
-    assert_eq!(out.details["rollback"]["possible"], false);
+    assert!(step.error.unwrap().contains("invalid change"));
 }
 
 #[test]
