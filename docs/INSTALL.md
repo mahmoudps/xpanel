@@ -26,6 +26,28 @@ The live installer provisions Apache with `mpm-itk` behind nginx. It refuses oth
 | Ubuntu | `universe` and the `ppa:ondrej/php` PHP archive |
 | Enterprise Linux | CRB, EPEL and Remi. Packages the repositories lack, such as `mpm-itk`, are built from pinned upstream sources. |
 
+### PHP versions
+
+The versions a server can install are the ones its PHP package source builds, read on 2026-12-21:
+
+| Profile | Source | PHP versions |
+|---|---|---|
+| Ubuntu 22.04 and 24.04 | `ppa:ondrej/php` | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
+| Enterprise Linux 9 | Remi (`remi-safe`) | 7.4, 8.0 to 8.6 |
+
+- **Software, PHP** offers exactly that list for the server it runs on. Asking for another version is refused with the
+  range the system builds ("PHP 5.6 is not built for this system: its package source builds PHP 7.4 to 8.6").
+- An account chooses among the versions with PHP-FPM installed on its server
+  (`GET /api/domains`, `phpVersions`); a request that puts a site on another version is refused.
+- Each version is listed with its upstream state from php.net: active support, security fixes only, or end of life,
+  with the date security fixes end. A version past its end of life stays listed and installable, because a moved
+  site may need it; the mark is the warning.
+- The package set follows what each version builds in: `json` is its own package below PHP 8.0 and `opcache` below
+  8.5; on Enterprise Linux `zip` is `pecl-zip` below 8.6 and `zip` from 8.6.
+- The panel's own PHP tools (phpMyAdmin, phpPgAdmin) run on a version from 7.4 to 8.4, the range their packaged
+  releases support, whatever versions the sites use. OpenLiteSpeed's PHP is offered for 7.4 to 8.4.
+- Enterprise Linux 10 uses the same Remi rule; its package list was not read on that date.
+
 The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL, Redis, certbot, nftables, quota tools, the Web Disk and calendar servers, and the statistics engines. The `--with-*` options add the optional services listed in [step 5](#5-install). Target hosts do **not** require Node.js, pnpm, or a C compiler; release archives carry compiled Rust binaries (`rust/bin/*`) and the prebuilt static SPA (`apps/ui/dist/`).
 
 ## 2. Plan DNS and the firewall
