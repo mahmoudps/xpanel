@@ -471,6 +471,7 @@ fn extract_base_argv(staged: &str, home: &str) -> Vec<String> {
         format!("--directory={home}"),
         "--no-same-owner".to_owned(),
         "--no-overwrite-dir".to_owned(),
+        "--preserve-permissions".to_owned(),
         "--anchored".to_owned(),
         format!("--exclude=./{}", crate::backup_restore::BACKUP_DATA_DIR),
         format!("--exclude={}", crate::backup_restore::BACKUP_DATA_DIR),
@@ -483,7 +484,14 @@ fn extract_base_argv(staged: &str, home: &str) -> Vec<String> {
 pub fn compare_argv(staged: &str, home: &str) -> Vec<String> {
     let mut argv = extract_base_argv(staged, home);
     argv[1] = "--compare".to_owned();
-    argv.retain(|a| a != "--no-same-owner" && a != "--no-overwrite-dir");
+    argv.retain(|a| {
+        ![
+            "--no-same-owner",
+            "--no-overwrite-dir",
+            "--preserve-permissions",
+        ]
+        .contains(&a.as_str())
+    });
     argv
 }
 
@@ -704,8 +712,8 @@ pub async fn restore(
         let compared = executor
             .run_command_as(&compare_argv(&staged, &acc.home), Some(user))
             .await?;
-        if !matches!(compared.code, 0 | 1)
-            || !compared.stderr.trim().is_empty()
+        if !crate::cpanel_import::tar_compared(&compared, Path::new(&acc.home))
+            || (compared.code < 2 && !compared.stderr.trim().is_empty())
             || (compared.code == 1 && compared.stdout.trim().is_empty())
         {
             return Err(xpanel_err(
@@ -943,6 +951,7 @@ mod tests {
                 "--directory=/home/carol2",
                 "--no-same-owner",
                 "--no-overwrite-dir",
+                "--preserve-permissions",
                 "--anchored",
                 "--exclude=./.xpanel-backup-data",
                 "--exclude=.xpanel-backup-data",
@@ -955,6 +964,7 @@ mod tests {
         assert_eq!(compare[1], "--compare");
         assert!(compare.contains(&"--exclude=./.xpanel-backup-data".to_owned()));
         assert!(!compare.contains(&"--no-same-owner".to_owned()));
+        assert!(!compare.contains(&"--preserve-permissions".to_owned()));
         assert_eq!(
             dump_reader_argv(
                 "/var/lib/xpanel/transfers/incoming/i/account.tar.gz",

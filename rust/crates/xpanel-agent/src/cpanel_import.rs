@@ -1234,6 +1234,14 @@ fn store_home(
     let Some(sink) = sink else {
         return Ok(());
     };
+    if e.mode & 0o7000 != 0 {
+        s.warn_once(
+            "special-mode-bits",
+            "special-mode-bits",
+            "files or folders with setuid, setgid or sticky bits are imported without those bits",
+            None,
+        );
+    }
     let (dest, mode) = match sink.inbox_path(s, e) {
         Some(destination) => (destination, 0o600),
         None => (sink.destination(s, e.rel)?, e.mode & 0o777),
@@ -3219,7 +3227,10 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
                 "cron-paused" => "paused",
                 "password-not-kept" | "protected-directory-users" => "reset",
                 "filters-not-imported" => "partial",
-                "htaccess-home-path" | "database-definers" | "database-collations" => "changed",
+                "htaccess-home-path"
+                | "database-definers"
+                | "database-collations"
+                | "special-mode-bits" => "changed",
                 _ => "skipped",
             };
             let mut item = json!({ "tag": tag, "code": w["code"], "message": w["message"] });
@@ -3314,8 +3325,69 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     )
 }
 
-/// GNU tar `--compare` lines that mean the restored home is not the archived one (owner and mode
-/// follow the new account).
+/// Whether GNU tar `--compare`, run as the account, compared the restored `home`. A file its own
+/// owner may not read (no owner read bit, or below a folder the owner may not enter) cannot be
+/// opened as that owner: tar names it and exits 2, and that alone does not fail the comparison.
+pub fn tar_compared(result: &crate::executor::CommandResult, home: &Path) -> bool {
+    const END: &str = "tar: Exiting with failure status due to previous errors";
+    const DENIED: &[&str] = &[
+        ": Cannot open: Permission denied",
+        ": Warning: Cannot stat: Permission denied",
+    ];
+    let errors: Vec<&str> = result
+        .stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != END)
+        .collect();
+    let excused = |line: &&str| {
+        DENIED
+            .iter()
+            .find_map(|d| line.strip_suffix(d))
+            .and_then(|l| l.strip_prefix("tar: "))
+            .is_some_and(|rel| owner_cannot_read(home, rel))
+    };
+    match result.code {
+        0 | 1 => true,
+        2 => !errors.is_empty() && errors.iter().all(excused),
+        _ => false,
+    }
+}
+
+/// Whether `rel` below `home` is closed to its own owner: a folder on the way without the owner's
+/// search bit, or the entry itself without the owner's read bit. Only metadata is read, and a
+/// symlink on the way ends the walk.
+fn owner_cannot_read(home: &Path, rel: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let mut at = home.to_path_buf();
+    let mut parts = Path::new(rel)
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .peekable();
+    while let Some(name) = parts.next() {
+        at.push(name);
+        let Ok(meta) = at.symlink_metadata() else {
+            return false;
+        };
+        let mode = meta.permissions().mode();
+        if parts.peek().is_none() {
+            return !meta.file_type().is_symlink() && mode & 0o400 == 0;
+        }
+        if !meta.is_dir() {
+            return false;
+        }
+        if mode & 0o100 == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// GNU tar `--compare` lines that mean the restored home is not the archived one (the owner
+/// follows the new account).
 pub fn tar_compare_problems(stdout: &str) -> Vec<String> {
     const MARKS: &[&str] = &[
         ": Contents differ",
@@ -3610,6 +3682,7 @@ async fn restore_in(
             format!("--directory={}", acc.home),
             "--no-same-owner".into(),
             "--no-overwrite-dir".into(),
+            "--preserve-permissions".into(),
         ],
         Some(&user),
     )
@@ -3626,7 +3699,7 @@ async fn restore_in(
             Some(&user),
         )
         .await?;
-    if compared.code > 1 {
+    if !tar_compared(&compared, Path::new(&acc.home)) {
         return Err(xpanel_err(
             ErrorCode::ConfigTestFailed,
             "the restored home could not be compared with the archive",
@@ -4836,5 +4909,55 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             tar_compare_problems("x: Uid differs\ny: Contents differ\n"),
             vec!["y: Contents differ"]
         );
+    }
+
+    #[test]
+    fn a_file_closed_to_its_owner_does_not_fail_the_comparison() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("xpanel-compare-{}", uuid::Uuid::new_v4()));
+        let at = |rel: &str| home.join(rel);
+        std::fs::create_dir_all(at("modes/shut")).unwrap();
+        for rel in [
+            "modes/closed.txt",
+            "modes/open.txt",
+            "modes/shut/inside.txt",
+        ] {
+            std::fs::write(at(rel), b"x").unwrap();
+        }
+        let mode = |rel: &str, m| {
+            std::fs::set_permissions(at(rel), std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode("modes/closed.txt", 0);
+        mode("modes/shut", 0o600);
+        let end = "tar: Exiting with failure status due to previous errors\n";
+        let run = |code, stderr: String| crate::executor::CommandResult {
+            ok: code == 0,
+            code,
+            stdout: String::new(),
+            stderr,
+        };
+        let denied = |rel: &str| format!("tar: ./{rel}: Cannot open: Permission denied\n{end}");
+        assert!(tar_compared(&run(0, String::new()), &home));
+        assert!(tar_compared(&run(1, String::new()), &home));
+        assert!(tar_compared(&run(2, denied("modes/closed.txt")), &home));
+        assert!(tar_compared(
+            &run(
+                2,
+                format!(
+                    "tar: ./modes/shut/inside.txt: Warning: Cannot stat: Permission denied\n{end}"
+                )
+            ),
+            &home
+        ));
+        // A file its owner may read, an error of another kind, and a failure tar gave no reason for.
+        assert!(!tar_compared(&run(2, denied("modes/open.txt")), &home));
+        assert!(!tar_compared(&run(2, denied("modes/gone.txt")), &home));
+        assert!(!tar_compared(
+            &run(2, format!("tar: Unexpected EOF in archive\n{end}")),
+            &home
+        ));
+        assert!(!tar_compared(&run(2, end.to_owned()), &home));
+        mode("modes/shut", 0o700);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

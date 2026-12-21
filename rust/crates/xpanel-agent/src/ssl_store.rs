@@ -272,6 +272,12 @@ impl ParsedCertificate {
     pub fn self_signed(&self) -> bool {
         self.subject == self.issuer
     }
+
+    /// Marked as an authority and not a site certificate. A certificate that signed itself and
+    /// names a host is a site certificate even with the mark: `openssl req -x509` sets it by default.
+    pub fn authority_only(&self) -> bool {
+        self.ca && !(self.self_signed() && !self.names.is_empty())
+    }
 }
 
 /// The value of one attribute of an RFC 2253 name (`CN=a,O=b`), unescaped.
@@ -975,7 +981,7 @@ fn create(
         } else {
             let block = single_block(pem, &["CERTIFICATE"], "certificate_format")?;
             let cert = parse_certificate(&block)?;
-            if cert.ca {
+            if cert.authority_only() {
                 return Err(invalid(
                     "leaf_ca",
                     "store the site certificate, not a certificate authority",
@@ -1245,7 +1251,7 @@ pub fn check_material(fullchain: &str, private_key: &str, now_ms: i64) -> Result
         ));
     }
     let leaf = chain[0].clone();
-    if leaf.ca {
+    if leaf.authority_only() || (leaf.ca && chain.len() > 1) {
         return Err(invalid(
             "leaf_ca",
             "the first certificate must be the site certificate, not a certificate authority",
@@ -1804,6 +1810,37 @@ mod tests {
         let err = check_material(&format!("{leaf}{other_ca}"), &key, now).unwrap_err();
         assert_eq!(err.detail["reason"], "chain_order");
         let err = check_material(&format!("{ca}{leaf}"), &key, now).unwrap_err();
+        assert_eq!(err.detail["reason"], "leaf_ca");
+    }
+
+    #[test]
+    fn a_self_signed_site_certificate_may_carry_the_authority_mark() {
+        let key = generate_key("ecdsa-prime256v1").unwrap();
+        let made = |extensions: &[&str]| {
+            let mut args = vec![
+                "req",
+                "-new",
+                "-x509",
+                "-key",
+                "/dev/stdin",
+                "-subj",
+                "/CN=shop.example.com",
+                "-days",
+                "30",
+                "-addext",
+                "basicConstraints=critical,CA:TRUE",
+            ];
+            for e in extensions {
+                args.extend(["-addext", e]);
+            }
+            openssl(&args, &key).unwrap()
+        };
+        let site = made(&["subjectAltName=DNS:shop.example.com,DNS:www.shop.example.com"]);
+        let ok = check_material(&site, &key, now_ms()).unwrap();
+        assert!(ok.leaf.ca && ok.leaf.self_signed());
+        assert_eq!(ok.names, vec!["shop.example.com", "www.shop.example.com"]);
+        // An authority that names no host stays refused as a site certificate.
+        let err = check_material(&made(&[]), &key, now_ms()).unwrap_err();
         assert_eq!(err.detail["reason"], "leaf_ca");
     }
 
