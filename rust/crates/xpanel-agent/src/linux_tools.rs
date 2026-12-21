@@ -505,12 +505,13 @@ fn parse_host(body: &Value, id: String) -> Result<HostName> {
     })
 }
 
-/// Writes the block, then saves the list; the file keeps its mode and SELinux label.
+/// Saves the list and applies it: the server's configuration writes the block into the file.
 async fn change_hosts(
     op: &HostCall,
     change: impl FnOnce(&mut Vec<HostName>) -> Result<()>,
 ) -> Result<()> {
-    let mut tools = load(op)?;
+    let previous = load(op)?;
+    let mut tools = previous.clone();
     change(&mut tools.hosts)?;
     let mut seen = std::collections::BTreeSet::new();
     if !tools
@@ -525,18 +526,19 @@ async fn change_hosts(
             "this domain already has an address in the list",
         ));
     }
-    let text = with_hosts_block(&read_hosts_file()?, &tools.hosts);
-    crate::state_store::atomic_write_bytes(Path::new(HOSTS_PATH), text.as_bytes(), 0o644)?;
-    if Path::new("/usr/sbin/restorecon").exists() {
-        let label = ["/usr/sbin/restorecon", "--", HOSTS_PATH];
-        run(
-            &op.state,
-            argv(label),
-            "the hosts file could not be labelled",
-        )
-        .await?;
+    op.save_and_apply(FILE, &previous, &tools).await
+}
+
+/// A hosts file with the saved list in the panel's block. The same text goes into the template
+/// cloud-init writes the file from at every boot, where it manages the file.
+pub(crate) fn with_saved_hosts(state_root: Option<&Path>, text: &str) -> Result<String> {
+    let path = xpanel_state::paths::server_file(FILE);
+    let tools: LinuxTools = match state_root {
+        Some(root) => crate::state_store::read_json_if_exists(&root.join(path))?,
+        None => None,
     }
-    save(&op.state, FILE, &tools)
+    .unwrap_or_default();
+    Ok(with_hosts_block(text, &tools.hosts))
 }
 
 fn unknown() -> xpanel_core::XpanelError {
@@ -785,6 +787,28 @@ mod tests {
     }
 
     #[test]
+    fn the_saved_list_reaches_the_text_the_configuration_writes() {
+        let root = std::env::temp_dir().join(format!("xpanel-hosts-{}", new_id()));
+        let file = root.join(xpanel_state::paths::server_file(FILE));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let tools = LinuxTools {
+            hosts: vec![name("192.0.2.1", "a.test", true)],
+            ..Default::default()
+        };
+        fs::write(&file, serde_json::to_vec(&tools).unwrap()).unwrap();
+        assert_eq!(
+            with_saved_hosts(Some(&root), "127.0.0.1 localhost\n").unwrap(),
+            format!("127.0.0.1 localhost\n\n{HOSTS_BEGIN}\n192.0.2.1 a.test\n{HOSTS_END}\n")
+        );
+        fs::remove_dir_all(&root).unwrap();
+        // Without a saved list the text has no block.
+        assert_eq!(
+            with_saved_hosts(None, "127.0.0.1 localhost\n").unwrap(),
+            "127.0.0.1 localhost\n"
+        );
+    }
+
+    #[test]
     fn the_hosts_block_never_touches_the_lines_of_the_administrator() {
         let own = "127.0.0.1 localhost\n# mine\n10.0.0.1 db\n";
         let hosts = [
@@ -805,6 +829,12 @@ mod tests {
         let open = format!("{HOSTS_BEGIN}\n192.0.2.1 a.test\n{own}");
         assert!(with_hosts_block(&open, &[]).ends_with(own));
         assert_eq!(foreign_hosts(&text), ["127.0.0.1 localhost", "10.0.0.1 db"]);
+        // The template cloud-init writes the file from is text like any other: it takes the block.
+        let template = "## template:jinja\n127.0.0.1 {{fqdn}} {{hostname}}\n";
+        let kept = with_hosts_block(template, &hosts);
+        assert!(kept.starts_with(template), "{kept}");
+        assert!(kept.contains("192.0.2.1"), "{kept}");
+        assert_eq!(with_hosts_block(&kept, &hosts), kept);
     }
 
     #[test]
