@@ -26,6 +26,57 @@ pub struct RunCtx {
     pub dry_run: bool,
 }
 
+/// What the adoption program (`xpanel-agent inplace-adopt`) is given for one account: the plan
+/// `inplace-read` wrote and the account as xPanel allocated it. Every path is a server path. The
+/// stage writes it once, where [`AdoptionJob::path`] names it, so a resumed run and a rollback find
+/// it again from the run and the account alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdoptionJob {
+    /// The plan file of `xpanel-agent inplace-read`; its sidecar files lie in the same folder.
+    pub plan: PathBuf,
+    /// The run's id: names the quarantine folder.
+    pub run: String,
+    pub panel: Panel,
+    /// The account's Linux user as the old panel made it (the engine's `Account::user`).
+    pub account: String,
+    /// The account's user, uid, gid and home here.
+    pub user: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: PathBuf,
+    /// This account's folder in the run's snapshot: the old bytes of rewritten files and the
+    /// owner lists of the changes the adoption program puts back itself.
+    pub snapshot: PathBuf,
+    /// This account's folder in the run's work folder: the change list.
+    pub work: PathBuf,
+    /// Trees outside the home whose files of the old uid change owner, as the snapshot's owner
+    /// list records them (cron spools, `/var/mail`, or whole local filesystems), each walked
+    /// without crossing into another filesystem.
+    #[serde(default)]
+    pub trees: Vec<PathBuf>,
+}
+
+impl AdoptionJob {
+    /// The account's folder in the run's work folder: the reader's answer (`read/`), the job and
+    /// the change list. Removed with the work folder by the run's cleanup.
+    pub fn folder(run: &RunCtx, account: &str) -> PathBuf {
+        run.work.join("accounts").join(account)
+    }
+
+    /// The job of the account named `account` on the old panel.
+    pub fn path(run: &RunCtx, account: &str) -> PathBuf {
+        Self::folder(run, account).join("job.json")
+    }
+}
+
+/// The changes adopting an account makes, in order, and what deciding them found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptionList {
+    pub changes: Vec<Adoption>,
+    pub notices: Vec<Notice>,
+}
+
 /// One change the adoption of an account makes, with what undoes it, decided before any change is
 /// made. `undo` is `Rename` (the engine renames back), `Owners` (the engine gives the tree back to
 /// the owners the snapshot recorded: name a plan's adopted path, and change a tree's owner before
@@ -84,15 +135,15 @@ pub trait Parts {
         installer_args: &[String],
     ) -> Result<()>;
 
-    /// The changes adopting `account` makes, in order, changing nothing. Called once per account;
-    /// the journal keeps the list.
+    /// The changes adopting `account` makes, in order, changing nothing outside the run's work
+    /// folder. Called once per account; the journal keeps the list.
     fn adoption(
         &self,
         host: &dyn Host,
         run: &RunCtx,
         plan: &Plan,
         account: &Account,
-    ) -> Result<Vec<Adoption>>;
+    ) -> Result<AdoptionList>;
 
     /// Makes one of the changes [`Parts::adoption`] listed.
     fn adopt(

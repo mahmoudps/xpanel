@@ -1216,7 +1216,9 @@ fn read_account(
     Ok((account, notices))
 }
 
-fn run_reader(host: &dyn Host, panel: Panel, id: &str, out: &Path) -> Result<()> {
+/// Runs the release's live reader on the account `id` names, its answer written to `out` (a path
+/// as this program reaches it).
+pub(crate) fn run_reader(host: &dyn Host, panel: Panel, id: &str, out: &Path) -> Result<()> {
     let agent = release_program("xpanel-agent");
     let (agent, out) = (agent.to_string_lossy(), out.to_string_lossy());
     let root = host.root().to_string_lossy().into_owned();

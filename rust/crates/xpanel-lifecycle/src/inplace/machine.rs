@@ -12,16 +12,16 @@ use super::model::{
     Account, Check, CheckState, Host, MappingState, PanelFacts, Phase, Plan, RunState, StepState,
     Undo,
 };
-use super::parts::{Adoption, Parts, RunCtx};
+use super::parts::{Adoption, AdoptionList, Parts, RunCtx};
 use super::system::{
     CRON_SPOOL, DATA_PATHS, DNS_UNITS, FTP_UNITS, IDENTITY_FILES, JOURNAL_DIR, JOURNAL_FILE,
     MAIL_UNITS, Packager, QUARANTINE_BASE, SCHEDULER_UNITS, SERVICE_SETTINGS, SNAPSHOT_BASE,
     START_SERVERS, START_SITES, UnitState, WEB_UNITS, WORK_BASE, XPANEL_PATHS, XPANEL_START,
-    exists, expand, guard, is_database_server_package, move_path, now, php_units, private_dir,
-    quarantine_target, run_ok, same_filesystem, server_path, unit_state, valid_database,
-    valid_package, valid_unit, xpanel_php_units,
+    exists, expand, guard, is_database_server_package, move_path, now, outermost, php_units,
+    private_dir, quarantine_target, run_ok, same_filesystem, server_path, unit_state,
+    valid_database, valid_package, valid_unit, xpanel_php_units,
 };
-use super::{cleanup, lock, rollback, snapshot};
+use super::{cleanup, database, lock, rollback, snapshot};
 use crate::error::{LifecycleError, Result};
 
 /// What `apply` was asked.
@@ -526,19 +526,6 @@ impl Planner<'_> {
     }
 }
 
-/// Keeps each path that is not inside another of the list, sorted.
-fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    paths.sort();
-    paths.dedup();
-    let mut kept: Vec<PathBuf> = Vec::new();
-    for p in paths {
-        if !kept.iter().any(|k| p.starts_with(k)) {
-            kept.push(p);
-        }
-    }
-    kept
-}
-
 fn check_change(host: &dyn Host, account: &Account, changes: &[Adoption]) -> Result<()> {
     let invalid = || {
         LifecycleError::prerequisite(
@@ -591,30 +578,28 @@ fn check_change(host: &dyn Host, account: &Account, changes: &[Adoption]) -> Res
                     return Err(invalid());
                 }
             }
-            Undo::Database {
-                from,
-                to,
-                tables,
-                definitions,
-                grants,
-            } => {
+            Undo::Database(m) => {
                 let table = |t: &String| !t.is_empty() && t.len() <= 64 && !t.contains('\0');
                 let statement = |text: &str, head: &str| {
                     text.get(..head.len())
                         .is_some_and(|h| h.eq_ignore_ascii_case(head))
-                        && !text.contains(rollback::DELIMITER)
+                        && !text.contains(database::DELIMITER)
                 };
                 // A grant names no password or hash, and is one statement.
                 let plain = |g: &String| {
                     let g = g.to_ascii_uppercase();
                     !g.contains("IDENTIFIED") && !g.contains("PASSWORD") && !g.contains(';')
                 };
-                let ok = valid_database(from)
-                    && valid_database(to)
-                    && from != to
-                    && tables.iter().all(table)
-                    && definitions.iter().all(|d| statement(d, "CREATE "))
-                    && grants.iter().all(|g| statement(g, "GRANT ") && plain(g));
+                let ok = valid_database(&m.from)
+                    && valid_database(&m.to)
+                    && m.from != m.to
+                    && database::charset_word(&m.charset).is_ok()
+                    && database::charset_word(&m.collation).is_ok()
+                    && m.tables.iter().all(table)
+                    && m.definitions
+                        .iter()
+                        .all(|d| table(&d.name) && statement(&d.text, "CREATE "))
+                    && m.grants.iter().all(|g| statement(g, "GRANT ") && plain(g));
                 if !ok {
                     return Err(invalid());
                 }
@@ -854,17 +839,18 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// The changes adopting an account makes, decided in the stage and kept by the journal.
+    /// The changes adopting an account makes, decided in the stage and kept by the journal with
+    /// what deciding them found.
     fn adoption(&self, account: &Account) -> Result<Vec<Adoption>> {
         let name = format!("adoption {}", account.user);
         let detail = self.step(Phase::Stage, &name, &Undo::None, || {
-            let changes = self
+            let list = self
                 .parts
                 .adoption(self.host, &self.ctx, &self.run.plan, account)?;
-            check_change(self.host, account, &changes)?;
-            to_json(&changes).map(Some)
+            check_change(self.host, account, &list.changes)?;
+            to_json(&list).map(Some)
         })?;
-        from_json(detail.as_deref())
+        from_json::<AdoptionList>(detail.as_deref()).map(|l| l.changes)
     }
 
     fn cutover(&self) -> Result<()> {
@@ -1168,15 +1154,16 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
     private_dir(host, Path::new(JOURNAL_DIR))?;
     private_dir(host, &ctx.work)?;
     let _work = DryWork(host.path(&ctx.work));
-    let notices = parts.stage(host, &ctx, &plan, &req.installer_args)?;
+    let mut notices = parts.stage(host, &ctx, &plan, &req.installer_args)?;
     let adoptions = plan
         .inventory
         .accounts
         .iter()
         .map(|a| {
-            let changes = parts.adoption(host, &ctx, &plan, a)?;
-            check_change(host, a, &changes)?;
-            Ok((a, changes))
+            let list = parts.adoption(host, &ctx, &plan, a)?;
+            check_change(host, a, &list.changes)?;
+            notices.extend(list.notices);
+            Ok((a, list.changes))
         })
         .collect::<Result<Vec<_>>>()?;
     let before = parts.probe(host, &plan, Pass::Before)?;

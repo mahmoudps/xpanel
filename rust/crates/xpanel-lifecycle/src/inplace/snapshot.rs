@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use super::journal::SnapshotFile;
 use super::model::Host;
 use super::system::{
-    IDENTITY_FILES, Packager, UnitState, exists, local_mounts, move_path, private_dir,
+    IDENTITY_FILES, Packager, UnitState, exists, local_mounts, move_path, outermost, private_dir,
     quarantine_target, run_ok, sha256_file, unique, unit_state, walk, walk_pruned, write_private,
 };
 use crate::error::{LifecycleError, Result};
@@ -394,6 +394,19 @@ pub fn record_owners(
     }
     write_private(&host.path(&dir.join(OWNERS)), out.as_bytes())?;
     Ok(files)
+}
+
+/// The outermost paths `owners.tsv` holds as `U` lines of `uid`: what of the account lies outside
+/// the adopted trees (its cron spool, its `/var/mail` file, what it left in `/tmp`).
+pub fn owned_by(host: &dyn Host, dir: &Path, uid: u32) -> Result<Vec<PathBuf>> {
+    Ok(outermost(
+        read_owners(host, dir)?
+            .files
+            .into_iter()
+            .filter(|(_, (u, _))| *u == uid)
+            .map(|(p, _)| p)
+            .collect(),
+    ))
 }
 
 struct Owners {

@@ -28,8 +28,8 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
-use xpanel_lifecycle::inplace::model::{Host, Notice, Output, Panel, Undo};
-use xpanel_lifecycle::inplace::parts::Adoption;
+use xpanel_lifecycle::inplace::model::{DatabaseMove, Host, Notice, Output, Panel, Undo};
+use xpanel_lifecycle::inplace::parts::{Adoption, AdoptionJob, AdoptionList};
 use xpanel_lifecycle::inplace::system::IDENTITY_FILES;
 
 use crate::error::xpanel_err;
@@ -37,78 +37,47 @@ use crate::error::xpanel_err;
 mod db;
 mod mail;
 
-/// What the engine gives one account: the plan `inplace-read` wrote and the account as xPanel
-/// allocated it. Every path is a server path.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Job {
-    /// The plan file of `xpanel-agent inplace-read`; its sidecar files lie in the same folder.
-    pub plan: PathBuf,
-    /// The run's id: names the quarantine folder.
-    pub run: String,
-    pub panel: Panel,
-    /// The account's Linux user as the old panel made it (the engine's `Account::user`).
-    pub account: String,
-    /// The account's user, uid, gid and home here.
-    pub user: String,
-    pub uid: u32,
-    pub gid: u32,
-    pub home: PathBuf,
-    /// This account's folder in the run's snapshot: the old bytes of rewritten files and the
-    /// owner lists of the changes this program puts back itself.
-    pub snapshot: PathBuf,
-    /// This account's folder in the run's work folder: the change list.
-    pub work: PathBuf,
-    /// Trees outside the home whose files of the old uid change owner, as the snapshot's owner
-    /// list records them (cron spools, `/var/mail`, or whole local filesystems), each walked
-    /// without crossing into another filesystem.
-    #[serde(default)]
-    pub trees: Vec<PathBuf>,
-}
-
 /// The lowest uid an account's files may belong to; below it lie the system's own users.
 const MIN_SOURCE_UID: u32 = 500;
 
-impl Job {
-    fn validate(&self) -> Result<()> {
-        xpanel_core::validation::validate_username(&self.user)?;
-        let source = self.account.as_bytes();
-        let plain = !source.is_empty()
-            && source.len() <= 32
-            && source[0] != b'-'
-            && source
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-        if !plain {
-            return Err(xpanel_err(
-                ErrorCode::Validation,
-                "the account's user on the old panel is not a plain user name",
-            ));
-        }
-        let range =
-            xpanel_state::validate::MIN_ACCOUNT_UID..=xpanel_state::validate::MAX_ACCOUNT_UID;
-        if !range.contains(&self.uid) || !range.contains(&self.gid) {
-            return Err(xpanel_err(
-                ErrorCode::Validation,
-                "the account's uid and gid must lie in xPanel's range",
-            ));
-        }
-        let home = self.home.to_str().ok_or_else(not_plain)?;
-        xpanel_core::validation::validate_home(home, Some(&self.user))?;
-        if uuid::Uuid::parse_str(&self.run).is_err() {
-            return Err(xpanel_err(
-                ErrorCode::Validation,
-                "the run id is not a UUID",
-            ));
-        }
-        for path in [&self.plan, &self.snapshot, &self.work]
-            .into_iter()
-            .chain(&self.trees)
-        {
-            plain_absolute(path)?;
-        }
-        Ok(())
+/// Refuses a job whose names, numbers or paths the adoption cannot work with.
+fn validate(job: &AdoptionJob) -> Result<()> {
+    xpanel_core::validation::validate_username(&job.user)?;
+    let source = job.account.as_bytes();
+    let plain = !source.is_empty()
+        && source.len() <= 32
+        && source[0] != b'-'
+        && source
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    if !plain {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "the account's user on the old panel is not a plain user name",
+        ));
     }
+    let range = xpanel_state::validate::MIN_ACCOUNT_UID..=xpanel_state::validate::MAX_ACCOUNT_UID;
+    if !range.contains(&job.uid) || !range.contains(&job.gid) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "the account's uid and gid must lie in xPanel's range",
+        ));
+    }
+    let home = job.home.to_str().ok_or_else(not_plain)?;
+    xpanel_core::validation::validate_home(home, Some(&job.user))?;
+    if uuid::Uuid::parse_str(&job.run).is_err() {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "the run id is not a UUID",
+        ));
+    }
+    for path in [&job.plan, &job.snapshot, &job.work]
+        .into_iter()
+        .chain(&job.trees)
+    {
+        plain_absolute(path)?;
+    }
+    Ok(())
 }
 
 /// The plan file of `inplace-read`: the import plan and what in-place adoption needs.
@@ -361,7 +330,7 @@ pub(crate) enum Action {
     /// Renames done when their file is still there (log files, which rotate).
     Moves { moves: Vec<Move> },
     /// O11.
-    Database(db::Record),
+    Database(DatabaseMove),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,12 +401,12 @@ impl Notes {
 /// One account's job, its plan and the server it works on.
 pub(crate) struct Ctx<'a> {
     pub ops: &'a dyn Ops,
-    pub job: &'a Job,
+    pub job: &'a AdoptionJob,
     pub adopt: Adopt,
 }
 
 impl<'a> Ctx<'a> {
-    fn load(ops: &'a dyn Ops, job: &'a Job) -> Result<Self> {
+    fn load(ops: &'a dyn Ops, job: &'a AdoptionJob) -> Result<Self> {
         let bytes = read_file(ops, &job.plan)?;
         let plan: PlanFile = serde_json::from_slice(&bytes).map_err(|_| {
             xpanel_err(
@@ -599,15 +568,15 @@ pub fn cli(args: &[String]) -> ExitCode {
     }
 }
 
-pub fn load_job(ops: &dyn Ops, path: &Path) -> Result<Job> {
-    let job: Job = serde_json::from_slice(&read_file(ops, path)?)
+pub fn load_job(ops: &dyn Ops, path: &Path) -> Result<AdoptionJob> {
+    let job: AdoptionJob = serde_json::from_slice(&read_file(ops, path)?)
         .map_err(|_| xpanel_err(ErrorCode::Validation, "the job file is not an in-place job"))?;
-    job.validate()?;
+    validate(&job)?;
     Ok(job)
 }
 
 /// The account's changes, each with what undoes it, decided once and kept in the work folder.
-pub fn list(ops: &dyn Ops, job: &Job) -> Result<Value> {
+pub fn list(ops: &dyn Ops, job: &AdoptionJob) -> Result<Value> {
     let ctx = Ctx::load(ops, job)?;
     let path = job.work.join("changes.json");
     let changes = match fs::read(ctx.full(&path)) {
@@ -624,19 +593,22 @@ pub fn list(ops: &dyn Ops, job: &Job) -> Result<Value> {
         }
         Err(e) => return Err(unreadable(&path, &e)),
     };
-    let adoptions: Vec<Adoption> = changes
-        .changes
-        .iter()
-        .map(|c| Adoption {
-            name: c.name.clone(),
-            undo: undo_of(&ctx, c),
-        })
-        .collect();
-    Ok(json!({ "changes": adoptions, "notices": changes.notices }))
+    let list = AdoptionList {
+        changes: changes
+            .changes
+            .iter()
+            .map(|c| Adoption {
+                name: c.name.clone(),
+                undo: undo_of(&ctx, c),
+            })
+            .collect(),
+        notices: changes.notices,
+    };
+    serde_json::to_value(list).map_err(|_| broken(&path))
 }
 
 /// Makes one change of the list.
-pub fn run_change(ops: &dyn Ops, job: &Job, name: &str) -> Result<Value> {
+pub fn run_change(ops: &dyn Ops, job: &AdoptionJob, name: &str) -> Result<Value> {
     let ctx = Ctx::load(ops, job)?;
     let change = find_change(&ctx, name)?;
     let mut notes = Notes::default();
@@ -645,7 +617,7 @@ pub fn run_change(ops: &dyn Ops, job: &Job, name: &str) -> Result<Value> {
 }
 
 /// Puts back a change whose undo is [`Undo::Adoption`], as far as it was made.
-pub fn undo_change(ops: &dyn Ops, job: &Job, name: &str) -> Result<Value> {
+pub fn undo_change(ops: &dyn Ops, job: &AdoptionJob, name: &str) -> Result<Value> {
     let ctx = Ctx::load(ops, job)?;
     let change = find_change(&ctx, name)?;
     if !matches!(undo_of(&ctx, &change), Undo::Adoption { .. }) {

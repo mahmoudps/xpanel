@@ -492,16 +492,70 @@ pub enum Undo {
     /// change (a database renamed in place, a file the readers edited): the adoption undoes it.
     Adoption { account: String, change: String },
     /// A database the adoption moved to its xPanel name (`RENAME TABLE`, then the old one dropped):
-    /// create `from` again, rename `tables` back from `to`, create `definitions` again (the views,
-    /// routines, triggers and events as `SHOW CREATE` gave them in `from`), then run `grants`
-    /// (`GRANT` statements, without a password or hash).
-    Database {
-        from: String,
-        to: String,
-        tables: Vec<String>,
-        definitions: Vec<String>,
-        grants: Vec<String>,
-    },
+    /// put back as the adoption's own put-back does it ([`super::database::put_back`]).
+    Database(DatabaseMove),
+}
+
+/// A database the adoption moves to its xPanel name, as it was read before the move: the undo of
+/// the move and what the move itself works from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseMove {
+    pub from: String,
+    pub to: String,
+    pub charset: String,
+    pub collation: String,
+    /// The tables, views aside.
+    pub tables: Vec<String>,
+    /// Routines first, then views in the order they can be made, triggers, events.
+    pub definitions: Vec<Definition>,
+    /// The `GRANT` statements that name `from`, as `SHOW GRANTS` gave them: never a password or
+    /// a hash.
+    pub grants: Vec<String>,
+    /// The accounts those grants are given to.
+    pub grantees: Vec<Grantee>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DefinitionKind {
+    Procedure,
+    Function,
+    View,
+    Trigger,
+    Event,
+}
+
+impl DefinitionKind {
+    pub fn sql(self) -> &'static str {
+        match self {
+            DefinitionKind::Procedure => "PROCEDURE",
+            DefinitionKind::Function => "FUNCTION",
+            DefinitionKind::View => "VIEW",
+            DefinitionKind::Trigger => "TRIGGER",
+            DefinitionKind::Event => "EVENT",
+        }
+    }
+}
+
+/// A view, routine, trigger or event as `SHOW CREATE` gave it in the old database, with the SQL
+/// mode and time zone it was made with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Definition {
+    pub kind: DefinitionKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Grantee {
+    pub user: String,
+    pub host: String,
 }
 
 /// When a check is taken: before the cutover, after it, after `cleanup`, and after a rollback

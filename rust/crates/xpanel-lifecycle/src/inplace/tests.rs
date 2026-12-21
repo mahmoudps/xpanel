@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 
 use super::cli;
 use super::journal::Journal;
+use super::live::Live;
 use super::machine::{Applied, ApplyRequest, apply};
 use super::model::Pass;
 use super::model::*;
-use super::parts::{Adoption, Parts, RunCtx};
+use super::parts::{Adoption, AdoptionJob, AdoptionList, Parts, RunCtx};
 use super::system::{QUARANTINE_BASE, SNAPSHOT_BASE, expand};
 use crate::error::{EXIT_LOCK_BUSY, Result};
 use crate::test_dir::TestDir;
@@ -30,6 +31,8 @@ struct Fixture {
     calls: RefCell<Vec<(Vec<String>, String)>>,
     units: RefCell<BTreeMap<String, Unit>>,
     installed: RefCell<BTreeMap<String, String>>,
+    /// The change whose first run by the adoption program stops the process.
+    adoption_stops_at: RefCell<Option<String>>,
 }
 
 fn ok(stdout: impl Into<Vec<u8>>) -> Output {
@@ -61,6 +64,7 @@ impl Fixture {
             calls: RefCell::new(Vec::new()),
             units: RefCell::new(BTreeMap::new()),
             installed: RefCell::new(BTreeMap::new()),
+            adoption_stops_at: RefCell::new(None),
         };
         // bob is the user that runs the tests, so the files of the fixture are his.
         let uid = fs::metadata(&*f.root).unwrap().uid();
@@ -164,8 +168,19 @@ impl Fixture {
     fn simulate(&self, argv: &[String], input: &str) -> Output {
         let args: Vec<&str> = argv.iter().map(String::as_str).collect();
         match args.as_slice() {
-            ["mysql", "--batch", "--skip-column-names"] if input.starts_with("SELECT 'table'") => {
-                ok("table\twp_posts\t\ntable\twp_users\t\ntrigger\tt1\twp_posts\n")
+            // The moved database's tables lie in its new name until the rollback renames them.
+            [_, _, "--batch", "--skip-column-names"]
+                if input.starts_with("SELECT 'schema', SCHEMA_NAME") =>
+            {
+                let back = self
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|(_, i)| i.starts_with("RENAME TABLE `bob_site`"));
+                let at = if back { "bob_wp" } else { "bob_site" };
+                ok(format!(
+                    "schema\tbob_wp\nschema\tbob_site\ntable\t{at}\twp_posts\ntable\t{at}\twp_users\n"
+                ))
             }
             ["systemctl", "show", _, unit] => {
                 let units = self.units.borrow();
@@ -188,6 +203,18 @@ impl Fixture {
                         None => "",
                     }
                 ))
+            }
+            // The release's reader and adoption program, as `Live` runs them.
+            [agent, "inplace-read", .., "--out", out, "--root", _]
+                if agent.ends_with("/xpanel-agent") =>
+            {
+                self.write(out.trim_start_matches('/'), "{}");
+                ok("")
+            }
+            [agent, "inplace-adopt", command, "--job", job, rest @ ..]
+                if agent.ends_with("/xpanel-agent") =>
+            {
+                self.adoption_program(command, job, rest)
             }
             ["systemctl", "daemon-reload"] => ok(""),
             ["systemctl", verb, unit] => {
@@ -256,6 +283,39 @@ impl Fixture {
             }
             _ => ok(""),
         }
+    }
+
+    /// The adoption program: lists two changes of the account its job names, makes and undoes
+    /// them by name.
+    fn adoption_program(&self, command: &str, job: &str, rest: &[&str]) -> Output {
+        let job: AdoptionJob =
+            serde_json::from_slice(&fs::read(self.root.join(job.trim_start_matches('/'))).unwrap())
+                .unwrap();
+        let answer = match (command, rest) {
+            ("list", []) => serde_json::json!({
+                "changes": [
+                    {
+                        "name": "identity",
+                        "undo": { "kind": "adoption", "account": job.account, "change": "identity" },
+                    },
+                    { "name": "home", "undo": { "kind": "owners", "paths": [job.home] } },
+                ],
+                "notices": [{ "code": "uid-changed", "message": "bob's files change owner" }],
+            }),
+            ("run", ["--change", change]) => {
+                let stop = self.adoption_stops_at.borrow().as_deref() == Some(*change);
+                if stop {
+                    self.adoption_stops_at.borrow_mut().take();
+                    panic!("the process stops here");
+                }
+                serde_json::json!({ "change": change, "notices": [] })
+            }
+            ("undo", ["--change", change]) => {
+                serde_json::json!({ "change": change, "undone": true })
+            }
+            _ => panic!("the adoption program does not take {command} {rest:?}"),
+        };
+        ok(answer.to_string())
     }
 
     fn calls(&self) -> Vec<Vec<String>> {
@@ -607,7 +667,7 @@ impl Parts for Fake {
         }
         Ok(())
     }
-    fn adoption(&self, _: &dyn Host, _: &RunCtx, _: &Plan, a: &Account) -> Result<Vec<Adoption>> {
+    fn adoption(&self, _: &dyn Host, _: &RunCtx, _: &Plan, a: &Account) -> Result<AdoptionList> {
         let mut changes = vec![
             Adoption {
                 name: "owner".into(),
@@ -624,18 +684,7 @@ impl Parts for Fake {
             },
             Adoption {
                 name: "database bob_wp".into(),
-                undo: Undo::Database {
-                    from: "bob_wp".into(),
-                    to: "bob_site".into(),
-                    tables: vec!["wp_posts".into(), "wp_users".into()],
-                    definitions: vec![
-                        "CREATE ALGORITHM=UNDEFINED VIEW `recent` AS select 1".into(),
-                        "CREATE DEFINER=`bob`@`localhost` TRIGGER `t1` BEFORE INSERT ON \
-                         `wp_posts` FOR EACH ROW SET NEW.id = NEW.id"
-                            .into(),
-                    ],
-                    grants: vec!["GRANT ALL PRIVILEGES ON `bob_wp`.* TO `bob`@`localhost`".into()],
-                },
+                undo: Undo::Database(moved_database()),
             },
             Adoption {
                 name: "wp-config path".into(),
@@ -646,7 +695,10 @@ impl Parts for Fake {
             },
         ];
         changes.extend(self.extra.borrow().iter().cloned());
-        Ok(changes)
+        Ok(AdoptionList {
+            changes,
+            notices: Vec::new(),
+        })
     }
     fn adopt(
         &self,
@@ -674,6 +726,53 @@ impl Parts for Fake {
             .borrow_mut()
             .push(format!("unadopt {account} {change}"));
         Ok(())
+    }
+}
+
+/// The stand-in parts with the release's own adoption: the reader and the adoption program run
+/// as `Live` runs them.
+struct Program {
+    fake: Fake,
+    live: Live,
+}
+
+impl Parts for Program {
+    fn detect(&self, host: &dyn Host) -> Result<Detection> {
+        self.fake.detect(host)
+    }
+    fn plan(&self, host: &dyn Host, detection: &Detection, args: &[String]) -> Result<Plan> {
+        self.fake.plan(host, detection, args)
+    }
+    fn facts(&self, panel: Panel) -> Result<&'static PanelFacts> {
+        self.fake.facts(panel)
+    }
+    fn stage(&self, h: &dyn Host, run: &RunCtx, plan: &Plan, a: &[String]) -> Result<Vec<Notice>> {
+        self.fake.stage(h, run, plan, a)
+    }
+    fn probe(&self, host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
+        self.fake.probe(host, plan, pass)
+    }
+    fn mapping(&self, host: &dyn Host, plan: &Plan) -> Result<Vec<Mapping>> {
+        self.fake.mapping(host, plan)
+    }
+    fn install(&self, h: &dyn Host, run: &RunCtx, plan: &Plan, a: &[String]) -> Result<()> {
+        self.fake.install(h, run, plan, a)
+    }
+    fn adoption(&self, h: &dyn Host, run: &RunCtx, p: &Plan, a: &Account) -> Result<AdoptionList> {
+        self.live.adoption(h, run, p, a)
+    }
+    fn adopt(
+        &self,
+        host: &dyn Host,
+        run: &RunCtx,
+        plan: &Plan,
+        account: &Account,
+        change: &Adoption,
+    ) -> Result<Vec<Notice>> {
+        self.live.adopt(host, run, plan, account, change)
+    }
+    fn unadopt(&self, host: &dyn Host, run: &RunCtx, account: &str, change: &str) -> Result<()> {
+        self.live.unadopt(host, run, account, change)
     }
 }
 
@@ -944,6 +1043,87 @@ fn a_run_that_stops_mid_cutover_goes_on_without_repeating_a_done_step() {
 }
 
 #[test]
+fn the_stage_lists_an_account_through_the_adoption_program_and_its_job_serves_resume_and_rollback()
+{
+    let host = Fixture::new();
+    let parts = Program {
+        fake: Fake::new(plan()),
+        live: Live::new("/opt/xpanel/releases/1".into()),
+    };
+    parts.fake.after.set("500");
+    *host.adoption_stops_at.borrow_mut() = Some("home".into());
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply(&host, &parts, &request())
+    }));
+    assert!(stopped.is_err());
+    let journal = Journal::open(&host).unwrap();
+    let id = journal.runs().unwrap()[0].id.clone();
+    let listed = journal.step(&id, "adoption bob").unwrap().unwrap();
+    let listed: AdoptionList = serde_json::from_str(listed.detail.as_deref().unwrap()).unwrap();
+    assert_eq!(listed.changes.len(), 2);
+    assert_eq!(listed.notices[0].code, "uid-changed");
+    drop(journal);
+
+    // The job lies where the run and the account name it, with the lowest free number.
+    let work = format!("var/lib/xpanel-inplace/work/{id}/accounts/bob");
+    assert_eq!(host.mode(&format!("{work}/job.json")), 0o600);
+    assert_eq!(host.mode(&format!("{work}/read")), 0o700);
+    let job: AdoptionJob =
+        serde_json::from_slice(&fs::read(host.root.join(format!("{work}/job.json"))).unwrap())
+            .unwrap();
+    assert_eq!(
+        (job.user.as_str(), job.uid, job.gid),
+        ("bob", 20_000, 20_000)
+    );
+    assert_eq!(job.home, Path::new("/home/bob"));
+    assert_eq!(job.plan, Path::new(&format!("/{work}/read/plan.json")));
+    assert_eq!(job.work, Path::new(&format!("/{work}")));
+    assert_eq!(
+        job.snapshot,
+        Path::new(&format!("{SNAPSHOT_BASE}/{id}/accounts/bob"))
+    );
+    assert!(host.exists(&format!("{work}/read/plan.json")));
+
+    // Resumed, the run makes the change it stopped in again and fails its check; the rollback
+    // asks the program to undo the change it undoes, by the same job.
+    let req = ApplyRequest {
+        run_id: Some(id.clone()),
+        ..ApplyRequest::default()
+    };
+    run_id(apply(&host, &parts, &req).unwrap());
+    assert_eq!(state(&host, &id), RunState::RolledBack);
+    let program = |args: &[&str]| {
+        host.calls()
+            .iter()
+            .filter(|c| {
+                c[0].ends_with("/xpanel-agent")
+                    && c[1..].iter().map(String::as_str).eq(args.iter().copied())
+            })
+            .count()
+    };
+    let job_path = format!("/{work}/job.json");
+    let at = |command: &str, change: &str| {
+        program(&[
+            "inplace-adopt",
+            command,
+            "--job",
+            &job_path,
+            "--change",
+            change,
+        ])
+    };
+    assert_eq!(program(&["inplace-adopt", "list", "--job", &job_path]), 1);
+    assert_eq!((at("run", "identity"), at("run", "home")), (1, 2));
+    assert_eq!((at("undo", "identity"), at("undo", "home")), (1, 0));
+    let reads = host
+        .calls()
+        .iter()
+        .filter(|c| c.get(1).map(String::as_str) == Some("inplace-read"))
+        .count();
+    assert_eq!(reads, 1);
+}
+
+#[test]
 fn a_failed_critical_check_rolls_the_server_back_by_itself() {
     let host = Fixture::new();
     let parts = Fake::new(plan());
@@ -1008,27 +1188,70 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
         Some("5.36-1")
     );
 
-    // The moved database is put back under its old name, as the adoption recorded it (G5).
+    // The moved database is put back under its old name as the adoption's own put-back does it
+    // (G5): its character set, each definition under its SQL mode, the grants off the new name.
     let statements = host.statements();
-    let back = statements
+    let from = statements
         .iter()
-        .find(|s| s.starts_with("CREATE DATABASE"))
+        .position(|s| s.starts_with("CREATE DATABASE"))
         .unwrap();
-    let expected = [
-        "CREATE DATABASE IF NOT EXISTS `bob_wp`;",
-        "DROP TRIGGER IF EXISTS `bob_site`.`t1`;",
-        "RENAME TABLE `bob_site`.`wp_posts` TO `bob_wp`.`wp_posts`, `bob_site`.`wp_users` TO \
-         `bob_wp`.`wp_users`;",
-        "USE `bob_wp`;",
-        "DELIMITER $xpanel_inplace$",
-        "CREATE OR REPLACE ALGORITHM=UNDEFINED VIEW `recent` AS select 1$xpanel_inplace$",
-        "CREATE OR REPLACE DEFINER=`bob`@`localhost` TRIGGER `t1` BEFORE INSERT ON `wp_posts` FOR \
-         EACH ROW SET NEW.id = NEW.id$xpanel_inplace$",
-        "DELIMITER ;",
-        "GRANT ALL PRIVILEGES ON `bob_wp`.* TO `bob`@`localhost`;",
-        "DROP DATABASE IF EXISTS `bob_site`;",
-    ];
-    assert_eq!(back.lines().collect::<Vec<_>>(), expected);
+    let m = moved_database();
+    let now = super::database::Tables {
+        from: Some(Vec::new()),
+        to: Some(m.tables.clone()),
+    };
+    let mut expected = super::database::put_back(&m, &now).unwrap();
+    expected.push(super::database::tables_query(&m).unwrap());
+    expected.push(
+        super::database::drop_moved(
+            &m,
+            &super::database::Tables {
+                from: Some(m.tables.clone()),
+                to: Some(Vec::new()),
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(statements[from..from + expected.len()], expected[..]);
+    assert!(
+        statements
+            .iter()
+            .all(|s| !s.contains("CREATE OR REPLACE DEFINER"))
+    );
+}
+
+/// The move of `bob_wp` to `bob_site` as the adoption reads it.
+fn moved_database() -> DatabaseMove {
+    DatabaseMove {
+        from: "bob_wp".into(),
+        to: "bob_site".into(),
+        charset: "utf8mb4".into(),
+        collation: "utf8mb4_unicode_ci".into(),
+        tables: vec!["wp_posts".into(), "wp_users".into()],
+        definitions: vec![
+            Definition {
+                kind: DefinitionKind::View,
+                name: "recent".into(),
+                sql_mode: None,
+                time_zone: None,
+                text: "CREATE ALGORITHM=UNDEFINED VIEW `recent` AS select 1".into(),
+            },
+            Definition {
+                kind: DefinitionKind::Trigger,
+                name: "t1".into(),
+                sql_mode: Some("STRICT_TRANS_TABLES".into()),
+                time_zone: None,
+                text: "CREATE DEFINER=`bob`@`localhost` TRIGGER `t1` BEFORE INSERT ON \
+                       `wp_posts` FOR EACH ROW SET NEW.id = NEW.id"
+                    .into(),
+            },
+        ],
+        grants: vec!["GRANT ALL PRIVILEGES ON `bob_wp`.* TO `bob`@`localhost`".into()],
+        grantees: vec![Grantee {
+            user: "bob".into(),
+            host: "localhost".into(),
+        }],
+    }
 }
 
 #[test]
@@ -1328,7 +1551,7 @@ fn an_adoption_change_that_would_leak_a_hash_ends_the_run_before_the_cutover() {
     let parts = Fake::new(plan());
     parts.extra.borrow_mut().push(Adoption {
         name: "database grants".into(),
-        undo: Undo::Database {
+        undo: Undo::Database(DatabaseMove {
             from: "bob_old".into(),
             to: "bob_new".into(),
             tables: Vec::new(),
@@ -1336,7 +1559,8 @@ fn an_adoption_change_that_would_leak_a_hash_ends_the_run_before_the_cutover() {
             grants: vec![
                 "GRANT USAGE ON *.* TO `bob`@`localhost` IDENTIFIED BY PASSWORD 'x'".into(),
             ],
-        },
+            ..moved_database()
+        }),
     });
     let before = host.tree();
     let id = run_id(apply(&host, &parts, &request()).unwrap());
