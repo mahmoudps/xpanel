@@ -1,8 +1,7 @@
 import { Check, Languages, Save } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
-import { Button } from '../../../components/Button.tsx'
-import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
+import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -213,16 +212,6 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
                 )}
               </Field>
             </CardBody>
-            <CardFooter>
-              <Button
-                variant="primary"
-                loading={saving}
-                disabled={saving}
-                onClick={() => { void applyAndSaveLocale(selectedLocale) }}
-              >
-                {t('common.save')}
-              </Button>
-            </CardFooter>
           </Card>
 
           <Card>

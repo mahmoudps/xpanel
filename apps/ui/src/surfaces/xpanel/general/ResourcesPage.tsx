@@ -447,114 +447,111 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                 value: 'meters',
                 label: bi(locale, 'Live meters & slice', 'المؤشرات الحية والشريحة'),
                 content: (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    <div className="lg:col-span-8">
-                      <Card>
-                        <CardHeader
-                          title={bi(locale, 'Quota meters', 'مؤشرات الحصص')}
-                          subtitle={live?.plan?.name ?? home?.plan.name}
-                          actions={<LiveReadState state={usage ? 'verified' : missingState} />}
+                  // Stacked full-width cards: the meters and the isolation facts differ too much in height to sit side by side.
+                  <div className="space-y-6">
+                    <Card>
+                      <CardHeader
+                        title={bi(locale, 'Quota meters', 'مؤشرات الحصص')}
+                        subtitle={live?.plan?.name ?? home?.plan.name}
+                        actions={<LiveReadState state={usage ? 'verified' : missingState} />}
+                      />
+                      <CardBody className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
+                        <QuotaMeter
+                          label={bi(locale, 'Disk space', 'مساحة القرص')}
+                          usedLabel={typeof usage?.diskBytes === 'number' ? formatBytes(usage.diskBytes, locale) : t('common.unavailable')}
+                          limitLabel={formatMibLimit(planResources?.diskMb, locale)}
+                          percent={computeQuotaPercent(usage?.diskBytes, diskLimitBytes)}
+                          locale={locale}
+                          badge={<LiveReadState state={typeof usage?.diskBytes === 'number' ? 'verified' : missingState} />}
                         />
-                        <CardBody className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-                          <QuotaMeter
-                            label={bi(locale, 'Disk space', 'مساحة القرص')}
-                            usedLabel={typeof usage?.diskBytes === 'number' ? formatBytes(usage.diskBytes, locale) : t('common.unavailable')}
-                            limitLabel={formatMibLimit(planResources?.diskMb, locale)}
-                            percent={computeQuotaPercent(usage?.diskBytes, diskLimitBytes)}
-                            locale={locale}
-                            badge={<LiveReadState state={typeof usage?.diskBytes === 'number' ? 'verified' : missingState} />}
-                          />
-                          <QuotaMeter
-                            label={bi(locale, 'Memory', 'الذاكرة')}
-                            usedLabel={typeof usage?.memoryBytes === 'number' ? formatBytes(usage.memoryBytes, locale) : t('common.unavailable')}
-                            limitLabel={formatMibLimit(planResources?.memoryMb, locale)}
-                            percent={computeQuotaPercent(usage?.memoryBytes, memoryLimitBytes)}
-                            locale={locale}
-                            badge={<LiveReadState state={typeof usage?.memoryBytes === 'number' ? 'verified' : missingState} />}
-                          />
-                          <QuotaMeter
-                            label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
-                            usedLabel={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(usage.bandwidthMonth.totalBytes, locale) : bi(locale, 'Unmeasured', 'غير مقاس')}
-                            limitLabel={formatMibLimit(planResources?.bandwidthMbMonth, locale)}
-                            percent={computeQuotaPercent(usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
-                            locale={locale}
-                            badge={<LiveReadState state={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? 'verified' : missingState} />}
-                          />
-                          <QuotaMeter
-                            label={bi(locale, 'Processes', 'العمليات')}
-                            usedLabel={typeof usage?.processCount === 'number' ? formatNumber(usage.processCount, locale) : t('common.unavailable')}
-                            limitLabel={formatLimitValue(planResources?.maxProcesses, locale)}
-                            percent={computeQuotaPercent(usage?.processCount, planResources?.maxProcesses)}
-                            locale={locale}
-                            badge={<LiveReadState state={typeof usage?.processCount === 'number' ? 'verified' : missingState} />}
-                          />
-                          <QuotaMeter
-                            label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
-                            usedLabel={formatNumber(addonCount, locale)}
-                            limitLabel={formatLimitValue(planCaps?.addonDomains, locale)}
-                            percent={computeQuotaPercent(addonCount, planCaps?.addonDomains)}
-                            locale={locale}
-                          />
-                          <QuotaMeter
-                            label={bi(locale, 'Mailboxes', 'صناديق البريد')}
-                            usedLabel={formatNumber(mailboxCount, locale)}
-                            limitLabel={formatLimitValue(planCaps?.mailboxes, locale)}
-                            percent={computeQuotaPercent(mailboxCount, planCaps?.mailboxes)}
-                            locale={locale}
-                          />
-                          <QuotaMeter
-                            label={bi(locale, 'MariaDB databases', 'قواعد بيانات MariaDB')}
-                            usedLabel={formatNumber(dbCount, locale)}
-                            limitLabel={formatLimitValue(planCaps?.databases, locale)}
-                            percent={computeQuotaPercent(dbCount, planCaps?.databases)}
-                            locale={locale}
-                          />
-                        </CardBody>
-                      </Card>
-                    </div>
+                        <QuotaMeter
+                          label={bi(locale, 'Memory', 'الذاكرة')}
+                          usedLabel={typeof usage?.memoryBytes === 'number' ? formatBytes(usage.memoryBytes, locale) : t('common.unavailable')}
+                          limitLabel={formatMibLimit(planResources?.memoryMb, locale)}
+                          percent={computeQuotaPercent(usage?.memoryBytes, memoryLimitBytes)}
+                          locale={locale}
+                          badge={<LiveReadState state={typeof usage?.memoryBytes === 'number' ? 'verified' : missingState} />}
+                        />
+                        <QuotaMeter
+                          label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
+                          usedLabel={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(usage.bandwidthMonth.totalBytes, locale) : bi(locale, 'Unmeasured', 'غير مقاس')}
+                          limitLabel={formatMibLimit(planResources?.bandwidthMbMonth, locale)}
+                          percent={computeQuotaPercent(usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
+                          locale={locale}
+                          badge={<LiveReadState state={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? 'verified' : missingState} />}
+                        />
+                        <QuotaMeter
+                          label={bi(locale, 'Processes', 'العمليات')}
+                          usedLabel={typeof usage?.processCount === 'number' ? formatNumber(usage.processCount, locale) : t('common.unavailable')}
+                          limitLabel={formatLimitValue(planResources?.maxProcesses, locale)}
+                          percent={computeQuotaPercent(usage?.processCount, planResources?.maxProcesses)}
+                          locale={locale}
+                          badge={<LiveReadState state={typeof usage?.processCount === 'number' ? 'verified' : missingState} />}
+                        />
+                        <QuotaMeter
+                          label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
+                          usedLabel={formatNumber(addonCount, locale)}
+                          limitLabel={formatLimitValue(planCaps?.addonDomains, locale)}
+                          percent={computeQuotaPercent(addonCount, planCaps?.addonDomains)}
+                          locale={locale}
+                        />
+                        <QuotaMeter
+                          label={bi(locale, 'Mailboxes', 'صناديق البريد')}
+                          usedLabel={formatNumber(mailboxCount, locale)}
+                          limitLabel={formatLimitValue(planCaps?.mailboxes, locale)}
+                          percent={computeQuotaPercent(mailboxCount, planCaps?.mailboxes)}
+                          locale={locale}
+                        />
+                        <QuotaMeter
+                          label={bi(locale, 'MariaDB databases', 'قواعد بيانات MariaDB')}
+                          usedLabel={formatNumber(dbCount, locale)}
+                          limitLabel={formatLimitValue(planCaps?.databases, locale)}
+                          percent={computeQuotaPercent(dbCount, planCaps?.databases)}
+                          locale={locale}
+                        />
+                      </CardBody>
+                    </Card>
 
-                    <div className="lg:col-span-4 space-y-6">
-                      <Card>
-                        <CardHeader title={bi(locale, 'Isolation & telemetry', 'العزل والقياس')} />
-                        <CardBody>
-                          <dl className="grid min-w-0 grid-cols-2 gap-4 wrap-anywhere">
-                            <div>
-                              <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Configured cgroup slice', 'شريحة cgroup المهيأة')}</dt>
-                              <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
-                                {live?.account.configuredSlice ? <Bdi className="font-mono">{live.account.configuredSlice}</Bdi> : t('common.unavailable')}
-                              </dd>
-                            </div>
-                            <div>
-                              <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Default PHP', 'إصدار PHP الافتراضي')}</dt>
-                              <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
-                                {usage?.phpVersion ? <Bdi className="font-mono">{usage.phpVersion}</Bdi> : t('common.unavailable')}
-                              </dd>
-                            </div>
-                            <div>
-                              <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'IO cap enforcement', 'فرض حدود الإدخال/الإخراج')}</dt>
-                              <dd className="mt-2">
-                                <StatusBadge
-                                  tone={ioEnforced === true ? 'ok' : ioEnforced === false ? 'warn' : 'neutral'}
-                                  label={
-                                    ioEnforced === true
-                                      ? bi(locale, 'Verified', 'موثق')
-                                      : ioEnforced === false
-                                        ? bi(locale, 'Mismatch', 'غير متطابق')
-                                        : t('common.unknown')
-                                  }
-                                />
-                              </dd>
-                            </div>
-                            <div>
-                              <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Observed at', 'وقت القراءة')}</dt>
-                              <dd className="mt-2 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
-                                {live?.observedAt ? <Bdi>{formatDateTime(live.observedAt, locale)}</Bdi> : '—'}
-                              </dd>
-                            </div>
-                          </dl>
-                        </CardBody>
-                      </Card>
-                    </div>
+                    <Card>
+                      <CardHeader title={bi(locale, 'Isolation & telemetry', 'العزل والقياس')} />
+                      <CardBody>
+                        <dl className="grid min-w-0 grid-cols-2 lg:grid-cols-4 gap-4 wrap-anywhere">
+                          <div>
+                            <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Configured cgroup slice', 'شريحة cgroup المهيأة')}</dt>
+                            <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
+                              {live?.account.configuredSlice ? <Bdi className="font-mono">{live.account.configuredSlice}</Bdi> : t('common.unavailable')}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Default PHP', 'إصدار PHP الافتراضي')}</dt>
+                            <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
+                              {usage?.phpVersion ? <Bdi className="font-mono">{usage.phpVersion}</Bdi> : t('common.unavailable')}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'IO cap enforcement', 'فرض حدود الإدخال/الإخراج')}</dt>
+                            <dd className="mt-2">
+                              <StatusBadge
+                                tone={ioEnforced === true ? 'ok' : ioEnforced === false ? 'warn' : 'neutral'}
+                                label={
+                                  ioEnforced === true
+                                    ? bi(locale, 'Verified', 'موثق')
+                                    : ioEnforced === false
+                                      ? bi(locale, 'Mismatch', 'غير متطابق')
+                                      : t('common.unknown')
+                                }
+                              />
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Observed at', 'وقت القراءة')}</dt>
+                            <dd className="mt-2 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
+                              {live?.observedAt ? <Bdi>{formatDateTime(live.observedAt, locale)}</Bdi> : '—'}
+                            </dd>
+                          </div>
+                        </dl>
+                      </CardBody>
+                    </Card>
                   </div>
                 ),
               },
