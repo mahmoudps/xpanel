@@ -1083,6 +1083,17 @@ ensure_default_certificate() {
   chmod 0644 "$DEFAULT_TLS_DIR/fullchain.pem"
 }
 
+# The apache2 and lighttpd packages start their daemon on port 80 as they install, where nginx, installed
+# in the same run, already listens: the daemon fails and stays failed. Each one that is not running is kept
+# masked through the package install, so it stays stopped until the agent writes its configuration. One
+# that runs (a resumed install) is left free, so that a package upgrade restarts it.
+package_held_daemons() {
+  local unit
+  for unit in apache2.service lighttpd.service; do
+    systemctl is-active --quiet -- "$unit" || printf '%s\n' "$unit"
+  done
+}
+
 OS_FILE_SOURCE=""
 render_os_file() { cat -- "$OS_FILE_SOURCE"; }
 
@@ -1515,9 +1526,10 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
     done
   fi
   apt-get update -y
-  systemctl mask --runtime lighttpd.service
+  mapfile -t held_daemons < <(package_held_daemons)
+  if ((${#held_daemons[@]})); then systemctl mask --runtime -- "${held_daemons[@]}"; fi
   apt-get install -y --no-install-recommends "${PACKAGES[@]}"
-  systemctl unmask --runtime lighttpd.service
+  if ((${#held_daemons[@]})); then systemctl unmask --runtime -- "${held_daemons[@]}"; fi
 else
   dnf install -y --setopt=install_weak_deps=False "${BOOTSTRAP_PACKAGES[@]}"
   for repository in "${REPOSITORY_SOURCES[@]}"; do

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const source = readFileSync(fileURLToPath(new URL('./install.sh', import.meta.url)), 'utf8')
 const step = source.match(/^os_systemd_step\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+const held = source.match(/^package_held_daemons\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
 
 /** Runs the installer's systemd step against a systemctl that logs its calls and says whether `failed.service` failed. */
 function run(verb, unit, failed) {
@@ -24,4 +25,20 @@ test('the installer clears a failed state only where the unit failed', { skip: p
     calls: ['is-failed --quiet -- failed.service', 'reset-failed -- failed.service'],
   })
   assert.deepEqual(run('disable', 'lighttpd.service', false), { status: 0, calls: ['disable -- lighttpd.service'] })
+})
+
+/** Lists the daemons the installer keeps masked through the package install, given the units that run. */
+function heldDaemons(active) {
+  const stub = `systemctl() { [[ "$1 $2" == "is-active --quiet" && " ${active.join(' ')} " == *" $4 "* ]]; }`
+  const out = spawnSync('bash', ['-c', `${stub}\n${held}\npackage_held_daemons`], { encoding: 'utf8' })
+  return out.stdout.trim().split('\n').filter(Boolean)
+}
+
+test('the package install holds back the port-80 daemons that do not run yet', { skip: process.platform !== 'linux' }, () => {
+  assert.ok(held, 'package_held_daemons is missing from install.sh')
+  // A fresh install: apache2 would start on port 80, which nginx already holds, and stay failed.
+  assert.deepEqual(heldDaemons([]), ['apache2.service', 'lighttpd.service'])
+  // A resumed install: the running apache2 stays free, so a package upgrade restarts it.
+  assert.deepEqual(heldDaemons(['apache2.service']), ['lighttpd.service'])
+  assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*apt-get install -y --no-install-recommends "\$\{PACKAGES\[@\]\}"\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}"/)
 })
