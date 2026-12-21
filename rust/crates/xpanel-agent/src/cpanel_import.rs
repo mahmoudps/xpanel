@@ -3687,13 +3687,50 @@ fn tar_said(line: &str) -> Option<&str> {
         .map(|(_, said)| said)
 }
 
+/// A name as GNU tar prints it in the C locale the agent runs it in (`escape` quoting: `\\`,
+/// C escapes and three-digit octal bytes), as the bytes the file system holds.
+pub fn tar_unquote(name: &str) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    let b = name.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let (byte, step) = match b.get(i + 1..i + 4) {
+            _ if b[i] != b'\\' || i + 1 == b.len() => (b[i], 1),
+            Some(&[x, y, z])
+                if (b'0'..=b'3').contains(&x)
+                    && [y, z].iter().all(|d| (b'0'..=b'7').contains(d)) =>
+            {
+                ((x - b'0') << 6 | (y - b'0') << 3 | (z - b'0'), 4)
+            }
+            _ => {
+                let escaped = match b[i + 1] {
+                    b'n' => b'\n',
+                    b't' => b'\t',
+                    b'r' => b'\r',
+                    b'f' => 0x0c,
+                    b'v' => 0x0b,
+                    b'a' => 0x07,
+                    b'b' => 0x08,
+                    other => other,
+                };
+                (escaped, 2)
+            }
+        };
+        out.push(byte);
+        i += step;
+    }
+    std::ffi::OsString::from_vec(out)
+}
+
 /// Whether `rel` below `home` is closed to its own owner: a folder on the way without the owner's
 /// search bit, or the entry itself without the owner's read bit. Only metadata is read, and a
 /// symlink on the way ends the walk.
 fn owner_cannot_read(home: &Path, rel: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let mut at = home.to_path_buf();
-    let mut parts = Path::new(rel)
+    let rel = tar_unquote(rel);
+    let mut parts = Path::new(&rel)
         .components()
         .filter_map(|c| match c {
             std::path::Component::Normal(name) => Some(name),
@@ -4022,7 +4059,7 @@ async fn restore_in(
     )
     .await?;
     // tar names every file whose owner is not the archive's, which is every file here.
-    let mut problems = Vec::new();
+    let (mut problems, mut modes) = (Vec::new(), Vec::new());
     let compared = executor
         .run_command_lines_as(
             &owned(&[
@@ -4036,6 +4073,11 @@ async fn restore_in(
             &mut |line| {
                 if problems.len() < 20 {
                     problems.extend(tar_compare_problems(line));
+                }
+                if let Some(member) =
+                    crate::transfer_tasks::mode_differs(line).filter(|_| modes.len() < 10_000)
+                {
+                    modes.push(member.to_owned());
                 }
             },
         )
@@ -4055,6 +4097,8 @@ async fn restore_in(
             ),
         ));
     }
+    let settle = crate::transfer_tasks::folders_to_settle(Path::new(&acc.home), &modes);
+    crate::transfer_tasks::settle_folders(executor, &home_s, &acc.home, &user, &settle).await?;
     let mut loaded = Vec::new();
     for (source, target) in &req.databases {
         let dump = stage.join("sql").join(format!("{source}.sql"));
@@ -5271,6 +5315,17 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
     }
 
     #[test]
+    fn a_name_tar_quoted_reads_back_as_its_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let read = |s: &str| tar_unquote(s).as_bytes().to_vec();
+        assert_eq!(read("./media/a b.txt"), b"./media/a b.txt");
+        assert_eq!(read(r"./\330\243x"), "./أx".as_bytes());
+        assert_eq!(read(r"back\\slash\ttab\nline"), b"back\\slash\ttab\nline");
+        // Not three octal digits, or a lone backslash at the end: kept as written.
+        assert_eq!(read(r"\9x\"), b"9x\\");
+    }
+
+    #[test]
     fn a_file_closed_to_its_owner_does_not_fail_the_comparison() {
         use std::os::unix::fs::PermissionsExt;
         let home = std::env::temp_dir().join(format!("xpanel-compare-{}", uuid::Uuid::new_v4()));
@@ -5280,6 +5335,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             "modes/closed.txt",
             "modes/open.txt",
             "modes/shut/inside.txt",
+            "modes/أرشيف.txt",
         ] {
             std::fs::write(at(rel), b"x").unwrap();
         }
@@ -5287,6 +5343,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             std::fs::set_permissions(at(rel), std::fs::Permissions::from_mode(m)).unwrap();
         };
         mode("modes/closed.txt", 0);
+        mode("modes/أرشيف.txt", 0);
         mode("modes/shut", 0o600);
         // tar names itself as it was started: the restore starts `/usr/bin/tar`.
         let end = "/usr/bin/tar: Exiting with failure status due to previous errors\n";
@@ -5304,6 +5361,18 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         assert!(compared(&run(0, String::new()), &home));
         assert!(compared(&run(1, String::new()), &home));
         assert!(compared(&run(2, denied("modes/closed.txt")), &home));
+        // In the C locale tar writes the bytes of a name outside ASCII in octal.
+        let quoted: String = "modes/أرشيف.txt"
+            .bytes()
+            .map(|b| {
+                if b.is_ascii() {
+                    char::from(b).to_string()
+                } else {
+                    format!("\\{b:03o}")
+                }
+            })
+            .collect();
+        assert!(compared(&run(2, denied(&quoted)), &home));
         // Started by its bare name, tar names itself `tar`.
         let bare = "tar: ./modes/shut/inside.txt: Warning: Cannot stat: Permission denied\n\
                     tar: Exiting with failure status due to previous errors\n";

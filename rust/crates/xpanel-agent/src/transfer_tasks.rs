@@ -578,6 +578,85 @@ pub fn compare_problems(
         .collect()
 }
 
+/// The member a `tar --compare` line names as differing in mode.
+pub fn mode_differs(line: &str) -> Option<&str> {
+    line.trim().strip_suffix(": Mode differs")
+}
+
+/// The folders, of those `named`, that this server made before the restore and the archive
+/// gives another mode: a document root or the folder of an FTP login exists when tar extracts,
+/// and `--no-overwrite-dir` leaves it as made. The home and the folders this server keeps at its
+/// own mode stay out.
+pub fn folders_to_settle(home: &Path, named: &[String]) -> String {
+    const OWN: [&str; 5] = ["", "public_html", "tmp", "logs", "mail"];
+    named
+        .iter()
+        .filter(|n| {
+            let rel = n.strip_prefix("./").unwrap_or(n).trim_end_matches('/');
+            let rel = if rel == "." { "" } else { rel };
+            // Metadata only, without following a link: the tree is the tenant's.
+            !OWN.contains(&rel)
+                && std::fs::symlink_metadata(home.join(crate::cpanel_import::tar_unquote(rel)))
+                    .is_ok_and(|m| m.file_type().is_dir())
+        })
+        .map(|n| format!("{n}\n"))
+        .collect()
+}
+
+/// Gives the folders `list` names (one tar member a line, as `--compare` wrote it) the mode and
+/// time the archive holds, and nothing below them.
+pub async fn settle_folders(
+    executor: &LinuxHostExecutor,
+    staged: &str,
+    home: &str,
+    user: &str,
+    list: &str,
+) -> Result<()> {
+    if list.is_empty() {
+        return Ok(());
+    }
+    let done = executor
+        .run_command_input(
+            &settle_argv(staged, home),
+            Some(user),
+            Some(list.as_bytes()),
+        )
+        .await?;
+    if !done.ok {
+        let said: String = done
+            .stderr
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(200)
+            .collect();
+        return Err(xpanel_err(
+            ErrorCode::ConfigTestFailed,
+            format!("the restored folders could not take their archived modes: {said}"),
+        ));
+    }
+    Ok(())
+}
+
+/// tar, reading the members to settle from its input: each one alone, as the archive holds it.
+fn settle_argv(staged: &str, home: &str) -> Vec<String> {
+    [
+        "/usr/bin/tar",
+        "--extract",
+        "--gzip",
+        &format!("--file={staged}"),
+        &format!("--directory={home}"),
+        "--no-same-owner",
+        "--overwrite-dir",
+        "--preserve-permissions",
+        "--no-recursion",
+        "--files-from=-",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 /// The statements that empty database `db` of the tables and views `listing` names (one
 /// `name<TAB>type` line each), so a reloaded dump leaves nothing the source dropped.
 pub fn empty_database_sql(db: &str, listing: &str) -> Result<String> {
@@ -726,13 +805,16 @@ pub async fn restore(
         // releasing the archive, without claiming that the whole home was read again.
         // tar names every file whose owner is not the archive's: only the lines that tell of
         // another file are kept.
-        let (mut named, mut differing) = (false, String::new());
+        let (mut named, mut differing, mut modes) = (false, String::new(), Vec::new());
         let compared = executor
             .run_command_lines_as(&compare_argv(&staged, &acc.home), Some(user), &mut |line| {
                 named |= !line.trim().is_empty();
                 if !crate::cpanel_import::tar_compare_problems(line).is_empty() {
                     differing.push_str(line);
                     differing.push('\n');
+                }
+                if let Some(member) = mode_differs(line).filter(|_| modes.len() < 10_000) {
+                    modes.push(member.to_owned());
                 }
             })
             .await?;
@@ -761,6 +843,8 @@ pub async fn restore(
                 ),
             ));
         }
+        let settle = folders_to_settle(Path::new(&acc.home), &modes);
+        settle_folders(executor, &staged, &acc.home, user, &settle).await?;
         if os_family == OsFamily::Rhel && Path::new("/usr/sbin/restorecon").exists() {
             // As the account: a root walk of a tenant-writable tree could follow a swapped symlink out of it.
             let _ = executor
@@ -906,6 +990,89 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn folders_this_server_made_take_the_mode_the_archive_holds() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("xpanel-settle-{}", uuid::Uuid::new_v4()));
+        let (src, home) = (dir.join("src"), dir.join("home"));
+        let mode =
+            |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        for d in ["httpdocs/media/inner", "public_html", "ünï cod"] {
+            std::fs::create_dir_all(src.join(d)).unwrap();
+        }
+        std::fs::write(src.join("httpdocs/media/a.txt"), "x").unwrap();
+        for (d, m) in [
+            ("httpdocs", 0o750),
+            ("httpdocs/media", 0o755),
+            ("httpdocs/media/inner", 0o700),
+            ("public_html", 0o755),
+            ("ünï cod", 0o755),
+        ] {
+            mode(&src.join(d), m);
+        }
+        let staged = dir.join("home.tar.gz");
+        assert!(
+            Command::new("/usr/bin/tar")
+                .args(["-czf"])
+                .arg(&staged)
+                .arg("-C")
+                .arg(&src)
+                .arg(".")
+                .status()
+                .unwrap()
+                .success()
+        );
+        // This server made these before the restore, at its own mode.
+        for d in ["httpdocs/media", "public_html", "ünï cod"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+            mode(&home.join(d), 0o750);
+        }
+        mode(&home.join("httpdocs"), 0o750);
+        let (staged_s, home_s) = (
+            staged.to_string_lossy().into_owned(),
+            home.to_string_lossy().into_owned(),
+        );
+        assert!(
+            Command::new("/usr/bin/tar")
+                .args(&extract_argv(&staged_s, &home_s, false)[1..])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let out = Command::new("/usr/bin/tar")
+            .args(&compare_argv(&staged_s, &home_s)[1..])
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        let named: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(mode_differs)
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(named.len(), 3, "{named:?}");
+        let list = folders_to_settle(&home, &named);
+        assert!(!list.contains("public_html"), "{list}");
+        let mut tar = Command::new("/usr/bin/tar")
+            .args(&settle_argv(&staged_s, &home_s)[1..])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(tar.stdin.as_mut().unwrap(), list.as_bytes()).unwrap();
+        assert!(tar.wait().unwrap().success());
+        assert_eq!(mode_of(&home.join("httpdocs/media")), 0o755);
+        assert_eq!(mode_of(&home.join("ünï cod")), 0o755);
+        assert_eq!(mode_of(&home.join("httpdocs/media/inner")), 0o700);
+        // The folder this server keeps at its own mode stays at it.
+        assert_eq!(mode_of(&home.join("public_html")), 0o750);
+        assert_eq!(
+            std::fs::read_to_string(home.join("httpdocs/media/a.txt")).unwrap(),
+            "x"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn artifact(data: &[u8]) -> Artifact {
         Artifact {

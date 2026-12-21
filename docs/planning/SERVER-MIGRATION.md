@@ -291,6 +291,12 @@ sections of section 7 came on 2026-12-20.
 - The plan can be "the plan the archive names": the plan of that name here, or a new plan made from the archive's
   disk, bandwidth and counts over this server's defaults (a value the archive does not state keeps the default). A plan
   made for an import that does not happen is removed again.
+- Before anything is saved, the chosen plan is checked against what the import makes: addon domains, alias domains,
+  subdomains, mailboxes, FTP logins (a mailbox with an FTP folder counts) and databases. A plan too small is refused
+  with every count it lacks (`plan default cannot hold this account: addonDomains 8 > 5; …`, `LIMIT_EXCEEDED`,
+  `planShortfall` in the detail). Without this the store refused only the record that crossed the cap, after the
+  records before it were saved, and named only its own count: a cPanel account with 8 addon domains, sent to a plan
+  here of the same name with 5, failed with `addonDomains limit exceeded (used 5, adding 1)`.
 - A cPanel source's packages are listed over the same pinned SSH connection (`POST /api/transfers/cpanel-imports/ssh/packages`,
   `whmapi1 listpkgs`), each with its disk, monthly bandwidth and counts and whether a global plan here already has its
   name. Root picks packages and makes plans from them (`POST .../ssh/packages/import` with `names`, 1 to 200): the
@@ -720,7 +726,15 @@ then backed up with the panel's own tool and imported. What the readers and the 
 - **A file its owner may not read.** tar cannot open such a file as the account, says so and ends with status 2,
   and the comparison excuses that line. The rule looked for lines that begin `tar: `, but tar begins each line with
   the name it was started by, and the restore starts `/usr/bin/tar`: on the lab server the excused line failed
-  the import of a 1.2 GB HestiaCP home. Both forms are read now.
+  the import of a 1.2 GB HestiaCP home. Both forms are read now. The agent runs tar in the C locale, where tar writes
+  each byte of a name outside ASCII as three octal digits (`\330\243` for `أ`): a name tar printed is read back as
+  its bytes before the file system is asked about it (`tar_unquote`), so an Arabic file name is excused the same way.
+- **The mode of a folder this server made.** A domain's document root and the folder of an FTP login are made at
+  0750 before the restore, and tar's `--no-overwrite-dir` leaves an existing folder as it is: a Plesk `media/` folder
+  at 0755 arrived at 0750. The comparison's `Mode differs` lines name such folders; each one that is a folder here,
+  except the home and the folders this server keeps at its own mode (`public_html`, `tmp`, `logs`, `mail`), is
+  extracted again alone (`--no-recursion --overwrite-dir`, the names on tar's input), so it takes the archive's mode
+  and nothing below it changes. An import and a server transfer do this the same way.
 - **A large home.** Each command of a restore ran under the 30 seconds meant for commands that answer at once. The
   lab server extracts 1.2 GB in 8 to 14 seconds, so a home of a few gigabytes would have failed. An import and a
   server transfer now give each command two hours, the bound a source's own step already had, and a database load

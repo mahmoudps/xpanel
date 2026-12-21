@@ -1017,6 +1017,13 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             let _ = store.delete_plan(p, &opts);
         }
     };
+    let chosen_plan = store
+        .get_plan(plan_id)?
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "plan not found"))?;
+    if let Some(e) = plan_shortfall(&chosen_plan.name, &chosen_plan.caps, &plan) {
+        drop_created();
+        return Err(e);
+    }
     let made = store.create_account(
         &NewAccount {
             username: username.clone(),
@@ -1093,6 +1100,63 @@ fn planned_redirect(domain: &Value) -> Option<DomainRedirect> {
         to: r["to"].as_str()?.to_owned(),
         code: u16::try_from(r["code"].as_u64()?).ok()?,
     })
+}
+
+/// What the import would make past the caps of plan `name`, as a refusal before anything is
+/// saved: the store refuses only the record that crosses a cap, once those before it are saved,
+/// and names no more than its own count.
+fn plan_shortfall(name: &str, caps: &xpanel_core::PlanCaps, plan: &Value) -> Option<XpanelError> {
+    let domains = |kind: &str| {
+        list_ref(&plan["domains"])
+            .filter(|d| d["kind"] == kind)
+            .count()
+    };
+    let mailboxes = list_ref(&plan["mailboxes"]).count();
+    // A mailbox that keeps an FTP folder is an FTP login too.
+    let ftp = list_ref(&plan["ftpAccounts"]).count()
+        + list_ref(&plan["mailboxes"])
+            .filter(|m| m["ftpDir"].is_string())
+            .count();
+    let short: Vec<(&str, u64, u64)> = [
+        ("addonDomains", caps.addon_domains, domains("addon")),
+        ("aliasDomains", caps.alias_domains, domains("alias")),
+        ("subdomains", caps.subdomains, domains("subdomain")),
+        ("mailboxes", caps.mailboxes, mailboxes),
+        ("ftpAccounts", caps.ftp_accounts, ftp),
+        (
+            "databases",
+            caps.databases,
+            list_ref(&plan["databases"]).count(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, cap, needed)| match cap {
+        Limit::Bounded(allowed) if needed as u64 > allowed => Some((key, needed as u64, allowed)),
+        _ => None,
+    })
+    .collect();
+    if short.is_empty() {
+        return None;
+    }
+    let needs = short
+        .iter()
+        .map(|(key, needed, allowed)| format!("{key} {needed} > {allowed}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut e = unchanged(
+        ErrorCode::LimitExceeded,
+        format!(
+            "plan {name} cannot hold this account: {needs}; choose a plan with room or raise its limits"
+        ),
+    );
+    e.detail.insert(
+        "planShortfall".to_owned(),
+        short
+            .iter()
+            .map(|(cap, needed, allowed)| json!({ "cap": cap, "needed": needed, "allowed": allowed }))
+            .collect(),
+    );
+    Some(e)
 }
 
 /// The plan the archive names: the plan of that name here, or a new one with the archive's disk,
@@ -2231,6 +2295,46 @@ mod tests {
         ] {
             assert!(planned_redirect(&domain).is_none(), "{domain}");
         }
+    }
+
+    #[test]
+    fn a_plan_too_small_for_the_account_is_refused_with_every_count_it_lacks() {
+        let mut caps = crate::default_plan_caps();
+        caps.addon_domains = Limit::Bounded(5);
+        caps.databases = Limit::Bounded(2);
+        caps.ftp_accounts = Limit::Bounded(1);
+        caps.subdomains = Limit::Unlimited;
+        let domain = |kind: &str| json!({ "kind": kind });
+        let mut plan = json!({
+            "domains": [domain("primary")],
+            "databases": [{}, {}],
+            "mailboxes": [{ "ftpDir": "public_html" }, {}],
+            "ftpAccounts": [],
+        });
+        assert!(plan_shortfall("default", &caps, &plan).is_none());
+        for _ in 0..8 {
+            plan["domains"]
+                .as_array_mut()
+                .unwrap()
+                .push(domain("addon"));
+        }
+        plan["domains"]
+            .as_array_mut()
+            .unwrap()
+            .push(domain("subdomain"));
+        plan["ftpAccounts"] = json!([{}]);
+        let e = plan_shortfall("default", &caps, &plan).unwrap();
+        assert_eq!(e.code, ErrorCode::LimitExceeded);
+        assert_eq!(
+            e.message,
+            "plan default cannot hold this account: addonDomains 8 > 5, ftpAccounts 2 > 1; \
+             choose a plan with room or raise its limits"
+        );
+        assert_eq!(e.detail["stateChanged"], false);
+        assert_eq!(
+            e.detail["planShortfall"][0],
+            json!({ "cap": "addonDomains", "needed": 8, "allowed": 5 })
+        );
     }
 
     #[test]
