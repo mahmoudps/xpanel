@@ -39,8 +39,22 @@ CTL_BIN="${XPANEL_CTL_BIN:-}"
 AGENT_GID="ALLOCATED_AT_INSTALL"
 BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ).$$"
 MANAGEMENT_TLS_ARGS=()
+MIGRATE_IN_PLACE=0
+INPLACE_ARGS=()
+INSTALLER_ARGS=()
 
 for arg in "$@"; do
+  case "$arg" in
+    --migrate-in-place)
+      MIGRATE_IN_PLACE=1
+      continue
+      ;;
+    --cleanup-after-verify|--no-auto-rollback)
+      INPLACE_ARGS+=("$arg")
+      continue
+      ;;
+  esac
+  [[ "$arg" == --dry-run ]] || INSTALLER_ARGS+=("$arg")
   case "$arg" in
     --dry-run)
       DRY_RUN=1
@@ -129,7 +143,7 @@ for arg in "$@"; do
       MANAGEMENT_TLS_ARGS+=("$arg")
       ;;
     --help|-h)
-      echo "Usage: $0 [--dry-run] [--new-install|--resume-prepared --artifact=FILE --sha256=HEX --signing-key=FILE --key-id=ID] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms]"
+      echo "Usage: $0 [--dry-run] [--migrate-in-place [--cleanup-after-verify] [--no-auto-rollback]] [--new-install|--resume-prepared --artifact=FILE --sha256=HEX --signing-key=FILE --key-id=ID] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms]"
       exit 0
       ;;
     *)
@@ -157,6 +171,23 @@ resolve_ctl_bin() {
   done
   return 1
 }
+
+# A server that runs another control panel, or none, becomes an xPanel server on the same machine. The
+# in-place engine plans it, then runs it, and installs xPanel through this script with --new-install and
+# the options given here (docs/IN-PLACE-MIGRATION.md).
+if [[ "$MIGRATE_IN_PLACE" -eq 1 ]]; then
+  [[ "$NEW_INSTALL" -eq 0 ]] || { echo "ERROR: --migrate-in-place installs xPanel itself; leave out --new-install and --resume-prepared." >&2; exit 1; }
+  CTL_BIN="${XPANEL_CTL_BIN:-$SCRIPT_DIR/../rust/bin/xpanel-ctl}"
+  [[ -x "$CTL_BIN" ]] || { echo "ERROR: --migrate-in-place runs from an extracted release: $CTL_BIN is missing." >&2; exit 1; }
+  apply_args=(inplace apply "${INPLACE_ARGS[@]}")
+  [[ "$DRY_RUN" -eq 0 ]] || apply_args+=(--dry-run)
+  "$CTL_BIN" inplace plan
+  exec "$CTL_BIN" "${apply_args[@]}" -- "${INSTALLER_ARGS[@]}"
+fi
+if ((${#INPLACE_ARGS[@]})); then
+  echo "ERROR: ${INPLACE_ARGS[0]} belongs to --migrate-in-place." >&2
+  exit 1
+fi
 
 if [[ "$NEW_INSTALL" -eq 0 && ( -n "$ARTIFACT_PATH" || -n "$ARTIFACT_SHA256" || -n "$DNS_ADDRESS" || -n "$KERNEL_SNAPSHOT" ) ]]; then
   echo "ERROR: Explicit release trust and DNS address options require --new-install." >&2
