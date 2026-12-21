@@ -831,16 +831,20 @@ async function runAxeAndGeometryAudit(page, expected) {
 
 // The disposable Rust fixture has no Dovecot or per-account DAV socket. Only the
 // engine's explicit read-only response can account for a browser resource error.
-function collectMailAvailability(page, fixtureOrigin) {
+// The reply body is read in Node before the page gets it: a body read from the browser can be
+// gone once the page moves on.
+async function collectMailAvailability(page, fixtureOrigin) {
   const reads = new Set(['/api/webmail/folders', '/api/webmail/inbox', '/api/webmail/contacts', '/api/webmail/contact-groups'])
   const replies = []
   const notices = []
-  page.on('response', response => {
-    const url = new URL(response.url())
-    if (url.origin !== fixtureOrigin || !reads.has(url.pathname) || response.request().method() !== 'GET' || response.ok()) return
-    replies.push(response.json().catch(() => ({})).then(body => ({
-      url: response.url(), status: response.status(), code: body.code, changed: body.stateChanged,
-    })))
+  await page.route(url => url.origin === fixtureOrigin && reads.has(url.pathname), async route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const response = await route.fetch()
+    if (!response.ok()) {
+      const body = await response.json().catch(() => ({}))
+      replies.push({ url: response.url(), status: response.status(), code: body.code, changed: body.stateChanged })
+    }
+    await route.fulfill({ response })
   })
   return {
     resourceNotice(message) {
@@ -849,7 +853,7 @@ function collectMailAvailability(page, fixtureOrigin) {
       return true
     },
     async verify() {
-      const results = await Promise.all(replies)
+      const results = replies
       const pending = results.map(result => result.url)
       for (const result of results) {
         assert.equal(result.status, 409)
@@ -1028,7 +1032,7 @@ export async function runSpaSmoke({
     try {
       const page = await authContext.newPage()
       page.setDefaultTimeout(10_000)
-      const mailAvailability = rustFixture && surface === 'xmail' ? collectMailAvailability(page, rustFixture.mailBaseUrl) : null
+      const mailAvailability = rustFixture && surface === 'xmail' ? await collectMailAvailability(page, rustFixture.mailBaseUrl) : null
       const collectors = await attachErrorCollectors(page, mailAvailability)
 
       await page.goto(`${targetOrigin}/login?lang=en&theme=light`, { waitUntil: 'networkidle' })
