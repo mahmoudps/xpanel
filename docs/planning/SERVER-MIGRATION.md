@@ -1182,3 +1182,150 @@ with prefixing off name them freely, so an import that moved every name into `<a
 - The cPanel account sign-in and the source with no panel still offer only `<user>_` databases to choose from.
 - The readers' own tests for Plesk and CyberPanel still expect the old names.
 - Not run on the lab machines yet: a Plesk and a CyberPanel import whose sites answer with no edit.
+
+## 18. In-place migration engine (2026-12-21)
+
+Goal (2026-12-21): one deterministic, resumable and reversible engine that turns a live server running
+cPanel & WHM, DirectAdmin, Plesk, HestiaCP (or VestaCP), CyberPanel or no panel into an xPanel server on the same
+machine. It keeps every site's files, mail and databases where they lie (no copy where a rename or the running
+database server serves), proves the result, rolls back by itself when a critical check fails, and removes the old
+panel only on request (`cleanup`) or with `--cleanup-after-verify`.
+
+It replaces `scripts/convert-server.sh` (section 15), which copies every account through a backup and an import and
+cannot go back without a machine snapshot. The script, its test, its release entry and [CONVERT.md](../CONVERT.md)
+are removed in the change that lands the engine; until then section 15 describes what ships.
+
+### 18.1 Commands
+
+`xpanel-ctl inplace <command>` from the extracted release, as root. `scripts/install.sh --migrate-in-place` runs
+`plan`, prints it and then `apply`, passing `--dry-run`, `--cleanup-after-verify` and `--no-auto-rollback` through.
+
+| Command | Changes the server |
+|---|---|
+| `detect [--json]` | no |
+| `plan [--json]` | no: the read-only preflight and the whole plan |
+| `apply [--run-id ID] [--dry-run] [--cleanup-after-verify] [--no-auto-rollback] -- <installer options>` | yes |
+| `status [ID] [--json]` | no |
+| `verify ID [--json]` | no: runs the checks again and records them |
+| `rollback ID` | yes: puts back what the journal records, newest first |
+| `cleanup ID [--dry-run]` | yes: removes the quarantined panel, then the final verification |
+
+The invocation is the authorization: no command asks a question, records an approval or waits for one. A dry run
+(`apply --dry-run`, `cleanup --dry-run`) makes every check of the real run and prints each action in order; it
+writes nothing outside the journal's own folder.
+
+### 18.2 The journal
+
+`/var/lib/xpanel-inplace/journal.sqlite` (folder 0700, file 0600), SQLite through the workspace's bundled
+`rusqlite`, opened with `journal_mode=WAL` and `synchronous=FULL`. It exists before xPanel is installed, so it is
+not xPanel's control database; after the cutover xPanel reads it through the agent (root) for xWHM.
+
+- `runs`: id (UUID), created, panel, panel version, system, options, the plan as JSON with its SHA-256, phase, state
+  (`RunState`).
+- `steps`: run, sequence, phase, name, state (`StepState`), started, ended, detail, error and the step's `Undo`.
+  A step that changes the server writes its row with its `Undo` **before** it acts (`started`) and marks it `done`
+  after. A resumed run does a `started` step again, so every step is idempotent: it checks what is already true
+  before it acts.
+- `checks`: run, pass (`before`, `after`, `final`), and each `Check`.
+- `snapshot_files`: run, path, SHA-256, mode, size.
+
+One run holds the lock (`flock` on `/run/xpanel-inplace.lock`); a second command that changes the server refuses at
+once. `status`, `plan` and `detect` take no lock.
+
+### 18.3 Phases
+
+0. **Preflight** (read-only). Detects the panel by its marker files (and refuses two), its version, the system and
+   whether the installer supports it, a container, the web, PHP, mail, database, DNS and firewall servers, free
+   space and what listens on 80, 443, 25, 465, 587, 993, 995, 53, 2083, 2087 and 2096. Lists every account with its
+   domains, mailboxes, forwarders, DKIM keys, databases and their users, zones, certificates, scheduled jobs, FTP
+   users and package, and the hosting packages and server settings. Each password is classified by scheme
+   (`HashScheme`) and never read out. The plan says what is adopted where it lies, what is written again, what is
+   retired, each notice and each refusal. A refusal (unsupported system, two panels, a container, too little space,
+   a mount point among the folders that move, no way to sign in afterwards) ends `apply` before phase 1.
+1. **Snapshot** in `/var/backups/xpanel-inplace/<run>/` (0700, files 0600): an archive of the panel's settings and
+   records, the web, PHP, mail, DNS and firewall settings, `/etc/passwd`, `group`, `shadow` and `gshadow`, the cron
+   spools, the certificates and the list of enabled and active units; a dump of the panel's own database (`psa`,
+   `cyberpanel`, DirectAdmin's and cPanel's records are files); the package files of every package the cutover
+   removes, fetched from the system's sources (`apt-get download`, `dnf download`), so a rollback reinstalls them
+   with no network; the owner and group of every adopted tree. `manifest.sha256` lists each file; the phase ends by
+   reading every file back against it.
+2. **Stage**, while the old panel keeps serving. The release is extracted and verified, and the installer's own dry
+   run accepts it with the options it will get. Each account is read by the panel readers of sections 12 to 14 from
+   the live tree, as an archive of it would be read, into the plan an import takes; a refusal of the reader is the
+   run's refusal. The package transaction is simulated (removal of the old panel's packages, install of xPanel's).
+   Where the servers xPanel configures are already installed (HestiaCP and a server with no panel use the system's
+   own nginx, Apache, Exim, Dovecot and BIND), the rendered settings are checked by those programs in a staging
+   folder (`nginx -t -c`, `apachectl -t -f`, `exim -bV -C`, `doveconf -n -c`, `named-checkzone`) before anything
+   live changes; elsewhere the same checks run in phase 3 after the packages are in place and before any service
+   starts, and a failure there is a rollback.
+3. **Cutover**, the only phase that stops a site. Every site, mailbox and database is probed (the `before` pass).
+   The panel's monitor, its daemons and its web, mail, FTP and scheduler units stop and are disabled. The panel's own
+   folders move into `/var/lib/xpanel-inplace/quarantine/<run>/` (a rename; on another filesystem a folder
+   `.xpanel-inplace-quarantine/` at its mount point). Conflicting packages are removed, xPanel is installed
+   (`install.sh --new-install` with the roles the panel served; an existing MariaDB data folder is kept, as the
+   installer already does), and every account is adopted (18.4). Services start in order: databases, DNS, mail,
+   PHP and web, then xPanel's portals.
+4. **Verify**: the `after` pass. xPanel on 2083, xWHM on 2087 and xMail on 2096 answer their health routes; each
+   site answers as before over HTTP and HTTPS with a certificate valid for its name; each database answers and its
+   users' grants are there; each zone resolves on the server's address; SMTP and IMAP answer and Dovecot finds each
+   mailbox (`doveadm user`); each mailbox counts the messages it had. A site answer, a database, a portal or a
+   mailbox count that differs is critical; a check that was `not probed` before is reported and never passed.
+   Then the **mapping report** (owner, 2026-12-21): for every account, each item as the source had it and as xPanel
+   has it now, read from xPanel's saved state and the servers, never from the plan alone: the owner (reseller),
+   shell access, every limit (the panel's name and value and the plan limit it became), every feature or
+   permission, each domain with its kind and document root, each mailbox with its quota, message count and
+   autoresponder, each forwarder, each database with its users, their plugins and their grants, FTP users,
+   scheduled jobs, zones and certificates, and how each links to the account. Each row is `same`, `converted` (with
+   how: a renamed database, a limit in other units) or `not-carried` (with the reason and the review's code). A
+   mailbox, database, database user, grant, domain or limit not carried is critical. A
+   critical failure rolls back (18.5) unless `--no-auto-rollback`, and the report names each failure.
+5. **Cleanup**, on request or with `--cleanup-after-verify` once phase 4 passed. Removes the quarantine folders, the
+   cached packages, the old panel's package sources, cron lines and units, and its own databases. It never touches a
+   path below an adopted home, a mail folder, an account's database, an active certificate or xPanel's own files:
+   each path it would remove is checked against those lists first, and one that falls inside them stops it. The
+   final verification runs right after (`final` pass) and its result is the run's.
+
+### 18.4 Adoption, not copy
+
+- **Files.** An account's home becomes the xPanel account's home by a rename on the same filesystem
+  (`/home/<user>` stays where it is; a Plesk `/var/www/vhosts/<domain>` moves to `/home/<user>`). The readers'
+  changes (an `.htaccess` that answers 500 here, a Maildir folder name, a link into the old home, the old panel's
+  leftovers to the account's Trash) are applied in place, each one small. Owner and group are set to the new
+  account's user; the snapshot keeps the old ones. A home on another filesystem than `/home` is a refusal in the
+  plan, never a copy.
+- **Mail.** Maildirs are renamed into the account's `mail/<domain>/<local>/`; message files keep their names.
+- **No copy of data.** Decision 2026-12-21: the files and the databases are already on the server, so the
+  migration takes no backup of them; it restructures them where they lie into xPanel's layout, losing nothing, and
+  removes the old panel's leftovers once everything is proven to work. The snapshot holds settings, identity files,
+  package files and owner lists, never a home, a mail folder or a database's data.
+- **Databases.** The data folder stays and the server keeps running on it when its packages stay (HestiaCP and a
+  server with no panel use the system's MariaDB). A database whose name xPanel's rules give another name (section
+  17) is restructured in place: the new database is created with the old one's character set and collation, every
+  table moves with `RENAME TABLE old.t TO new.t` (a change of the data dictionary, no copy of rows), views,
+  routines, triggers and events are created again from their `SHOW CREATE` text under the new name, the grants
+  follow, the counts of tables and rows are compared, and only then is the empty old database dropped. A failure
+  on the way renames the tables back. When the cutover replaces the packages, the new server must be the
+  same major and minor version or newer, and it opens the same data folder; newer runs `mariadb-upgrade` in place.
+  No dump is taken: a server may have no backup and no room for a second copy (owner, 2026-12-21). A rollback
+  therefore never downgrades the database server: it keeps the newer server and the old panel connects to it, and
+  the plan says so. Another engine (MySQL 8, whose data folder MariaDB cannot open) is a refusal that names the
+  server-to-server move, which needs no room on this server. Database users keep their hashes and plugins.
+- **Passwords** stay as their hashes where `HashScheme::kept`; every other one is named and set again.
+
+### 18.5 Rollback
+
+`rollback` (and the automatic one) reads the run's steps newest first and runs each `Undo`: xPanel's units stop and
+are disabled and what its installer added is removed; the cached packages are installed again; settings and
+identity files come back from the snapshot archive (the database server's packages stay, 18.4); renamed trees are renamed back and given back to their owners;
+the old panel's units are enabled and started as the snapshot recorded them. The `before` probes are then taken
+again and compared, and the run ends `rolled-back`, or `rollback-failed` naming each step left with its error.
+Rollback is possible until `cleanup` removed the quarantine; after that the snapshot's packages and archive are
+gone with it, and `rollback` refuses.
+
+### 18.6 Verified and open
+
+Built in parallel parts that share `xpanel-lifecycle/src/inplace/model.rs`: the journal, the phases and the CLI; the
+six detectors and planners with fixture trees; the adoption import; the checks; the API and the xWHM view; the
+installer option. Each part's tests run against fixture trees and a stand-in `Host`. A run on a lab server of each
+panel (test servers) is the qualification; until it is recorded here the engine is not offered for a server of
+your own without a machine snapshot.

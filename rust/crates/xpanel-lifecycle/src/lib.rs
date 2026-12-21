@@ -2,6 +2,7 @@
 //! management TLS, release verification and installation transitions.
 
 pub mod error;
+pub mod inplace;
 pub mod kernel_quota;
 pub mod release;
 #[cfg(test)]

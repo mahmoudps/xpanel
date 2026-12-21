@@ -1,0 +1,544 @@
+//! The shapes every part of an in-place migration shares: what was found on the server, the plan,
+//! the phases of a run and the checks that decide whether it stands. Serialized in camelCase for
+//! the journal, `--json` and the API.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// The control panel a server runs, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Panel {
+    Cpanel,
+    Directadmin,
+    Plesk,
+    /// HestiaCP, and VestaCP, which keeps the same records below `/usr/local/vesta`.
+    Hestia,
+    Cyberpanel,
+    /// No panel: web server sites, Linux users, databases and certificates as they are.
+    Generic,
+}
+
+impl Panel {
+    pub const ALL: [Panel; 6] = [
+        Panel::Cpanel,
+        Panel::Directadmin,
+        Panel::Plesk,
+        Panel::Hestia,
+        Panel::Cyberpanel,
+        Panel::Generic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Panel::Cpanel => "cPanel & WHM",
+            Panel::Directadmin => "DirectAdmin",
+            Panel::Plesk => "Plesk",
+            Panel::Hestia => "HestiaCP",
+            Panel::Cyberpanel => "CyberPanel",
+            Panel::Generic => "no control panel",
+        }
+    }
+}
+
+/// What the server is, read without changing anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detection {
+    pub panel: Panel,
+    /// The panel's own version text; None for `Generic` or when the panel does not say.
+    pub panel_version: Option<String>,
+    /// Every other panel whose marker is present: more than one panel is a refusal.
+    pub also_present: Vec<Panel>,
+    pub os: OsFacts,
+    pub stack: Stack,
+    /// Free space on each filesystem the migration writes to, in bytes.
+    pub free_bytes: Vec<FreeSpace>,
+    /// What listens on the ports xPanel takes, as `ss -ltnp` names it.
+    pub ports: Vec<PortUse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsFacts {
+    /// `ID` and `VERSION_ID` of `/etc/os-release`.
+    pub id: String,
+    pub version_id: String,
+    /// Whether xPanel's installer supports this system.
+    pub supported: bool,
+    /// A container (LXC, OpenVZ, Docker): xPanel needs its own kernel.
+    pub container: Option<String>,
+}
+
+/// The servers that serve the sites, mail, DNS and databases now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stack {
+    /// `apache`, `nginx`, `openlitespeed`, `litespeed`, as running or installed.
+    pub web: Vec<String>,
+    /// PHP versions installed, as `8.3`.
+    pub php: Vec<String>,
+    /// `exim`, `postfix`, `dovecot`, `courier`.
+    pub mail: Vec<String>,
+    /// `mariadb 10.11.8`, `mysql 8.0.36`, `postgresql 16`.
+    pub databases: Vec<String>,
+    /// `bind`, `powerdns`.
+    pub dns: Vec<String>,
+    /// `firewalld`, `csf`, `ufw`, `iptables`, `nftables`.
+    pub firewall: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreeSpace {
+    pub path: PathBuf,
+    pub free_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortUse {
+    pub port: u16,
+    pub program: String,
+}
+
+/// Every hosted thing of the server, as the panel (or the system) lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Inventory {
+    pub accounts: Vec<Account>,
+    /// Hosting packages (plans) by name, with the limits the panel stores, as text.
+    pub packages: Vec<HostingPackage>,
+    /// Server-wide settings kept for review: the panel's files that hold them.
+    pub settings_files: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    /// The Linux user that owns the account's files.
+    pub user: String,
+    pub home: PathBuf,
+    pub package: Option<String>,
+    /// The reseller that owns the account; None when root does.
+    pub owner: Option<String>,
+    pub suspended: bool,
+    /// Shell access as the panel grants it (`none`, `jailed`, `full`).
+    pub shell: String,
+    /// The account's limits as the panel stores them (disk, bandwidth, domains, mailboxes, databases ...), each
+    /// with the panel's own name and value, and the xPanel name it maps to.
+    pub limits: Vec<Limit>,
+    /// Features the panel switched on or off for the account (its feature list or permissions).
+    pub features: Vec<Feature>,
+    pub domains: Vec<Domain>,
+    pub mailboxes: Vec<Mailbox>,
+    pub forwarders: Vec<Forwarder>,
+    pub databases: Vec<Database>,
+    pub database_users: Vec<DatabaseUser>,
+    pub zones: Vec<String>,
+    pub certificates: Vec<Certificate>,
+    pub cron_jobs: Vec<String>,
+    pub ftp_users: Vec<FtpUser>,
+    /// The account's own password: SSH, FTP and the panel sign-in.
+    pub password: Option<HashScheme>,
+    /// Bytes below the home, as `du` counts them.
+    pub disk_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Domain {
+    pub name: String,
+    /// `primary`, `addon`, `subdomain`, `alias`, `redirect`.
+    pub kind: String,
+    /// The domain a subdomain, alias or redirect belongs to; None for a primary or addon domain.
+    pub parent: Option<String>,
+    pub doc_root: Option<PathBuf>,
+    pub wildcard: bool,
+    pub php: Option<String>,
+    /// DKIM selector when the domain signs its mail.
+    pub dkim_selector: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mailbox {
+    pub address: String,
+    /// The Maildir as it lies on the disk now.
+    pub maildir: PathBuf,
+    pub password: Option<HashScheme>,
+    /// None for no limit.
+    pub quota_bytes: Option<u64>,
+    pub messages: Option<u64>,
+    pub autoresponder: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Forwarder {
+    pub address: String,
+    pub to: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Database {
+    pub name: String,
+    /// `mariadb`, `mysql` or `postgresql`.
+    pub engine: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseUser {
+    pub name: String,
+    pub host: String,
+    /// `mysql_native_password`, `caching_sha2_password`, `ed25519`, `scram-sha-256`.
+    pub plugin: String,
+    pub grants: Vec<Grant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grant {
+    pub database: String,
+    /// `ALL PRIVILEGES` or the privileges in the order SHOW GRANTS gives them.
+    pub privileges: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limit {
+    /// The panel's own name (`QUOTA`, `MAXADDON`, `bandwidth`).
+    pub source_name: String,
+    /// As the panel stores it; `unlimited` for no limit.
+    pub source_value: String,
+    /// The plan limit it becomes here (`diskMb`, `addonDomains` ...); None when xPanel has none.
+    pub xpanel_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Feature {
+    pub source_name: String,
+    pub enabled: bool,
+    /// The xPanel feature it becomes; None when xPanel has none.
+    pub xpanel_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Certificate {
+    pub domain: String,
+    pub path: PathBuf,
+    /// RFC 3339; None when it could not be read.
+    pub not_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FtpUser {
+    pub name: String,
+    pub home: PathBuf,
+    pub password: Option<HashScheme>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostingPackage {
+    pub name: String,
+    pub limits: Vec<(String, String)>,
+}
+
+/// The scheme of a stored password hash, never the hash itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HashScheme {
+    Sha512Crypt,
+    Sha256Crypt,
+    Bcrypt,
+    Yescrypt,
+    Md5Crypt,
+    /// Plain text or a scheme this server cannot check: the password is set again.
+    Other,
+}
+
+impl HashScheme {
+    /// Whether the password keeps working here as it is.
+    pub fn kept(self) -> bool {
+        matches!(
+            self,
+            HashScheme::Sha512Crypt | HashScheme::Bcrypt | HashScheme::Yescrypt
+        )
+    }
+
+    /// The scheme of a crypt(3) hash by its prefix; None for an empty or locked one.
+    pub fn of(hash: &str) -> Option<HashScheme> {
+        let hash = hash.rsplit_once('}').map_or(hash, |(_, h)| h);
+        if hash.is_empty() || hash.starts_with(['!', '*']) {
+            return None;
+        }
+        Some(match hash.get(..3) {
+            Some("$6$") => HashScheme::Sha512Crypt,
+            Some("$5$") => HashScheme::Sha256Crypt,
+            Some("$y$") => HashScheme::Yescrypt,
+            Some("$1$") => HashScheme::Md5Crypt,
+            Some("$2a" | "$2b" | "$2y") => HashScheme::Bcrypt,
+            _ => HashScheme::Other,
+        })
+    }
+}
+
+/// What a run does, decided before anything changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub detection: Detection,
+    pub inventory: Inventory,
+    /// Kept where it lies: homes, mail, the database server's data. Each with its size.
+    pub adopted: Vec<PlanItem>,
+    /// Written again for xPanel: web, PHP, mail, DNS and TLS settings of every site.
+    pub converted: Vec<PlanItem>,
+    /// Stopped and disabled at the cutover, removed by `cleanup`.
+    pub retired: Retired,
+    /// What cannot be carried, each with its reason; the run goes on and says so.
+    pub notices: Vec<Notice>,
+    /// Reasons the run cannot start. Empty when it can.
+    pub refusals: Vec<Notice>,
+    /// Bytes the snapshot and the package cache need, against `detection.free_bytes`.
+    pub needed_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanItem {
+    pub what: String,
+    pub path: Option<PathBuf>,
+    pub bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Retired {
+    pub units: Vec<String>,
+    pub packages: Vec<String>,
+    pub package_sources: Vec<PathBuf>,
+    /// The panel's own folders and files: program, settings, cache, logs.
+    pub paths: Vec<PathBuf>,
+    pub system_users: Vec<String>,
+    /// The panel's own databases (`psa`, `cyberpanel`), never an account's.
+    pub databases: Vec<String>,
+    /// Lines of root's schedule that call the panel.
+    pub cron_mark: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    /// Stable kebab-case code, as the import review's.
+    pub code: String,
+    pub message: String,
+    pub subject: Option<String>,
+}
+
+/// The phases of a run, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Phase {
+    Preflight,
+    Snapshot,
+    Stage,
+    Cutover,
+    Verify,
+    Cleanup,
+}
+
+/// Where a run stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunState {
+    /// Planned or between phases; `apply --run-id` goes on.
+    Running,
+    /// A phase failed before the cutover: the server is as it was.
+    Failed,
+    /// xPanel serves and every critical check passed; the old panel is quarantined.
+    Verified,
+    /// The cutover or the verification failed and the run was rolled back.
+    RolledBack,
+    /// A rollback that did not finish: the journal names each step left.
+    RollbackFailed,
+    /// The old panel is removed and the final verification passed.
+    Cleaned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StepState {
+    /// Written before the step changes anything; a resumed run does it again.
+    Started,
+    Done,
+    Failed,
+    /// Its undo ran during a rollback.
+    Undone,
+}
+
+/// What puts back what one step changed. Written to the journal before the step runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum Undo {
+    /// Nothing changed that a rollback must put back.
+    None,
+    /// Rename `to` back to `from`.
+    Rename { from: PathBuf, to: PathBuf },
+    /// Restore these paths from the snapshot's archive.
+    Restore { paths: Vec<PathBuf> },
+    /// Enable and start these units again, as the snapshot lists their states.
+    Units { units: Vec<String> },
+    /// Install these packages again from the snapshot's package cache.
+    Packages { packages: Vec<String> },
+    /// Give these trees back to their owners, as the snapshot's ownership list records.
+    Owners { paths: Vec<PathBuf> },
+    /// Stop and disable xPanel's units and remove what its installer put in place.
+    Install,
+}
+
+/// One check of the server, before or after the cutover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Check {
+    /// `portal`, `site`, `tls`, `database`, `dns`, `smtp`, `imap`, `mailbox`, `cleanup`.
+    pub kind: String,
+    pub subject: String,
+    pub state: CheckState,
+    /// A failed critical check rolls the run back (unless `--no-auto-rollback`).
+    pub critical: bool,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckState {
+    Passed,
+    Failed,
+    /// The server before gave no answer to compare with: never counted as passed.
+    NotProbed,
+}
+
+/// One item of an account, as the source had it and as xPanel has it after the cutover: the
+/// mapping report every verification writes for each account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mapping {
+    pub account: String,
+    /// `account`, `owner`, `shell`, `limit`, `feature`, `domain`, `mailbox`, `quota`, `forwarder`,
+    /// `autoresponder`, `database`, `database-user`, `grant`, `ftp`, `cron`, `zone`, `certificate`.
+    pub kind: String,
+    /// The item's name at the source (`info@a.test`, `bob_wp`, `MAXADDON`).
+    pub subject: String,
+    pub source: Option<String>,
+    pub xpanel: Option<String>,
+    pub state: MappingState,
+    /// Why it is converted or not carried; the import review's code where there is one.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MappingState {
+    /// The same value here.
+    Same,
+    /// Carried in xPanel's form (a renamed database, a limit in other units); `note` says how.
+    Converted,
+    /// Not here; `note` says why. A critical item not carried fails the verification.
+    NotCarried,
+}
+
+/// What a panel installs and owns, read on a lab server of that panel. `Generic` owns nothing.
+/// Paths are absolute server paths; a pattern may end in `*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelFacts {
+    pub panel: Panel,
+    /// Present only where the panel is installed.
+    pub markers: &'static [&'static str],
+    /// The file that names the panel's version, read by the panel's own rule.
+    pub version_file: Option<&'static str>,
+    /// What starts a stopped service again; stopped first (cPanel's `tailwatchd`).
+    pub monitor_units: &'static [&'static str],
+    /// The panel's own daemons.
+    pub units: &'static [&'static str],
+    /// The panel's own packages, as patterns of the system's package manager.
+    pub packages: &'static [&'static str],
+    pub package_sources: &'static [&'static str],
+    /// The panel's program, settings, cache and log folders: quarantined at the cutover, never
+    /// a home, a mail folder or a database's data.
+    pub paths: &'static [&'static str],
+    pub system_users: &'static [&'static str],
+    /// The panel's own databases.
+    pub databases: &'static [&'static str],
+    /// Server settings kept in the snapshot for review.
+    pub settings: &'static [&'static str],
+    /// A line of root's schedule that holds this text is the panel's.
+    pub cron_mark: Option<&'static str>,
+    /// The lab server the lists were read on; None when they are not read on one yet.
+    pub measured: Option<&'static str>,
+}
+
+/// The server a run works on: its files below `root` and the programs it runs. Tests give a
+/// fixture tree and a stand-in for the programs; nothing else reaches the host.
+pub trait Host {
+    /// `/` on a live server.
+    fn root(&self) -> &Path;
+
+    /// Runs `argv[0]` with the rest as arguments, never through a shell. Standard input is
+    /// `input` when given. Returns the exit status and the output.
+    fn run(&self, argv: &[&str], input: Option<&[u8]>) -> std::io::Result<Output>;
+
+    /// `rel` (an absolute server path such as `/etc/os-release`) below `root`.
+    fn path(&self, rel: &Path) -> PathBuf {
+        self.root().join(rel.strip_prefix("/").unwrap_or(rel))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    pub status: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Output {
+    pub fn ok(&self) -> bool {
+        self.status == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hash_is_named_by_its_scheme_and_only_the_checkable_ones_are_kept() {
+        for (hash, scheme, kept) in [
+            ("$6$salt$x", Some(HashScheme::Sha512Crypt), true),
+            (
+                "{SHA512-CRYPT}$6$salt$x",
+                Some(HashScheme::Sha512Crypt),
+                true,
+            ),
+            ("$y$j9T$salt$x", Some(HashScheme::Yescrypt), true),
+            ("{BLF-CRYPT}$2y$10$x", Some(HashScheme::Bcrypt), true),
+            ("$1$salt$x", Some(HashScheme::Md5Crypt), false),
+            ("$5$salt$x", Some(HashScheme::Sha256Crypt), false),
+            ("{PLAIN}secret", Some(HashScheme::Other), false),
+        ] {
+            assert_eq!(HashScheme::of(hash), scheme, "{hash}");
+            assert_eq!(scheme.unwrap().kept(), kept, "{hash}");
+        }
+        for locked in ["", "!", "!$6$x", "*"] {
+            assert_eq!(HashScheme::of(locked), None, "{locked}");
+        }
+    }
+}
