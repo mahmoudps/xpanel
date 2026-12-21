@@ -474,12 +474,48 @@ pub fn hash_service_password(password: &str) -> String {
     format!("{{SHA512-CRYPT}}{}", sha512_crypt_hash(password))
 }
 
+/// Whether an import keeps this source password hash: SHA-512-crypt, or bcrypt at a cost this
+/// server checks within a sign-in. Dovecot and Pure-FTPd read both; this server checks both.
+pub fn movable_service_hash(hash: &str) -> bool {
+    hash.starts_with("{SHA512-CRYPT}$6$")
+        || hash
+            .strip_prefix("{BLF-CRYPT}")
+            .is_some_and(|h| bcrypt_cost(h).is_some())
+}
+
+const BCRYPT_MAX_COST: u32 = 13;
+
+/// The cost of a `$2a$`, `$2b$` or `$2y$` hash this server accepts.
+fn bcrypt_cost(hash: &str) -> Option<u32> {
+    let rest = ["$2a$", "$2b$", "$2y$"]
+        .iter()
+        .find_map(|p| hash.strip_prefix(p))?;
+    let (cost, body) = rest.split_once('$')?;
+    let cost = (cost.len() == 2)
+        .then(|| cost.parse::<u32>().ok())
+        .flatten()?;
+    let crypt64 = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'/';
+    ((4..=BCRYPT_MAX_COST).contains(&cost) && body.len() == 53 && body.bytes().all(crypt64))
+        .then_some(cost)
+}
+
 pub async fn verify_service_password(password: &str, stored_hash: &str) -> Result<bool, ApiError> {
     if !valid_password(password) {
         return Ok(false);
     }
     if let Some(rest) = stored_hash.strip_prefix("{ARGON2ID}") {
         return verify_password_argon2id(password, rest).await;
+    }
+    if let Some(rest) = stored_hash.strip_prefix("{BLF-CRYPT}") {
+        if bcrypt_cost(rest).is_none() {
+            return Ok(false);
+        }
+        let (password, hash) = (password.to_owned(), rest.to_owned());
+        return tokio::task::spawn_blocking(move || {
+            bcrypt::verify(password, &hash).unwrap_or(false)
+        })
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "password check failed"));
     }
     if let Some(rest) = stored_hash.strip_prefix("{SHA512-CRYPT}") {
         let Some(after_prefix) = rest.strip_prefix("$6$") else {
@@ -3081,5 +3117,39 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_moved_bcrypt_hash_verifies_within_the_accepted_cost() {
+        // `doveadm pw -s BLF-CRYPT -r 5 -p Mail-pass-1`, the form HestiaCP stores.
+        let hash = format!(
+            "{{BLF-CRYPT}}{}",
+            bcrypt::hash_with_salt("Mail-pass-1", 5, *b"0123456789abcdef")
+                .unwrap()
+                .format_for_version(bcrypt::Version::TwoY)
+        );
+        assert!(hash.starts_with("{BLF-CRYPT}$2y$05$"), "{hash}");
+        assert!(super::movable_service_hash(&hash));
+        for (password, good) in [("Mail-pass-1", true), ("Mail-pass-2", false)] {
+            assert_eq!(
+                super::verify_service_password(password, &hash)
+                    .await
+                    .unwrap(),
+                good
+            );
+        }
+        // A cost that would stall a sign-in, and a hash of another shape, are not kept.
+        let slow = hash.replace("$2y$05$", "$2y$14$");
+        assert!(!super::movable_service_hash(&slow));
+        assert!(
+            !super::verify_service_password("Mail-pass-1", &slow)
+                .await
+                .unwrap()
+        );
+        assert!(!super::movable_service_hash("{BLF-CRYPT}$2y$05$short"));
+        assert!(!super::movable_service_hash("{MD5-CRYPT}$1$salt$hash"));
+        assert!(super::movable_service_hash(&super::hash_service_password(
+            "x"
+        )));
     }
 }

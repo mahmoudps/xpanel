@@ -1062,11 +1062,11 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     set_running(&id, true);
     let projected = project(rec);
     write_all(store, &imports)?;
-    // The account keeps its cPanel password when the archive holds its SHA-512 hash: the login
-    // checks it beside a password nobody knows, and the first login stores it as argon2id.
+    // The account keeps its source password when the archive holds a hash this server reads: the
+    // login checks it beside a password nobody knows, and the first login stores it as argon2id.
     let kept = plan["account"]["authString"]
         .as_str()
-        .filter(|h| h.starts_with("{SHA512-CRYPT}$6$"))
+        .filter(|h| crate::auth::movable_service_hash(h))
         .map(str::to_owned);
     Ok(json!({
         "account": Account::from(&account),
@@ -1364,11 +1364,12 @@ fn build(
             )
         })?
         .to_owned();
-    // A mailbox or FTP login keeps its source password when the archive holds its SHA-512 hash.
+    // A mailbox or FTP login keeps its source password when the archive holds a hash this server
+    // reads.
     let hash_of = |m: &Value| {
         m["authString"]
             .as_str()
-            .filter(|h| h.starts_with("{SHA512-CRYPT}$6$"))
+            .filter(|h| crate::auth::movable_service_hash(h))
             .map_or_else(|| mailbox_hash.clone(), str::to_owned)
     };
     let mailboxes = list(&plan["mailboxes"]);
