@@ -1900,27 +1900,16 @@ pub fn probe_dkim_outcome() -> serde_json::Value {
             Ok(_) => "signing",
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 // Check via runuser -u postfix if available
-                let mut ok = false;
-                for bin in ["/usr/sbin/runuser", "/usr/bin/runuser"] {
-                    if Path::new(bin).exists()
-                        && let Ok(out) = std::process::Command::new(bin)
-                            .args([
-                                "-u",
-                                "postfix",
-                                "--",
-                                "/usr/bin/test",
-                                "-r",
-                                OPENDKIM_SOCKET_PATH,
-                                "-a",
-                                "-w",
-                                OPENDKIM_SOCKET_PATH,
-                            ])
-                            .status()
-                    {
-                        ok = out.success();
-                        break;
-                    }
-                }
+                let ok =
+                    xpanel_os::access_probe_argv("postfix", &["-r", "-w"], OPENDKIM_SOCKET_PATH)
+                        .ok()
+                        .and_then(|argv| {
+                            std::process::Command::new(&argv[0])
+                                .args(&argv[1..])
+                                .status()
+                                .ok()
+                        })
+                        .is_some_and(|status| status.success());
                 if ok { "signing" } else { "refused" }
             }
             Err(_) => "refused",
@@ -2151,7 +2140,7 @@ pub async fn probe_host_capabilities_measured(
     executor: &LinuxHostExecutor,
     db: &dyn AgentDbPort,
     files_ready: bool,
-    os_family: OsFamily,
+    os: &xpanel_os::SupportedOs,
 ) -> serde_json::Value {
     let load_ok = executor
         .read_file("/proc/loadavg")
@@ -2179,13 +2168,12 @@ pub async fn probe_host_capabilities_measured(
         && Path::new("/var/lib/xpanel").is_dir()
         && db.host_operation_in_flight().await.is_ok();
 
-    let nginx_user = match os_family {
-        OsFamily::Debian => "www-data",
-        OsFamily::Rhel => "nginx",
-    };
+    // The installer grants the ACME webroot ACL to the profile's nginx user on every system.
     let mut acme_reachable = false;
     if Path::new("/var/lib/xpanel/acme").is_dir()
-        && let Ok(argv_list) = xpanel_os::profiles::acme_traverse_probe_argv(nginx_user)
+        && let Ok(profile) = xpanel_os::profile_for_supported_os(os)
+        && let Ok(argv_list) =
+            xpanel_os::profiles::acme_traverse_probe_argv(&profile.paths.nginx_user)
     {
         acme_reachable = true;
         for argv in argv_list {
@@ -2237,7 +2225,7 @@ pub async fn probe_host_capabilities_measured(
             awstats_ok,
             webalizer_ok,
         },
-        os_family,
+        os.family,
     )
 }
 

@@ -2396,6 +2396,25 @@ fn findmnt_field(field: &str, target: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// quota-tools 4.09 walks every mount with quota options and cannot stat a pseudo-filesystem's device:
+/// Ubuntu 26.04 mounts /tmp as tmpfs with usrquota, so each call warns once per such mount. Those lines
+/// name a device that is not a path, never the block device asked about; any other line stays unconfirmed.
+fn quota_stderr_is_clean(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .all(|line| {
+            line.strip_prefix("quotaon: Cannot stat() mounted device ")
+                .and_then(|rest| rest.strip_suffix(": No such file or directory"))
+                .is_some_and(|device| {
+                    !device.is_empty()
+                        && !device.starts_with('/')
+                        && !device.contains(char::is_whitespace)
+                })
+        })
+}
+
 fn observe_user_quota(filesystem: &str) -> Result<UserQuotaObservation> {
     let fs_path = validate_quota_filesystem(filesystem)?;
     let target = findmnt_field("TARGET", &fs_path)?;
@@ -2431,7 +2450,7 @@ fn observe_user_quota(filesystem: &str) -> Result<UserQuotaObservation> {
     };
     let status = if parsed != QuotaEnforcementStatus::Unavailable
         && res.code == expected_code
-        && res.stderr.trim().is_empty()
+        && quota_stderr_is_clean(&res.stderr)
     {
         parsed
     } else {
@@ -2750,6 +2769,20 @@ mod tests {
             fstab_with_user_quota(dup, "/home").unwrap_err().code(),
             "QUOTA_FSTAB_ENTRY_INVALID"
         );
+    }
+
+    #[test]
+    fn quota_state_reads_past_tmpfs_quota_mount_warnings() {
+        assert!(quota_stderr_is_clean(""));
+        // Ubuntu 26.04: /tmp is tmpfs with usrquota, and quotaon 4.09 warns about it on every call.
+        let tmpfs = "quotaon: Cannot stat() mounted device tmpfs: No such file or directory\n";
+        assert!(quota_stderr_is_clean(&tmpfs.repeat(2)));
+        assert!(!quota_stderr_is_clean(
+            "quotaon: Cannot stat() mounted device /dev/sda1: No such file or directory\n"
+        ));
+        assert!(!quota_stderr_is_clean(&format!(
+            "{tmpfs}quotaon: Quota format not supported in kernel.\n"
+        )));
     }
 
     #[test]

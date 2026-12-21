@@ -1663,23 +1663,41 @@ pub fn acme_traverse_acl_argv(nginx_user: &str) -> Result<Vec<String>> {
     ])
 }
 
+/// The argv that asks, as `user`, whether every check (`-r`, `-w`, `-x`) holds on `path`. The shell's
+/// own `test` asks the kernel, ACLs included; rust-coreutils' `/usr/bin/test` (Ubuntu 26.04) reads the
+/// mode bits only and refuses what an ACL grants.
+pub fn access_probe_argv(user: &str, checks: &[&str], path: &str) -> Result<Vec<String>> {
+    let user = assert_system_user(user, "probe user")?;
+    if checks.is_empty() || checks.iter().any(|c| !matches!(*c, "-r" | "-w" | "-x")) {
+        return Err(XpanelError::new(
+            ErrorCode::Validation,
+            format!("access checks must be -r, -w or -x: {checks:?}"),
+        ));
+    }
+    let script = checks
+        .iter()
+        .map(|c| format!("test {c} \"$1\""))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    Ok([
+        "/usr/sbin/runuser",
+        "-u",
+        user,
+        "--",
+        "/bin/sh",
+        "-c",
+        &script,
+        "sh",
+        path,
+    ]
+    .map(str::to_string)
+    .to_vec())
+}
+
 pub fn acme_traverse_probe_argv(nginx_user: &str) -> Result<Vec<Vec<String>>> {
-    let user = assert_system_user(nginx_user, "nginx user")?;
-    let run = |check: &str, path: &str| {
-        vec![
-            "/usr/sbin/runuser".to_string(),
-            "-u".to_string(),
-            user.to_string(),
-            "--".to_string(),
-            "/usr/bin/test".to_string(),
-            check.to_string(),
-            path.to_string(),
-        ]
-    };
     Ok(vec![
-        run("-x", ACME_PARENT),
-        run("-x", ACME_DIR),
-        run("-r", ACME_DIR),
+        access_probe_argv(nginx_user, &["-x"], ACME_PARENT)?,
+        access_probe_argv(nginx_user, &["-x", "-r"], ACME_DIR)?,
     ])
 }
 

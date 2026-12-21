@@ -1268,6 +1268,78 @@ fn el_pure_ftpd_conf_daemonizes_for_its_forking_unit() {
 }
 
 #[test]
+fn pure_ftpd_serves_the_default_certificate_and_restarts_for_new_start_options() {
+    use std::os::unix::fs::PermissionsExt;
+    use xpanel_agent::executor::HostAction;
+
+    let dir = TempStateDir::new("xpanel-state-ftp-tls");
+    seed_canonical_tree(dir.path());
+    let settings = paths::server_record(ServerRecord::Settings);
+    let mut server = read_json(dir.path(), &settings);
+    server["settings"]["ftp"] = json!({
+        "enabled": true, "tls": "required", "tlsCipherSuite": "HIGH", "anonymous": false, "anonymousUploads": false,
+        "maxIdleMinutes": 15, "maxConnections": 150, "maxConnectionsPerIp": 8,
+        "passivePorts": { "min": 30000, "max": 35000 }, "brokenClients": false, "listingLimit": 10000
+    });
+    write_json(dir.path(), &settings, &server);
+    let rocky = xpanel_os::SupportedOs {
+        family: xpanel_core::OsFamily::Rhel,
+        id: xpanel_os::SupportedOsId::Rocky,
+        version_id: "9.7".to_string(),
+        major: 9,
+        codename: String::new(),
+    };
+    let snapshot = FileDesiredStateStore::new(dir.path())
+        .read_snapshot()
+        .unwrap();
+    for (os, pem) in [
+        (ubuntu_noble(), "/etc/ssl/private/pure-ftpd.pem"),
+        (rocky, "/etc/pki/pure-ftpd/pure-ftpd.pem"),
+    ] {
+        let compiled =
+            xpanel_agent::compiler::compile_full_generation(&snapshot, &os, Some(dir.path()), None)
+                .unwrap();
+        let at = |want: &dyn Fn(&HostAction) -> bool| compiled.post_actions.iter().position(want);
+        let writes = at(&|a| matches!(a, HostAction::Exec { argv, .. } if argv.last().map(String::as_str) == Some(pem)))
+            .expect("the certificate file is written");
+        let starts = at(&|a| matches!(a, HostAction::Systemd { verb, unit } if verb == "start" && unit == "pure-ftpd"))
+            .expect("pure-ftpd starts");
+        assert!(writes < starts, "{pem}");
+        // This test host has no pure-ftpd configuration: what is rendered differs, so the daemon restarts.
+        if !std::path::Path::new("/etc/pure-ftpd").exists() {
+            assert!(at(&|a| matches!(a, HostAction::Systemd { verb, unit } if verb == "restart" && unit == "pure-ftpd")).is_some());
+        }
+
+        let HostAction::Exec { argv, .. } = &compiled.post_actions[writes] else {
+            unreachable!()
+        };
+        assert_eq!(
+            argv[4..6],
+            [
+                "/etc/xpanel/ssl/default/privkey.pem",
+                "/etc/xpanel/ssl/default/fullchain.pem"
+            ]
+        );
+        let (key, cert) = (dir.path().join("key.pem"), dir.path().join("cert.pem"));
+        std::fs::write(&key, "KEY\n").unwrap();
+        std::fs::write(&cert, "CHAIN\n").unwrap();
+        let out = dir.path().join("tls/pure-ftpd.pem");
+        let status = std::process::Command::new(&argv[0])
+            .args(&argv[1..4])
+            .args([&key, &cert, &out])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "KEY\nCHAIN\n");
+        assert_eq!(
+            std::fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::remove_dir_all(dir.path().join("tls")).unwrap();
+    }
+}
+
+#[test]
 fn anonymous_ftp_renders_the_sign_in_map_views_and_ext_auth_only_when_allowed() {
     use xpanel_agent::executor::HostAction;
 

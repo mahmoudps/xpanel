@@ -116,11 +116,12 @@ pub use os_release::{
     supported_os_matrix,
 };
 pub use profiles::{
-    acme_dir_action, acme_traverse_acl_argv, acme_traverse_probe_argv, apache_mpm_actions,
-    apache_mpm_files, apache_userdir_file, apt_profile, apt_profile_for_os, detect_os, dnf_profile,
-    dnf_profile_for_os, install_bundle, install_configuration, install_files, install_plan,
-    install_warnings, itk_available, php_install_plan, profile_for_raw, profile_for_release,
-    profile_for_supported_os, release_features, resolve_install_options, stock_awstats_files,
+    access_probe_argv, acme_dir_action, acme_traverse_acl_argv, acme_traverse_probe_argv,
+    apache_mpm_actions, apache_mpm_files, apache_userdir_file, apt_profile, apt_profile_for_os,
+    detect_os, dnf_profile, dnf_profile_for_os, install_bundle, install_configuration,
+    install_files, install_plan, install_warnings, itk_available, php_install_plan,
+    profile_for_raw, profile_for_release, profile_for_supported_os, release_features,
+    resolve_install_options, stock_awstats_files,
 };
 pub use types::{
     AccountEdgePolicyExt, AccountRef, AccountRenderExt, AcmeChallengeType, ApacheWorkers,
@@ -398,6 +399,52 @@ mod tests {
             },
         })
         .unwrap()
+    }
+
+    #[test]
+    fn an_access_probe_asks_the_shell_test_with_the_path_as_an_argument() {
+        let argv = access_probe_argv("nginx", &["-x", "-r"], "/var/lib/xpanel/acme").unwrap();
+        assert_eq!(
+            argv[..5],
+            ["/usr/sbin/runuser", "-u", "nginx", "--", "/bin/sh"]
+        );
+        // Past runuser: the shell's own test, which asks the kernel and so reads ACLs.
+        let shell = |path: &str| {
+            let mut probe = access_probe_argv("nginx", &["-x", "-r"], path).unwrap();
+            let rest = probe.split_off(5);
+            std::process::Command::new("/bin/sh")
+                .args(&rest[..])
+                .status()
+                .unwrap()
+                .success()
+        };
+        let dir = std::env::temp_dir();
+        assert!(shell(dir.to_str().unwrap()));
+        let marker = dir.join("xpanel-access-probe-marker");
+        let _ = std::fs::remove_file(&marker);
+        assert!(!shell(&format!("$(touch {})", marker.display())));
+        assert!(
+            !marker.exists(),
+            "the path is an argument, never shell text"
+        );
+        assert!(access_probe_argv("nginx", &["-f"], "/etc").is_err());
+        assert!(access_probe_argv("nginx", &[], "/etc").is_err());
+        assert!(access_probe_argv("ngi nx", &["-r"], "/etc").is_err());
+    }
+
+    #[test]
+    fn the_installer_grants_the_acme_acl_to_the_nginx_user_of_every_profile() {
+        let installer = include_str!("../../../../scripts/install.sh");
+        for raw in [
+            "ID=ubuntu\nVERSION_ID=\"24.04\"\n",
+            "ID=ubuntu\nVERSION_ID=\"26.04\"\n",
+            "ID=debian\nVERSION_ID=\"13\"\n",
+            "ID=rocky\nVERSION_ID=\"9.5\"\n",
+        ] {
+            let user = release_profile(raw).paths.nginx_user;
+            let grant = format!("setfacl -m u:{user}:x /var/lib/xpanel\n");
+            assert!(installer.contains(&grant), "{raw}");
+        }
     }
 
     #[test]

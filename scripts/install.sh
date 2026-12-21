@@ -1063,6 +1063,13 @@ ensure_default_certificate() {
 OS_FILE_SOURCE=""
 render_os_file() { cat -- "$OS_FILE_SOURCE"; }
 
+# One systemd step of the OS profile. A failed state is cleared only where a unit failed: systemctl
+# refuses reset-failed on a unit that is not loaded, as one kept masked through the package install.
+os_systemd_step() {
+  if [[ "$1" == reset-failed ]] && ! systemctl is-failed --quiet -- "$2"; then return 0; fi
+  systemctl "$1" -- "$2"
+}
+
 apply_os_configuration() {
   local handover kind first second third fourth
   local -a argv flag_args=()
@@ -1095,7 +1102,7 @@ apply_os_configuration() {
         mapfile -d '' -t argv < "$handover/files/exec-$first"
         "${argv[@]}" || die "OS profile step failed: ${argv[*]}"
         ;;
-      systemd) systemctl "$first" "$second" ;;
+      systemd) os_systemd_step "$first" "$second" ;;
       *) die "Unknown OS profile step: $kind" ;;
     esac
   done
@@ -1527,9 +1534,9 @@ if ! id nginx >/dev/null 2>&1; then
 fi
 install -d -o root -g root -m 0755 /var/lib/xpanel/acme
 setfacl -m u:nginx:x /var/lib/xpanel
-runuser -u nginx -- /usr/bin/test -x /var/lib/xpanel
-runuser -u nginx -- /usr/bin/test -x /var/lib/xpanel/acme
-runuser -u nginx -- /usr/bin/test -r /var/lib/xpanel/acme
+# The shell's own test asks the kernel, ACLs included; rust-coreutils' /usr/bin/test (Ubuntu 26.04) reads mode bits only.
+runuser -u nginx -- /bin/sh -c 'test -x "$1" && test -x "$2" && test -r "$2"' sh /var/lib/xpanel /var/lib/xpanel/acme \
+  || die "nginx cannot reach /var/lib/xpanel/acme through its ACL."
 
 if [[ "$WITH_MAIL" -eq 1 ]]; then install_local_mail; fi
 if [[ "$WITH_DNS" -eq 1 ]]; then provision_fresh_dns; fi
