@@ -1180,7 +1180,7 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
     if !plan.refusals.is_empty() {
         return Ok(json!({ "plan": plan, "refused": true, "actions": [] }));
     }
-    let id = format!("dry-run-{}", uuid::Uuid::new_v4());
+    let id = uuid::Uuid::new_v4().to_string();
     let planner = Planner {
         host,
         parts,

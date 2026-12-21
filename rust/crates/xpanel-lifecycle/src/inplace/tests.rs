@@ -583,6 +583,8 @@ impl Parts for Fake {
         Ok(&FACTS)
     }
     fn stage(&self, _: &dyn Host, run: &RunCtx, _: &Plan, _: &[String]) -> Result<Vec<Notice>> {
+        // The adoption program refuses a run id that is not a UUID, a dry run's too.
+        assert!(uuid::Uuid::parse_str(&run.id).is_ok(), "run id {}", run.id);
         self.log
             .borrow_mut()
             .push(format!("stage dry-run={}", run.dry_run));
