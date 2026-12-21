@@ -3651,7 +3651,7 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) 
 /// owner read bit, or below a folder the owner may not enter) cannot be opened as that owner:
 /// tar names it and exits 2, and that alone does not fail the comparison.
 pub fn tar_compare_refusal(result: &crate::executor::CommandResult, home: &Path) -> Option<String> {
-    const END: &str = "tar: Exiting with failure status due to previous errors";
+    const END: &str = "Exiting with failure status due to previous errors";
     const DENIED: &[&str] = &[
         ": Cannot open: Permission denied",
         ": Warning: Cannot stat: Permission denied",
@@ -3660,13 +3660,11 @@ pub fn tar_compare_refusal(result: &crate::executor::CommandResult, home: &Path)
         .stderr
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && *l != END)
+        .filter(|l| !l.is_empty() && tar_said(l) != Some(END))
         .collect();
     let excused = |line: &&str| {
-        DENIED
-            .iter()
-            .find_map(|d| line.strip_suffix(d))
-            .and_then(|l| l.strip_prefix("tar: "))
+        tar_said(line)
+            .and_then(|said| DENIED.iter().find_map(|d| said.strip_suffix(d)))
             .is_some_and(|rel| owner_cannot_read(home, rel))
     };
     let compared = match result.code {
@@ -3680,6 +3678,13 @@ pub fn tar_compare_refusal(result: &crate::executor::CommandResult, home: &Path)
             |l| l.chars().take(200).collect(),
         )
     })
+}
+
+/// A message of tar, without the name tar was started by: `tar: ` or `/usr/bin/tar: `.
+fn tar_said(line: &str) -> Option<&str> {
+    line.split_once(": ")
+        .filter(|(name, _)| *name == "tar" || name.ends_with("/tar"))
+        .map(|(_, said)| said)
 }
 
 /// Whether `rel` below `home` is closed to its own owner: a folder on the way without the owner's
@@ -5283,34 +5288,31 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         };
         mode("modes/closed.txt", 0);
         mode("modes/shut", 0o600);
-        let end = "tar: Exiting with failure status due to previous errors\n";
+        // tar names itself as it was started: the restore starts `/usr/bin/tar`.
+        let end = "/usr/bin/tar: Exiting with failure status due to previous errors\n";
         let run = |code, stderr: String| crate::executor::CommandResult {
             ok: code == 0,
             code,
             stdout: String::new(),
             stderr,
         };
-        let denied = |rel: &str| format!("tar: ./{rel}: Cannot open: Permission denied\n{end}");
+        let denied =
+            |rel: &str| format!("/usr/bin/tar: ./{rel}: Cannot open: Permission denied\n{end}");
         let compared = |r: &crate::executor::CommandResult, home: &Path| {
             tar_compare_refusal(r, home).is_none()
         };
         assert!(compared(&run(0, String::new()), &home));
         assert!(compared(&run(1, String::new()), &home));
         assert!(compared(&run(2, denied("modes/closed.txt")), &home));
-        assert!(compared(
-            &run(
-                2,
-                format!(
-                    "tar: ./modes/shut/inside.txt: Warning: Cannot stat: Permission denied\n{end}"
-                )
-            ),
-            &home
-        ));
+        // Started by its bare name, tar names itself `tar`.
+        let bare = "tar: ./modes/shut/inside.txt: Warning: Cannot stat: Permission denied\n\
+                    tar: Exiting with failure status due to previous errors\n";
+        assert!(compared(&run(2, bare.to_owned()), &home));
         // A file its owner may read, an error of another kind, and a failure tar gave no reason for.
         assert!(!compared(&run(2, denied("modes/open.txt")), &home));
         assert!(!compared(&run(2, denied("modes/gone.txt")), &home));
         assert!(!compared(
-            &run(2, format!("tar: Unexpected EOF in archive\n{end}")),
+            &run(2, format!("/usr/bin/tar: Unexpected EOF in archive\n{end}")),
             &home
         ));
         assert!(!compared(&run(2, end.to_owned()), &home));
@@ -5320,14 +5322,14 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
                 &run(
                     2,
                     format!(
-                        "{}tar: Unexpected EOF in archive\n{end}",
+                        "{}/usr/bin/tar: Unexpected EOF in archive\n{end}",
                         denied("modes/closed.txt")
                     )
                 ),
                 &home
             )
             .as_deref(),
-            Some("tar: Unexpected EOF in archive")
+            Some("/usr/bin/tar: Unexpected EOF in archive")
         );
         assert_eq!(
             tar_compare_refusal(&run(-1, String::new()), &home).as_deref(),

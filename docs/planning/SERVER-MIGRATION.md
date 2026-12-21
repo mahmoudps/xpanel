@@ -717,6 +717,10 @@ then backed up with the panel's own tool and imported. What the readers and the 
   ended by a signal, and the import failed with "could not be compared" (HestiaCP and Plesk, 1.2 GB each). The
   comparison's lines are now read as they are printed and only those that tell of another file are kept, so the
   number of files no longer matters; the failure names what tar said first, or how it ended.
+- **A file its owner may not read.** tar cannot open such a file as the account, says so and ends with status 2,
+  and the comparison excuses that line. The rule looked for lines that begin `tar: `, but tar begins each line with
+  the name it was started by, and the restore starts `/usr/bin/tar`: on the lab server the excused line failed
+  the import of a 1.2 GB HestiaCP home. Both forms are read now.
 - **A large home.** Each command of a restore ran under the 30 seconds meant for commands that answer at once. The
   lab server extracts 1.2 GB in 8 to 14 seconds, so a home of a few gigabytes would have failed. An import and a
   server transfer now give each command two hours, the bound a source's own step already had, and a database load
