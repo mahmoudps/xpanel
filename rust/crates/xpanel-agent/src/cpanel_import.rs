@@ -1675,6 +1675,11 @@ struct DumpScan {
     overlong: bool,
     definers: bool,
     collations: bool,
+    /// mysqldump's opening comment, which `--skip-comments` leaves out with the two below.
+    header: bool,
+    /// The comments `--routines` and `--events` write even for a database that has none.
+    routines: bool,
+    events: bool,
 }
 
 impl DumpScan {
@@ -1691,6 +1696,9 @@ impl DumpScan {
         let has = |word: &[u8]| line.windows(word.len()).any(|w| w == word);
         self.definers |= has(b"DEFINER=") || has(b"DEFINER =");
         self.collations |= has(b"_uca1400_") || has(b"_0900_");
+        self.header |= line.starts_with(b"-- MySQL dump ") || line.starts_with(b"-- MariaDB dump ");
+        self.routines |= line.starts_with(b"-- Dumping routines for database ");
+        self.events |= line.starts_with(b"-- Dumping events for database ");
     }
 
     fn feed(&mut self, mut chunk: &[u8]) {
@@ -1759,6 +1767,22 @@ fn stage_dump(
             format!("{db}: it uses collations of a newer MariaDB or MySQL; where this server lacks one, the nearest it has is used"),
             Some(path),
         );
+    }
+    // Only a dump with its comments tells whether the source left these out.
+    let lacks = match (scan.header, scan.routines, scan.events) {
+        (false, ..) | (true, true, true) => None,
+        (true, false, false) => Some(format!(
+            "{db}: the source dumped it without its functions, procedures and events; if it had any, create them again here"
+        )),
+        (true, false, true) => Some(format!(
+            "{db}: the source dumped it without its functions and procedures; if it had any, create them again here"
+        )),
+        (true, true, false) => Some(format!(
+            "{db}: the source dumped it without its events; if it had any, create them again here"
+        )),
+    };
+    if let Some(message) = lacks {
+        s.warn("database-objects-not-dumped", message, Some(path));
     }
     s.sql.insert(
         db.to_owned(),
@@ -4502,6 +4526,30 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             after.extend(b"CREATE DEFINER=`a`@`b` PROCEDURE p() SELECT 1;\n");
             assert_eq!(scan(&after, step), (true, false));
         }
+    }
+
+    #[test]
+    fn a_dump_tells_whether_its_source_dumped_routines_and_events() {
+        let scan = |dump: &[u8]| {
+            let mut s = DumpScan::default();
+            s.feed(dump);
+            s.feed(b"\n");
+            (s.header, s.routines, s.events)
+        };
+        let head = "/*M!999999\\- enable the sandbox mode */ \n-- MariaDB dump 10.19  Distrib 10.11.14-MariaDB\n";
+        let routines = "--\n-- Dumping routines for database 'shop'\n--\n";
+        let events = "--\n-- Dumping events for database 'shop'\n--\n";
+        // CyberPanel's backup, Plesk's backup, a full dump, and one made without comments.
+        assert_eq!(scan(head.as_bytes()), (true, false, false));
+        assert_eq!(
+            scan(format!("{head}{routines}").as_bytes()),
+            (true, true, false)
+        );
+        assert_eq!(
+            scan(format!("-- MySQL dump 10.13\n{events}{routines}").as_bytes()),
+            (true, true, true)
+        );
+        assert_eq!(scan(b"CREATE TABLE t (id int);\n"), (false, false, false));
     }
 
     #[test]

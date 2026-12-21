@@ -85,8 +85,9 @@ struct Pdir {
 
 type Records = Vec<(String, String, String, Option<String>)>;
 
-/// The users of a database: each login with its password hash.
-type DbUsers = Vec<(String, Option<String>)>;
+/// The users of a database: each login with its password hash and the privileges the backup
+/// grants it there, or None when it names none (Plesk before roles gave a user all of them).
+type DbUsers = Vec<(String, Option<String>, Option<Vec<String>>)>;
 
 #[derive(Default)]
 struct Site {
@@ -299,6 +300,17 @@ fn database_hash(n: Option<Node<'_, '_>>) -> Option<String> {
         Some("plain") => xpanel_os::db::mysql_native_password_hash(&body_text(n)?).ok(),
         _ => stored_hash(Some(n)),
     }
+}
+
+/// The privileges `<privileges>` of a database user marks granted.
+fn granted(u: Node<'_, '_>) -> Option<Vec<String>> {
+    let list = kid(u, &["privileges"])?;
+    Some(
+        kids(list, "privilege")
+            .filter(|p| p.attribute("granted") == Some("true"))
+            .filter_map(|p| attr(p, "name"))
+            .collect(),
+    )
 }
 
 /// The archive paths a cid names: the folder of the XML, the cid's `path`, its content files.
@@ -558,7 +570,10 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                     p.content.insert(path, Content::Dump(name.clone()));
                 }
                 let users = kids(db, "dbuser")
-                    .filter_map(|u| Some((attr(u, "name")?, database_hash(kid(u, &["password"])))))
+                    .filter_map(|u| {
+                        let hash = database_hash(kid(u, &["password"]));
+                        Some((attr(u, "name")?, hash, granted(u)))
+                    })
                     .collect();
                 sub.databases.push((name, kind, users));
             }
@@ -1281,10 +1296,31 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         let Some(mapped) = db_map.get(name) else {
             continue;
         };
-        for (user, hash) in users {
+        for (user, hash, privileges) in users {
             let entry = grouped.entry(user.clone()).or_default();
             entry.0 = entry.0.take().or_else(|| hash.clone());
-            entry.1.push((mapped.clone(), vec!["ALL".to_owned()]));
+            let Some(privileges) = privileges else {
+                entry.1.push((mapped.clone(), vec!["ALL".to_owned()]));
+                continue;
+            };
+            let mut kept = Vec::new();
+            for p in privileges {
+                match xpanel_os::db::normalize_privileges(Some(std::slice::from_ref(p))) {
+                    Ok(list) => kept.extend(list.into_iter().map(str::to_owned)),
+                    Err(_) => s.warn(
+                        "grant-dropped",
+                        format!(
+                            "privilege {} for {} is not allowed",
+                            clip(p, 60),
+                            clip(user, 80)
+                        ),
+                        None,
+                    ),
+                }
+            }
+            if !kept.is_empty() {
+                entry.1.push((mapped.clone(), kept));
+            }
         }
     }
     let db_users: Vec<Value> = grouped
@@ -2122,6 +2158,69 @@ mod tests {
             !streamed
                 .keys()
                 .any(|k| k.contains("qmail") || k.starts_with("logs"))
+        );
+    }
+
+    #[test]
+    fn a_database_user_keeps_the_privileges_plesk_grants_it() {
+        let read_only = r#"<dbuser name="shop_ro" role="readOnly"><password type="plain">other</password><privileges>
+  <privilege name="File" granted="true"/><privilege name="Select" granted="true"/>
+  <privilege name="Insert" granted="false"/><privilege name="Show View" granted="true"/>
+</privileges></dbuser>"#;
+        let xml = described(true).replace(
+            "</dbuser></database>",
+            &format!("</dbuser>{read_only}</database>"),
+        );
+        // Plesk's own dump holds the routines and leaves the events out.
+        let sql = b"-- MariaDB dump 10.19  Distrib 10.11.14-MariaDB\n--\n-- Dumping routines for database 'shop_db'\n--\n";
+        let user_data = zst(&tar_of(&[Item::File(
+            "httpdocs/index.php",
+            b"<?php echo 1;",
+        )]));
+        let mail = zst(&tar_of(&[Item::File(
+            "info/Maildir/cur/1",
+            b"Subject: one\n",
+        )]));
+        let backup = tar_of(&[
+            Item::File("backup_user-data_1.tzst", &user_data),
+            Item::File("backup_pd_1.tzst", &passwords()),
+            Item::File("backup_domainmail_1.tzst", &mail),
+            Item::File("databases/shop_db_1/backup_sqldump_1.tzst", &zst(sql)),
+            Item::File("backup_info_1.xml", xml.as_bytes()),
+        ]);
+        let plan = plan_of(&backup).unwrap().plan;
+        let db = &plan["databases"][0]["name"];
+        let grants = |name: &str| {
+            let users = plan["dbUsers"].as_array().unwrap();
+            users.iter().find(|u| u["sourceName"] == name).unwrap()["grants"].clone()
+        };
+        assert_eq!(
+            grants("shop_ro"),
+            json!([{ "database": db, "privileges": ["SELECT", "SHOW VIEW"] }])
+        );
+        // A user the backup names no privileges for has them all, as before Plesk had roles.
+        assert_eq!(
+            grants("shop_user")[0]["privileges"]
+                .as_array()
+                .map(Vec::len),
+            Some(xpanel_os::db::MARIADB_PRIVILEGES.len())
+        );
+        let said = |code: &str| {
+            let w = plan["warnings"].as_array().unwrap();
+            w.iter()
+                .filter(|w| w["code"] == code)
+                .map(|w| w["message"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            said("grant-dropped"),
+            ["privilege File for shop_ro is not allowed"]
+        );
+        assert_eq!(
+            said("database-objects-not-dumped"),
+            [
+                "shop_db: the source dumped it without its events; if it had any, create them again here"
+            ]
         );
     }
 
