@@ -101,8 +101,8 @@ hestia)
                 [ "${records:-0}" -lt "$limit" ] && [ "$files" -lt "$limit" ]; then ready=yes; fi ;;
         esac
         megabytes=$(value U_DISK "$conf")
-        size=
-        case "$megabytes" in ''|*[!0-9]*) ;; *) size=$((megabytes * 1048576)) ;; esac
+        # The panel counts an account's disk in its nightly job: 0 until that has run.
+        case "$megabytes" in ''|*[!0-9]*|0) size=$(measure "/home/$user") ;; *) size=$((megabytes * 1048576)) ;; esac
         account "$user" "$(value DOMAIN "$dir/web.conf")" "$(value PACKAGE "$conf")" "$size" "$(value SUSPENDED "$conf")" "$ready"
     done
     ;;
@@ -119,6 +119,47 @@ cyberpanel)
 esac
 printf 'end\tok\n'
 "#;
+
+/// The cPanel accounts as the server's own files list them, for a source whose API refuses.
+const ACCOUNT_FILES: &str = r#"
+set -u
+value() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1 || :; }
+for file in /var/cpanel/users/*; do
+    [ -f "$file" ] || continue
+    user=${file##*/}
+    home=$(getent passwd "$user" | cut -d: -f6)
+    size=
+    if [ -d "$home" ] && [ "$SECONDS" -lt 60 ]; then
+        size=$(timeout 10 du -sxB1 --apparent-size -- "$home" 2>/dev/null | cut -f1 || :)
+    fi
+    printf 'account\t%s\t%s\t%s\t%s\t%s\n' "$user" "$(value DNS "$file")" "$(value PLAN "$file")" "$size" "$(value SUSPENDED "$file")"
+done
+printf 'end\tok\n'
+"#;
+
+/// The rows of `ACCOUNT_FILES`, in the shape of the API's account list.
+fn file_accounts(text: &str) -> Result<Vec<Value>> {
+    if !text.lines().any(|l| l == "end\tok") {
+        return Err(malformed());
+    }
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let row: Vec<_> = line.split('\t').collect();
+            let ["account", user, domain, plan, size, suspended] = row.as_slice() else {
+                return None;
+            };
+            is_cpanel_user(user).then(|| {
+                json!({
+                    "user": user, "domain": domain, "plan": plan,
+                    "diskBytes": size.parse::<u64>().ok().filter(|n| *n > 0),
+                    "suspended": *suspended == "1",
+                })
+            })
+        })
+        .take(MAX_LISTED_ACCOUNTS)
+        .collect())
+}
 
 fn malformed() -> xpanel_core::XpanelError {
     xpanel_err(
@@ -338,13 +379,31 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
             .as_array()
             .is_some_and(|tools| tools.iter().any(|t| t == "whmapi1"))
     {
-        let out = remote
+        let listed = remote
             .whmapi(
                 &["listaccts", "want=user,domain,plan,diskused,suspended"],
                 "listing the accounts",
             )
-            .await?;
-        inventory["accounts"] = json!(parse_accounts(&out)?);
+            .await
+            .and_then(|out| parse_accounts(&out));
+        inventory["accounts"] = match listed {
+            Ok(rows) => json!(rows),
+            // A lapsed licence stops the API; the account files and pkgacct go on working.
+            Err(_) => {
+                let out = remote
+                    .executor
+                    .run_command_input(
+                        &ssh_argv(&remote.source, &remote.known_hosts, &["/bin/bash", "-s"]),
+                        None,
+                        Some(ACCOUNT_FILES.as_bytes()),
+                    )
+                    .await?;
+                if !out.ok || out.stdout.len() > 4 * 1024 * 1024 {
+                    return Err(malformed());
+                }
+                json!(file_accounts(&out.stdout)?)
+            }
+        };
     }
     let memory = std::fs::read_to_string("/proc/meminfo")
         .ok()
@@ -400,6 +459,23 @@ mod tests {
         assert_eq!(v["accounts"][0]["user"], "averylongshopnam");
         assert_eq!(v["accounts"][0]["diskBytes"], 42);
         assert_eq!(v["accounts"][0]["suspended"], true);
+    }
+
+    #[test]
+    fn cpanel_accounts_are_read_from_its_files_when_its_api_refuses() {
+        let rows = file_accounts(
+            "account\tbob\tbob.example\tbasic\t5242880\t\naccount\tfred\tfred.example\t\t\t1\n\
+             account\tBad Name\tx\t\t\t\nend\tok\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rows,
+            [
+                json!({"user":"bob","domain":"bob.example","plan":"basic","diskBytes":5242880,"suspended":false}),
+                json!({"user":"fred","domain":"fred.example","plan":"","diskBytes":null,"suspended":true}),
+            ]
+        );
+        assert!(file_accounts("account\tbob\tbob.example\tbasic\t1\t\n").is_err());
     }
 
     #[test]

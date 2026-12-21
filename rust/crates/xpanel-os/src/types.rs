@@ -122,6 +122,7 @@ pub struct OsPaths {
     pub apache_ports_conf: String,
     pub apache_ssl_conf: Option<String>,
     pub apache_welcome_conf: Option<String>,
+    pub apache_userdir_conf: Option<String>,
     pub apache_sites_available_dir: Option<String>,
     pub apache_log_dir: String,
     pub nginx_log_dir: String,

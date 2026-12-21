@@ -13,9 +13,14 @@ pub(super) fn select(plan: &mut Value, body: &Value) -> Result<()> {
     let enabled = match body.get("importMailRouting") {
         Some(Value::Bool(choice)) if offered || !*choice => *choice,
         None if !offered => false,
+        Some(Value::Bool(_)) => {
+            return Err(invalid(
+                "this archive has no mail routing to import; send importMailRouting false or leave it out",
+            ));
+        }
         _ => {
             return Err(invalid(
-                "choose whether to import the reviewed mail routing",
+                "choose whether to import the reviewed mail routing: importMailRouting true or false",
             ));
         }
     };

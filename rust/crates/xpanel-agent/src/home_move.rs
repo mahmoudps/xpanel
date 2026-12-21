@@ -57,6 +57,8 @@ fn home_roots() -> Vec<String> {
 
 /// What the host shows about one requested move.
 struct Facts {
+    /// The job of an earlier move has not ended: it still removes the home it copied from.
+    running: bool,
     root_known: bool,
     from_device: Option<u64>,
     root_device: Option<u64>,
@@ -78,6 +80,13 @@ fn target(username: &str, from: &str, root: &str, facts: &Facts) -> Result<Targe
     let precondition =
         |message, reason| Err(refuse(ErrorCode::PreconditionFailed, message, reason));
     let to = format!("{root}/{username}");
+    if facts.running {
+        return Err(refuse(
+            ErrorCode::Conflict,
+            "the move is still running",
+            "move_running",
+        ));
+    }
     if !facts.root_known || !is_account_home(&to, username) {
         return Err(refuse(
             ErrorCode::Validation,
@@ -168,8 +177,10 @@ fn steps(target: &Target, username: &str, uid: u32, selinux: bool) -> Vec<JobSte
         steps.push(step("publish", "Give the copy its name", &argv));
     }
     if selinux {
-        // As the account, as every relabel of a tenant-writable tree.
-        let argv = ["/usr/sbin/restorecon", "-R", "--", to];
+        // As the account, as every relabel of a tenant-writable tree. The probe mount point is
+        // root's: the account cannot relabel it, and one refusal fails the whole walk.
+        let probe = xpanel_os::web::account_probe_target(to);
+        let argv = ["/usr/sbin/restorecon", "-R", "-e", &probe, "--", to];
         steps.push(step("context", "Label the home directory", &argv).as_user(username));
     }
     steps
@@ -313,6 +324,7 @@ pub async fn start(
         &account.home,
         root,
         &Facts {
+            running: is_running(state, &account.id).await?,
             root_known,
             from_device,
             root_device,
@@ -411,6 +423,7 @@ mod tests {
 
     fn facts() -> Facts {
         Facts {
+            running: false,
             root_known: true,
             from_device: Some(1),
             root_device: Some(2),
@@ -431,6 +444,13 @@ mod tests {
             ..facts()
         };
         assert_eq!(reason(unknown, home, "/home2"), "invalid_home_root");
+        // An earlier move still clears the home it left: its folder is not a reason to give.
+        let finishing = Facts {
+            running: true,
+            occupied: true,
+            ..facts()
+        };
+        assert_eq!(reason(finishing, home, "/home2"), "move_running");
         assert_eq!(reason(facts(), home, "/srv"), "invalid_home_root");
         assert_eq!(reason(facts(), "/srv/alice", "/home2"), "account_busy");
         assert_eq!(reason(facts(), home, "/home"), "home_unchanged");
@@ -470,6 +490,18 @@ mod tests {
         assert_eq!(
             ids(&rename, true),
             ["stop", "context-rule", "move", "context"]
+        );
+        let relabel = steps(&copy, "alice", 1001, true).pop().unwrap();
+        assert_eq!(
+            relabel.argv,
+            [
+                "/usr/sbin/restorecon",
+                "-R",
+                "-e",
+                "/home2/alice/.xpanel-probe",
+                "--",
+                "/home2/alice"
+            ]
         );
         for step in steps(&copy, "alice", 1001, true) {
             crate::executor::LinuxHostExecutor::validate_argv(&step.argv).unwrap();

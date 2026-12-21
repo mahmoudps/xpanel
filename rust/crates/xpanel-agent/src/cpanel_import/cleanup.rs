@@ -84,7 +84,7 @@ impl ReadState {
     /// Keep the main site's addresses and normal mail hosts. The DNS importer rebinds those
     /// to the destination. Only a name server actually pointing at the old IP is redundant.
     pub(super) fn panel_records(&mut self, zones: &[Value]) {
-        let ip = source_ip(self);
+        let ips = source_ips(self);
         for z in zones {
             let zone = z["zone"].as_str().unwrap_or_default();
             let records = z["records"].as_array().map_or(&[][..], Vec::as_slice);
@@ -111,7 +111,10 @@ impl ReadState {
             let obsolete: BTreeSet<_> = records
                 .iter()
                 .filter(|r| {
-                    r["type"] == "A" && ip.is_some() && r["content"].as_str() == ip.as_deref()
+                    r["type"] == "A"
+                        && r["content"]
+                            .as_str()
+                            .is_some_and(|c| ips.iter().any(|ip| ip == c))
                 })
                 .map(&host)
                 .filter(|h| h != zone && nameservers.contains(h))

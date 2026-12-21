@@ -224,6 +224,7 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
             apache_ports_conf: "/etc/apache2/ports.conf".to_string(),
             apache_ssl_conf: None,
             apache_welcome_conf: None,
+            apache_userdir_conf: None,
             apache_sites_available_dir: Some("/etc/apache2/sites-available".to_string()),
             apache_log_dir: "/var/log/apache2".to_string(),
             nginx_log_dir: "/var/log/nginx".to_string(),
@@ -390,6 +391,7 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
             apache_ports_conf: "/etc/httpd/conf/httpd.conf".to_string(),
             apache_ssl_conf: Some("/etc/httpd/conf.d/ssl.conf".to_string()),
             apache_welcome_conf: Some("/etc/httpd/conf.d/welcome.conf".to_string()),
+            apache_userdir_conf: Some("/etc/httpd/conf.d/userdir.conf".to_string()),
             apache_sites_available_dir: None,
             apache_log_dir: "/var/log/httpd".to_string(),
             nginx_log_dir: "/var/log/nginx".to_string(),
@@ -1216,6 +1218,17 @@ pub fn install_files(
                 welcome,
                 &[
                     "# Managed by xPanel: the distribution test page is disabled.",
+                    "# Kept in place so that httpd package updates do not restore the stock file.",
+                ],
+            )?);
+        }
+        if let Some(userdir) = &profile.paths.apache_userdir_conf {
+            // The stock file limits .htaccess below every /home/*/public_html: a site nested in
+            // another site's folder then answers 500 on the outer file's Options line.
+            files.push(root_file(
+                userdir,
+                &[
+                    "# Managed by xPanel: per-user web folders are off and each site sets its own rules.",
                     "# Kept in place so that httpd package updates do not restore the stock file.",
                 ],
             )?);

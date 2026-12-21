@@ -498,6 +498,22 @@ pub fn router() -> Router<AppState> {
             post(transfers_cpanel_imports_create),
         )
         .route(
+            "/api/transfers/cpanel-imports/inbox",
+            get(transfers_cpanel_imports_inbox),
+        )
+        .route(
+            "/api/transfers/cpanel-imports/account",
+            post(transfers_cpanel_imports_account),
+        )
+        .route(
+            "/api/transfers/cpanel-imports/account/certificate",
+            post(transfers_cpanel_account_certificate),
+        )
+        .route(
+            "/api/transfers/cpanel-imports/account/inventory",
+            post(transfers_cpanel_account_inventory),
+        )
+        .route(
             "/api/transfers/cpanel-imports/ssh",
             post(transfers_cpanel_imports_ssh),
         )
@@ -9077,6 +9093,8 @@ async fn transfers_cpanel_imports_create(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    let inbox_file = (parsed.get("inbox") == Some(&Value::Bool(true)))
+        .then(|| parsed.get("filename").cloned().unwrap_or_default());
     let res = state
         .store_mutate(
             &caller,
@@ -9084,7 +9102,153 @@ async fn transfers_cpanel_imports_create(
             json!({ "body": parsed }),
         )
         .await?;
+    if let (Some(filename), Some(id)) = (inbox_file, res["cpanelImport"]["id"].as_str()) {
+        tokio::spawn(crate::cpanel_imports::fetch(
+            state.clone(),
+            caller,
+            id.to_owned(),
+            json!({ "method": "inbox", "filename": filename }),
+        ));
+    }
     Ok(json_status(res, StatusCode::CREATED))
+}
+
+/// The password or API token of a request, taken out of its body: it goes to the host with this
+/// request and is never part of a saved mutation.
+fn take_sign_in(parsed: &mut serde_json::Map<String, Value>) -> Value {
+    let mut sign_in = serde_json::Map::new();
+    for key in ["password", "token"] {
+        if let Some(v) = parsed.remove(key) {
+            sign_in.insert(key.to_owned(), v);
+        }
+    }
+    Value::Object(sign_in)
+}
+
+/// What the server of a cPanel account presents, for root to compare and confirm.
+async fn transfers_cpanel_account_certificate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    cpanel_account_step(state, headers, meta, body, "certificate", &["host", "port"]).await
+}
+
+/// What a cPanel account holds, read with its own sign-in, and the method it can use.
+async fn transfers_cpanel_account_inventory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let allowed = [
+        "host",
+        "port",
+        "cpanelUser",
+        "tlsFingerprint",
+        "password",
+        "token",
+    ];
+    cpanel_account_step(state, headers, meta, body, "inventory", &allowed).await
+}
+
+async fn cpanel_account_step(
+    state: AppState,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+    step: &str,
+    allowed: &[&str],
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/transfers/cpanel-imports/account/{step}"),
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(&parsed, allowed, "a cPanel account source")?;
+    let mut out = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/transfers/cpanel-account/{step}"),
+            Some(Value::Object(parsed)),
+        )
+        .await?;
+    out["stateChanged"] = json!(false);
+    Ok(json_response(out))
+}
+
+/// Fetches a cPanel account with that account's own sign-in over the confirmed HTTPS channel.
+async fn transfers_cpanel_imports_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/transfers/cpanel-imports/account",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let mut parsed = parse_json_object(&body)?;
+    let sign_in = take_sign_in(&mut parsed);
+    if sign_in.as_object().map_or(0, serde_json::Map::len) != 1 {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "send the account's password or one of its API tokens",
+        ));
+    }
+    let res = state
+        .store_mutate(
+            &caller,
+            "transfers.cpanel_imports.account",
+            json!({ "body": parsed }),
+        )
+        .await?;
+    let rec = &res["cpanelImport"];
+    if let Some(id) = rec["id"].as_str() {
+        tokio::spawn(crate::cpanel_imports::fetch(
+            state.clone(),
+            caller,
+            id.to_owned(),
+            crate::cpanel_imports::account_source(rec, &sign_in),
+        ));
+    }
+    Ok(json_status(res, StatusCode::CREATED))
+}
+
+/// The archives root placed in the server's inbox folder, and where that folder is.
+async fn transfers_cpanel_imports_inbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/transfers/cpanel-imports/inbox",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let listed = state
+        .forward_agent_json(Some(&caller), Method::GET, "/transfers/inbox", None)
+        .await?;
+    Ok(json_response(json!({
+        "folder": listed["folder"],
+        "files": listed.get("files").cloned().unwrap_or_else(|| json!([])),
+    })))
 }
 
 /// Fetches a cPanel account over SSH. Without a confirmed host key nothing is saved: the
@@ -9492,7 +9656,9 @@ async fn transfers_cpanel_imports_patch(
         "transfers.cpanel_import",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
+    // A sync of an account fetched with its own sign-in asks for that sign-in again.
+    let sign_in = take_sign_in(&mut parsed);
     let op = match parsed.get("action").and_then(Value::as_str) {
         Some("discard") => "transfers.cpanel_imports.discard",
         Some("import") => "transfers.cpanel_imports.import",
@@ -9507,7 +9673,12 @@ async fn transfers_cpanel_imports_patch(
     let params = json!({ "id": id, "body": parsed });
     if op == "transfers.cpanel_imports.sync" {
         let res = state.store_mutate(&caller, op, params).await?;
-        tokio::spawn(crate::cpanel_imports::sync(state.clone(), caller, id));
+        tokio::spawn(crate::cpanel_imports::sync(
+            state.clone(),
+            caller,
+            id,
+            sign_in,
+        ));
         return Ok(json_status(
             json!({ "cpanelImport": res["cpanelImport"] }),
             StatusCode::ACCEPTED,

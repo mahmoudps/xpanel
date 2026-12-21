@@ -247,6 +247,28 @@ mod tests {
             .render_web_config(&os, &opts)
             .unwrap();
         assert!(!files.is_empty());
+        assert!(!files.iter().any(|f| f.path.ends_with("userdir.conf")));
+
+        // On EL the stock rules for /home/*/public_html give way to each site's own.
+        let el = SupportedOs {
+            family: OsFamily::Rhel,
+            id: SupportedOsId::Rocky,
+            version_id: "9.5".to_string(),
+            major: 9,
+            codename: String::new(),
+        };
+        let files = XpanelServiceConfigRenderer
+            .render_web_config(&el, &opts)
+            .unwrap();
+        let userdir = files
+            .iter()
+            .find(|f| f.path == "/etc/httpd/conf.d/userdir.conf")
+            .unwrap();
+        assert!(
+            !userdir.content.contains("<Directory"),
+            "{}",
+            userdir.content
+        );
     }
 
     #[test]

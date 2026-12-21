@@ -25,7 +25,6 @@ type Record = BTreeMap<String, String>;
 #[derive(Default)]
 struct Hestia {
     user: Record,
-    login: Option<String>,
     web: BTreeMap<String, Record>,
     mail: BTreeMap<String, Record>,
     accounts: BTreeMap<String, Vec<Record>>,
@@ -93,15 +92,8 @@ fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) ->
                 h.user = quoted_pairs(&t);
             }
         }
-        ["pam", "passwd"] => {
-            if let Some(t) = w.text(body, super::META_CAP, path)? {
-                h.login = t
-                    .lines()
-                    .next()
-                    .and_then(|l| l.split(':').next())
-                    .map(str::to_owned);
-            }
-        }
+        // The account's name: `read` took it from the survey.
+        ["pam", "passwd"] => {}
         ["web", d, "hestia" | "vesta", name] => {
             let Some(d) = domain_dir(w, d, path) else {
                 return Ok(());
@@ -211,13 +203,26 @@ fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) ->
 pub(super) fn read(
     src: Box<dyn Read + '_>,
     mut w: Walk<'_>,
+    docs: &BTreeMap<String, String>,
     target: Option<&str>,
     now_iso: &str,
 ) -> Result<ReadResult> {
     w.leftover = leftover;
+    let source = docs
+        .get("pam/passwd")
+        .and_then(|t| t.lines().next()?.split(':').next())
+        .filter(|l| !l.is_empty())
+        .ok_or_else(|| invalid("the archive has no account name"))?;
+    name_account(
+        &mut w.s,
+        "hestia",
+        source,
+        target,
+        &format!("/home/{source}"),
+    )?;
     let mut h = Hestia::default();
     w.tar(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
-    finish(h, w, target, now_iso)
+    finish(h, w, now_iso)
 }
 
 fn list(raw: Option<&String>, sep: char) -> Vec<String> {
@@ -230,14 +235,9 @@ fn list(raw: Option<&String>, sep: char) -> Vec<String> {
     .unwrap_or_default()
 }
 
-fn finish(h: Hestia, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Result<ReadResult> {
-    let source = h
-        .login
-        .clone()
-        .filter(|l| !l.is_empty())
-        .ok_or_else(|| invalid("the archive has no account name"))?;
-    name_account(&mut w.s, "hestia", &source, target)?;
+fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let s = &mut w.s;
+    let source = s.source_user.clone();
     let old_home = format!("/home/{source}");
 
     // Every domain with a site, mail or DNS; parents before their subdomains.
@@ -260,6 +260,7 @@ fn finish(h: Hestia, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Re
         );
     }
     let mut domains = Vec::new();
+    let mut aliases = Vec::new();
     for d in std::iter::once(&primary).chain(ordered.iter().filter(|d| **d != primary)) {
         let web = h.web.get(d);
         let root = web
@@ -284,12 +285,24 @@ fn finish(h: Hestia, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Re
             }
         };
         add_domain(s, &mut domains, d, kind, parent.as_deref(), &root, php);
-        if let Some(planned) = domains.iter_mut().find(|p| p.name == *d) {
-            planned.server_aliases = list(web.and_then(|w| w.get("ALIAS")), ',')
-                .into_iter()
-                .filter(|a| is_domain(a) || a.strip_prefix("*.").is_some_and(is_domain))
-                .collect();
+        // A site answers `www.` of its name by itself; every other name is a domain of its own.
+        for alias in list(web.and_then(|w| w.get("ALIAS")), ',') {
+            if alias.strip_prefix("www.") == Some(d.as_str()) {
+                continue;
+            }
+            if is_domain(&alias) {
+                aliases.push((alias, d.clone(), root.clone()));
+            } else {
+                s.warn(
+                    "unsupported-item",
+                    format!("the alias {} of {d} is not imported", clip(&alias, 100)),
+                    None,
+                );
+            }
         }
+    }
+    for (alias, site, root) in &aliases {
+        add_domain(s, &mut domains, alias, "alias", Some(site), root, None);
     }
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
 
@@ -383,6 +396,14 @@ fn finish(h: Hestia, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Re
                 .entry(d.clone())
                 .or_default()
                 .insert(local.clone(), quota * MB);
+            if a.get("AUTOREPLY").is_some_and(|v| v == "yes") {
+                s.warn_once(
+                    "autoresponders",
+                    "autoresponders-not-imported",
+                    "autoresponders and vacation messages are not imported; set them again",
+                    None,
+                );
+            }
             if let Some(hash) = a.get("MD5").and_then(|m| crypt_hash(m)) {
                 s.mail_shadow
                     .entry(d.clone())
@@ -555,10 +576,10 @@ mod tests {
         let bashrc = tar_of(&[Item::File(".bashrc", b"x")]);
         let my_cnf = tar_of(&[Item::File(".my.cnf", b"[client]")]);
         let web_conf = format!(
-            "DOMAIN='bob.example' IP='192.0.2.7' ALIAS='www.bob.example' CUSTOM_DOCROOT='' FTP_USER='bob_deploy' FTP_MD5='{hash}' FTP_PATH='/public_html' BACKEND='PHP-8_2' SUSPENDED='no'\n"
+            "DOMAIN='bob.example' IP='192.0.2.7' ALIAS='www.bob.example,bob-shop.example,*.bob.example' CUSTOM_DOCROOT='' FTP_USER='bob_deploy' FTP_MD5='{hash}' FTP_PATH='/public_html' BACKEND='PHP-8_2' SUSPENDED='no'\n"
         );
         let accounts = format!(
-            "ACCOUNT='info' ALIAS='sales' AUTOREPLY='no' FWD='boss@other.example' FWD_ONLY='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\nACCOUNT='old' ALIAS='' FWD='' MD5='{{BLF-CRYPT}}$2y$05$abc' QUOTA='unlimited'\n"
+            "ACCOUNT='info' ALIAS='sales' AUTOREPLY='yes' FWD='boss@other.example' FWD_ONLY='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\nACCOUNT='old' ALIAS='' FWD='' MD5='{{BLF-CRYPT}}$2y$05$abc' QUOTA='unlimited'\n"
         );
         let zone = b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.bob.example.' SUSPENDED='no' TIME='10:00:00' DATE='2026-12-19' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\nID='3' RECORD='www' TYPE='CNAME' PRIORITY='' VALUE='bob.example.' SUSPENDED='no'\nID='4' RECORD='webmail' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no'\nID='5' RECORD='@' TYPE='MX' PRIORITY='10' VALUE='mail.bob.example.' SUSPENDED='no'\nID='6' RECORD='@' TYPE='TXT' PRIORITY='' VALUE='\"v=spf1 a mx -all\"' SUSPENDED='no'\nID='7' RECORD='old' TYPE='A' PRIORITY='' VALUE='192.0.2.9' SUSPENDED='yes'\n";
         let archive = tar_of(&[
@@ -588,13 +609,27 @@ mod tests {
         assert_eq!(acc["primaryDomain"], "bob.example");
         assert_eq!(acc["contactEmail"], "bob@bob.example");
         assert_eq!(acc["sourcePlan"], "default");
-        assert_eq!(acc["sourceIp"], "192.0.2.7");
+        assert_eq!(acc["sourceIps"], serde_json::json!(["192.0.2.7"]));
         assert_eq!(acc["diskQuotaMb"], 2048);
         assert_eq!(acc["caps"]["mailboxes"], 50);
         let d = plan["domains"].as_array().unwrap();
         assert_eq!(d[0]["docRoot"], "web/bob.example/public_html");
         assert_eq!(d[0]["phpVersion"], "8.2");
-        assert_eq!(d[0]["serverAliases"][0], "www.bob.example");
+        let alias = d.iter().find(|x| x["name"] == "bob-shop.example").unwrap();
+        assert_eq!(
+            (&alias["kind"], &alias["parent"]),
+            (
+                &serde_json::json!("alias"),
+                &serde_json::json!("bob.example")
+            )
+        );
+        assert!(!d.iter().any(|x| x["name"] == "www.bob.example"));
+        assert!(codes(&plan).contains(&"autoresponders-not-imported".to_owned()));
+        assert!(
+            plan["warnings"].as_array().unwrap().iter().any(|w| {
+                w["message"] == "the alias *.bob.example of bob.example is not imported"
+            })
+        );
         assert_eq!(d[1]["name"], "blog.bob.example");
         assert_eq!(d[1]["kind"], "subdomain");
         assert_eq!(d[1]["docRoot"], "web/bob.example/public_html/blog");

@@ -389,12 +389,21 @@ pub fn account_user_grants(username: &str, grants: &[DbGrantSpec]) -> Result<Vec
     Ok(stmts)
 }
 
+/// The MariaDB user that the views, routines, triggers and events of a loaded dump run as. It
+/// reaches this one database and cannot sign in. No account's own user has a dot in its name.
+pub fn definer_user(db: &str) -> String {
+    format!("{db}.definer")
+}
+
 pub fn drop_database(name: &str) -> Result<Vec<String>> {
     let db = assert_database_name(name)?;
-    Ok(vec![format!(
-        "DROP DATABASE IF EXISTS {};",
-        quote_ident(&db)?
-    )])
+    Ok(vec![
+        format!("DROP DATABASE IF EXISTS {};", quote_ident(&db)?),
+        format!(
+            "DROP USER IF EXISTS {}@'localhost';",
+            quote_string(&definer_user(&db))?
+        ),
+    ])
 }
 
 /// Comment that marks a database as trashed (`Some(iso)`) or clears the mark (`None`).

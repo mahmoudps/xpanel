@@ -446,6 +446,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.starts_with("POST /accounts/alice/network-tools/")
                     || head.starts_with("POST /transfers/ssh-host-keys ")
                     || head.starts_with("POST /transfers/cpanel-accounts ")
+                    || head.starts_with("POST /transfers/cpanel-account/")
+                    || head.starts_with("GET /transfers/inbox ")
                     || head.starts_with("POST /transfers/cpanel-packages ")
                     || head.starts_with("POST /transfers/cpanel-settings ")
                     || head.starts_with("GET /host/monitoring/disk ")
@@ -768,6 +770,12 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82"}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
                         r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
+                    } else if head.starts_with("GET /transfers/inbox ") {
+                        r#"{"folder":"/var/lib/xpanel/state/server/transfers/inbox","files":[{"name":"cpmove-bob.tar.gz","bytes":2048,"modifiedAt":1766140000}]}"#
+                    } else if head.starts_with("POST /transfers/cpanel-account/certificate ") {
+                        r#"{"certificate":{"host":"cp.example.test","port":2083,"fingerprint":"AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB","subject":"CN=cp.example.test","issuer":"CN=cp.example.test","notAfter":"Dec 21 00:00:00 2027 GMT"}}"#
+                    } else if head.starts_with("POST /transfers/cpanel-account/inventory ") {
+                        r#"{"account":{"cpanelUser":"bob","mainDomain":"bob.example.test","addonDomains":[],"subDomains":[],"parkedDomains":[],"databases":[{"name":"bob_wp","bytes":4096}],"mailboxes":1,"diskUsedBytes":943718400,"quotaFreeBytes":104857600},"method":"stream","reason":"the account has no room for a backup of its home; the home is streamed"}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
                         r#"{"host":"cp.example.test","port":22,"hostKeys":[{"type":"ssh-ed25519","fingerprint":"SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc"}]}"#
                     } else if head.starts_with("GET /host/monitoring/disk ") {
@@ -8055,7 +8063,8 @@ async fn certificate_install_checks_key_and_owner_then_delete_unbinds_the_domain
         "/api/accounts/alice/ssl/certificates",
         Some(json!({
             "keyType": "ecdsa-prime256v1",
-            "names": ["alice.example.test", "www.alice.example.test"],
+            // A name under the account's domain goes with it, as a mail or panel name does.
+            "names": ["alice.example.test", "mail.alice.example.test", "www.alice.example.test"],
             "days": 30,
         })),
     )
@@ -8198,7 +8207,11 @@ async fn certificate_install_checks_key_and_owner_then_delete_unbinds_the_domain
     );
     assert_eq!(
         installed["certificate"]["names"],
-        json!(["alice.example.test", "www.alice.example.test"])
+        json!([
+            "alice.example.test",
+            "mail.alice.example.test",
+            "www.alice.example.test"
+        ])
     );
     let cert_id = installed["certificate"]["id"].as_str().unwrap().to_owned();
     let record = saved_json(&fix, &paths::certificate(Scope::Account("alice"), &cert_id));
@@ -18423,6 +18436,159 @@ fn hestia_archive() -> Vec<u8> {
         ("./db/hes_wp/hes_wp.mysql.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
         ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\nID='3' RECORD='webmail' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
     ])
+}
+
+#[tokio::test]
+async fn an_inbox_file_and_a_cpanel_account_sign_in_are_fetched_by_the_host_and_the_sign_in_is_never_saved()
+ {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let reviewed = |id: String| {
+        let root = &root;
+        async move {
+            let mut rec = Value::Null;
+            for _ in 0..200 {
+                let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
+                rec = ws["cpanelImports"]
+                    .as_array()
+                    .and_then(|l| l.iter().find(|r| r["id"] == id.as_str()))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if rec["state"] == "review" || rec["state"] == "failed" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            rec
+        }
+    };
+
+    // A backup root copied into the inbox folder: listed, then taken by the host, no upload.
+    let (st, listed) = root(
+        Method::GET,
+        "/api/transfers/cpanel-imports/inbox".into(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{listed}");
+    assert_eq!(listed["files"][0]["name"], json!("cpmove-bob.tar.gz"));
+    assert!(
+        listed["folder"]
+            .as_str()
+            .unwrap()
+            .ends_with("/transfers/inbox")
+    );
+    let (st, refused) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports".into(),
+        Some(json!({ "filename": "cpmove-bob.tar.gz", "inbox": true, "bytes": 2048 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    let (st, created) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports".into(),
+        Some(json!({ "filename": "cpmove-bob.tar.gz", "inbox": true, "targetUsername": "bobimp" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    assert_eq!(created["cpanelImport"]["origin"], json!("inbox"));
+    assert_eq!(created["cpanelImport"]["state"], json!("fetching"));
+    let id = created["cpanelImport"]["id"].as_str().unwrap().to_owned();
+    let review = reviewed(id.clone()).await;
+    assert_eq!(review["state"], json!("review"), "{review}");
+    assert!(agent_log(&fix).contains(&format!(
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"filename":"cpmove-bob.tar.gz","method":"inbox"}}"#
+    )));
+
+    // A cPanel account with its own sign-in: the certificate is shown, the account is read, and
+    // the fetch carries the sign-in to the host without it ever being saved.
+    let pin = ["AB"; 32].join(":");
+    let (st, shown) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/account/certificate".into(),
+        Some(json!({ "host": "cp.example.test" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{shown}");
+    assert_eq!(shown["certificate"]["fingerprint"], json!(pin));
+    assert_eq!(shown["stateChanged"], json!(false));
+    let (st, bad) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/account/certificate".into(),
+        Some(json!({ "host": "cp.example.test", "password": "x" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+    let secret = "s3cret-Pa55-never-saved";
+    let source = json!({ "host": "cp.example.test", "cpanelUser": "bob", "tlsFingerprint": pin });
+    let with = |extra: Value| {
+        let mut body = source.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        Some(body)
+    };
+    let (st, read) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/account/inventory".into(),
+        with(json!({ "password": secret })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{read}");
+    assert_eq!(read["method"], json!("stream"));
+    for bad in [
+        json!({ "mode": "stream" }),
+        json!({ "mode": "stream", "password": secret, "token": "ABCDEFGHIJKLMNOP1234" }),
+        json!({ "mode": "rsync", "password": secret }),
+        json!({ "mode": "stream", "password": secret, "tlsFingerprint": "AB:CD" }),
+    ] {
+        let (st, refused) = root(
+            Method::POST,
+            "/api/transfers/cpanel-imports/account".into(),
+            with(bad),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    }
+    let (st, created) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/account".into(),
+        with(json!({ "mode": "stream", "password": secret, "targetUsername": "bobacc" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let rec = &created["cpanelImport"];
+    assert_eq!(rec["origin"], json!("account"));
+    assert_eq!(
+        rec["account"],
+        json!({ "host": "cp.example.test", "port": 2083, "cpanelUser": "bob", "tlsFingerprint": pin, "mode": "stream" })
+    );
+    let id = rec["id"].as_str().unwrap().to_owned();
+    let review = reviewed(id.clone()).await;
+    assert_eq!(review["state"], json!("review"), "{review}");
+    assert!(agent_log(&fix).contains(&format!(
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"cpanelUser":"bob","host":"cp.example.test","method":"account","mode":"stream","password":"{secret}","port":2083,"tlsFingerprint":"{pin}"}}"#
+    )), "{}", agent_log(&fix));
+    assert!(!created.to_string().contains(secret) && !review.to_string().contains(secret));
+    // Nothing this server keeps holds the sign-in: only the fake host's request log saw it.
+    let mut pending = vec![fix._sandbox.root.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && path.file_name().unwrap() != "agent-drops.log" {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                assert!(
+                    !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                    "{} holds the sign-in",
+                    path.display()
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]

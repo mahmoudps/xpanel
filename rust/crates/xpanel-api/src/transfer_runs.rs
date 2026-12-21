@@ -612,7 +612,7 @@ fn build(
     // The zone import of the cPanel path: this server's name servers at the apex, A records that
     // named the source address name the account's address here.
     let shaped = json!({
-        "account": { "sourceIp": b["account"]["ipv4"] },
+        "account": { "sourceIps": [b["account"]["ipv4"]] },
         "dnsZones": list(&b["zones"]).iter().map(|z| json!({ "zone": z["name"], "records": z["records"] })).collect::<Vec<_>>(),
     });
     let zones = crate::cpanel_imports::import_zones(store, account, &shaped, &domains)?;

@@ -6,7 +6,13 @@
 //! Plesk publishes no schema of these documents; this reader takes only the elements below and
 //! lists what it leaves in the review. A password of type `sym` is encrypted with the source
 //! server's own key and can never be read here.
+//!
+//! One `backup_domainmail` archive holds every mailbox of a domain; a mailbox's cid names its
+//! folder there as `offset`. A password-protected directory (`<pdir>`) is kept by Plesk in its
+//! own web server configuration, with the users in `backup_pd`; here it becomes Directory
+//! Privacy: the block in the folder's `.htaccess` and the users below `~/.htpasswds`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 
@@ -26,17 +32,32 @@ use super::{
 enum Content {
     Home,
     Dump(String),
-    Mailbox(String, String),
+    /// A domain's mail: the mailbox of each folder of the archive; `""` is the archive itself.
+    Mailbox(String, BTreeMap<String, String>),
+    /// The users of a site's protected directories.
+    Protected(String),
 }
 
 #[derive(Default)]
 struct MailUser {
     name: String,
+    /// False for an address that only forwards.
+    mailbox: bool,
     quota: Option<i64>,
     hash: Option<String>,
     aliases: Vec<String>,
     redirects: Vec<String>,
+    autoreply: bool,
 }
+
+/// A password-protected directory of a site, below its document root.
+struct Pdir {
+    dir: String,
+    title: String,
+    users: Vec<String>,
+}
+
+type Records = Vec<(String, String, String, Option<String>)>;
 
 /// The users of a database: each login with its password hash.
 type DbUsers = Vec<(String, Option<String>)>;
@@ -46,10 +67,11 @@ struct Site {
     name: String,
     www_root: Option<String>,
     php: Option<String>,
-    records: Vec<(String, String, String, Option<String>)>,
+    records: Records,
     certs: Vec<(String, Option<String>, Option<String>)>,
     mail: Vec<MailUser>,
     catch_all: Option<String>,
+    protected: Vec<Pdir>,
 }
 
 #[derive(Default)]
@@ -57,7 +79,7 @@ struct Subscription {
     site: Site,
     sysuser: Option<String>,
     ip: Option<String>,
-    aliases: Vec<String>,
+    aliases: Vec<(String, Records)>,
     sites: Vec<Site>,
     databases: Vec<(String, String, DbUsers)>,
     ftp_users: usize,
@@ -69,6 +91,10 @@ struct Plesk {
     contact: Option<String>,
     others: BTreeSet<String>,
     content: BTreeMap<String, Content>,
+    /// The password file of each (site, directory), as the walk meets `backup_pd`.
+    passwords: RefCell<BTreeMap<(String, String), String>>,
+    /// The protected folders whose `.htaccess` the home held and now carries the block.
+    blocked: RefCell<BTreeSet<String>>,
 }
 
 fn kids<'a>(n: Node<'a, 'a>, name: &str) -> impl Iterator<Item = Node<'a, 'a>> {
@@ -117,20 +143,55 @@ fn stored_hash(n: Option<Node<'_, '_>>) -> Option<String> {
         .flatten()
 }
 
-/// The archive paths a `<content>` element's cids name, for `kind`.
-fn cids(dir: &str, n: Node<'_, '_>, kind: &str) -> Vec<String> {
+/// The cids of `kind` below `n` that are its own, not those of a site nested in it.
+fn own_cids<'a>(n: Node<'a, 'a>, kind: &'a str) -> impl Iterator<Item = Node<'a, 'a>> {
+    n.descendants().filter(move |c| {
+        c.has_tag_name("cid")
+            && c.attribute("type") == Some(kind)
+            && c.ancestors()
+                .take_while(|a| *a != n)
+                .all(|a| !a.has_tag_name("sites"))
+    })
+}
+
+/// A database user's password as MariaDB keeps it. Plesk writes it plain unless the backup was
+/// made with a password; the hash is all that leaves this reader.
+fn database_hash(n: Option<Node<'_, '_>>) -> Option<String> {
+    let n = n?;
+    match n.attribute("type") {
+        Some("plain") => xpanel_os::db::mysql_native_password_hash(&body_text(n)?).ok(),
+        _ => stored_hash(Some(n)),
+    }
+}
+
+/// The archive paths a cid names: the folder of the XML, the cid's `path`, its content files.
+fn cid_paths(dir: &str, c: Node<'_, '_>) -> Vec<String> {
+    let folder = attr(c, "path").unwrap_or_default();
     let mut out = Vec::new();
-    for c in n
-        .descendants()
-        .filter(|c| c.has_tag_name("cid") && c.attribute("type") == Some(kind))
-    {
-        let folder = attr(c, "path").unwrap_or_default();
-        for f in kids(c, "content-file").filter_map(body_text) {
-            out.push(join(dir, &join(folder.trim_matches('/'), &f)));
-            out.push(join(dir, &f));
-        }
+    for f in kids(c, "content-file").filter_map(body_text) {
+        out.push(join(dir, &join(folder.trim_matches('/'), &f)));
+        out.push(join(dir, &f));
     }
     out
+}
+
+/// The archive paths a `<content>` element's cids name, for `kind`.
+fn cids(dir: &str, n: Node<'_, '_>, kind: &str) -> Vec<String> {
+    own_cids(n, kind).flat_map(|c| cid_paths(dir, c)).collect()
+}
+
+fn records_of(zone: Option<Node<'_, '_>>) -> Records {
+    zone.into_iter()
+        .flat_map(|z| kids(z, "dnsrec"))
+        .filter_map(|r| {
+            Some((
+                attr(r, "type")?,
+                attr(r, "src")?,
+                attr(r, "dst")?,
+                attr(r, "opt"),
+            ))
+        })
+        .collect()
 }
 
 fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>) -> Site {
@@ -142,14 +203,27 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
             .and_then(|s| attr(s, "php_handler_id")),
         ..Site::default()
     };
-    if let Some(zone) = kid(n, &["properties", "dns-zone"]) {
-        for r in kids(zone, "dnsrec") {
-            if let (Some(t), Some(src), Some(dst)) =
-                (attr(r, "type"), attr(r, "src"), attr(r, "dst"))
-            {
-                site.records.push((t, src, dst, attr(r, "opt")));
-            }
+    site.records = records_of(kid(n, &["properties", "dns-zone"]));
+    if let Some(ph) = kid(n, &["phosting"]) {
+        for path in cids(dir, ph, "pd") {
+            // A site's own archive keeps its place when a nested site names the same file.
+            content
+                .entry(path)
+                .or_insert_with(|| Content::Protected(name.clone()));
         }
+        site.protected = kid(ph, &["preferences"])
+            .into_iter()
+            .flat_map(|p| kids(p, "pdir"))
+            // Plesk's own statistics folder.
+            .filter(|d| d.attribute("name") != Some("plesk-stat"))
+            .filter_map(|d| {
+                Some(Pdir {
+                    dir: attr(d, "name")?.trim_matches('/').to_owned(),
+                    title: attr(d, "title").unwrap_or_default(),
+                    users: kids(d, "pduser").filter_map(|u| attr(u, "name")).collect(),
+                })
+            })
+            .collect();
     }
     for c in kid(n, &["certificates"])
         .into_iter()
@@ -179,17 +253,36 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
                     .map(|t| t.to_ascii_lowercase())
                     .collect()
             };
-            if let Some(p) = prefs {
-                for path in cids(dir, p, "mailbox") {
-                    content.insert(path, Content::Mailbox(name.clone(), local.clone()));
+            for c in prefs.into_iter().flat_map(|p| own_cids(p, "mailbox")) {
+                let folder = attr(c, "offset").unwrap_or_default();
+                for path in cid_paths(dir, c) {
+                    let held = content
+                        .entry(path)
+                        .or_insert_with(|| Content::Mailbox(name.clone(), BTreeMap::new()));
+                    if let Content::Mailbox(_, boxes) = held {
+                        boxes.insert(folder.trim_matches('/').to_owned(), local.clone());
+                    }
                 }
+            }
+            let on = |n: Option<Node<'_, '_>>, name: &str, off: &str| {
+                n.is_none_or(|n| n.attribute(name) != Some(off))
+            };
+            let mut redirects = texts("redirect");
+            if on(Some(u), "forwarding-enabled", "false") {
+                redirects.extend(texts("forwarding"));
             }
             site.mail.push(MailUser {
                 name: local.clone(),
+                mailbox: on(kid(u, &["preferences", "mailbox"]), "enabled", "false"),
                 quota: attr(u, "mailbox-quota").and_then(|q| q.parse().ok()),
                 hash: stored_hash(kid(u, &["properties", "password"])),
                 aliases: texts("alias"),
-                redirects: texts("redirect"),
+                redirects,
+                autoreply: prefs.is_some_and(|p| {
+                    p.descendants().any(|a| {
+                        a.has_tag_name("autoresponder") && a.attribute("status") == Some("on")
+                    })
+                }),
             });
         }
     }
@@ -238,7 +331,10 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                 aliases: kid(d, &["preferences"])
                     .into_iter()
                     .flat_map(|pr| kids(pr, "domain-alias"))
-                    .filter_map(|a| attr(a, "name").map(|n| n.to_ascii_lowercase()))
+                    .filter_map(|a| {
+                        let name = attr(a, "name")?.to_ascii_lowercase();
+                        Some((name, records_of(kid(a, &["dns-zone"]))))
+                    })
                     .collect(),
                 ftp_users: kid(ph, &["ftpusers"]).map_or(0, |f| kids(f, "ftpuser").count()),
                 ..Subscription::default()
@@ -264,7 +360,7 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                     p.content.insert(path, Content::Dump(name.clone()));
                 }
                 let users = kids(db, "dbuser")
-                    .filter_map(|u| Some((attr(u, "name")?, stored_hash(kid(u, &["password"])))))
+                    .filter_map(|u| Some((attr(u, "name")?, database_hash(kid(u, &["password"])))))
                     .collect();
                 sub.databases.push((name, kind, users));
             }
@@ -283,6 +379,9 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
     }
 }
 
+/// The most of an `.htaccess` or a password file that is read.
+const HTACCESS_MAX: u64 = 64 * 1024;
+
 /// A mailbox content archive is a maildir, at its top or below `Maildir/`.
 fn maildir_inner(path: &str) -> Option<&str> {
     if path == "Maildir" {
@@ -295,36 +394,148 @@ fn maildir_inner(path: &str) -> Option<&str> {
     (matches!(top, "cur" | "new" | "tmp") || top.starts_with('.')).then_some(path)
 }
 
-fn on_content(w: &mut Walk<'_>, c: &Content, e: &Entry, body: &mut dyn Read) -> Result<()> {
+/// The document root of a site, relative to the home.
+fn doc_root(primary: &str, www_root: Option<&String>, fallback: &str) -> String {
+    match www_root {
+        Some(r) if r.starts_with('/') => {
+            home_rel(r, &format!("/var/www/vhosts/{primary}")).unwrap_or_else(|| r.clone())
+        }
+        Some(r) => r.trim_matches('/').to_owned(),
+        None => fallback.to_owned(),
+    }
+}
+
+impl Plesk {
+    /// Each protected folder, relative to the home, with its site and directory.
+    fn protected(&self) -> Vec<(String, &Site, &Pdir)> {
+        let primary = &self.sub.site.name;
+        let main = (&self.sub.site, "httpdocs");
+        std::iter::once(main)
+            .chain(self.sub.sites.iter().map(|x| (x, x.name.as_str())))
+            .flat_map(|(site, fallback)| {
+                let root = doc_root(primary, site.www_root.as_ref(), fallback);
+                site.protected
+                    .iter()
+                    .map(move |d| (join(&root, &d.dir), site, d))
+            })
+            .collect()
+    }
+}
+
+/// The Directory Privacy block of a protected folder, or None when its name cannot be one here.
+fn privacy_block(target: &str, folder: &str, title: &str) -> Option<Vec<String>> {
+    crate::directory_privacy::assert_folder(folder).ok()?;
+    let title: String = title
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+        .take(128)
+        .collect();
+    let title = match title.trim() {
+        "" => "Protected",
+        t => t,
+    };
+    Some(crate::directory_privacy::render_block(
+        &format!("/home/{target}"),
+        folder,
+        true,
+        title,
+    ))
+}
+
+/// The mailbox folder an entry of a domain's mail archive is in, and its path inside it.
+fn mailbox_of<'a>(boxes: &'a BTreeMap<String, String>, path: &str) -> Option<(&'a str, String)> {
+    boxes.iter().find_map(|(folder, local)| {
+        let inner = if folder.is_empty() {
+            maildir_inner(path)?
+        } else if path == folder {
+            ""
+        } else {
+            path.strip_prefix(folder.as_str())?.strip_prefix('/')?
+        };
+        Some((local.as_str(), inner.to_owned()))
+    })
+}
+
+fn on_content(
+    p: &Plesk,
+    w: &mut Walk<'_>,
+    c: &Content,
+    e: &Entry,
+    body: &mut dyn Read,
+) -> Result<()> {
     match c {
-        Content::Home => w.nested(body, &mut |w, e, body| {
-            // The old server's web logs are not part of the account.
-            if e.path == "logs" || e.path.starts_with("logs/") {
-                return Ok(());
-            }
-            let same = |t: &str| Some(t.to_owned());
-            w.home(&e.path, e, body, &same)
-        }),
-        Content::Mailbox(domain, local) => {
-            let base = format!("mail/{domain}/{local}");
-            w.nested(body, &mut |w, e, body| match maildir_inner(&e.path) {
-                Some(inner) => {
-                    let rel = join(&base, inner);
-                    let base = base.clone();
-                    let map = move |t: &str| maildir_inner(t).map(|i| join(&base, i));
-                    w.home(&rel, e, body, &map)
+        Content::Home => {
+            let protected = p.protected();
+            w.nested(body, &mut |w, e, body| {
+                // The old server's web logs are not part of the account.
+                if e.path == "logs" || e.path.starts_with("logs/") {
+                    return Ok(());
                 }
-                None => {
-                    w.s.warn_once(
-                        "mailbox-layout",
-                        "unsupported-item",
-                        format!("{} is not imported", clip(&e.path, 80)),
-                        Some(&e.path),
-                    );
-                    Ok(())
-                }
+                let same = |t: &str| Some(t.to_owned());
+                let block = e
+                    .path
+                    .strip_suffix("/.htaccess")
+                    .filter(|_| e.kind == Kind::File)
+                    .and_then(|folder| protected.iter().find(|(f, ..)| f == folder))
+                    .and_then(|(folder, _, d)| {
+                        Some((folder, privacy_block(&w.s.target, folder, &d.title)?))
+                    });
+                let Some((folder, block)) = block else {
+                    return w.home(&e.path, e, body, &same);
+                };
+                let mut head = Vec::new();
+                (&mut *body)
+                    .take(HTACCESS_MAX + 1)
+                    .read_to_end(&mut head)
+                    .map_err(super::unreadable)?;
+                let text = match String::from_utf8(head) {
+                    Ok(t) if t.len() as u64 <= HTACCESS_MAX => t,
+                    // Not a file to edit: it passes as it is and `protect` names the folder.
+                    other => {
+                        let head = other.map_or_else(|e| e.into_bytes(), String::into_bytes);
+                        p.blocked.borrow_mut().insert(format!("{folder}/"));
+                        return w.home(&e.path, e, &mut Cursor::new(head).chain(body), &same);
+                    }
+                };
+                let text = crate::htaccess_blocks::Htaccess::parse(&text)
+                    .with_block(crate::directory_privacy::BLOCK, &block);
+                p.blocked.borrow_mut().insert(folder.clone());
+                let e = Entry {
+                    size: text.len() as u64,
+                    ..e.clone()
+                };
+                w.home(&e.path, &e, &mut text.as_bytes(), &same)
             })
         }
+        Content::Mailbox(domain, boxes) => {
+            let base = format!("mail/{domain}");
+            w.nested(body, &mut |w, e, body| {
+                let Some((local, inner)) = mailbox_of(boxes, &e.path) else {
+                    // Beside each maildir Plesk keeps its own delivery files.
+                    return Ok(());
+                };
+                let rel = join(&join(&base, local), &inner);
+                let map = |t: &str| {
+                    mailbox_of(boxes, t).map(|(local, inner)| join(&join(&base, local), &inner))
+                };
+                w.home(&rel, e, body, &map)
+            })
+        }
+        Content::Protected(site) => w.nested(body, &mut |w, e, body| {
+            // `d..httpdocs@<directory>`, with `@` for each `/` of the directory.
+            let dir = e
+                .path
+                .strip_prefix("d..httpdocs@")
+                .or_else(|| e.path.strip_prefix("d..httpsdocs@"));
+            if let (Kind::File, Some(dir)) = (e.kind, dir) {
+                if let Some(text) = w.text(body, HTACCESS_MAX, &e.path)? {
+                    p.passwords
+                        .borrow_mut()
+                        .insert((site.clone(), dir.replace('@', "/")), text);
+                }
+            }
+            Ok(())
+        }),
         Content::Dump(db) => {
             // The dump is either one compressed SQL file or an archive holding it.
             let mut r = unpacked(body)?;
@@ -355,7 +566,7 @@ fn on_entry(p: &Plesk, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Resu
         return Ok(());
     }
     if let Some(c) = p.content.get(&e.path) {
-        return on_content(w, c, e, body);
+        return on_content(p, w, c, e, body);
     }
     let name = e.path.rsplit('/').next().unwrap_or(&e.path);
     let kind = name
@@ -385,21 +596,74 @@ pub(super) fn read(
         .sysuser
         .clone()
         .ok_or_else(|| invalid("the archive has no account name"))?;
-    name_account(&mut w.s, "plesk", &source, target)?;
+    let vhost = format!("/var/www/vhosts/{}", p.sub.site.name);
+    name_account(&mut w.s, "plesk", &source, target, &vhost)?;
     w.tar(src, &mut |w, e, body| on_entry(&p, w, e, body))?;
+    protect(&p, &mut w)?;
     finish(p, w, now_iso)
+}
+
+/// Writes what the walk could not: the block of a protected folder that had no `.htaccess`,
+/// and each folder's users. A folder that cannot be protected here is named in the review.
+fn protect(p: &Plesk, w: &mut Walk<'_>) -> Result<()> {
+    use crate::directory_privacy as privacy;
+    let (passwords, blocked) = (p.passwords.borrow(), p.blocked.borrow());
+    let file = |path: String, text: &str, mode: u32| Entry {
+        path,
+        kind: Kind::File,
+        mode,
+        mtime: 0,
+        size: text.len() as u64,
+        link: None,
+    };
+    for (folder, site, d) in p.protected() {
+        let block = privacy_block(&w.s.target, &folder, &d.title)
+            .filter(|_| !blocked.contains(&format!("{folder}/")));
+        let Some(block) = block else {
+            w.s.warn(
+                "protected-directory-open",
+                format!("{folder} asks for a password at the source and could not be protected here; protect it before the site is served"),
+                None,
+            );
+            continue;
+        };
+        if !blocked.contains(&folder) {
+            let text =
+                crate::htaccess_blocks::Htaccess::parse("").with_block(privacy::BLOCK, &block);
+            let e = file(format!("{folder}/.htaccess"), &text, 0o644);
+            w.home(&e.path, &e, &mut text.as_bytes(), &|_| None)?;
+        }
+        let users: Vec<(String, String)> = passwords
+            .get(&(site.name.clone(), d.dir.clone()))
+            .into_iter()
+            .flat_map(|t| t.lines())
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(user, hash)| {
+                d.users.iter().any(|u| u == user)
+                    && privacy::is_htpasswd_username(user)
+                    && privacy::is_htpasswd_hash(hash)
+            })
+            .map(|(user, hash)| (user.to_owned(), hash.to_owned()))
+            .collect();
+        if users.len() < d.users.len() {
+            w.s.warn(
+                "protected-directory-users",
+                format!("{folder} is protected here; {} of its {} users need a new password in Directory Privacy", d.users.len() - users.len(), d.users.len()),
+                None,
+            );
+        }
+        let text = privacy::render_passwd(&users);
+        let e = file(privacy::passwd_path(&folder), &text, 0o640);
+        w.home(&e.path, &e, &mut text.as_bytes(), &|_| None)?;
+    }
+    Ok(())
 }
 
 fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let s = &mut w.s;
     let sub = p.sub;
     let primary = sub.site.name.clone();
-    let vhost = format!("/var/www/vhosts/{primary}");
-    let root_of = |r: Option<&String>, fallback: &str| match r {
-        Some(r) if r.starts_with('/') => home_rel(r, &vhost).unwrap_or_else(|| r.clone()),
-        Some(r) => r.trim_matches('/').to_owned(),
-        None => fallback.to_owned(),
-    };
+    let root_of = |r: Option<&String>, fallback: &str| doc_root(&primary, r, fallback);
     let mut domains = Vec::new();
     let php = |site: &Site| site.php.as_deref().and_then(php_of);
     add_domain(
@@ -433,7 +697,7 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             php(site),
         );
     }
-    for alias in &sub.aliases {
+    for (alias, _) in &sub.aliases {
         add_domain(
             s,
             &mut domains,
@@ -514,29 +778,37 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let all: Vec<&Site> = std::iter::once(&sub.site).chain(sub.sites.iter()).collect();
     let mut zones = Vec::new();
     let mut mail = Vec::new();
-    for site in &all {
-        if !own.contains(&site.name) {
+    let named = all.iter().map(|site| (&site.name, &site.records));
+    for (zone, held) in named.chain(sub.aliases.iter().map(|(name, r)| (name, r))) {
+        if !own.contains(zone) {
             continue;
         }
         let mut records = Vec::new();
-        for (kind, src, dst, opt) in &site.records {
+        for (kind, src, dst, opt) in held {
             let kind = kind.to_ascii_uppercase();
-            let priority = if kind == "MX" {
-                opt.as_deref().and_then(|o| o.trim().parse().ok())
-            } else {
-                None
+            // `opt` is the priority of an MX record and "priority weight port" of an SRV one.
+            let opt: Vec<&str> = opt.as_deref().unwrap_or("").split_whitespace().collect();
+            let (priority, content) = match (kind.as_str(), opt.as_slice()) {
+                ("MX", [p]) => (p.parse().ok(), dst.clone()),
+                ("SRV", [p, weight, port]) => (p.parse().ok(), format!("{weight} {port} {dst}")),
+                _ => (None, dst.clone()),
             };
             records.push(xpanel_os::types::RecordInput {
-                zone: site.name.clone(),
+                zone: zone.clone(),
                 name: src.clone(),
                 record_type: kind,
                 ttl: 3600,
-                content: dst.clone(),
+                content,
                 priority,
             });
         }
         if !records.is_empty() {
-            zones.push(zone_from_records(s, &site.name, records));
+            zones.push(zone_from_records(s, zone, records));
+        }
+    }
+    for site in &all {
+        if !own.contains(&site.name) {
+            continue;
         }
         for (i, (cert, key, ca)) in site.certs.iter().enumerate() {
             let path = format!("certificates/{}/{i}", site.name);
@@ -551,26 +823,42 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         }
         let mut forwards: Vec<(String, Vec<String>)> = Vec::new();
         for u in &site.mail {
-            s.mail_passwd
-                .entry(site.name.clone())
-                .or_default()
-                .push(u.name.clone());
-            let quota = u.quota.filter(|q| *q > 0).map_or(0, |q| q as u64);
-            s.mail_quota
-                .entry(site.name.clone())
-                .or_default()
-                .insert(u.name.clone(), quota);
-            if let Some(h) = u.hash.as_deref().and_then(crypt_hash) {
-                s.mail_shadow
+            if u.autoreply {
+                s.warn_once(
+                    "autoresponders",
+                    "autoresponders-not-imported",
+                    "autoresponders and vacation messages are not imported; set them again",
+                    None,
+                );
+            }
+            if u.mailbox {
+                s.mail_passwd
                     .entry(site.name.clone())
                     .or_default()
-                    .insert(u.name.clone(), h);
+                    .push(u.name.clone());
+                let quota = u.quota.filter(|q| *q > 0).map_or(0, |q| q as u64);
+                s.mail_quota
+                    .entry(site.name.clone())
+                    .or_default()
+                    .insert(u.name.clone(), quota);
+                if let Some(h) = u.hash.as_deref().and_then(crypt_hash) {
+                    s.mail_shadow
+                        .entry(site.name.clone())
+                        .or_default()
+                        .insert(u.name.clone(), h);
+                }
             }
             if !u.redirects.is_empty() {
                 forwards.push((u.name.clone(), u.redirects.clone()));
             }
-            for a in &u.aliases {
-                forwards.push((a.clone(), vec![format!("{}@{}", u.name, site.name)]));
+            // An alias of an address that only forwards goes where that address goes.
+            let to = if u.mailbox {
+                vec![format!("{}@{}", u.name, site.name)]
+            } else {
+                u.redirects.clone()
+            };
+            for a in u.aliases.iter().filter(|_| !to.is_empty()) {
+                forwards.push((a.clone(), to.clone()));
             }
         }
         let default = match site.catch_all.as_deref().map(str::to_ascii_lowercase) {
@@ -638,7 +926,8 @@ fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::formats::tests::{Item, codes, plan_of, tar_of, zst};
+    use super::super::formats::tests::{Item, codes, plan_of, staged, tar_of, zst};
+    use serde_json::json;
 
     fn dump_xml(subscriptions: &str) -> String {
         format!(
@@ -785,7 +1074,7 @@ mod tests {
         );
         assert_eq!(plan["sourceUsername"], "siteuser");
         assert_eq!(plan["account"]["contactEmail"], "owner@site.example");
-        assert_eq!(plan["account"]["sourceIp"], "192.0.2.30");
+        assert_eq!(plan["account"]["sourceIps"], json!(["192.0.2.30"]));
         let doms = plan["domains"].as_array().unwrap();
         assert_eq!(
             (doms[0]["docRoot"].as_str(), doms[0]["phpVersion"].as_str()),
@@ -799,7 +1088,9 @@ mod tests {
                 .any(|x| x["name"] == "alias-site.example" && x["kind"] == "alias")
         );
         assert_eq!(plan["databases"][0]["sourceName"], "shop_db");
-        assert_eq!(plan["dbUsers"][0]["passwordResetRequired"], true);
+        // A plain database password is kept, as the hash MariaDB reads.
+        assert_eq!(plan["dbUsers"][0]["passwordResetRequired"], false);
+        assert_eq!(plan["dbUsers"][0]["authString"].as_str().unwrap().len(), 41);
         let m = plan["mailboxes"].as_array().unwrap();
         let info = m
             .iter()
@@ -838,6 +1129,172 @@ mod tests {
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }
+    }
+
+    /// The layout Plesk 18.0.83 writes: one mail archive per domain, a signature after the tar.
+    #[test]
+    fn a_current_plesk_backup_keeps_its_mail_forwarding_zones_and_protected_directories() {
+        let apr1 = format!("$apr1$abcdefgh${}", "h".repeat(22));
+        let xml = dump_xml(
+            r#"<domain name="shop.example" www="true">
+  <preferences>
+    <domain-alias name="shop-alias.example" mail="true" web="true" dns="true">
+      <dns-zone type="master"><dnsrec type="A" src="probe.shop-alias.example." dst="203.0.113.10" opt=""/></dns-zone>
+    </domain-alias>
+  </preferences>
+  <properties>
+    <dns-zone>
+      <dnsrec type="A" src="shop.example." dst="192.0.2.30" opt=""/>
+      <dnsrec type="SRV" src="_imaps._tcp.shop.example." dst="shop.example." opt="0 5 993"/>
+    </dns-zone>
+  </properties>
+  <mailsystem>
+    <mailusers>
+      <mailuser name="info" forwarding-enabled="false" mailbox-quota="262144000">
+        <properties><password type="plain">source-secret</password></properties>
+        <preferences>
+          <mailbox enabled="true" type="mdir"><content><cid type="mailbox" path="" referrer="true" offset="info/Maildir"><content-file size="1">backup_domainmail_2612210815.tzst</content-file></cid></content></mailbox>
+          <autoresponders><autoresponder status="on" subject="eA=="/></autoresponders>
+        </preferences>
+      </mailuser>
+      <mailuser name="sales" forwarding-enabled="true" mailbox-quota="-1">
+        <preferences>
+          <mailbox enabled="false" type="mdir"><content><cid type="mailbox" path="" referrer="true" offset="sales/Maildir"><content-file size="1">backup_domainmail_2612210815.tzst</content-file></cid></content></mailbox>
+          <alias>orders</alias><forwarding>info@shop.example</forwarding>
+        </preferences>
+      </mailuser>
+    </mailusers>
+  </mailsystem>
+  <phosting www-root="httpdocs">
+    <preferences>
+      <sysuser name="shopuser"/>
+      <pdir name="plesk-stat" title="Domain statistics" nonssl="true"><pduser name="shopftp"/></pdir>
+      <pdir name="private" title="Lab &quot;private&quot;" nonssl="true"><pduser name="member"/></pdir>
+      <pdir name="team/open" title="" nonssl="true"><pduser name="member"/><pduser name="guest"/></pdir>
+      <pdir name="my files" title="x" nonssl="true"><pduser name="member"/></pdir>
+    </preferences>
+    <content>
+      <cid type="user-data" path=""><content-file>backup_user-data_2612210815.tzst</content-file></cid>
+      <cid type="pd" path=""><content-file>backup_pd_2612210815.tzst</content-file></cid>
+    </content>
+    <sites><site name="blog.shop.example"><phosting www-root="blog.shop.example">
+      <preferences><pdir name="plesk-stat" title="Domain statistics"><pduser name="shopftp"/></pdir></preferences>
+      <content><cid type="pd" path="sites/blog.shop.example"><content-file>backup_pd_2612210815.tzst</content-file></cid></content>
+    </phosting></site></sites>
+  </phosting>
+</domain>"#,
+        );
+        let user_data = zst(&tar_of(&[
+            Item::File("httpdocs/index.php", b"<?php echo 1;"),
+            Item::File("httpdocs/private/.htaccess", b"Options -Indexes\n"),
+            Item::File("httpdocs/private/page.html", b"members only"),
+            Item::File("httpdocs/team/open/x.html", b"x"),
+        ]));
+        let mail = zst(&tar_of(&[
+            Item::File("info/.qmail", b"| true"),
+            Item::Dir("info/@attachments"),
+            Item::File("info/Maildir/cur/1", b"Subject: one\n"),
+            Item::File("info/Maildir/.Sent/cur/2", b"Subject: two\n"),
+            Item::File("sales/Maildir/new/3", b"Subject: three\n"),
+        ]));
+        let pd = zst(&tar_of(&[
+            Item::File(
+                "d..httpdocs@private",
+                format!("member:{apr1}\nstranger:{apr1}\n").as_bytes(),
+            ),
+            Item::File(
+                "d..httpdocs@team@open",
+                format!("member:{apr1}\nguest:plain\n").as_bytes(),
+            ),
+            Item::File(
+                "d..httpdocs@plesk-stat",
+                format!("shopftp:{apr1}\n").as_bytes(),
+            ),
+        ]));
+        let mut archive = tar_of(&[
+            Item::File("backup_user-data_2612210815.tzst", &user_data),
+            Item::File("backup_pd_2612210815.tzst", &pd),
+            Item::File("sites/blog.shop.example/backup_pd_2612210815.tzst", &pd),
+            Item::File("backup_domainmail_2612210815.tzst", &mail),
+            Item::File("backup_info_2612210815.xml", xml.as_bytes()),
+        ]);
+        archive.extend(b"<backup-sign><block name=\"x\" size=\"1\">QUJD</block></backup-sign>\n");
+        let (read, home) = staged(&archive);
+        let plan = &read.plan;
+
+        let text = |path: &str| String::from_utf8(home[path].clone()).unwrap();
+        assert_eq!(text("mail/shop.example/info/cur/1"), "Subject: one\n");
+        assert_eq!(text("mail/shop.example/info/.Sent/cur/2"), "Subject: two\n");
+        assert!(
+            !home
+                .keys()
+                .any(|k| k.contains("qmail") || k.contains("@attachments"))
+        );
+        let boxes: Vec<&str> = plan["mailboxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["address"].as_str().unwrap())
+            .collect();
+        assert_eq!(boxes, ["info@shop.example"]);
+        assert_eq!(plan["mailboxes"][0]["hasMaildir"], true);
+        let forwarders = plan["mail"][0]["forwarders"].as_array().unwrap();
+        for local in ["sales", "orders"] {
+            let f = forwarders.iter().find(|f| f["local"] == local).unwrap();
+            assert_eq!(f["to"], json!(["info@shop.example"]), "{local}");
+        }
+
+        let zone = |name: &str| {
+            plan["dnsZones"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|z| z["zone"] == name)
+                .unwrap_or_else(|| panic!("zone {name}"))["records"]
+                .clone()
+        };
+        let srv = zone("shop.example");
+        let srv = srv
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["type"] == "SRV")
+            .unwrap();
+        assert_eq!(
+            (&srv["priority"], &srv["content"]),
+            (&json!(0), &json!("5 993 shop.example."))
+        );
+        assert_eq!(zone("shop-alias.example")[0]["content"], "203.0.113.10");
+
+        // The folder that had an `.htaccess` keeps its lines below the block; the other gets one.
+        let block = text("httpdocs/private/.htaccess");
+        assert!(block.contains("AuthName \"Lab private\""), "{block}");
+        assert!(
+            block.contains("AuthUserFile \"/home/shopuser/.htpasswds/httpdocs/private/passwd\"")
+        );
+        assert!(block.contains("Require valid-user") && block.ends_with("Options -Indexes\n"));
+        assert_eq!(
+            text(".htpasswds/httpdocs/private/passwd"),
+            format!("member:{apr1}\n")
+        );
+        assert!(text("httpdocs/team/open/.htaccess").contains("AuthName \"Protected\""));
+        assert_eq!(
+            text(".htpasswds/httpdocs/team/open/passwd"),
+            format!("member:{apr1}\n")
+        );
+        assert!(!home.keys().any(|k| k.contains("plesk-stat")));
+        let warned = |code: &str, part: &str| {
+            plan["warnings"].as_array().unwrap().iter().any(|w| {
+                w["code"] == code && w["message"].as_str().is_some_and(|m| m.contains(part))
+            })
+        };
+        assert!(warned(
+            "protected-directory-users",
+            "httpdocs/team/open is protected here; 1 of its 2 users"
+        ));
+        assert!(warned("protected-directory-open", "httpdocs/my files"));
+        assert!(warned("autoresponders-not-imported", ""));
+        assert!(!warned("unsupported-item", "backup_pd"));
     }
 
     #[test]

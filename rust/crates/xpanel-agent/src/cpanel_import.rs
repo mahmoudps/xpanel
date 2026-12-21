@@ -13,7 +13,6 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use flate2::read::MultiGzDecoder;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -60,8 +59,6 @@ const IGNORED_TOP: &[&str] = &[
     "interchange",
     "fp",
     "httpfiles",
-    "apache_tls",
-    "ips",
     "locale",
     "resellerconfig",
     "resellerfeatures",
@@ -368,6 +365,8 @@ enum Dest {
     Fail,
     Blackhole,
     Pipe,
+    /// cPanel's own autoresponder program behind a pipe.
+    Autoresponder,
     File,
     Invalid,
 }
@@ -380,6 +379,7 @@ impl Dest {
             Dest::Fail => "fail",
             Dest::Blackhole => "blackhole",
             Dest::Pipe => "pipe",
+            Dest::Autoresponder => "autoresponder",
             Dest::File => "file",
             Dest::Invalid => "invalid",
         }
@@ -394,7 +394,10 @@ fn parse_dest(raw: &str) -> Dest {
         .unwrap_or(t);
     let lower = d.to_ascii_lowercase();
     if d.starts_with('|') {
-        Dest::Pipe
+        match d[1..].trim_start().split(' ').next() {
+            Some("/usr/local/cpanel/bin/autorespond") => Dest::Autoresponder,
+            _ => Dest::Pipe,
+        }
     } else if d.starts_with('/') {
         Dest::File
     } else if d == ":blackhole:" {
@@ -808,6 +811,11 @@ struct ReadState {
     vfilters: BTreeMap<String, usize>,
     certs: BTreeMap<String, String>,
     keys: BTreeMap<String, String>,
+    /// The home folder at the source, by each absolute path it may have there.
+    old_homes: Vec<String>,
+    /// The source server's public addresses, when it sits behind an address mapping.
+    related_ips: Vec<String>,
+    home_seen: bool,
     quota: Option<String>,
     /// The account password's crypt hash, from `shadow`.
     account_shadow: Option<String>,
@@ -960,10 +968,16 @@ fn resolve_link(dir: &str, target: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// The top folder of an account archive, the account it names and the archive's form: a
+/// transfer archive, a backup the account made, or (`account`) one of WHM's own backups.
 fn detect_top(path: &str) -> Result<(String, String, &'static str)> {
     static CPMOVE: OnceLock<Regex> = OnceLock::new();
     static BACKUP: OnceLock<Regex> = OnceLock::new();
+    static ACCOUNT: OnceLock<Regex> = OnceLock::new();
     let top = path.split('/').next().unwrap_or("");
+    if re(&ACCOUNT, r"^[a-z][a-z0-9]{0,15}$").is_match(top) {
+        return Ok((top.to_owned(), top.to_owned(), "account"));
+    }
     if let Some(c) = re(&CPMOVE, r"^cpmove-([a-z][a-z0-9]{0,15})$").captures(top) {
         return Ok((top.to_owned(), c[1].to_owned(), "cpmove"));
     }
@@ -1162,6 +1176,44 @@ fn on_home(
     store_home(s, &e, link, replaced, body, sink)
 }
 
+/// The body of an `.htaccess` that names the source home by its full path, naming the new home
+/// instead: a password file or an include it points at moved with the home.
+fn rehomed_htaccess(
+    s: &mut ReadState,
+    e: &HomeEntry<'_>,
+    replaced: Option<Vec<u8>>,
+    body: &mut impl Read,
+) -> Result<Option<Vec<u8>>> {
+    let named = e.rel == ".htaccess" || e.rel.ends_with("/.htaccess");
+    if e.kind != Kind::File || !named || e.size > HTACCESS_CAP || s.old_homes.is_empty() {
+        return Ok(replaced);
+    }
+    let bytes = match replaced {
+        Some(bytes) => bytes,
+        None => {
+            let mut bytes = Vec::new();
+            body.read_to_end(&mut bytes).map_err(unreadable)?;
+            bytes
+        }
+    };
+    let new_home = format!("/home/{}", s.target);
+    let text = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|t| formats::rehome(t, &s.old_homes, &new_home));
+    Ok(Some(match text {
+        Some(text) => {
+            s.warn_once(
+                "htaccess-home",
+                "htaccess-home-path",
+                "the .htaccess files that named the old home folder by its full path name the new one here",
+                None,
+            );
+            text.into_bytes()
+        }
+        None => bytes,
+    }))
+}
+
 /// Counts a home entry and, when restoring, writes it into the staged home tar. `link` is a
 /// symlink's target or a hardlink's path in the new home; `replaced` is a rewritten file body.
 fn store_home(
@@ -1178,6 +1230,7 @@ fn store_home(
         _ => s.files += 1,
     }
     s.bytes += e.size;
+    let replaced = rehomed_htaccess(s, e, replaced, body)?;
     let Some(sink) = sink else {
         return Ok(());
     };
@@ -1327,6 +1380,41 @@ fn on_meta_file(
         }
         return Ok(());
     }
+    if dir == "apache_tls" && flat && is_domain(&name.to_ascii_lowercase()) {
+        // The installed pair of a site: its key, then the certificate and its chain.
+        match read_capped(body, PEM_CAP)? {
+            Some(b) => {
+                let (key, chain) = installed_pair(&String::from_utf8_lossy(&b));
+                s.keys.insert(format!("{rel}.key"), key);
+                s.certs.insert(rel.to_owned(), chain);
+            }
+            None => s.warn(
+                "file-too-large",
+                format!("{rel} is too large for a PEM file"),
+                Some(path),
+            ),
+        }
+        return Ok(());
+    }
+    if rel == "ips/related_ips" {
+        let text = text_of(s, body, META_CAP, path)?.unwrap_or_default();
+        s.related_ips = text
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim();
+                l.parse::<std::net::Ipv6Addr>()
+                    .ok()
+                    .and_then(|a| a.to_ipv4_mapped())
+                    .or_else(|| l.parse().ok())
+            })
+            .map(|a| a.to_string())
+            .take(16)
+            .collect();
+        return Ok(());
+    }
+    if dir == "apache_tls" || dir == "ips" {
+        return Ok(());
+    }
     if (dir == "sslcerts" || dir == "sslkeys") && flat {
         match read_capped(body, PEM_CAP)? {
             Some(b) => {
@@ -1382,14 +1470,6 @@ fn on_meta_file(
     if dir == "mma" || dir == "mms" {
         return Ok(());
     }
-    if rel == "homedir.tar" {
-        s.warn(
-            "split-home-unsupported",
-            "homedir.tar archives are not supported; export with an inline homedir",
-            Some(path),
-        );
-        return Ok(());
-    }
     if rel == "proftpdpasswd" {
         s.ftp = text_of(s, body, META_CAP, path)?;
         return Ok(());
@@ -1438,6 +1518,50 @@ fn on_meta_file(
 
 /// Streams one SQL dump: its size and digest go into the plan, and with a sink its bytes go to
 /// the root-only dump folder as `<db>.sql`. `db` is a checked database name.
+/// What the statements of a dump hold that is loaded differently here. Rows of data are not
+/// read: a row may be far longer than any statement.
+#[derive(Default)]
+struct DumpScan {
+    line: Vec<u8>,
+    overlong: bool,
+    definers: bool,
+    collations: bool,
+}
+
+impl DumpScan {
+    const LINE_MAX: usize = 64 * 1024;
+
+    fn statement(&mut self) {
+        let line = std::mem::take(&mut self.line);
+        if [&b"INSERT "[..], b"REPLACE ", b"("]
+            .iter()
+            .any(|row| line.starts_with(row))
+        {
+            return;
+        }
+        let has = |word: &[u8]| line.windows(word.len()).any(|w| w == word);
+        self.definers |= has(b"DEFINER=") || has(b"DEFINER =");
+        self.collations |= has(b"_uca1400_") || has(b"_0900_");
+    }
+
+    fn feed(&mut self, mut chunk: &[u8]) {
+        while let Some(end) = chunk.iter().position(|b| *b == b'\n') {
+            if !std::mem::take(&mut self.overlong) {
+                self.line.extend_from_slice(&chunk[..end]);
+                self.statement();
+            }
+            chunk = &chunk[end + 1..];
+        }
+        if !self.overlong {
+            self.line.extend_from_slice(chunk);
+            if self.line.len() > Self::LINE_MAX {
+                self.statement();
+                self.overlong = true;
+            }
+        }
+    }
+}
+
 fn stage_dump(
     s: &mut ReadState,
     db: &str,
@@ -1459,16 +1583,33 @@ fn stage_dump(
     let mut hash = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut total = 0u64;
+    let mut scan = DumpScan::default();
     loop {
         let n = body.read(&mut buf).map_err(unreadable)?;
         if n == 0 {
             break;
         }
         hash.update(&buf[..n]);
+        scan.feed(&buf[..n]);
         total += n as u64;
         if let Some(f) = out.as_mut() {
             std::io::Write::write_all(f, &buf[..n]).map_err(io_err)?;
         }
+    }
+    scan.feed(b"\n");
+    if scan.definers {
+        s.warn(
+            "database-definers",
+            format!("{db}: its views, routines, triggers and events run as this database's own definer user here, not as the user the source names"),
+            Some(path),
+        );
+    }
+    if scan.collations {
+        s.warn(
+            "database-collations",
+            format!("{db}: it uses collations of a newer MariaDB or MySQL; where this server lacks one, the nearest it has is used"),
+            Some(path),
+        );
     }
     s.sql.insert(
         db.to_owned(),
@@ -1489,6 +1630,8 @@ fn hex_lower(bytes: &[u8]) -> String {
 #[derive(Debug, Clone)]
 pub struct CertificateChoice {
     pub names: Vec<String>,
+    /// The domain of the account it is installed on; None when it names none of them itself.
+    pub domain: Option<String>,
     pub not_after: String,
     pub cert_pem: String,
     pub key_pem: Option<String>,
@@ -1518,15 +1661,57 @@ pub fn read_archive(
         v::validate_username(t)?;
     }
     let mut s = ReadState::default();
-    // A fetched account is pkgacct's archive followed by its home as a second gzip part.
-    let mut archive = tar::Archive::new(MultiGzDecoder::new(std::io::BufReader::new(source)));
+    // A fetched account is pkgacct's archive followed by its home as a second gzip part;
+    // `pkgacct --nocompress` writes a plain tar.
+    let mut decoded = formats::unpacked(source)?;
+    let outer: &mut dyn Read = &mut decoded;
+    let mut archive = tar::Archive::new(outer);
     archive.set_ignore_zeros(true);
-    let (mut count, mut total) = (0u64, 0u64);
+    walk(
+        &mut archive,
+        false,
+        &mut s,
+        &mut (0, 0),
+        limits,
+        target_username,
+        &mut sink,
+    )?;
+    if s.top.is_empty() {
+        return Err(invalid("the archive is empty"));
+    }
+    finalize(s, now_iso)
+}
+
+/// The name an entry of the nested home archive would have in an inline `homedir/`.
+fn home_name(raw: &[u8], top: Option<&str>) -> Vec<u8> {
+    match top {
+        // An absolute name stays as it is, and is refused like any other.
+        Some(top) if !raw.starts_with(b"/") => [format!("{top}/homedir/").as_bytes(), raw].concat(),
+        _ => raw.to_vec(),
+    }
+}
+
+/// One pass over a tar stream: the account archive, or (`home`) the `homedir.tar` inside it.
+fn walk(
+    archive: &mut tar::Archive<&mut dyn Read>,
+    home: bool,
+    s: &mut ReadState,
+    seen: &mut (u64, u64),
+    limits: Limits,
+    target_username: Option<&str>,
+    sink: &mut Option<&mut Sink>,
+) -> Result<()> {
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
-        count += 1;
-        total += entry.size();
-        if count > limits.max_entries || total > limits.max_total_bytes {
+        // A packed home is counted by its own entries, not by the tar that carries them.
+        let packed_home = !home
+            && !s.top.is_empty()
+            && *entry.path_bytes() == *format!("{}/homedir.tar", s.top).as_bytes();
+        seen.0 += 1;
+        if !packed_home {
+            seen.1 += entry.size();
+        }
+        if seen.0 > limits.max_entries || seen.1 > limits.max_total_bytes {
             return Err(xpanel_err(
                 ErrorCode::LimitExceeded,
                 format!(
@@ -1553,7 +1738,8 @@ pub fn read_archive(
                 continue;
             }
         };
-        let Some(path) = clean_path(&entry.path_bytes())? else {
+        let named = home_name(&entry.path_bytes(), home.then_some(s.top.as_str()));
+        let Some(path) = clean_path(&named)? else {
             let raw = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
             s.skip(
                 &clip(&raw.replace(char::is_control, "?"), 200),
@@ -1566,6 +1752,10 @@ pub fn read_archive(
             let (top, user, format) = detect_top(&path)?;
             // A source name that is reserved here needs a target name: fail before the home streams.
             s.target = v::validate_username(target_username.unwrap_or(&user))?;
+            // cPanel keeps homes below /home, or /home2 and on where the server has more disks.
+            s.old_homes = std::iter::once(format!("/home/{user}"))
+                .chain((2..=9).map(|n| format!("/home{n}/{user}")))
+                .collect();
             s.top = top;
             s.source_user = user;
             s.format = format;
@@ -1604,7 +1794,8 @@ pub fn read_archive(
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default();
             if kind == Kind::Hardlink {
-                let t = clean_path(target.as_bytes())?.unwrap_or_default();
+                let t = home_name(target.as_bytes(), home.then_some(s.top.as_str()));
+                let t = clean_path(&t)?.unwrap_or_default();
                 if !t.starts_with(&format!("{top}/homedir/")) || !in_home {
                     return Err(invalid(format!(
                         "hardlink {} leaves the account home; nothing was imported",
@@ -1637,7 +1828,22 @@ pub fn read_archive(
                 link = Some(target);
             }
         }
+        s.home_seen |= rel == "homedir" || in_home || packed_home;
         if rel.is_empty() || rel == "homedir" {
+            continue;
+        }
+        if packed_home && kind == Kind::File {
+            // pkgacct packs the home as a tar of its own: its entries are read as `homedir/`.
+            let inner: &mut dyn Read = &mut entry;
+            walk(
+                &mut tar::Archive::new(inner),
+                true,
+                s,
+                seen,
+                limits,
+                target_username,
+                sink,
+            )?;
             continue;
         }
         if in_home {
@@ -1651,7 +1857,7 @@ pub fn read_archive(
                 size: entry.size(),
                 link,
             };
-            on_home(&mut s, e, &mut entry, sink.as_deref_mut())?;
+            on_home(s, e, &mut entry, sink.as_deref_mut())?;
             continue;
         }
         if rel == "psql" || (rel.starts_with("psql/") && kind == Kind::Dir) {
@@ -1679,12 +1885,9 @@ pub fn read_archive(
                 continue;
             }
         }
-        on_meta_file(&mut s, &rel, &path, &mut entry, sink.as_deref_mut())?;
+        on_meta_file(s, &rel, &path, &mut entry, sink.as_deref_mut())?;
     }
-    if s.top.is_empty() {
-        return Err(invalid("the archive is empty"));
-    }
-    finalize(s, now_iso)
+    Ok(())
 }
 
 // --- Plan ---------------------------------------------------------------------------------------
@@ -1765,7 +1968,7 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
             None,
         );
     }
-    let ip = source_ip(s);
+    let ips = source_ips(s);
     let kept = s
         .account_shadow
         .as_deref()
@@ -1782,7 +1985,7 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
         "primaryDomain": primary,
         "contactEmail": contact,
         "sourcePlan": plan.filter(|p| is_plan_name(p)),
-        "sourceIp": ip,
+        "sourceIps": ips,
         "diskQuotaMb": quota,
         "bandwidthMbMonth": bandwidth,
         "caps": caps,
@@ -2168,12 +2371,8 @@ fn build_db_users(
         }
         // cPanel grants each user the server's own name and address beside localhost; here the
         // database is local, so they mean localhost.
-        let own = [s.source_hostname.clone(), source_ip(s)];
-        let host_name = if own
-            .iter()
-            .flatten()
-            .any(|h| h.eq_ignore_ascii_case(&g.host))
-        {
+        let own = s.source_hostname.iter().cloned().chain(source_ips(s));
+        let host_name = if own.into_iter().any(|h| h.eq_ignore_ascii_case(&g.host)) {
             "localhost"
         } else {
             g.host.as_str()
@@ -2396,12 +2595,43 @@ fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
 /// The selector cPanel signs with.
 const CPANEL_DKIM_SELECTOR: &str = "default";
 
-/// The source server's address from the `cp` file.
-fn source_ip(s: &ReadState) -> Option<String> {
-    s.cp.as_ref()?
-        .get("IP")
-        .filter(|ip| v::canonical_ipv4(ip, "IP").is_ok())
-        .cloned()
+/// The source server's addresses: the one in the `cp` file, then its public ones. Behind an
+/// address mapping the `cp` file holds the private address and the DNS zones the public one.
+fn source_ips(s: &ReadState) -> Vec<String> {
+    let mut ips: Vec<String> =
+        s.cp.as_ref()
+            .and_then(|cp| cp.get("IP"))
+            .filter(|ip| v::canonical_ipv4(ip, "IP").is_ok())
+            .cloned()
+            .into_iter()
+            .collect();
+    for ip in &s.related_ips {
+        if !ips.contains(ip) {
+            ips.push(ip.clone());
+        }
+    }
+    ips
+}
+
+/// `apache_tls/<domain>` as its private key and its certificate chain.
+fn installed_pair(text: &str) -> (String, String) {
+    let (mut key, mut chain, mut block) = (String::new(), String::new(), String::new());
+    for line in text.lines().map(str::trim_end) {
+        if block.is_empty() && !line.starts_with("-----BEGIN ") {
+            continue;
+        }
+        block.push_str(line);
+        block.push('\n');
+        if line.starts_with("-----END ") {
+            if block.starts_with("-----BEGIN CERTIFICATE-----") {
+                chain.push_str(&block);
+            } else if line.ends_with("PRIVATE KEY-----") {
+                key.push_str(&block);
+            }
+            block.clear();
+        }
+    }
+    (key, chain)
 }
 
 /// A SHA-512-crypt hash as Dovecot and Pure-FTPd read it here, when `field` is one.
@@ -2554,6 +2784,12 @@ fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                             to.push(a);
                         }
                     }
+                    Dest::Autoresponder => s.warn_once(
+                        "autoresponders",
+                        "autoresponders-not-imported",
+                        "autoresponders and vacation messages are not imported; set them again",
+                        None,
+                    ),
                     Dest::Pipe | Dest::File => s.warn(
                         "forwarder-unsafe",
                         format!(
@@ -2589,7 +2825,9 @@ fn covered_by(domains: &[PlanDomain], name: &str) -> bool {
 }
 
 /// Certificates whose names all belong to the account and that are still valid, each with its
-/// matching key. Keys of foreign, expired or unreadable certificates never leave the archive.
+/// matching key and the domain it is installed on. A pair the certificate store would refuse
+/// is named in the review and left out, as are keys of foreign, expired or unreadable
+/// certificates: they never leave the archive.
 fn select_certificates(
     s: &mut ReadState,
     domains: &[PlanDomain],
@@ -2642,16 +2880,46 @@ fn select_certificates(
         let matched = keys
             .iter()
             .find(|(_, _, spki)| *spki == cert.public_key_sha256);
-        if matched.is_none() {
+        let unusable = match matched {
+            Some((_, key, _)) => xpanel_state::autossl::parse_iso_ms(now_iso)
+                .and_then(|now| crate::ssl_store::check_material(&pem, key, now).err()),
+            None => {
+                s.warn(
+                    "ssl-key-missing",
+                    format!(
+                        "{path} has no matching private key; AutoSSL will issue a new certificate"
+                    ),
+                    None,
+                );
+                None
+            }
+        };
+        if let Some(e) = unusable {
             s.warn(
-                "ssl-key-missing",
-                format!("{path} has no matching private key; AutoSSL will issue a new certificate"),
+                "ssl-cert-unusable",
+                format!(
+                    "{path} is not installed: {}; AutoSSL will issue a new certificate",
+                    e.message
+                ),
+                None,
+            );
+            continue;
+        }
+        let domain = domains
+            .iter()
+            .find(|d| crate::ssl_store::names_cover(&names, &d.name))
+            .map(|d| d.name.clone());
+        if domain.is_none() && matched.is_some() {
+            s.warn(
+                "ssl-cert-unbound",
+                format!("{path} names no domain of this account itself and is not installed"),
                 None,
             );
         }
         out.push((
             CertificateChoice {
                 names,
+                domain,
                 not_after: cert.not_after.clone(),
                 cert_pem: pem,
                 key_pem: matched.map(|(_, k, _)| k.clone()),
@@ -2807,6 +3075,13 @@ fn build_leech(s: &ReadState) -> (Vec<Value>, Vec<Value>) {
 
 fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
     let source = s.source_user.clone();
+    if !s.home_seen {
+        s.warn(
+            "home-missing",
+            "the archive holds no home folder: the site files, the mail and the mailbox list are not in it",
+            None,
+        );
+    }
     if s.cp.is_none() {
         s.warn(
             "cp-file-missing",
@@ -2942,8 +3217,9 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         .map(|w| {
             let tag = match w["code"].as_str().unwrap_or("") {
                 "cron-paused" => "paused",
-                "password-not-kept" => "reset",
+                "password-not-kept" | "protected-directory-users" => "reset",
                 "filters-not-imported" => "partial",
+                "htaccess-home-path" | "database-definers" | "database-collations" => "changed",
                 _ => "skipped",
             };
             let mut item = json!({ "tag": tag, "code": w["code"], "message": w["message"] });
@@ -2969,7 +3245,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "ftpAccounts": ftp_accounts,
         "dkimKept": dkim.keys().collect::<Vec<_>>(),
         "mail": mail,
-        "certificates": certificates.iter().map(|c| json!({ "names": c.names, "notAfter": c.not_after, "hasKey": c.key_pem.is_some() })).collect::<Vec<_>>(),
+        "certificates": certificates.iter().map(|c| json!({ "names": c.names, "domain": c.domain, "notAfter": c.not_after, "hasKey": c.key_pem.is_some() })).collect::<Vec<_>>(),
         "cronJobs": cron,
         "leechProtection": leech,
         "home": { "files": s.files, "directories": s.directories, "symlinks": s.symlinks, "bytes": s.bytes, "skipped": s.skipped },
@@ -3752,6 +4028,145 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         );
     }
 
+    /// An uncompressed tar, as pkgacct packs the home inside its archive.
+    fn plain_tar(items: &[Item<'_>]) -> Vec<u8> {
+        let mut gz = flate2::read::GzDecoder::new(std::io::Cursor::new(archive(items)));
+        let mut out = Vec::new();
+        gz.read_to_end(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_dump_is_scanned_for_definers_and_newer_collations_outside_its_rows() {
+        let scan = |dump: &[u8], step: usize| {
+            let mut s = DumpScan::default();
+            dump.chunks(step).for_each(|c| s.feed(c));
+            s.feed(b"\n");
+            (s.definers, s.collations)
+        };
+        let rows =
+            b"INSERT INTO t VALUES ('DEFINER=`a`@`b` utf8mb4_0900_ai_ci');\n(1,'DEFINER=x@y');\n";
+        let mut long_row = b"INSERT INTO t VALUES ('".to_vec();
+        long_row.extend(vec![b'x'; DumpScan::LINE_MAX + 10]);
+        long_row.extend(b" DEFINER=`a`@`b`');\n");
+        for step in [1, 7, 4096] {
+            assert_eq!(scan(rows, step), (false, false));
+            assert_eq!(scan(&long_row, step), (false, false));
+            assert_eq!(
+                scan(
+                    b"/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */",
+                    step
+                ),
+                (true, false)
+            );
+            assert_eq!(
+                scan(
+                    b"x\n) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;\n",
+                    step
+                ),
+                (false, true)
+            );
+            let mut after = long_row.clone();
+            after.extend(b"CREATE DEFINER=`a`@`b` PROCEDURE p() SELECT 1;\n");
+            assert_eq!(scan(&after, step), (true, false));
+        }
+    }
+
+    #[test]
+    fn a_home_packed_as_its_own_tar_is_read_as_the_account_home() {
+        let home = plain_tar(&[
+            Item::Dir("./"),
+            Item::File("./public_html/index.php", b"<?php echo 1;"),
+            Item::File(
+                "./etc/bob.example/passwd",
+                b"info:x:1:1::/home/bob/mail/bob.example/info:/home/bob\n",
+            ),
+            Item::File("./mail/bob.example/info/cur/1", b"Subject: hi\n"),
+            Item::Symlink("./www", "public_html"),
+            Item::Symlink("./out", "../../etc/passwd"),
+            // A file of this name inside the home is the account's own file.
+            Item::File("./homedir.tar", b"mine"),
+        ]);
+        let packed = archive(&[
+            Item::Dir("cpmove-bob"),
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/userdata/main", MAIN),
+            Item::File("cpmove-bob/userdata/bob.example", UD),
+            Item::File("cpmove-bob/homedir.tar", &home),
+            Item::File("cpmove-bob/homedir_paths", b"/home/bob\n"),
+        ]);
+        let read = read_archive(packed.as_slice(), None, Limits::default(), None, NOW).unwrap();
+        let inline = read_archive(
+            archive(&[
+                Item::Dir("cpmove-bob"),
+                Item::File("cpmove-bob/cp/bob", CP),
+                Item::File("cpmove-bob/userdata/main", MAIN),
+                Item::File("cpmove-bob/userdata/bob.example", UD),
+                Item::File("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
+                Item::File(
+                    "cpmove-bob/homedir/etc/bob.example/passwd",
+                    b"info:x:1:1::/home/bob/mail/bob.example/info:/home/bob\n",
+                ),
+                Item::File(
+                    "cpmove-bob/homedir/mail/bob.example/info/cur/1",
+                    b"Subject: hi\n",
+                ),
+                Item::Symlink("cpmove-bob/homedir/www", "public_html"),
+                Item::Symlink("cpmove-bob/homedir/out", "../../etc/passwd"),
+                Item::File("cpmove-bob/homedir/homedir.tar", b"mine"),
+                Item::File("cpmove-bob/homedir_paths", b"/home/bob\n"),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        // The same account, whichever way its home was packed.
+        assert_eq!(
+            read.plan["home"], inline.plan["home"],
+            "{}",
+            read.plan["home"]
+        );
+        assert_eq!(read.plan["mailboxes"], inline.plan["mailboxes"]);
+        assert_eq!(read.plan["warnings"], inline.plan["warnings"]);
+        assert!(read.plan["home"]["files"].as_u64().unwrap() >= 2);
+        assert!(codes(&read.plan).iter().any(|c| c == "symlink-escape"));
+        assert!(
+            !codes(&read.plan)
+                .iter()
+                .any(|c| c == "split-home-unsupported")
+        );
+
+        // A name that climbs out of the packed home refuses the whole archive.
+        let climbing = plain_tar(&[Item::RawName("../../etc/cron.d/x")]);
+        let refused = read_archive(
+            archive(&[
+                Item::File("cpmove-bob/cp/bob", CP),
+                Item::File("cpmove-bob/homedir.tar", &climbing),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap_err();
+        assert!(
+            refused.message.contains("outside the archive"),
+            "{}",
+            refused.message
+        );
+        // The limits count the files of the home, not the tar that carries them twice.
+        let limit = Limits {
+            max_entries: 1000,
+            max_total_bytes: 1024,
+        };
+        assert!(home.len() > 1024);
+        read_archive(packed.as_slice(), None, limit, None, NOW).unwrap();
+    }
+
     #[test]
     fn database_user_hashes_move_and_cpanel_internals_stay_quiet() {
         // cPanel stores each hash hex-encoded per host; localhost is read first.
@@ -3834,7 +4249,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         assert_eq!(plan["account"]["primaryDomain"], "bob.example");
         assert_eq!(plan["account"]["contactEmail"], "owner@bob.example");
         assert_eq!(plan["account"]["sourcePlan"], "basic");
-        assert_eq!(plan["account"]["sourceIp"], "192.0.2.5");
+        assert_eq!(plan["account"]["sourceIps"], json!(["192.0.2.5"]));
         assert_eq!(plan["account"]["bandwidthMbMonth"], 1024);
         assert_eq!(
             plan["account"]["caps"],
@@ -3911,6 +4326,78 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
                 .any(|u| u["tag"] == "paused" && u["code"] == "cron-paused")
         );
         assert!(read.unmapped.iter().any(|u| u["tag"] == "reset"));
+    }
+
+    /// One of WHM's own backups, written without compression, as cPanel 11.138 lays it out.
+    #[test]
+    fn a_whm_backup_brings_its_installed_certificate_public_address_and_home_paths() {
+        use formats::tests::{Item as Entry, tar_of};
+        let (key, cert) =
+            crate::ssl_store::test_pair(&["bob.example", "www.bob.example", "mail.bob.example"]);
+        let (installed, repeated) = (format!("{key}{cert}"), format!("{key}{cert}{cert}"));
+        let htaccess = b"AuthUserFile \"/home/bob/.htpasswds/public_html/private/passwd\"\nErrorDocument 404 /home/bob2/x\n";
+        let meta = [
+            Entry::File("bob/cp/bob", CP),
+            Entry::File("bob/apache_tls/bob.example", installed.as_bytes()),
+            Entry::File("bob/apache_tls/shop.example", repeated.as_bytes()),
+            Entry::File("bob/ips/related_ips", b"0000:0000:0000:0000:0000:ffff:cb00:7109\n"),
+            Entry::File(
+                "bob/va/bob.example",
+                b"info@bob.example: \"|/usr/local/cpanel/bin/autorespond info@bob.example /home/bob/.autorespond\"\n",
+            ),
+        ];
+        let home = [Entry::File(
+            "bob/homedir/public_html/private/.htaccess",
+            htaccess,
+        )];
+        let data = tar_of(&meta.iter().chain(&home).cloned().collect::<Vec<_>>());
+        assert_eq!(
+            formats::tests::plan_of(&data).unwrap().plan["format"],
+            "account"
+        );
+
+        let plan = read_archive(data.as_slice(), None, Limits::default(), None, &now_iso())
+            .unwrap()
+            .plan;
+        assert_eq!(plan["sourceUsername"], "bob");
+        assert_eq!(
+            plan["account"]["sourceIps"],
+            json!(["192.0.2.5", "203.0.113.9"])
+        );
+        let certificates = plan["certificates"].as_array().unwrap();
+        assert_eq!(certificates.len(), 1, "{certificates:?}");
+        assert_eq!(
+            (&certificates[0]["domain"], &certificates[0]["hasKey"]),
+            (&json!("bob.example"), &json!(true))
+        );
+        let c = codes(&plan);
+        for code in ["ssl-cert-unusable", "autoresponders-not-imported"] {
+            assert!(c.iter().any(|x| x == code), "{code} in {c:?}");
+        }
+        for code in [
+            "forwarder-unsafe",
+            "home-missing",
+            "htaccess-home-path",
+            "unsupported-item",
+        ] {
+            assert!(!c.iter().any(|x| x == code), "{code} in {c:?}");
+        }
+
+        // Under a new name the folder's password file is found again.
+        let (plan, staged, _) = staged_home(&data, &[], false).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&staged["public_html/private/.htaccess"]),
+            "AuthUserFile \"/home/bobby/.htpasswds/public_html/private/passwd\"\nErrorDocument 404 /home/bob2/x\n"
+        );
+        assert!(codes(&plan).iter().any(|x| x == "htaccess-home-path"));
+
+        let without_home =
+            read_archive(tar_of(&meta).as_slice(), None, Limits::default(), None, NOW);
+        assert!(
+            codes(&without_home.unwrap().plan)
+                .iter()
+                .any(|x| x == "home-missing")
+        );
     }
 
     type StagedHome = (Value, BTreeMap<String, Vec<u8>>, Option<String>);

@@ -1188,6 +1188,55 @@ fn an_addon_document_root_is_created_by_its_account() {
 }
 
 #[test]
+fn the_folder_of_an_ftp_or_web_disk_login_is_created_by_its_account() {
+    use xpanel_agent::executor::HostAction;
+
+    let dir = TempStateDir::new("xpanel-state-login-folder");
+    seed_canonical_tree(dir.path());
+    let users = dir.path().join("accounts/xpa1/users");
+    let file = std::fs::read_dir(&users)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let rel = format!("accounts/xpa1/users/{}", file.to_string_lossy());
+    let compile = || {
+        xpanel_agent::compiler::compile_full_generation(
+            &FileDesiredStateStore::new(dir.path())
+                .read_snapshot()
+                .unwrap(),
+            &ubuntu_noble(),
+            Some(dir.path()),
+            None,
+        )
+        .unwrap()
+    };
+    let made = |compiled: &xpanel_agent::reconciler::CompiledGeneration, folder: &str| {
+        compiled.pre_actions.iter().any(|a| matches!(
+            a,
+            HostAction::Exec { argv, run_as_user: Some(user) }
+                if user == "xpa1" && argv == &["/usr/bin/mkdir", "-p", "-m", "0750", "--", folder]
+        ))
+    };
+    let mut login = read_json(dir.path(), &rel);
+    login["ftpDir"] = json!("uploads/shared");
+    write_json(dir.path(), &rel, &login);
+    // A mailbox alone serves no folder.
+    assert!(!made(&compile(), "/home/xpa1/uploads/shared"));
+    login["services"] = json!({ "email": true, "ftp": false, "webdisk": true });
+    write_json(dir.path(), &rel, &login);
+    assert!(made(&compile(), "/home/xpa1/uploads/shared"));
+    login["services"] = json!({ "email": false, "ftp": true, "webdisk": false });
+    write_json(dir.path(), &rel, &login);
+    assert!(made(&compile(), "/home/xpa1/uploads/shared"));
+    // The home's own folders are made once, with the home.
+    login["ftpDir"] = json!("public_html");
+    write_json(dir.path(), &rel, &login);
+    assert!(!made(&compile(), "/home/xpa1/public_html"));
+}
+
+#[test]
 fn el_pure_ftpd_conf_daemonizes_for_its_forking_unit() {
     let dir = TempStateDir::new("xpanel-state-ftp-el");
     seed_canonical_tree(dir.path());

@@ -18,14 +18,14 @@ use crate::executor::LinuxHostExecutor;
 
 pub const INVENTORY_PATH: &str = "/api/transfers/source/inventory";
 const PACKAGE_PREFIX: &str = "/api/transfers/source/accounts/";
-const CURL: &str = "/usr/bin/curl";
-const OPENSSL: &str = "/usr/bin/openssl";
+pub(crate) const CURL: &str = "/usr/bin/curl";
+pub(crate) const OPENSSL: &str = "/usr/bin/openssl";
 /// A package manifest carries the account's whole desired state; 64 MiB bounds it.
 pub const MAX_REPLY_BYTES: usize = 64 * 1024 * 1024;
 const TIMEOUT_SECS: u64 = 60;
 /// One artifact download may take hours on a slow link.
 const DOWNLOAD_TIMEOUT_SECS: u64 = 6 * 60 * 60;
-const STATUS_MARK: &str = "\nxpanel-transfer-status:";
+pub(crate) const STATUS_MARK: &str = "\nxpanel-transfer-status:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRequest {
@@ -274,7 +274,11 @@ pub fn parse_reply(stdout: &str) -> Option<(u16, String, String)> {
 }
 
 /// The DER of the leaf certificate a server presents; nothing is sent to it.
-async fn presented_leaf(executor: &LinuxHostExecutor, host: &str, port: u16) -> Result<Vec<u8>> {
+pub(crate) async fn presented_leaf(
+    executor: &LinuxHostExecutor,
+    host: &str,
+    port: u16,
+) -> Result<Vec<u8>> {
     let shown = executor
         .run_command_input(
             &[
@@ -299,12 +303,13 @@ async fn presented_leaf(executor: &LinuxHostExecutor, host: &str, port: u16) -> 
 }
 
 /// The SPKI pin of the certificate the source presents, when its fingerprint is the saved one.
-async fn pinned_key(
+pub(crate) async fn spki_pin(
     executor: &LinuxHostExecutor,
-    req: &SourceRequest,
+    host: &str,
+    port: u16,
     pin: &str,
 ) -> Result<String> {
-    let leaf = presented_leaf(executor, &req.host, req.port).await?;
+    let leaf = presented_leaf(executor, host, port).await?;
     if cert_fingerprint(&leaf) != pin {
         return Err(xpanel_err(
             ErrorCode::Forbidden,
@@ -331,7 +336,7 @@ async fn pinned_key(
 
 async fn spki_of(executor: &LinuxHostExecutor, req: &SourceRequest) -> Result<Option<String>> {
     match &req.pin {
-        Some(pin) => Ok(Some(pinned_key(executor, req, pin).await?)),
+        Some(pin) => Ok(Some(spki_pin(executor, &req.host, req.port, pin).await?)),
         None => Ok(None),
     }
 }
@@ -640,7 +645,7 @@ pub async fn node_call(body: &Value) -> Result<Value> {
         _ => NODE_TIMEOUT_SECS,
     };
     let executor = LinuxHostExecutor::with_limits((timeout + 5) * 1000, NODE_REPLY_BYTES + 4096);
-    let spki = match pinned_key(&executor, &req, &pin).await {
+    let spki = match spki_pin(&executor, &req.host, req.port, &pin).await {
         Ok(k) => k,
         Err(e) if e.code == ErrorCode::Forbidden => {
             return Ok(json!({ "outcome": "fingerprint_mismatch" }));

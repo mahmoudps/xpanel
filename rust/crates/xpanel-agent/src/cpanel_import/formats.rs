@@ -46,7 +46,9 @@ fn packed(head: &[u8]) -> Result<&'static str> {
     if head.starts_with(&[0x1f, 0x8b]) {
         return Ok("gzip");
     }
-    if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+    // pzstd, which HestiaCP and Plesk pack with, opens with a skippable frame (0x184D2A5?).
+    let skippable = matches!(head, [first, 0x2a, 0x4d, 0x18, ..] if first & 0xf0 == 0x50);
+    if skippable || head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         return Ok("zstd");
     }
     if head.get(257..262) == Some(b"ustar".as_slice()) {
@@ -78,7 +80,7 @@ pub(super) fn unpacked<'a>(mut r: impl Read + 'a) -> Result<Box<dyn Read + 'a>> 
     let r = std::io::Cursor::new(head).chain(r);
     Ok(match kind {
         "gzip" => Box::new(MultiGzDecoder::new(BufReader::new(r))),
-        // pzstd writes several frames; the decoder reads on across them.
+        // pzstd writes several frames; the decoder reads on across them and past skippable ones.
         "zstd" => Box::new(zstd::stream::read::Decoder::new(r).map_err(unreadable)?),
         _ => Box::new(r),
     })
@@ -86,11 +88,13 @@ pub(super) fn unpacked<'a>(mut r: impl Read + 'a) -> Result<Box<dyn Read + 'a>> 
 
 /// The panel an entry's path names, when it names one.
 fn panel_of(path: &str) -> Option<Origin> {
-    if super::detect_top(path).is_ok() {
-        return Some(Origin::Cpanel);
-    }
     let seg: Vec<&str> = path.split('/').collect();
     let top = seg[0];
+    // WHM's own backups name the top folder after the account alone: its `cp` file tells.
+    let named = super::detect_top(path).is_ok_and(|(_, _, form)| form != "account");
+    if named || matches!(seg.as_slice(), [user, "cp", file] if user == file) {
+        return Some(Origin::Cpanel);
+    }
     let plesk_xml = |name: &str| name.ends_with(".xml") && name.contains("_info_");
     match top {
         "backup" | "imap" | "non_readable_files" => Some(Origin::DirectAdmin),
@@ -156,7 +160,18 @@ pub(super) fn survey(path: &Path, limits: Limits) -> Result<(Origin, BTreeMap<St
                     }
                 }
             }
-            Some(_) => done = true,
+            // The account's name comes after its sites in these archives.
+            Some(Origin::Hestia | Origin::DirectAdmin) => {
+                if matches!(e.path.as_str(), "pam/passwd" | "backup/user.conf")
+                    && e.kind == Kind::File
+                {
+                    if let Some(t) = w.text(body, super::META_CAP, &e.path)? {
+                        docs.insert(e.path.clone(), t);
+                    }
+                    done = true;
+                }
+            }
+            Some(Origin::Cpanel) => done = true,
         }
         Ok(())
     })?;
@@ -182,14 +197,15 @@ pub(super) fn read_path(
     let w = Walk::new(limits, sink);
     match panel {
         Origin::Cpanel => read_archive(f, target, limits, w.sink, now_iso),
-        Origin::DirectAdmin => super::directadmin::read(unpacked(f)?, w, target, now_iso),
-        Origin::Hestia => super::hestia::read(unpacked(f)?, w, target, now_iso),
+        Origin::DirectAdmin => super::directadmin::read(unpacked(f)?, w, &docs, target, now_iso),
+        Origin::Hestia => super::hestia::read(unpacked(f)?, w, &docs, target, now_iso),
         Origin::Plesk => super::plesk::read(unpacked(f)?, w, &docs, target, now_iso),
         Origin::CyberPanel => super::cyberpanel::read(unpacked(f)?, w, &docs, target, now_iso),
     }
 }
 
 /// One tar entry with its checked path.
+#[derive(Clone)]
 pub(super) struct Entry {
     pub(super) path: String,
     pub(super) kind: Kind,
@@ -280,10 +296,10 @@ impl<'k> Walk<'k> {
         )
     }
 
-    /// Calls `f` for every entry of the tar `src` that this import can represent.
+    /// Calls `f` for every entry of the tar `src` that this import can represent. The walk ends
+    /// at the tar's end marker, as the panels' own restore does: Plesk signs a backup after it.
     pub(super) fn tar(&mut self, src: impl Read, f: &mut OnEntry<'_, 'k>) -> Result<()> {
         let mut archive = tar::Archive::new(src);
-        archive.set_ignore_zeros(true);
         for entry in archive.entries().map_err(unreadable)? {
             let mut entry = entry.map_err(unreadable)?;
             self.entries += 1;
@@ -580,16 +596,51 @@ pub(super) fn home_rel(path: &str, home: &str) -> Option<String> {
 }
 
 /// Sets the source and target account names; a source name that is reserved here needs a target.
+/// Names the account before its home is walked; `old_home` is its home folder at the source.
 pub(super) fn name_account(
     s: &mut ReadState,
     format: &'static str,
     source: &str,
     target: Option<&str>,
+    old_home: &str,
 ) -> Result<()> {
     s.format = format;
     s.source_user = source.to_owned();
     s.target = v::validate_username(target.unwrap_or(source))?;
+    s.old_homes = vec![old_home.to_owned()];
     Ok(())
+}
+
+/// `text` with each absolute path below a home folder of the source naming `new_home` instead;
+/// None when it names none. A folder is matched whole, never as part of a longer name.
+pub(super) fn rehome(text: &str, old_homes: &[String], new_home: &str) -> Option<String> {
+    let in_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(c) = rest.chars().next() {
+        let starts_path = out
+            .chars()
+            .next_back()
+            .is_none_or(|p| !in_name(p) && p != '/');
+        let tail = old_homes
+            .iter()
+            .filter(|old| starts_path && old.as_str() != new_home)
+            .filter_map(|old| rest.strip_prefix(old.as_str()))
+            .find(|tail| tail.chars().next().is_none_or(|n| !in_name(n)));
+        match tail {
+            Some(tail) => {
+                out.push_str(new_home);
+                rest = tail;
+                changed = true;
+            }
+            None => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    changed.then_some(out)
 }
 
 /// The plan's account, in the cPanel reader's shape.
@@ -621,7 +672,7 @@ pub(super) fn account_json(s: &mut ReadState, primary: &str, f: AccountFacts) ->
         "primaryDomain": primary,
         "contactEmail": contact,
         "sourcePlan": f.plan.filter(|p| super::is_plan_name(p)),
-        "sourceIp": ip,
+        "sourceIps": ip.into_iter().collect::<Vec<_>>(),
         "diskQuotaMb": f.disk_quota_mb.map(unlimited_zero),
         "bandwidthMbMonth": f.bandwidth_mb.map(unlimited_zero),
         "caps": f.caps,
@@ -821,6 +872,30 @@ pub(super) fn crypt_hash(field: &str) -> Option<String> {
     sha512_crypt(bare)
 }
 
+/// A TXT value a panel keeps as one string longer than a DNS string may be (a 2048-bit DKIM
+/// key), as the strings of 255 bytes it is published in.
+fn long_txt(content: &str) -> Option<String> {
+    let c = content.trim();
+    let inner = c
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(c);
+    if inner.len() <= xpanel_os::dns::TXT_CHUNK_MAX {
+        return None;
+    }
+    let mut value = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => value.push(chars.next()?),
+            // A bare quote ends a string: the value is already several strings.
+            '"' => return None,
+            _ => value.push(ch),
+        }
+    }
+    xpanel_os::dns::quote_txt(&value).ok()
+}
+
 /// A zone from structured records, each checked as the zone editor checks it.
 pub(super) fn zone_from_records(
     s: &mut ReadState,
@@ -828,7 +903,12 @@ pub(super) fn zone_from_records(
     records: Vec<xpanel_os::types::RecordInput>,
 ) -> Value {
     let mut ok = Vec::new();
-    for r in records.into_iter().take(5000) {
+    for mut r in records.into_iter().take(5000) {
+        if r.record_type.eq_ignore_ascii_case("TXT") {
+            if let Some(split) = long_txt(&r.content) {
+                r.content = split;
+            }
+        }
         match xpanel_os::dns::validate_record(&r) {
             Ok(rec) => ok.push(rec),
             Err(e) => s.warn(
@@ -984,6 +1064,7 @@ pub(super) mod tests {
     use super::*;
     use flate2::write::GzEncoder;
 
+    #[derive(Clone, Copy)]
     pub(crate) enum Item<'a> {
         File(&'a str, &'a [u8]),
         Dir(&'a str),
@@ -1042,6 +1123,63 @@ pub(super) mod tests {
         out
     }
 
+    #[test]
+    fn an_old_home_path_is_renamed_whole_and_a_whm_backup_is_told_by_its_cp_file() {
+        let old = ["/home/bob".to_owned(), "/home2/bob".to_owned()];
+        assert_eq!(
+            rehome(
+                "AuthUserFile \"/home/bob/.htpasswds/x/passwd\"\nphp_value a /home2/bob\n",
+                &old,
+                "/home/bobby"
+            )
+            .as_deref(),
+            Some("AuthUserFile \"/home/bobby/.htpasswds/x/passwd\"\nphp_value a /home/bobby\n")
+        );
+        // A longer name, a path that only ends like the home, and the same home stay.
+        assert_eq!(
+            rehome(
+                "/home/bobby/a /data/home/bob/a /home/bob2/a\n",
+                &old,
+                "/home/bobby"
+            ),
+            None
+        );
+        assert_eq!(rehome("/home/bob/a", &old, "/home/bob"), None);
+
+        assert_eq!(panel_of("bob/cp/bob"), Some(Origin::Cpanel));
+        assert_eq!(panel_of("bob/cp/fred"), None);
+        assert_eq!(panel_of("bob"), None);
+        assert_eq!(panel_of("cpmove-bob"), Some(Origin::Cpanel));
+    }
+
+    /// The plan of `archive` and the files its import puts in the new home.
+    pub(crate) fn staged(archive: &[u8]) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
+        use nix::sys::memfd::{MFdFlags, memfd_create};
+        use std::io::Seek;
+        let dir = std::env::temp_dir().join(format!("xp-import-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("sql")).unwrap();
+        let path = dir.join("a.tar");
+        std::fs::write(&path, archive).unwrap();
+        let mut file =
+            std::fs::File::from(memfd_create("import-test", MFdFlags::MFD_CLOEXEC).unwrap());
+        let mut sink = super::super::Sink::new(file.try_clone().unwrap(), dir.join("sql"));
+        let read = read_path(&path, None, Limits::default(), Some(&mut sink), NOW);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let read = read.unwrap();
+        sink.finish().unwrap();
+        file.rewind().unwrap();
+        let mut home = BTreeMap::new();
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        for entry in tar.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let name = entry.path().unwrap().to_string_lossy().into_owned();
+            let mut bytes = vec![];
+            entry.read_to_end(&mut bytes).unwrap();
+            home.insert(name, bytes);
+        }
+        (read, home)
+    }
+
     pub(crate) fn codes(plan: &Value) -> Vec<String> {
         plan["warnings"]
             .as_array()
@@ -1083,6 +1221,16 @@ pub(super) mod tests {
                 .unwrap();
             assert_eq!(out, t);
         }
+        // pzstd: a skippable frame, then the data in frames of its own.
+        let mut pzstd = vec![0x50, 0x2a, 0x4d, 0x18, 4, 0, 0, 0, 9, 9, 9, 9];
+        pzstd.extend(zst(&t[..512]));
+        pzstd.extend(zst(&t[512..]));
+        let mut out = Vec::new();
+        unpacked(pzstd.as_slice())
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, t);
         assert!(unpacked(b"PK\x03\x04rest".as_slice()).is_err());
         assert!(unpacked(b"Salted__xxxxxxxx".as_slice()).is_err());
         assert!(unpacked(b"plain text".as_slice()).is_err());
@@ -1205,6 +1353,48 @@ pub(super) mod tests {
             true,
         );
         assert_eq!(r.unwrap_err().code, ErrorCode::LimitExceeded);
+    }
+
+    #[test]
+    fn the_walk_ends_at_the_end_marker_and_a_long_txt_value_is_split() {
+        // Plesk appends its signature after the tar's end marker.
+        let mut signed = tar_of(&[Item::File("a", b"1"), Item::File("b", b"2")]);
+        signed.extend(b"<backup-sign><block name=\"a\" size=\"1\">QUJD</block></backup-sign>\n");
+        let mut names = Vec::new();
+        Walk::new(Limits::default(), None)
+            .tar(signed.as_slice(), &mut |_, e, _| {
+                names.push(e.path.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(names, ["a", "b"]);
+
+        let key = format!("v=DKIM1; k=rsa; p={}", "A".repeat(400));
+        let record = |content: String| xpanel_os::types::RecordInput {
+            zone: "a.example".into(),
+            name: "google._domainkey".into(),
+            record_type: "TXT".into(),
+            ttl: 3600,
+            content,
+            priority: None,
+        };
+        let mut s = ReadState::default();
+        let zone = zone_from_records(
+            &mut s,
+            "a.example",
+            vec![
+                record(format!("\"{}\"", key.replace(';', "\\;"))),
+                record(key.clone()),
+                record("\"short\" \"strings\"".into()),
+            ],
+        );
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        let records = zone["records"].as_array().unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(long_txt(&key).unwrap().matches('"').count(), 4);
+        assert_eq!(records[0]["content"], key);
+        assert_eq!(records[1]["content"], key);
+        assert_eq!(records[2]["content"], "shortstrings");
     }
 
     #[test]

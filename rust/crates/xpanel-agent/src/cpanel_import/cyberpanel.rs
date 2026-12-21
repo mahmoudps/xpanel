@@ -245,7 +245,13 @@ pub(super) fn read(
         .get("meta.xml")
         .ok_or_else(|| invalid("the CyberPanel backup has no meta.xml"))?;
     let m = parse_meta(xml)?;
-    name_account(&mut w.s, "cyberpanel", &m.user, target)?;
+    name_account(
+        &mut w.s,
+        "cyberpanel",
+        &m.user,
+        target,
+        &format!("/home/{}", m.master),
+    )?;
     w.tar(src, &mut |w, e, body| on_entry(&m, w, e, body))?;
     finish(m, w, now_iso)
 }

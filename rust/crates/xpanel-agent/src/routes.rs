@@ -1010,6 +1010,11 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/transfers/cpanel-imports/{id}/fetch",
             post(transfers_cpanel_fetch_handler),
         )
+        .route("/transfers/inbox", get(transfers_inbox_handler))
+        .route(
+            "/transfers/cpanel-account/{step}",
+            post(transfers_cpanel_account_handler),
+        )
         .route(
             "/transfers/ssh-host-keys",
             post(transfers_ssh_host_keys_handler),
@@ -10837,6 +10842,44 @@ async fn transfers_cpanel_fetch_handler(
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::cpanel_fetch::fetch(state.store.root_dir(), &id, &parsed)
         .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// A cPanel account reached with its own sign-in: the certificate its server presents
+/// (`certificate`) and what the account holds (`inventory`).
+async fn transfers_cpanel_account_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(step): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = match step.as_str() {
+        "certificate" => crate::cpanel_fetch::account::certificate(&parsed).await,
+        "inventory" => crate::cpanel_fetch::account::inventory(&parsed).await,
+        _ => Err(crate::error::xpanel_err(
+            xpanel_core::ErrorCode::NotFound,
+            "no such step",
+        )),
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// The account backups root placed in the inbox folder, for an import to take.
+async fn transfers_inbox_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let out = crate::cpanel_fetch::inbox::list(state.store.root_dir())
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }

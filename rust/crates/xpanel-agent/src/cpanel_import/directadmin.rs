@@ -231,13 +231,25 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
 pub(super) fn read(
     src: Box<dyn Read + '_>,
     mut w: Walk<'_>,
+    docs: &BTreeMap<String, String>,
     target: Option<&str>,
     now_iso: &str,
 ) -> Result<ReadResult> {
     w.leftover = leftover;
+    let source = docs
+        .get("backup/user.conf")
+        .and_then(|t| key_values(t).remove("username"))
+        .ok_or_else(|| invalid("the archive has no account name"))?;
+    name_account(
+        &mut w.s,
+        "directadmin",
+        &source,
+        target,
+        &format!("/home/{source}"),
+    )?;
     let mut h = Da::default();
     w.tar(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
-    finish(h, w, target, now_iso)
+    finish(h, w, now_iso)
 }
 
 /// `create_tmp_table_priv` -> `CREATE TEMPORARY TABLES`, `lock_tables_priv` -> `LOCK TABLES`.
@@ -308,14 +320,9 @@ fn db_conf(s: &mut super::ReadState, text: &str) -> (Vec<String>, Vec<ConfUser>)
     (hosts, users)
 }
 
-fn finish(h: Da, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Result<ReadResult> {
-    let source = h
-        .user
-        .get("username")
-        .cloned()
-        .ok_or_else(|| invalid("the archive has no account name"))?;
-    name_account(&mut w.s, "directadmin", &source, target)?;
+fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let s = &mut w.s;
+    let source = s.source_user.clone();
     let primary = h
         .user
         .get("domain")

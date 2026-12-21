@@ -306,13 +306,19 @@ fn target_username(body: &Value) -> xpanel_core::Result<Option<String>> {
     }
 }
 
-/// `transfers.cpanel_imports.create`: a record waiting for its archive.
+/// `transfers.cpanel_imports.create`: a record waiting for its archive. With `inbox`, the archive
+/// is a file root already placed in the server's inbox folder, and the host takes it from there.
 pub(crate) fn create(
     store: &StateStore,
     caller: &CallerContext,
     body: &Value,
 ) -> xpanel_core::Result<Value> {
-    only_keys(body, &["filename", "bytes", "targetUsername"])?;
+    only_keys(body, &["filename", "bytes", "targetUsername", "inbox"])?;
+    let inbox = match &body["inbox"] {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        _ => return Err(invalid("inbox is true or false")),
+    };
     let filename = body["filename"]
         .as_str()
         .map(str::trim)
@@ -328,21 +334,28 @@ pub(crate) fn create(
             invalid("filename must be a .tar, .tar.gz, .tgz, .tar.zst or .tzst file name")
         })?
         .to_owned();
-    let bytes = body["bytes"]
-        .as_u64()
-        .filter(|b| (1..=UPLOAD_MAX_BYTES).contains(b))
-        .ok_or_else(|| {
-            XpanelError::new(
-                ErrorCode::LimitExceeded,
-                format!("the archive must be 1 to {UPLOAD_MAX_BYTES} bytes"),
-            )
-        })?;
+    // An inbox file is measured by the host that takes it; an upload announces its size.
+    let bytes = match (inbox, &body["bytes"]) {
+        (true, Value::Null) => None,
+        (true, _) => return Err(invalid("an inbox file is sent without bytes")),
+        (false, b) => Some(
+            b.as_u64()
+                .filter(|b| (1..=UPLOAD_MAX_BYTES).contains(b))
+                .ok_or_else(|| {
+                    XpanelError::new(
+                        ErrorCode::LimitExceeded,
+                        format!("the archive must be 1 to {UPLOAD_MAX_BYTES} bytes"),
+                    )
+                })?,
+        ),
+    };
     let target = target_username(body)?;
     let id = Uuid::new_v4().to_string();
     let now = crate::session::now_iso_utc();
     let rec = json!({
-        "id": id, "origin": "upload", "filename": filename, "source": null,
-        "actor": caller.username(), "createdAt": now, "updatedAt": now, "state": "uploading",
+        "id": id, "origin": if inbox { "inbox" } else { "upload" }, "filename": filename, "source": null,
+        "actor": caller.username(), "createdAt": now, "updatedAt": now,
+        "state": if inbox { "fetching" } else { "uploading" },
         "targetUsername": target, "bytes": bytes, "received": 0, "sha256": null, "plan": null,
         "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
     });
@@ -360,15 +373,20 @@ pub(crate) fn create(
     if let Some(dir) = part.parent() {
         xpanel_state::atomic::ensure_state_dir(dir, store.state_gid())?;
     }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o640)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&part)
-        .map_err(io_err)?;
+    if !inbox {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o640)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&part)
+            .map_err(io_err)?;
+    }
     imports.push(rec.clone());
     write_all(store, &imports)?;
+    if inbox {
+        set_running(&id, true);
+    }
     Ok(
         json!({ "cpanelImport": project(&rec), "chunkBytes": CHUNK_BYTES, "capabilities": crate::transfer_sessions::capabilities() }),
     )
@@ -427,7 +445,11 @@ pub(crate) fn fetch_create(
         .map(|(n, source)| {
             json!({
                 "id": Uuid::new_v4().to_string(), "origin": "ssh",
-                "filename": format!("cpmove-{}.tar.gz", source["cpanelUser"].as_str().unwrap_or_default()),
+                // Another panel's backup is that panel's own archive, not a cPanel one.
+                "filename": match (source["panel"].as_str(), source["cpanelUser"].as_str().unwrap_or_default()) {
+                    (Some(panel), user) => format!("{panel}-{user}.tar"),
+                    (None, user) => format!("cpmove-{user}.tar.gz"),
+                },
                 "source": source["host"], "hostKeyFingerprint": source["hostKeyFingerprint"],
                 // Kept so the account can be synced again before the cut-over.
                 "ssh": source, "sourceFetchedAt": null, "lastSync": null, "syncError": null,
@@ -463,6 +485,97 @@ pub(crate) fn fetch_create(
         "sources": sources,
         "capabilities": crate::transfer_sessions::capabilities(),
     }))
+}
+
+/// `transfers.cpanel_imports.account`: a record for the archive the host fetches from a cPanel
+/// account with that account's own sign-in. The sign-in is never part of `body` or of the record:
+/// it goes to the host with the request that needs it, and a sync asks for it again.
+pub(crate) fn account_create(
+    store: &StateStore,
+    caller: &CallerContext,
+    body: &Value,
+) -> xpanel_core::Result<Value> {
+    only_keys(
+        body,
+        &[
+            "host",
+            "port",
+            "cpanelUser",
+            "tlsFingerprint",
+            "mode",
+            "targetUsername",
+        ],
+    )?;
+    let host = body["host"]
+        .as_str()
+        .filter(|h| xpanel_core::validation::is_source_host(h))
+        .ok_or_else(|| invalid("the source host must be a DNS name or an IPv4 address"))?
+        .to_ascii_lowercase();
+    let port = match &body["port"] {
+        Value::Null => 2083,
+        p => p
+            .as_u64()
+            .filter(|p| (1..=65535).contains(p))
+            .ok_or_else(|| invalid("the cPanel port must be 1 to 65535"))?,
+    };
+    let user = body["cpanelUser"]
+        .as_str()
+        .filter(|u| xpanel_core::validation::is_cpanel_user(u))
+        .ok_or_else(|| invalid("the cPanel username is invalid"))?;
+    let pin = body["tlsFingerprint"]
+        .as_str()
+        .filter(|p| p.len() == 95 && p.bytes().all(|b| b == b':' || b.is_ascii_hexdigit()))
+        .ok_or_else(|| invalid("a confirmed SHA-256 certificate fingerprint is required"))?;
+    let mode = body["mode"]
+        .as_str()
+        .filter(|m| ["backup", "stream"].contains(m))
+        .ok_or_else(|| invalid("mode is backup or stream"))?;
+    // A cPanel name may not be one this server takes: the review asks for another then.
+    let target = target_username(body)?;
+    let id = Uuid::new_v4().to_string();
+    let now = crate::session::now_iso_utc();
+    let rec = json!({
+        "id": id, "origin": "account", "filename": format!("backup-{user}.tar.gz"),
+        "source": host,
+        // Kept so the account can be synced again before the cut-over.
+        "account": { "host": host, "port": port, "cpanelUser": user, "tlsFingerprint": pin, "mode": mode },
+        "sourceFetchedAt": null, "lastSync": null, "syncError": null,
+        "actor": caller.username(), "createdAt": now, "updatedAt": now, "state": "fetching",
+        "targetUsername": target, "bytes": null, "sha256": null, "plan": null,
+        "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
+    });
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    let mut imports = read_all(store)?;
+    if imports.len() >= MAX_IMPORTS {
+        return Err(XpanelError::new(
+            ErrorCode::LimitExceeded,
+            format!("at most {MAX_IMPORTS} cPanel imports are kept; discard old ones first"),
+        ));
+    }
+    let dir = store.server_settings().resolve_rel(UPLOAD_DIR)?;
+    xpanel_state::atomic::ensure_state_dir(&dir, store.state_gid())?;
+    imports.push(rec.clone());
+    write_all(store, &imports)?;
+    set_running(&id, true);
+    Ok(json!({
+        "cpanelImport": project(&rec),
+        "capabilities": crate::transfer_sessions::capabilities(),
+    }))
+}
+
+/// What the host is asked to fetch for an account-origin record: the saved source and the
+/// sign-in of this request.
+pub(crate) fn account_source(rec: &Value, sign_in: &Value) -> Value {
+    let mut source = rec["account"].clone();
+    source["method"] = json!("account");
+    for key in ["password", "token"] {
+        if let Some(v) = sign_in.get(key) {
+            source[key] = v.clone();
+        }
+    }
+    source
 }
 
 /// Fill each reviewed slot in order. A discarded record never reaches the host.
@@ -504,6 +617,8 @@ fn record_archive(rec: &mut Value, got: &Value) {
     rec["bytes"] = got["bytes"].clone();
     rec["sha256"] = got["sha256"].clone();
     rec["archiveSourceStartedAt"] = got["sourceStartedAt"].clone();
+    // A backup the source would not remove after its download, named for the review.
+    rec["sourceLeftover"] = got.get("sourceLeftover").cloned().unwrap_or(Value::Null);
 }
 
 /// Has the host fetch the archive over the pinned SSH connection, then reads it exactly like an
@@ -1383,7 +1498,12 @@ pub(crate) fn import_zones(
         .get_server_settings()?
         .map(|s| s.settings.nameservers)
         .unwrap_or_default();
-    let source_ip = plan["account"]["sourceIp"].as_str();
+    let source_ips: BTreeSet<&str> = plan["account"]["sourceIps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     let skip = cleanup::skipped_records(plan)?;
     let mut out = Vec::new();
     for zone in plan["dnsZones"].as_array().into_iter().flatten() {
@@ -1410,9 +1530,10 @@ pub(crate) fn import_zones(
             if kind == "NS" && r["name"] == "@" && !nameservers.is_empty() {
                 continue;
             }
-            let content = match (kind, r["content"].as_str(), source_ip) {
-                ("A", Some(c), Some(ip)) if c == ip => account.ipv4.clone(),
-                (_, c, _) => c.unwrap_or_default().to_owned(),
+            let content = match (kind, r["content"].as_str()) {
+                ("A", Some(c)) if source_ips.contains(c) => account.ipv4.clone(),
+                ("TXT", Some(c)) => sender_policy_here(c, &source_ips, &account.ipv4),
+                (_, c) => c.unwrap_or_default().to_owned(),
             };
             records.push(DnsRecord {
                 id: Uuid::new_v4().to_string(),
@@ -1492,7 +1613,8 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
     let rec = update(store, &id, |rec| {
         rec["state"] = json!("imported");
         // Without a source clock there is no sync: another panel only makes whole backups.
-        if rec["ssh"].is_object() && rec["ssh"]["method"] != "panel" {
+        if (rec["ssh"].is_object() && rec["ssh"]["method"] != "panel") || rec["account"].is_object()
+        {
             rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
         }
         rec["result"]["certificates"] = json!(bound);
@@ -1508,7 +1630,29 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
     Ok(json!({ "cpanelImport": project(&rec) }))
 }
 
-/// The archive certificates the restore installs: each with its key, for a domain of the account.
+/// A sender policy (SPF) with the source server's addresses replaced by the account's address
+/// here; any other text as it is.
+fn sender_policy_here(content: &str, source_ips: &BTreeSet<&str>, here: &str) -> String {
+    if !content.trim_start_matches('"').starts_with("v=spf1 ") {
+        return content.to_owned();
+    }
+    content
+        .split(' ')
+        .map(|term| {
+            let bare = term.trim_end_matches('"');
+            match bare.rsplit_once("ip4:") {
+                Some((qualifier, ip)) if source_ips.contains(ip) => {
+                    format!("{qualifier}ip4:{here}{}", &term[bare.len()..])
+                }
+                _ => term.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The archive certificates the restore installs: each with its key, on the domain of the
+/// account the reader found it to serve.
 fn certificate_choices(plan: &Value) -> Vec<Value> {
     let domains: BTreeSet<&str> = plan["domains"]
         .as_array()
@@ -1523,19 +1667,10 @@ fn certificate_choices(plan: &Value) -> Vec<Value> {
         .flatten()
         .enumerate()
     {
-        let names: Vec<&str> = cert["names"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(|n| n.strip_prefix("*.").unwrap_or(n))
-            .collect();
-        let owner = names.iter().find(|n| domains.contains(*n));
         if cert["hasKey"] == true
-            && let Some(owner) = owner
-            && names.iter().all(|n| domains.contains(n))
+            && let Some(domain) = cert["domain"].as_str().filter(|d| domains.contains(d))
         {
-            out.push(json!({ "index": index, "domain": owner }));
+            out.push(json!({ "index": index, "domain": domain }));
         }
     }
     out
@@ -1661,10 +1796,16 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
             "only an imported account that is not running can be synced",
         ));
     }
-    if !rec["ssh"].is_object() || !rec["sourceFetchedAt"].is_u64() {
+    if rec["ssh"]["method"] == "panel" {
         return Err(unchanged(
             ErrorCode::PreconditionFailed,
-            "only an account fetched over SSH can be synced from its source",
+            "this account came from the source panel's own backup, which cannot tell what changed since; it cannot be synced",
+        ));
+    }
+    if !(rec["ssh"].is_object() || rec["account"].is_object()) || !rec["sourceFetchedAt"].is_u64() {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "only an account fetched from its source server can be synced",
         ));
     }
     let review = params["body"].get("reviewedPartial");
@@ -1690,8 +1831,8 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
 
 /// Only a verified restore advances the source clock, in the same write as its receipt.
 /// Extraction can precede a later database failure, so an uncertain result needs review.
-pub(crate) async fn sync(state: AppState, caller: CallerContext, id: String) {
-    let outcome = sync_steps(&state, &caller, &id).await;
+pub(crate) async fn sync(state: AppState, caller: CallerContext, id: String, sign_in: Value) {
+    let outcome = sync_steps(&state, &caller, &id, &sign_in).await;
     let store = state.store.clone();
     let id_c = id.clone();
     let settled = tokio::task::spawn_blocking(move || {
@@ -1728,13 +1869,18 @@ async fn sync_steps(
     state: &AppState,
     caller: &CallerContext,
     id: &str,
+    sign_in: &Value,
 ) -> std::result::Result<Value, ApiError> {
     let rec = read_all(&state.store)
         .map_err(ApiError::from_xpanel)?
         .into_iter()
         .find(|r| r["id"] == id)
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
-    let mut source = rec["ssh"].clone();
+    let mut source = if rec["ssh"].is_object() {
+        rec["ssh"].clone()
+    } else {
+        account_source(&rec, sign_in)
+    };
     source["changedSince"] = rec["sourceFetchedAt"].clone();
     let got = state
         .forward_agent_json(
@@ -1844,6 +1990,41 @@ pub(crate) async fn rollback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_source_addresses_leave_the_sender_policy_and_a_certificate_goes_to_its_domain() {
+        let old = BTreeSet::from(["203.0.113.9", "10.0.0.9"]);
+        assert_eq!(
+            sender_policy_here(
+                "v=spf1 +a +ip4:203.0.113.9 ip4:203.0.113.90 ~all",
+                &old,
+                "192.0.2.1"
+            ),
+            "v=spf1 +a +ip4:192.0.2.1 ip4:203.0.113.90 ~all"
+        );
+        assert_eq!(
+            sender_policy_here("\"v=spf1 ip4:10.0.0.9\"", &old, "192.0.2.1"),
+            "\"v=spf1 ip4:192.0.2.1\""
+        );
+        assert_eq!(
+            sender_policy_here("note ip4:10.0.0.9", &old, "192.0.2.1"),
+            "note ip4:10.0.0.9"
+        );
+
+        let plan = json!({
+            "domains": [{ "name": "shop.example" }],
+            "certificates": [
+                { "names": ["shop.example", "www.shop.example", "mail.shop.example"], "hasKey": true, "domain": "shop.example" },
+                { "names": ["shop.example"], "hasKey": false, "domain": "shop.example" },
+                { "names": ["www.shop.example"], "hasKey": true, "domain": null },
+                { "names": ["gone.example"], "hasKey": true, "domain": "gone.example" },
+            ],
+        });
+        assert_eq!(
+            certificate_choices(&plan),
+            [json!({ "index": 0, "domain": "shop.example" })]
+        );
+    }
 
     #[test]
     fn a_page_sees_the_plan_without_password_hashes_and_no_plan_before_inspection() {

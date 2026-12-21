@@ -6252,6 +6252,7 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "server.mailx.backups.create",
         "transfers.cpanel_imports.create",
         "transfers.cpanel_imports.fetch",
+        "transfers.cpanel_imports.account",
         "transfers.cpanel_imports.put",
         "transfers.cpanel_imports.discard",
         "transfers.cpanel_imports.sync",
@@ -6507,6 +6508,7 @@ fn dispatch_store_mutate(
         }
         "transfers.cpanel_imports.create" => cpanel_imports::create(store, caller, body),
         "transfers.cpanel_imports.fetch" => cpanel_imports::fetch_create(store, caller, body),
+        "transfers.cpanel_imports.account" => cpanel_imports::account_create(store, caller, body),
         "transfers.cpanel_imports.put" => cpanel_imports::put(store, params),
         "transfers.cpanel_imports.discard" => cpanel_imports::discard(store, params),
         "transfers.cpanel_imports.sync" => cpanel_imports::sync_start(store, params),

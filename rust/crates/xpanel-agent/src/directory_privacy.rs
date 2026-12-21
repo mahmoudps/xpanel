@@ -14,7 +14,7 @@ pub const MAX_USERS: usize = 100;
 pub const MAX_DIRECTORIES: usize = 100;
 const MAX_WALK: usize = 256;
 const HTACCESS_MAX_BYTES: usize = 64 * 1024;
-const BLOCK: &str = "directory-privacy";
+pub(crate) const BLOCK: &str = "directory-privacy";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text {

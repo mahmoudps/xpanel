@@ -2930,6 +2930,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         "server",
         "host_watchdog_update",
         PUT,
+        "/api/server/host-tools/watchdog",
+    ),
+    f(
+        "server",
+        "host_watchdog_service_update",
+        PUT,
         "/api/server/host-tools/watchdog/{service}",
     ),
     f(
@@ -5322,6 +5328,30 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         "server_settings_delete",
         DELETE,
         "/api/transfers/server-settings/{id}",
+    ),
+    f(
+        "transfers",
+        "cpanel_imports_inbox_get",
+        GET,
+        "/api/transfers/cpanel-imports/inbox",
+    ),
+    f(
+        "transfers",
+        "cpanel_imports_account_create",
+        POST,
+        "/api/transfers/cpanel-imports/account",
+    ),
+    f(
+        "transfers",
+        "cpanel_imports_account_certificate_review",
+        POST,
+        "/api/transfers/cpanel-imports/account/certificate",
+    ),
+    f(
+        "transfers",
+        "cpanel_imports_account_inventory_review",
+        POST,
+        "/api/transfers/cpanel-imports/account/inventory",
     ),
     f(
         "transfers",

@@ -654,6 +654,15 @@ fn generate_key(key_type: &str) -> Result<String> {
     })
 }
 
+/// A fresh key and its self-signed certificate for `names`, valid for 30 days.
+#[cfg(test)]
+pub(crate) fn test_pair(names: &[&str]) -> (String, String) {
+    let key = generate_key("ecdsa-prime256v1").unwrap();
+    let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    let cert = sign_request(&key, &format!("/CN={}", names[0]), &names, Some(30)).unwrap();
+    (key, cert)
+}
+
 /// A signing request, or with `days` a self-signed certificate, for the stored key.
 fn sign_request(
     key_pem: &str,
@@ -1325,19 +1334,17 @@ pub fn names_cover(names: &[String], host: &str) -> bool {
     })
 }
 
-/// The account that serves `name`: an exact saved domain, the implicit `www.` of one, or for
-/// `*.example.com` the saved `example.com`.
+/// The account that serves `name`: the one of the most specific saved domain the name equals
+/// or sits under, so `www.`, `mail.` and `*.` of a domain go with it unless another account
+/// saved the longer name.
 fn name_owner<'a>(name: &str, domains: &'a [Domain]) -> Option<&'a str> {
-    let exact = |n: &str| {
-        domains
-            .iter()
-            .find(|d| d.name == n)
-            .map(|d| d.account_id.as_str())
-    };
-    if let Some(rest) = name.strip_prefix("*.") {
-        return exact(rest);
+    let mut rest = name.strip_prefix("*.").unwrap_or(name);
+    loop {
+        if let Some(d) = domains.iter().find(|d| d.name == rest) {
+            return Some(d.account_id.as_str());
+        }
+        rest = rest.split_once('.')?.1;
     }
-    exact(name).or_else(|| name.strip_prefix("www.").and_then(exact))
 }
 
 /// Every name to cover and every certificate name belongs to the account.

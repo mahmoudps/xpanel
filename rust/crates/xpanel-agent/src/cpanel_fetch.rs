@@ -342,7 +342,9 @@ fn disk_bytes(text: &str) -> Option<u64> {
     (bytes > 0).then_some(bytes)
 }
 
+pub mod account;
 mod export;
+pub mod inbox;
 mod inventory;
 use export::Method;
 
@@ -660,6 +662,18 @@ fn fetch_failed(step: &str, stderr: &str) -> xpanel_core::XpanelError {
 pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     if uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()) != Ok(id.to_owned()) {
         return Err(invalid("invalid archive reference"));
+    }
+    if body["method"] == "inbox" {
+        // Hashing a large archive takes a while: off the async workers.
+        let (root, id, body) = (state_root.to_path_buf(), id.to_owned(), body.clone());
+        return tokio::task::spawn_blocking(move || inbox::claim(&root, &id, &body))
+            .await
+            .map_err(|_| {
+                xpanel_err(ErrorCode::ServiceUnavailable, "the inbox file was not read")
+            })?;
+    }
+    if body["method"] == "account" {
+        return account::fetch(state_root, id, body).await;
     }
     let source = parse_source(body)?;
     let user = body["cpanelUser"]
@@ -994,8 +1008,10 @@ async fn append_stream<R: tokio::io::AsyncRead + Unpin>(
 }
 
 fn sha256_path(path: &Path) -> Result<String> {
-    use std::io::Read as _;
-    let mut f = std::fs::File::open(path).map_err(io_err)?;
+    sha256_reader(std::fs::File::open(path).map_err(io_err)?)
+}
+
+fn sha256_reader(mut f: impl std::io::Read) -> Result<String> {
     let mut hash = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {

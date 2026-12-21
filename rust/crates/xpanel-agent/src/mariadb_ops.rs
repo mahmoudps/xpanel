@@ -297,13 +297,41 @@ pub async fn copy_database(
     );
     let mut load = admin_args(client_bin(&["/usr/bin/mariadb", "/usr/bin/mysql"])?);
     load.push(format!("--database={to}"));
+    // What ran as the old database's definer runs as the copy's own.
+    let (old, new) = (
+        xpanel_os::db::definer_user(&src),
+        xpanel_os::db::definer_user(to),
+    );
+    let held = exec
+        .run_mariadb(&format!(
+            "SELECT COUNT(*) FROM mysql.user WHERE User = {} AND Host = 'localhost';",
+            quote_string(&old)?
+        ))
+        .await?;
+    if held.trim() != "0" {
+        let target = format!("{}@'localhost'", quote_string(&new)?);
+        exec.run_mariadb(&format!(
+            "CREATE USER IF NOT EXISTS {target} IDENTIFIED BY {} ACCOUNT LOCK;\n\
+             GRANT ALL PRIVILEGES ON {}.* TO {target};",
+            quote_string(&uuid::Uuid::new_v4().simple().to_string())?,
+            quote_ident(&xpanel_os::validate::db_grant_pattern(to)?)?
+        ))
+        .await?;
+        dump = edited(
+            &dump,
+            &format!(
+                "s/`{}`@`localhost`/`{new}`@`localhost`/g\n",
+                old.replace('.', "\\.")
+            ),
+        );
+    }
     if let Err(e) = exec
         .run_pipeline(&dump, None, &load, None, TRANSFER_TIMEOUT)
         .await
     {
         // Leave nothing half-copied behind.
         let _ = exec
-            .run_mariadb(&format!("DROP DATABASE IF EXISTS {};", quote_ident(to)?))
+            .run_mariadb(&xpanel_os::db::drop_database(to)?.join("\n"))
             .await;
         return Err(e);
     }
@@ -330,8 +358,8 @@ fn dump_path(home: &str, rel: &str) -> Result<(String, bool)> {
 }
 
 /// Loads a dump from the account's home into one of its databases. The file is read as the
-/// account (so only its own files can be used) and loaded by a temporary MariaDB user that can
-/// reach this one database only, so statements aimed at other databases fail.
+/// account (so only its own files can be used) and loaded by the database's definer user, which
+/// reaches this one database only, so statements aimed at other databases fail.
 pub async fn import_dump(
     exec: &LinuxHostExecutor,
     acc: &AccountRecord,
@@ -375,9 +403,91 @@ pub fn load_argv(client: &str, cnf: &str, db: &str, sandbox: bool) -> Vec<String
     argv
 }
 
+/// sed commands that every dump passes on its way to the client. Rows of data pass unread.
+const DATA_ROWS: &str = "/^(INSERT|REPLACE) /b\n/^\\(/b\n";
+
+/// A dump names the user each view, routine, trigger and event runs as. That user is the
+/// source server's; naming another user needs a server-wide privilege the load never has.
+/// Without the clause the object belongs to the user that loads it.
+const DROP_DEFINERS: &str = "s/[[:space:]]DEFINER[[:space:]]*=[[:space:]]*(`[^`]*`|'[^']*'|[A-Za-z0-9_.%$-]+)@(`[^`]*`|'[^']*'|[A-Za-z0-9_.%$-]+)//g\n";
+
+/// MariaDB 11.5 made `uca1400` collations the default; an older server has none of them.
+const MAP_UCA1400: &str = "s/\\b(utf8mb3|utf8)_uca1400_[a-z0-9_]+/utf8_unicode_520_ci/g\n\
+s/\\b(utf8mb4|ucs2|utf16|utf32)_uca1400_[a-z0-9_]*_cs\\b/\\1_bin/g\n\
+s/\\b(utf8mb4|ucs2|utf16|utf32)_uca1400_[a-z0-9_]+/\\1_unicode_520_ci/g\n";
+
+/// MySQL 8's default collations, which MariaDB does not list.
+const MAP_0900: &str = "s/\\butf8mb4_([a-z0-9]+_)*0900_(as_cs|bin)\\b/utf8mb4_bin/g\n\
+s/\\butf8mb4_([a-z0-9]+_)*0900_[a-z0-9_]+/utf8mb4_unicode_520_ci/g\n";
+
+/// `reader` with the statements it writes edited by the sed commands `edits`.
+fn edited(reader: &[String], edits: &str) -> Vec<String> {
+    let mut argv: Vec<String> = [
+        "/usr/bin/bash",
+        "-o",
+        "pipefail",
+        "-c",
+        r#"edits=$1; shift; "$@" | LC_ALL=C exec /usr/bin/sed -E -e "$edits""#,
+        "bash",
+        &format!("{DATA_ROWS}{edits}"),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    argv.extend_from_slice(reader);
+    argv
+}
+
+/// The sed commands for a dump of another server: no definers, and no collation this server
+/// lacks.
+async fn foreign_dump_edits(exec: &LinuxHostExecutor) -> Result<String> {
+    let known = exec
+        .run_mariadb(
+            "SELECT COLLATION_NAME FROM information_schema.COLLATIONS \
+             WHERE COLLATION_NAME IN ('utf8mb4_uca1400_ai_ci', 'utf8mb4_0900_ai_ci');",
+        )
+        .await?;
+    let mut edits = DROP_DEFINERS.to_owned();
+    if !known.contains("uca1400") {
+        edits.push_str(MAP_UCA1400);
+    }
+    if !known.contains("0900") {
+        edits.push_str(MAP_0900);
+    }
+    Ok(edits)
+}
+
+/// One load into a database at a time: its definer has one password.
+struct Loading(String);
+
+static LOADING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+impl Loading {
+    fn claim(db: &str) -> Result<Self> {
+        let mut busy = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+        if !busy.insert(db.to_owned()) {
+            return Err(xpanel_err(
+                ErrorCode::Conflict,
+                format!("another dump is being loaded into {db}"),
+            ));
+        }
+        Ok(Self(db.to_owned()))
+    }
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
 /// Loads SQL from `reader` (run as `reader_user`, or root) into one of the account's databases.
-/// The load runs as a temporary MariaDB user that can reach this one database only, so
-/// statements aimed at other databases fail.
+/// The load runs as the database's definer user, which reaches this one database only, so
+/// statements aimed at other databases fail. The user stays, locked, while a view, routine,
+/// trigger or event of the database runs as it; a database without any loses it again.
 pub async fn load_into_database(
     exec: &LinuxHostExecutor,
     acc: &AccountRecord,
@@ -390,12 +500,16 @@ pub async fn load_into_database(
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let db = owned_database(acc, databases, database)?;
+    let _loading = Loading::claim(&db)?;
     let token = uuid::Uuid::new_v4().simple().to_string();
-    let temp_user = format!("{}_i{}", acc.account.username, &token[..10]);
+    let definer = xpanel_os::db::definer_user(&db);
     let password = uuid::Uuid::new_v4().simple().to_string();
-    let target = format!("{}@'localhost'", quote_string(&temp_user)?);
+    let target = format!("{}@'localhost'", quote_string(&definer)?);
+    let edits = foreign_dump_edits(exec).await?;
     exec.run_mariadb(&format!(
-        "CREATE USER {target} IDENTIFIED BY {};\nGRANT ALL PRIVILEGES ON {}.* TO {target};",
+        "CREATE USER IF NOT EXISTS {target};\n\
+         ALTER USER {target} IDENTIFIED BY {} ACCOUNT UNLOCK;\n\
+         GRANT ALL PRIVILEGES ON {}.* TO {target};",
         quote_string(&password)?,
         quote_ident(&xpanel_os::validate::db_grant_pattern(&db)?)?
     ))
@@ -408,7 +522,7 @@ pub async fn load_into_database(
             .mode(0o600)
             .open(&cnf)
             .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
-        f.write_all(format!("[client]\nuser={temp_user}\npassword={password}\n").as_bytes())
+        f.write_all(format!("[client]\nuser={definer}\npassword={password}\n").as_bytes())
             .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
         drop(f);
         let client = client_bin(&["/usr/bin/mariadb", "/usr/bin/mysql"])?;
@@ -416,22 +530,113 @@ pub async fn load_into_database(
             .run_command(&[client.to_owned(), "--help".to_owned()])
             .await?;
         let load = load_argv(client, &cnf, &db, help.stdout.contains("--sandbox"));
-        exec.run_pipeline(reader, reader_user, &load, None, TRANSFER_TIMEOUT)
-            .await
+        exec.run_pipeline(
+            &edited(reader, &edits),
+            reader_user,
+            &load,
+            None,
+            TRANSFER_TIMEOUT,
+        )
+        .await
     }
     .await;
     let _ = std::fs::remove_file(&cnf);
-    let cleanup = exec
-        .run_mariadb(&format!("DROP USER IF EXISTS {target};"))
-        .await;
+    let cleanup = retire_definer(exec, &db, &target).await;
     result?;
     cleanup?;
     Ok(db)
 }
 
+/// Ends the definer's sign-in. It stays, locked, only while something in `db` runs as it.
+async fn retire_definer(exec: &LinuxHostExecutor, db: &str, target: &str) -> Result<()> {
+    let (schema, who) = (
+        quote_string(db)?,
+        quote_string(&format!("{}@localhost", xpanel_os::db::definer_user(db)))?,
+    );
+    let owned = exec
+        .run_mariadb(&format!(
+            "SELECT (SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = {schema} AND DEFINER = {who}) \
+             + (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = {schema} AND DEFINER = {who}) \
+             + (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = {schema} AND DEFINER = {who}) \
+             + (SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = {schema} AND DEFINER = {who});"
+        ))
+        .await;
+    let last = if owned.as_ref().is_ok_and(|n| n.trim() == "0") {
+        format!("DROP USER IF EXISTS {target};")
+    } else {
+        format!(
+            "ALTER USER {target} IDENTIFIED BY {} ACCOUNT LOCK;",
+            quote_string(&uuid::Uuid::new_v4().simple().to_string())?
+        )
+    };
+    exec.run_mariadb(&last).await?;
+    owned.map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use super::table_results;
+
+    #[test]
+    fn a_dump_of_another_server_loses_its_definers_and_unknown_collations_but_no_data() {
+        let dump = "\
+CREATE TABLE t (n INT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+CREATE TABLE u (n VARCHAR(9) COLLATE utf8mb4_0900_as_cs, m VARCHAR(9) COLLATE utf8mb4_de_pb_0900_ai_ci) DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_uca1400_ai_ci;
+INSERT INTO t VALUES ('DEFINER=`root`@`localhost` utf8mb4_uca1400_ai_ci');
+INSERT INTO `t` VALUES
+('DEFINER=`root`@`localhost` utf8mb4_0900_ai_ci');
+/*!50001 SET collation_connection      = utf8mb4_uca1400_as_cs */;
+/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */
+/*!50003 CREATE*/ /*!50017 DEFINER=`shop_user`@`%`*/ /*!50003 TRIGGER tr AFTER INSERT ON t FOR EACH ROW SET @n = 1 */;;
+CREATE DEFINER=root@localhost PROCEDURE p() SELECT 1 ;;
+CREATE DEFINER = 'old'@'10.0.0.%' FUNCTION f() RETURNS INT RETURN 1 ;;
+";
+        let wanted = "\
+CREATE TABLE t (n INT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci;
+CREATE TABLE u (n VARCHAR(9) COLLATE utf8mb4_bin, m VARCHAR(9) COLLATE utf8mb4_unicode_520_ci) DEFAULT CHARSET=utf8mb3 COLLATE=utf8_unicode_520_ci;
+INSERT INTO t VALUES ('DEFINER=`root`@`localhost` utf8mb4_uca1400_ai_ci');
+INSERT INTO `t` VALUES
+('DEFINER=`root`@`localhost` utf8mb4_0900_ai_ci');
+/*!50001 SET collation_connection      = utf8mb4_bin */;
+/*!50013 SQL SECURITY DEFINER */
+/*!50003 CREATE*/ /*!50017*/ /*!50003 TRIGGER tr AFTER INSERT ON t FOR EACH ROW SET @n = 1 */;;
+CREATE PROCEDURE p() SELECT 1 ;;
+CREATE FUNCTION f() RETURNS INT RETURN 1 ;;
+";
+        let run = |reader: &[&str], edits: &str| {
+            let reader: Vec<String> = reader.iter().map(|s| (*s).to_owned()).collect();
+            let argv = super::edited(&reader, edits);
+            std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .unwrap()
+        };
+        let edits = [super::DROP_DEFINERS, super::MAP_UCA1400, super::MAP_0900].concat();
+        let out = run(&["/usr/bin/printf", "%s", dump], &edits);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), wanted);
+        // A server that has the collations keeps them.
+        let out = run(&["/usr/bin/printf", "%s", dump], super::DROP_DEFINERS);
+        assert!(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .contains("COLLATE=utf8mb4_uca1400_ai_ci;")
+        );
+        // A reader that fails fails the load.
+        assert!(!run(&["/usr/bin/false"], &edits).status.success());
+
+        assert_eq!(
+            xpanel_os::db::drop_database("alice_db").unwrap(),
+            [
+                "DROP DATABASE IF EXISTS `alice_db`;",
+                "DROP USER IF EXISTS 'alice_db.definer'@'localhost';"
+            ]
+        );
+        let _first = super::Loading::claim("alice_db").unwrap();
+        assert!(super::Loading::claim("alice_db").is_err());
+        drop(_first);
+        assert!(super::Loading::claim("alice_db").is_ok());
+    }
 
     #[test]
     fn a_dump_loads_sandboxed_without_local_files_or_shell_commands() {

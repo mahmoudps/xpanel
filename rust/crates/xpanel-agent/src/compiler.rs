@@ -4802,6 +4802,24 @@ server {{\n\
                 });
                 dirs.push(dom.doc_root.clone());
             }
+            // The folder of an FTP or Web Disk login: Pure-FTPd refuses a login whose folder is missing, and the
+            // Web Disk unit cannot bind one. Created by the account, as a document root is.
+            for login in snapshot.service_users.iter().filter(|u| {
+                u.account_id == acc.account.id && (u.services.ftp || u.services.webdisk)
+            }) {
+                let rel = login.ftp_dir.as_deref().unwrap_or("").trim_matches('/');
+                let folder = format!("{}/{rel}", acc.account.home);
+                if rel.is_empty() || dirs.contains(&folder) {
+                    continue;
+                }
+                pre_actions.push(HostAction::Exec {
+                    argv: ["/usr/bin/mkdir", "-p", "-m", "0750", "--", &folder]
+                        .map(str::to_owned)
+                        .to_vec(),
+                    run_as_user: Some(acc.account.username.clone()),
+                });
+                dirs.push(folder);
+            }
             if Path::new("/usr/sbin/restorecon").exists()
                 && Path::new("/sys/fs/selinux/enforce").exists()
             {

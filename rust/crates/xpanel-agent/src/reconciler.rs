@@ -1584,24 +1584,18 @@ impl HostReconciler {
                 if !stops_when_obsolete(unit) {
                     continue;
                 }
-                let _ = self
-                    .executor
-                    .run_command(&[
-                        "/usr/bin/systemctl".to_string(),
-                        "stop".to_string(),
-                        "--".to_string(),
-                        unit.clone(),
-                    ])
-                    .await;
-                let _ = self
-                    .executor
-                    .run_command(&[
-                        "/usr/bin/systemctl".to_string(),
-                        "disable".to_string(),
-                        "--".to_string(),
-                        unit.clone(),
-                    ])
-                    .await;
+                // A unit that failed stays listed as failed after its file is gone, so its state is cleared.
+                for verb in ["stop", "disable", "reset-failed"] {
+                    let _ = self
+                        .executor
+                        .run_command(&[
+                            "/usr/bin/systemctl".to_string(),
+                            verb.to_string(),
+                            "--".to_string(),
+                            unit.clone(),
+                        ])
+                        .await;
+                }
                 journal_record.stopped_obsolete_units.push(unit.clone());
                 stopped_any_unit = true;
             }
@@ -2536,6 +2530,7 @@ mod tests {
             .find(concat!("remove_path(&rem.", "path).await?;"))
             .unwrap();
         assert!(stop < remove);
+        assert!(src[stop..remove].contains(concat!("\"reset-", "failed\"")));
     }
 
     #[test]
