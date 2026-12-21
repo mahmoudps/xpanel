@@ -1328,7 +1328,10 @@ once. `status`, `plan` and `detect` take no lock.
    panel's marks as the converter matched them: `/scripts/` only as a whole path, `acme.sh` on CyberPanel) and units,
    and its own
    databases (a webmail database only once its contacts, identities and settings are carried; each database is
-   checked against the accounts' databases first). It never removes a backup archive (they are listed) and never a
+   checked against the accounts' databases first). A folder the plan retires only after something else goes once
+   that is done: Plesk's `/var/www/vhosts/system` once no site's log is left in it, a panel's webmail folder (such as
+   `/etc/roundcube`) once no `webmail` or `dav` row of the last verification is `not-carried`; until then the
+   dry run lists it as kept, with the reason. It never removes a backup archive (they are listed) and never a
    source mail root before verification passed. It never touches a
    path below an adopted home, a mail folder, an account's database, an active certificate or xPanel's own files:
    each path it would remove is checked against those lists first, and one that falls inside them stops it. The

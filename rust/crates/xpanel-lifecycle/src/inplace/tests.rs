@@ -1099,6 +1099,72 @@ fn cleanup_after_verify_removes_the_old_panel_and_keeps_every_adopted_path() {
     assert!(cli::run(&strings(&["rollback", &id]), &host, &parts).is_err());
 }
 
+#[test]
+fn a_folder_retired_after_its_logs_or_webmail_goes_only_once_they_moved() {
+    let host = Fixture::new();
+    host.write("etc/roundcube/config.inc.php", "<?php\n");
+    host.write("var/www/vhosts/system/a.test/logs/access_log", "GET /\n");
+    host.write(
+        "var/www/vhosts/system/a.test/conf/nginx.conf",
+        "server {}\n",
+    );
+    let mut p = plan();
+    p.inventory.accounts[0].logs = vec!["/var/www/vhosts/system/a.test/logs/access_log".into()];
+    p.adopted.push(PlanItem {
+        what: "webmail of the old panel, kept until its data is carried".into(),
+        path: Some("/etc/roundcube".into()),
+        bytes: None,
+    });
+    p.retired.deferred = vec![
+        Deferred {
+            path: "/etc/roundcube".into(),
+            after: "webmail".into(),
+        },
+        Deferred {
+            path: "/var/www/vhosts/system".into(),
+            after: "log".into(),
+        },
+    ];
+    let parts = Fake::new(p);
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    let (dry, _) = cli::run(
+        &strings(&["cleanup", &id, "--dry-run", "--json"]),
+        &host,
+        &parts,
+    )
+    .unwrap();
+    let listed = |key: &str| -> Vec<String> {
+        dry.details[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "deferred")
+            .map(|r| {
+                format!(
+                    "{} {}",
+                    r["path"].as_str().unwrap(),
+                    r["reason"].as_str().unwrap_or("")
+                )
+            })
+            .collect()
+    };
+    assert_eq!(listed("removals"), ["/etc/roundcube ".to_owned()]);
+    assert_eq!(
+        listed("kept"),
+        ["/var/www/vhosts/system it still holds sites' logs".to_owned()]
+    );
+
+    fs::remove_file(
+        host.root
+            .join("var/www/vhosts/system/a.test/logs/access_log"),
+    )
+    .unwrap();
+    cli::run(&strings(&["cleanup", &id]), &host, &parts).unwrap();
+    assert_eq!(state(&host, &id), RunState::Cleaned);
+    assert!(!host.exists("etc/roundcube"));
+    assert!(!host.exists("var/www/vhosts/system"));
+}
+
 type PlanChange = fn(&mut Plan);
 
 #[test]

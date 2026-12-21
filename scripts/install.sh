@@ -1186,6 +1186,9 @@ if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]]; then
   assert_root_file "$SIGNING_KEY_FILE"
 fi
 
+# A dry run refuses what the provisioning would, so a plan never passes on an engine it cannot install.
+[[ "$ENGINE" == "apache" && "$APACHE_MPM" == "itk" ]] || die "This provisioner requires Apache itk; no shared-identity fallback is permitted."
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "=== xPanel Pure-Rust Installer Dry-Run ==="
   echo "Rendering only; package availability, services and host permissions are not certified."
@@ -1231,7 +1234,6 @@ fi
 [[ "$(uname -s)" == "Linux" ]] || die "Provisioning requires Linux; dry-run is portable."
 [[ "$NEW_INSTALL" -eq 1 ]] || die "Live provisioning requires --new-install and explicit authenticated release trust."
 [[ "$OS_RELEASE_FILE" == /etc/os-release ]] || die "Live provisioning uses the actual host os-release only."
-[[ "$ENGINE" == "apache" && "$APACHE_MPM" == "itk" ]] || die "This provisioner requires Apache itk; no shared-identity fallback is permitted."
 command -v runuser > /dev/null || die "runuser is required for unprivileged schema initialization."
 command -v systemctl > /dev/null || die "systemd is required for service provisioning."
 [[ -d /run/systemd/system ]] || die "A running systemd instance is required for provisioning."

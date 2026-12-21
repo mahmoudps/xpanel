@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::machine::{Engine, Planner};
-use super::model::{Host, Mapping, MappingState, Pass, Phase, Retired, RunState, Undo};
+use super::model::{Host, Mapping, MappingState, Pass, Phase, Plan, Retired, RunState, Undo};
 use super::parts::RunCtx;
 use super::snapshot::PACKAGES;
 use super::system::{
@@ -261,7 +261,47 @@ pub fn removals(
             );
         }
     }
+    for d in &plan.retired.deferred {
+        if !exists(host, &d.path) {
+            continue;
+        }
+        let item = Removal::path("deferred", d.path.clone());
+        match deferred_wait(host, plan, mapping, &d.after, planned) {
+            Some(reason) => lists.kept.push(item.kept(reason)),
+            None => lists.removals.push(item),
+        }
+    }
     Ok(lists)
+}
+
+/// Why a folder the plan retires only after something else is not removed yet; None once it may
+/// be: its sites' logs are renamed out of it (`log`), or the webmail and address books it held
+/// are carried (`webmail`).
+fn deferred_wait(
+    host: &dyn Host,
+    plan: &Plan,
+    mapping: &[Mapping],
+    after: &str,
+    planned: bool,
+) -> Option<&'static str> {
+    match after {
+        "log" => {
+            let left = plan
+                .inventory
+                .accounts
+                .iter()
+                .flat_map(|a| &a.logs)
+                .any(|l| exists(host, l));
+            (planned || left).then_some("it still holds sites' logs")
+        }
+        "webmail" => {
+            let lost = mapping.iter().any(|m| {
+                matches!(m.kind.as_str(), "webmail" | "dav") && m.state == MappingState::NotCarried
+            });
+            (planned || lost).then_some("its webmail data is not shown carried")
+        }
+        _ => Some("the plan names nothing that lets it go"),
+    }
 }
 
 /// Refuses the whole list when one removal falls on what the migration keeps.

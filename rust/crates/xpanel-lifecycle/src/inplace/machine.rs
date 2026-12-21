@@ -169,7 +169,21 @@ impl Planner<'_> {
             }
             kept.extend(a.mailboxes.iter().map(|m| m.maildir.clone()));
         }
-        kept.extend(self.plan.adopted.iter().filter_map(|i| i.path.clone()));
+        // A folder retired after its logs or webmail is removed only once the cleanup says so.
+        let deferred: Vec<&Path> = self
+            .plan
+            .retired
+            .deferred
+            .iter()
+            .map(|d| d.path.as_path())
+            .collect();
+        kept.extend(
+            self.plan
+                .adopted
+                .iter()
+                .filter_map(|i| i.path.clone())
+                .filter(|p| !(cleanup && deferred.contains(&p.as_path()))),
+        );
         kept.extend(self.plan.backups.iter().cloned());
         if !cleanup {
             // A mail store outside the homes is kept until the verification passed (G1).
