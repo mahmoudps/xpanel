@@ -315,7 +315,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (836). */
+/** Operations of the xWHM server API (841). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -766,6 +766,11 @@ export const serverOperations = {
   "server.hostname": {"method":"POST","path":"/api/server/hostname","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: hostname"},
   "server.hostname_a_record": {"method":"POST","path":"/api/server/dns-ops/hostname-a-record","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: hostname a record"},
   "server.info_list": {"method":"GET","path":"/api/server/info","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: info list"},
+  "server.inplace_runs_cleanup": {"method":"POST","path":"/api/server/inplace/runs/{id}/cleanup","scope":"server:write","effect":"destructive","idempotent":false,"roles":["root"],"summary":"Server: inplace runs cleanup"},
+  "server.inplace_runs_get": {"method":"GET","path":"/api/server/inplace/runs/{id}","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: inplace runs get"},
+  "server.inplace_runs_list": {"method":"GET","path":"/api/server/inplace/runs","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: inplace runs list"},
+  "server.inplace_runs_rollback": {"method":"POST","path":"/api/server/inplace/runs/{id}/rollback","scope":"server:write","effect":"destructive","idempotent":false,"roles":["root"],"summary":"Server: inplace runs rollback"},
+  "server.inplace_runs_verify": {"method":"POST","path":"/api/server/inplace/runs/{id}/verify","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: inplace runs verify"},
   "server.integrations_get": {"method":"GET","path":"/api/server/integrations","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: integrations get"},
   "server.integrations_test": {"method":"POST","path":"/api/server/integrations/test","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: integrations test"},
   "server.integrations_update": {"method":"PUT","path":"/api/server/integrations","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: integrations update"},

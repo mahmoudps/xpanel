@@ -5668,6 +5668,36 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         DELETE,
         "/api/server/nodes/{id}/migration-grant",
     ),
+    f(
+        "server",
+        "inplace_runs_list",
+        GET,
+        "/api/server/inplace/runs",
+    ),
+    f(
+        "server",
+        "inplace_runs_get",
+        GET,
+        "/api/server/inplace/runs/{id}",
+    ),
+    f(
+        "server",
+        "inplace_runs_verify",
+        POST,
+        "/api/server/inplace/runs/{id}/verify",
+    ),
+    f(
+        "server",
+        "inplace_runs_rollback",
+        POST,
+        "/api/server/inplace/runs/{id}/rollback",
+    ),
+    f(
+        "server",
+        "inplace_runs_cleanup",
+        POST,
+        "/api/server/inplace/runs/{id}/cleanup",
+    ),
     f("server", "dns_tools_list", GET, "/api/server/dns-tools"),
     f(
         "server",

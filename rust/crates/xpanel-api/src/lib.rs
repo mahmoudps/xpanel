@@ -34,6 +34,7 @@ pub(crate) mod firewall_workspace;
 mod ftp_anonymous;
 pub mod handoff;
 pub mod ingress_gate;
+mod inplace_migration;
 mod integrations;
 pub(crate) mod ip_blocker;
 mod lifecycle_hooks;

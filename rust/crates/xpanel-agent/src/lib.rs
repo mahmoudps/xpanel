@@ -81,6 +81,7 @@ pub mod htaccess_blocks;
 pub mod htaccess_editor;
 pub mod htaccess_policy;
 pub mod identity_provider;
+mod inplace_migration;
 pub mod integrations;
 pub mod leech_protection;
 pub mod lifecycle_client;

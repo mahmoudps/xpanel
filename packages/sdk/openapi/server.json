@@ -41539,6 +41539,946 @@
         "x-xpanel-scope": "server:read"
       }
     },
+    "/api/server/inplace/runs": {
+      "get": {
+        "operationId": "server_inplace_runs_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "runs": {
+                      "items": {
+                        "properties": {
+                          "accounts": {
+                            "type": "number"
+                          },
+                          "checks": {
+                            "properties": {
+                              "failed": {
+                                "type": "number"
+                              },
+                              "notProbed": {
+                                "type": "number"
+                              },
+                              "passed": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "panel": {
+                            "type": "string"
+                          },
+                          "panelVersion": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "phase": {
+                            "examples": [
+                              "cleanup",
+                              "cutover",
+                              "preflight",
+                              "snapshot",
+                              "stage",
+                              "verify"
+                            ],
+                            "type": "string"
+                          },
+                          "state": {
+                            "examples": [
+                              "cleaned",
+                              "failed",
+                              "rollback-failed",
+                              "rolled-back",
+                              "running",
+                              "verified"
+                            ],
+                            "type": "string"
+                          },
+                          "updatedAt": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "runs"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "Server: inplace runs list",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "inplace_runs_list",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
+      }
+    },
+    "/api/server/inplace/runs/{id}": {
+      "get": {
+        "operationId": "server_inplace_runs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "checks": {
+                      "items": {
+                        "properties": {
+                          "after": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "before": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "critical": {
+                            "type": "boolean"
+                          },
+                          "detail": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "pass": {
+                            "examples": [
+                              "after",
+                              "before",
+                              "final"
+                            ],
+                            "type": "string"
+                          },
+                          "state": {
+                            "examples": [
+                              "failed",
+                              "not-probed",
+                              "passed"
+                            ],
+                            "type": "string"
+                          },
+                          "subject": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "cleanup": {
+                      "properties": {
+                        "possible": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "mapping": {
+                      "items": {
+                        "properties": {
+                          "account": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "note": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "source": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "state": {
+                            "examples": [
+                              "converted",
+                              "not-carried",
+                              "same"
+                            ],
+                            "type": "string"
+                          },
+                          "subject": {
+                            "type": "string"
+                          },
+                          "xpanel": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rollback": {
+                      "properties": {
+                        "possible": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "run": {
+                      "properties": {
+                        "accounts": {
+                          "type": "number"
+                        },
+                        "checks": {
+                          "properties": {
+                            "failed": {
+                              "type": "number"
+                            },
+                            "notProbed": {
+                              "type": "number"
+                            },
+                            "passed": {
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "panel": {
+                          "type": "string"
+                        },
+                        "panelVersion": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "phase": {
+                          "examples": [
+                            "cleanup",
+                            "cutover",
+                            "preflight",
+                            "snapshot",
+                            "stage",
+                            "verify"
+                          ],
+                          "type": "string"
+                        },
+                        "state": {
+                          "examples": [
+                            "cleaned",
+                            "failed",
+                            "rollback-failed",
+                            "rolled-back",
+                            "running",
+                            "verified"
+                          ],
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "steps": {
+                      "items": {
+                        "properties": {
+                          "detail": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "endedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "error": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "phase": {
+                            "examples": [
+                              "cleanup",
+                              "cutover",
+                              "preflight",
+                              "snapshot",
+                              "stage",
+                              "verify"
+                            ],
+                            "type": "string"
+                          },
+                          "seq": {
+                            "type": "number"
+                          },
+                          "startedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "state": {
+                            "examples": [
+                              "done",
+                              "failed",
+                              "started",
+                              "undone"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "checks",
+                    "cleanup",
+                    "mapping",
+                    "rollback",
+                    "run",
+                    "steps"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "Server: inplace runs get",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "inplace_runs_get",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
+      }
+    },
+    "/api/server/inplace/runs/{id}/cleanup": {
+      "post": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "server_inplace_runs_cleanup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "dryRun": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "dryRun"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "checks": {
+                      "items": {
+                        "properties": {
+                          "after": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "before": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "critical": {
+                            "type": "boolean"
+                          },
+                          "detail": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "pass": {
+                            "examples": [
+                              "after",
+                              "before",
+                              "final"
+                            ],
+                            "type": "string"
+                          },
+                          "state": {
+                            "examples": [
+                              "failed",
+                              "not-probed",
+                              "passed"
+                            ],
+                            "type": "string"
+                          },
+                          "subject": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "cleanup": {
+                      "properties": {
+                        "possible": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "job": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "mapping": {
+                      "items": {
+                        "properties": {
+                          "account": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "note": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "source": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "state": {
+                            "examples": [
+                              "converted",
+                              "not-carried",
+                              "same"
+                            ],
+                            "type": "string"
+                          },
+                          "subject": {
+                            "type": "string"
+                          },
+                          "xpanel": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "removals": {
+                      "items": {
+                        "properties": {
+                          "database": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "package": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rollback": {
+                      "properties": {
+                        "possible": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "run": {
+                      "properties": {
+                        "accounts": {
+                          "type": "number"
+                        },
+                        "checks": {
+                          "properties": {
+                            "failed": {
+                              "type": "number"
+                            },
+                            "notProbed": {
+                              "type": "number"
+                            },
+                            "passed": {
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "panel": {
+                          "type": "string"
+                        },
+                        "panelVersion": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "phase": {
+                          "examples": [
+                            "cleanup",
+                            "cutover",
+                            "preflight",
+                            "snapshot",
+                            "stage",
+                            "verify"
+                          ],
+                          "type": "string"
+                        },
+                        "state": {
+                          "examples": [
+                            "cleaned",
+                            "failed",
+                            "rollback-failed",
+                            "rolled-back",
+                            "running",
+                            "verified"
+                          ],
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "steps": {
+                      "items": {
+                        "properties": {
+                          "detail": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "endedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "error": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "phase": {
+                            "examples": [
+                              "cleanup",
+                              "cutover",
+                              "preflight",
+                              "snapshot",
+                              "stage",
+                              "verify"
+                            ],
+                            "type": "string"
+                          },
+                          "seq": {
+                            "type": "number"
+                          },
+                          "startedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "state": {
+                            "examples": [
+                              "done",
+                              "failed",
+                              "started",
+                              "undone"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: inplace runs cleanup",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-function": {
+          "fn": "inplace_runs_cleanup",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/inplace/runs/{id}/rollback": {
+      "post": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "server_inplace_runs_rollback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: inplace runs rollback",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-function": {
+          "fn": "inplace_runs_rollback",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/inplace/runs/{id}/verify": {
+      "post": {
+        "operationId": "server_inplace_runs_verify",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: inplace runs verify",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "inplace_runs_verify",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
     "/api/server/integrations": {
       "get": {
         "operationId": "server_integrations_get",
