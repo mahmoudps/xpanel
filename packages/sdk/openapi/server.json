@@ -5792,7 +5792,147 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "alerts": {
+                      "items": {
+                        "properties": {
+                          "account": {
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "username": {
+                                "type": "string"
+                              }
+                            },
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "acknowledgedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "acknowledgedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "category": {
+                            "examples": [
+                              "monitoring",
+                              "security"
+                            ],
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "number"
+                          },
+                          "evidence": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "lastSeenAt": {
+                            "type": "string"
+                          },
+                          "matches": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "openedAt": {
+                            "type": "string"
+                          },
+                          "reopened": {
+                            "type": "number"
+                          },
+                          "resolvedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "resolvedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "rule": {
+                            "type": "string"
+                          },
+                          "severity": {
+                            "examples": [
+                              "critical",
+                              "info",
+                              "warning"
+                            ],
+                            "type": "string"
+                          },
+                          "state": {
+                            "examples": [
+                              "acknowledged",
+                              "firing",
+                              "resolved"
+                            ],
+                            "type": "string"
+                          },
+                          "subject": {
+                            "type": "string"
+                          },
+                          "threshold": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "value": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "counts": {
+                      "properties": {
+                        "acknowledged": {
+                          "type": "number"
+                        },
+                        "firing": {
+                          "type": "number"
+                        },
+                        "resolved": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "evaluatedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "alerts",
+                    "counts",
+                    "evaluatedAt"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -5967,7 +6107,22 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "channels": {
+                      "items": {},
+                      "type": "array"
+                    },
+                    "limit": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "channels",
+                    "limit"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -6324,7 +6479,114 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "entries": {
+                      "items": {
+                        "properties": {
+                          "alertIds": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "at": {
+                            "type": "string"
+                          },
+                          "attempt": {
+                            "type": "number"
+                          },
+                          "channel": {
+                            "type": "string"
+                          },
+                          "channelName": {
+                            "type": "string"
+                          },
+                          "channelType": {
+                            "examples": [
+                              "email",
+                              "sms",
+                              "telegram",
+                              "webhook"
+                            ],
+                            "type": "string"
+                          },
+                          "error": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "kind": {
+                            "examples": [
+                              "digest",
+                              "escalated",
+                              "fired",
+                              "reopened",
+                              "resolved",
+                              "test",
+                              "worsened"
+                            ],
+                            "type": "string"
+                          },
+                          "noticeId": {
+                            "type": "string"
+                          },
+                          "result": {
+                            "examples": [
+                              "failed",
+                              "gave_up",
+                              "held",
+                              "not_configured",
+                              "sent"
+                            ],
+                            "type": "string"
+                          },
+                          "rule": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "severity": {
+                            "examples": [
+                              "critical",
+                              "info",
+                              "warning"
+                            ],
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "to": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "held": {
+                      "type": "number"
+                    },
+                    "pending": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "entries",
+                    "held",
+                    "pending"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -6424,7 +6686,48 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "policy": {
+                      "properties": {
+                        "escalateAfterMinutes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "muted": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "quiet": {
+                          "properties": {
+                            "allowCritical": {
+                              "type": "boolean"
+                            },
+                            "end": {
+                              "type": "string"
+                            },
+                            "start": {
+                              "type": "string"
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "policy"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -6522,7 +6825,156 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "catalog": {
+                      "items": {
+                        "properties": {
+                          "accounts": {
+                            "type": "boolean"
+                          },
+                          "bound": {
+                            "properties": {
+                              "decimals": {
+                                "type": "number"
+                              },
+                              "default": {
+                                "type": "number"
+                              },
+                              "direction": {
+                                "examples": [
+                                  "above",
+                                  "below"
+                                ],
+                                "type": "string"
+                              },
+                              "max": {
+                                "type": "number"
+                              },
+                              "min": {
+                                "type": "number"
+                              },
+                              "unit": {
+                                "type": "string"
+                              }
+                            },
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "category": {
+                            "examples": [
+                              "monitoring",
+                              "security"
+                            ],
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "examples": [
+                              "condition",
+                              "event"
+                            ],
+                            "type": "string"
+                          },
+                          "severity": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "switch": {
+                            "examples": [
+                              "rules",
+                              "ssh-login-alarm"
+                            ],
+                            "type": "string"
+                          },
+                          "windowMinutes": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "editable": {
+                      "type": "boolean"
+                    },
+                    "evaluatedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "rules": {
+                      "items": {
+                        "properties": {
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "severity": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "threshold": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "sshLoginAlarm": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "examples": [
+                        "default",
+                        "invalid",
+                        "saved"
+                      ],
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "updatedBy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "catalog",
+                    "editable",
+                    "evaluatedAt",
+                    "rules",
+                    "sshLoginAlarm",
+                    "state",
+                    "updatedAt",
+                    "updatedBy"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
