@@ -25,11 +25,30 @@ fn message(rel: &str) -> Option<(&str, &str)> {
     (matches!(folder, "cur" | "new" | "tmp") && !name.is_empty()).then_some((parent, name))
 }
 
+/// The inbox's own Dovecot files that move with its messages, as their path below `mail/`: the
+/// folders it subscribes, and in each folder the names of the keywords its messages carry.
+fn mailbox_file(rel: &str) -> Option<&str> {
+    let path = rel.strip_prefix("mail/")?;
+    let moves = match path.split_once('/') {
+        Some((label, name)) => {
+            label.starts_with('.') && label.len() > 1 && name == "dovecot-keywords"
+        }
+        None => matches!(path, "subscriptions" | "dovecot-keywords"),
+    };
+    moves.then_some(path)
+}
+
 impl ReadState {
     pub(super) fn note_inbox(&mut self, entry: &HomeEntry<'_>) {
-        if entry.kind == Kind::File && message(entry.rel).is_some() {
+        if entry.kind != Kind::File {
+            return;
+        }
+        let is_message = message(entry.rel).is_some();
+        if is_message || mailbox_file(entry.rel).is_some() {
             // The original path is never written, so a later hardlink cannot point back to it.
             self.unstored.insert(entry.rel.to_owned());
+        }
+        if is_message {
             self.inbox_messages += 1;
             self.inbox_bytes = self.inbox_bytes.saturating_add(entry.size);
         }
@@ -191,19 +210,21 @@ impl Inbox {
 
     /// A Maildir name is an opaque unique key apart from the flags after ":2,".
     fn destination(&self, rel: &str) -> Option<String> {
-        let (folder, name) = message(rel)?;
+        let Some((folder, name)) = message(rel) else {
+            return mailbox_file(rel).map(|path| maildir_on_disk(&format!("{}/{path}", self.path)));
+        };
         let flags = name
             .rsplit_once(":2,")
             .filter(|(_, flags)| {
                 flags.len() <= 64 && flags.bytes().all(|b| b.is_ascii_alphabetic())
             })
             .map_or_else(String::new, |(_, flags)| format!(":2,{flags}"));
-        Some(format!(
+        Some(maildir_on_disk(&format!(
             "{}/{}/{}{flags}",
             self.path,
             folder,
             uuid::Uuid::new_v4().simple()
-        ))
+        )))
     }
 }
 

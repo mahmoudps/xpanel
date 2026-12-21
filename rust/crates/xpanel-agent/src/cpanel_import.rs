@@ -5083,6 +5083,18 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             Item::File("cpmove-bob/homedir/mail/new/88", b"new"),
             Item::File("cpmove-bob/homedir/mail/.Sent/cur/90:2,S", b"sent"),
             Item::File("cpmove-bob/homedir/mail/dovecot.index", b"metadata"),
+            Item::File(
+                "cpmove-bob/homedir/mail/subscriptions",
+                "V\t2\n\nSent\nأرشيف\n".as_bytes(),
+            ),
+            Item::File(
+                "cpmove-bob/homedir/mail/dovecot-keywords",
+                b"0 $Forwarded\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/mail/.Sent/dovecot-keywords",
+                b"0 $Label1\n",
+            ),
         ]);
         assert!(staged_home(&data, &[], false).is_err());
         let (plan, home, _) =
@@ -5108,6 +5120,18 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         }
         assert!(!home.contains_key("mail/cur/17:2,RS"));
         assert!(!home.contains_key("mail/bob.example/bob/dovecot.index"));
+        // The folders it subscribes and the names of its keywords move with the messages.
+        for (path, data) in [
+            ("subscriptions", "V\t2\n\nSent\n&BiMGMQY0BkoGQQ-\n"),
+            ("dovecot-keywords", "0 $Forwarded\n"),
+            (".Sent/dovecot-keywords", "0 $Label1\n"),
+        ] {
+            assert_eq!(
+                home[&format!("mail/bob.example/bob/{path}")],
+                data.as_bytes()
+            );
+            assert!(!home.contains_key(&format!("mail/{path}")));
+        }
     }
 
     #[test]
