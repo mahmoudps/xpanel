@@ -211,7 +211,7 @@ esac
 "#;
 
 /// The words that run [`PANEL_STREAM`]: `since` is the second of the source clock the content
-/// must have changed after, `0` for all of it.
+/// must have changed after, `0` for all of it, or `settings` for the records alone.
 pub(super) fn stream_command<'c>(
     panel: &'c str,
     account: &'c str,
@@ -255,6 +255,11 @@ pub(super) fn stream_command<'c>(
 /// mail forwardings and pipes, the mailboxes of its child domains, and `SHOW GRANTS` of every
 /// database account) and `child-vmail/<domain>`, the mail folders of those child domains; its
 /// `meta.xml` comes without the owner's key to the old panel's API.
+///
+/// With `since` = `settings` (the in-place read) the output holds the settings alone: no dump
+/// and no content folder. The name of each database a dump would have been made of goes to
+/// `$dir/databases`, one a line; `$dir/members` (Plesk), `$dir/excluded` and `$dir/childmail`
+/// (CyberPanel) are written as for a stream, and the caller reads the content where it lies.
 ///
 /// The body is one function, called with no input: the script itself arrives on the input.
 pub(super) const PANEL_STREAM: &str = r#"
@@ -325,8 +330,12 @@ hestia)
         port=$(field "$server" PORT)
         printf "[client]\nhost='%s'\nuser='%s'\npassword='%s'\nport='%s'\n" "$host" \
             "$(field "$server" USER)" "$(field "$server" PASSWORD)" "${port:-3306}" > "$dir/login"
-        "$dump" "--defaults-file=$dir/login" --single-transaction --routines --events "$db" \
-            | gzip > "$s/db/$db/$db.mysql.sql.gz"
+        if [ "$since" = settings ]; then
+            printf '%s\n' "$db" >> "$dir/databases"
+        else
+            "$dump" "--defaults-file=$dir/login" --single-transaction --routines --events "$db" \
+                | gzip > "$s/db/$db/$db.mysql.sql.gz"
+        fi
         # Every account with a grant on this database, one made beside the panel too, with all
         # it is granted and its stored password. The server keeps the name with `_` escaped.
         granted="FROM mysql.user u JOIN mysql.db d ON d.User = u.User AND d.Host = u.Host
@@ -368,6 +377,10 @@ plesk)
     while IFS= read -r db; do
         [ -n "$db" ] || continue
         named "$db"
+        if [ "$since" = settings ]; then
+            printf '%s\n' "$db" >> "$dir/databases"
+            continue
+        fi
         /usr/sbin/plesk db dump --routines --events "$db" | gzip > "$s/databases/$db.sql.gz"
     done <<< "$databases"
     # What the subscription's system user owns in its folder, and the mail of each of its domains.
@@ -383,7 +396,7 @@ plesk)
 cyberpanel)
     [ -d "home/$account" ] && [ ! -L "home/$account" ] || fail "CyberPanel has no site $account"
     # The site's description and its dumps by the panel's own functions, the rest as its backup copies it.
-    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" "$dir/childmail" <<'PY'
+    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" "$dir/childmail" "$since" "$dir/databases" <<'PY'
 import json, os, shutil, subprocess, sys
 sys.path.insert(0, '/usr/local/CyberCP')
 from xml.etree import ElementTree
@@ -394,7 +407,7 @@ from django.db.utils import ProgrammingError
 from websiteFunctions.models import Websites
 from mailServer.models import Domains, EUsers, Forwardings, Pipeprograms
 from ftp.models import Users as FtpUsers
-site, out, excluded, childmail = sys.argv[1:]
+site, out, excluded, childmail, since, databases = sys.argv[1:]
 made, why, meta = backupUtilities.prepareBackupMeta(site, 'stream', out, out, 0)
 if made != 1:
     sys.exit('the site description was not made: %s' % why)
@@ -409,7 +422,10 @@ build = getattr(mysqlUtilities, 'buildMysqldumpCommand', None)
 if build:
     mysqlUtilities.buildMysqldumpCommand = staticmethod(lambda *a: build(*a) + ' --routines --events')
 for name in tree.findall('Databases/database/dbName'):
-    if mysqlUtilities.createDatabaseBackup(name.text, out, use_compression=False) != 1:
+    if since == 'settings':
+        with open(databases, 'a') as f:
+            f.write(name.text + '\n')
+    elif mysqlUtilities.createDatabaseBackup(name.text, out, use_compression=False) != 1:
         sys.exit('database %s was not dumped' % name.text)
 children = [c.text for c in tree.findall('ChildDomains/domain/domain')]
 for name, prefix in [(site, '')] + [(c, c + '.') for c in children]:
@@ -469,7 +485,11 @@ PY
     ;;
 *) fail "no stream for $panel" ;;
 esac
-[ "$since" = 0 ] || options+=("--newer-mtime=@$since")
+case $since in
+0) ;;
+settings) members=() ;;
+*) options+=("--newer-mtime=@$since") ;;
+esac
 # tar exits 1 when a file changed while it was read: the copy is still whole.
 status=0
 tar --create --gzip --one-file-system --numeric-owner "${options[@]}" "--directory=$s" . \
@@ -668,6 +688,20 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_part_alone_has_no_dump_and_no_content_and_names_the_databases() {
+        // HestiaCP and Plesk each name a database instead of dumping it, CyberPanel too.
+        assert_eq!(
+            PANEL_STREAM
+                .matches(r#"printf '%s\n' "$db" >> "$dir/databases""#)
+                .count(),
+            2
+        );
+        assert!(PANEL_STREAM.contains("    if since == 'settings':\n"));
+        // The one tar then carries the settings folder and no member.
+        assert!(PANEL_STREAM.contains("settings) members=() ;;"));
+    }
+
+    #[test]
     fn a_stream_is_one_script_run_and_a_sync_names_the_second_content_changed_after() {
         let all = stream_command("hestia", "bob.smith", "/root/xpanel-transfer-1", "0");
         assert_eq!(all[6..9], ["/bin/bash", "-s", "--"]);
@@ -679,7 +713,7 @@ mod tests {
         assert_eq!(delta[12], "1766140000");
         // The whole account without a second, only what changed with one; dumps are made anew
         // either way, and nothing reaches the output before the one tar.
-        assert!(PANEL_STREAM.contains(r#"[ "$since" = 0 ] || options+=("--newer-mtime=@$since")"#));
+        assert!(PANEL_STREAM.contains(r#"*) options+=("--newer-mtime=@$since") ;;"#));
         assert!(PANEL_STREAM.contains(r#"exec 3>&1 >"$dir/log" 2>&1"#));
         assert_eq!(PANEL_STREAM.matches(">&3").count(), 1);
         assert!(PANEL_STREAM.trim_end().ends_with(r#"main "$@" </dev/null"#));

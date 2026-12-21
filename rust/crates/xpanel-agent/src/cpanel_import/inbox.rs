@@ -38,6 +38,11 @@ fn mailbox_file(rel: &str) -> Option<&str> {
     moves.then_some(path)
 }
 
+/// Whether a home path is one of the cPanel default inbox's that move into its mailbox.
+pub(super) fn moves(rel: &str) -> bool {
+    message(rel).is_some() || mailbox_file(rel).is_some()
+}
+
 impl ReadState {
     pub(super) fn note_inbox(&mut self, entry: &HomeEntry<'_>) {
         if entry.kind != Kind::File {

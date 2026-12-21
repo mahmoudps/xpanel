@@ -27,10 +27,10 @@ use serde_json::{Value, json};
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Login, Responder, Walk, account_json, add_domain, add_responder,
+    AccountFacts, Entry, Login, Responder, Source, Walk, account_json, add_domain, add_responder,
     add_wildcard, db_hosts, db_user, forwarders_json, home_rel, join, kept_hash, name_account,
-    parent_of, password_notices, php_of, remote_notice, set_redirect, under, unpacked,
-    zone_from_records,
+    note_features, note_limits, parent_of, password_notices, php_of, remote_notice, set_redirect,
+    under, unpacked, zone_from_records,
 };
 use super::{
     Kind, Planned, ReadResult, ReadState, build_databases, build_mailboxes, clip, invalid,
@@ -154,6 +154,12 @@ struct Subscription {
     databases: Vec<(String, String, Vec<DbUser>)>,
     ftp: Vec<FtpUser>,
     tasks: Vec<Task>,
+    /// The subscription's limits and permissions as the backup names them.
+    limits: BTreeMap<String, String>,
+    permissions: BTreeMap<String, String>,
+    shell: Option<String>,
+    /// The reseller the subscription's customer belongs to.
+    reseller: Option<String>,
 }
 
 #[derive(Default)]
@@ -550,6 +556,24 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
                         })
                     })
                     .collect(),
+                limits: kid(d, &["limits-and-permissions"])
+                    .into_iter()
+                    .flat_map(|l| kids(l, "limit"))
+                    .filter_map(|l| Some((attr(l, "name")?, body_text(l).unwrap_or_default())))
+                    .collect(),
+                permissions: kid(d, &["limits-and-permissions"])
+                    .into_iter()
+                    .flat_map(|l| kids(l, "permission"))
+                    .filter_map(|l| Some((attr(l, "name")?, attr(l, "value").unwrap_or_default())))
+                    .collect(),
+                shell: sysuser.and_then(|u| attr(u, "shell")),
+                reseller: {
+                    let seg: Vec<&str> = dir.split('/').collect();
+                    seg.iter()
+                        .position(|s| *s == "resellers")
+                        .and_then(|i| seg.get(i + 1))
+                        .map(|r| (*r).to_owned())
+                },
                 tasks: sysuser
                     .and_then(|u| kid(u, &["scheduled-tasks"]))
                     .into_iter()
@@ -673,7 +697,7 @@ impl Plesk {
 }
 
 /// The Directory Privacy block of a protected folder, or None when its name cannot be one here.
-fn privacy_block(target: &str, folder: &str, title: &str) -> Option<Vec<String>> {
+fn privacy_block(home: &str, folder: &str, title: &str) -> Option<Vec<String>> {
     crate::directory_privacy::assert_folder(folder).ok()?;
     let title: String = title
         .chars()
@@ -685,10 +709,7 @@ fn privacy_block(target: &str, folder: &str, title: &str) -> Option<Vec<String>>
         t => t,
     };
     Some(crate::directory_privacy::render_block(
-        &format!("/home/{target}"),
-        folder,
-        true,
-        title,
+        home, folder, true, title,
     ))
 }
 
@@ -771,7 +792,9 @@ fn home_entry(
         .strip_suffix("/.htaccess")
         .filter(|_| e.kind == Kind::File)
         .and_then(|folder| places.protected.iter().find(|(f, ..)| f == folder))
-        .and_then(|(folder, _, d)| Some((folder, privacy_block(&w.s.target, folder, &d.title)?)));
+        .and_then(|(folder, _, d)| {
+            Some((folder, privacy_block(&w.s.new_home(), folder, &d.title)?))
+        });
     if block.is_none() && !site {
         return w.home(rel, e, body, link);
     }
@@ -1014,7 +1037,7 @@ fn on_entry(
 }
 
 pub(super) fn read(
-    src: Box<dyn Read + '_>,
+    src: Source<'_>,
     mut w: Walk<'_>,
     docs: &BTreeMap<String, String>,
     target: Option<&str>,
@@ -1030,7 +1053,7 @@ pub(super) fn read(
     let vhost = format!("/var/www/vhosts/{}", p.sub.site.name);
     name_account(&mut w.s, "plesk", &source, target, &vhost)?;
     let places = Places::of(&p);
-    w.tar(src, &mut |w, e, body| on_entry(&p, &places, w, e, body))?;
+    w.walk(src, &mut |w, e, body| on_entry(&p, &places, w, e, body))?;
     protect(&p, &places, &mut w)?;
     error_pages(&p, &places, &mut w)?;
     finish(p, w, now_iso)
@@ -1057,7 +1080,7 @@ fn protect(p: &Plesk, places: &Places<'_>, w: &mut Walk<'_>) -> Result<()> {
     // is not in it, and writing a bare block again would replace that file.
     let delta = w.sink.as_ref().is_some_and(|s| s.cleanup.delta);
     for (folder, site, d) in p.protected() {
-        let block = privacy_block(&w.s.target, &folder, &d.title)
+        let block = privacy_block(&w.s.new_home(), &folder, &d.title)
             .filter(|_| !blocked.contains(&format!("{folder}/")));
         let Some(block) = block else {
             w.s.warn(
@@ -1290,6 +1313,53 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             None,
         );
     }
+    note_limits(
+        s,
+        &sub.limits,
+        &[
+            ("disk_space", Some("diskMb")),
+            ("max_traffic", Some("bandwidthMbMonth")),
+            ("max_box", Some("mailboxes")),
+            ("max_db", Some("databases")),
+            ("max_dom_aliases", Some("aliasDomains")),
+            ("max_maillists", Some("mailingLists")),
+            ("max_site", Some("addonDomains")),
+            ("max_subdom", Some("subdomains")),
+            ("max_subftp_users", Some("ftpAccounts")),
+            ("mbox_quota", Some("defaultMailboxQuotaMb")),
+            ("max_wu", None),
+            ("max_mn", None),
+            ("expiration", None),
+        ],
+    );
+    let permissions: Vec<(String, Option<&str>)> = sub
+        .permissions
+        .keys()
+        .map(|name| {
+            let here = match name.as_str() {
+                "manage_dns" => Some("dns"),
+                "manage_crontab" => Some("cron-jobs"),
+                "manage_sh_access" => Some("shell"),
+                "manage_maillists" => Some("mailing-lists"),
+                "manage_spamfilter" => Some("spam"),
+                "manage_webstat" => Some("statistics"),
+                "manage_subdomains" => Some("subdomains"),
+                "manage_domain_aliases" => Some("alias-domains"),
+                "manage_ftp_users" => Some("ftp"),
+                "manage_php_settings" => Some("php"),
+                "allow_ftp_backups" | "allow_local_backups" => Some("backups"),
+                _ => None,
+            };
+            (name.clone(), here)
+        })
+        .collect();
+    let keys: Vec<(&str, Option<&str>)> =
+        permissions.iter().map(|(n, h)| (n.as_str(), *h)).collect();
+    note_features(s, &sub.permissions, &keys, |v| v == "true");
+    if let Some(shell) = &sub.shell {
+        s.shell = Some(clip(shell, 200));
+    }
+    s.source_owner = sub.reseller.clone();
     let account = account_json(
         s,
         &primary,
@@ -1618,7 +1688,7 @@ fn day_end(day: &str) -> Option<i64> {
 /// The subscription's scheduled tasks as the cron lines the plan is built from. Each arrives
 /// paused, like every imported cron job.
 fn tasks(s: &mut ReadState, tasks: &[Task]) {
-    let new_home = format!("/home/{}", s.target);
+    let new_home = s.new_home();
     let mut lines = Vec::new();
     let (mut off, mut mailed) = (Vec::new(), BTreeSet::new());
     for t in tasks {
@@ -1680,7 +1750,7 @@ fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::formats::tests::{
         Item, codes, gz, plan_of, staged, staged_sync, tar_of, zst,
     };
@@ -2089,7 +2159,7 @@ mod tests {
     }
 
     /// One subscription as `pleskbackup` describes it, with or without its content archives.
-    fn described(content: bool) -> String {
+    pub(crate) fn described(content: bool) -> String {
         let cid = |kind: &str, attributes: &str, file: &str| {
             let cid = format!(
                 r#"<content><cid type="{kind}" {attributes}><content-file>{file}</content-file></cid></content>"#
@@ -2130,7 +2200,7 @@ mod tests {
         ))
     }
 
-    fn passwords() -> Vec<u8> {
+    pub(crate) fn passwords() -> Vec<u8> {
         let apr1 = format!("$apr1$abcdefgh${}", "h".repeat(22));
         let users = format!("member:{apr1}\n");
         zst(&tar_of(&[
@@ -2680,7 +2750,6 @@ mod tests {
                 "wildcard-docroot",
                 "*.wp1.example had its own document root; it now serves httpdocs",
             ),
-            ("dns-wildcard-not-imported", "*.wp1.example."),
             ("autoresponder-subject-changed", "info@wp1.example"),
             (
                 "ftp-account-renamed",

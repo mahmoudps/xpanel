@@ -179,6 +179,10 @@ impl ReadState {
         if name == ".htaccess" {
             if let Some(kept) = without_handlers(&raw) {
                 self.clean("htaccess-block", rel, "cPanel PHP handler");
+                // An in-place read takes the review's default: every item selected.
+                if self.recorder.is_some() {
+                    return Ok(Some(kept));
+                }
                 if let Some(sink) = sink
                     && sink.cleanup.blocks.contains(rel)
                 {
