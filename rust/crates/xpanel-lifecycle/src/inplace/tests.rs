@@ -727,6 +727,40 @@ impl Parts for Fake {
             .push(format!("unadopt {account} {change}"));
         Ok(())
     }
+    fn state(&self, _: &dyn Host, _: &RunCtx, _: &Plan, account: &Account) -> Result<Vec<Mapping>> {
+        self.log
+            .borrow_mut()
+            .push(format!("state {}", account.user));
+        Ok(imported_rows())
+    }
+    fn unstate(&self, _: &dyn Host, _: &RunCtx, account: &str) -> Result<()> {
+        self.log.borrow_mut().push(format!("unstate {account}"));
+        Ok(())
+    }
+}
+
+/// The rows bob's import gives: one the report holds already, one only the import knows.
+fn imported_rows() -> Vec<Mapping> {
+    vec![
+        Mapping {
+            account: "bob".into(),
+            kind: "mailbox".into(),
+            subject: "info@a.test".into(),
+            source: Some("info@a.test".into()),
+            xpanel: Some("info@a.test".into()),
+            state: MappingState::Same,
+            note: None,
+        },
+        Mapping {
+            account: "bob".into(),
+            kind: "owner".into(),
+            subject: "root".into(),
+            source: Some("root".into()),
+            xpanel: Some("root".into()),
+            state: MappingState::Same,
+            note: None,
+        },
+    ]
 }
 
 /// The stand-in parts with the release's own adoption: the reader and the adoption program run
@@ -773,6 +807,12 @@ impl Parts for Program {
     }
     fn unadopt(&self, host: &dyn Host, run: &RunCtx, account: &str, change: &str) -> Result<()> {
         self.live.unadopt(host, run, account, change)
+    }
+    fn state(&self, h: &dyn Host, run: &RunCtx, plan: &Plan, a: &Account) -> Result<Vec<Mapping>> {
+        self.fake.state(h, run, plan, a)
+    }
+    fn unstate(&self, host: &dyn Host, run: &RunCtx, account: &str) -> Result<()> {
+        self.fake.unstate(host, run, account)
     }
 }
 
@@ -846,6 +886,12 @@ fn a_dry_run_changes_nothing_and_lists_every_step_in_order() {
     assert!(at("remove-packages") < at("install"));
     assert!(at("install") < at("adopt bob owner"));
     assert!(at("adopt bob database bob_wp") < at("start-units"));
+    assert!(at("start-units") < at("state bob"));
+    assert_eq!(
+        actions[at("state bob")]["undo"],
+        serde_json::json!({ "kind": "state", "account": "bob" })
+    );
+    assert!(at("state bob") < at("verify"));
     assert!(at("verify") < at("remove"));
     assert!(at("remove") < at("keep"));
     assert!(at("keep") < at("verify-final"));
@@ -1179,6 +1225,11 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
     // The database server ran through it all and is never restarted.
     assert_eq!(host.count(&["systemctl", "restart", "mariadb.service"]), 0);
     assert_eq!(parts.logged("unadopt bob wp-config path"), 1);
+    // The account leaves xPanel's state before any change of its adoption is put back.
+    let log = parts.log.borrow().clone();
+    let at = |what: &str| log.iter().position(|l| l == what).unwrap();
+    assert_eq!(parts.logged("unstate bob"), 1);
+    assert!(at("unstate bob") < at("unadopt bob wp-config path"));
     assert_eq!(parts.logged("probe before-again"), 1);
     assert_eq!(
         host.installed
@@ -1576,6 +1627,27 @@ fn an_adoption_change_that_would_leak_a_hash_ends_the_run_before_the_cutover() {
 }
 
 #[test]
+fn an_adoption_change_cannot_name_the_state_step_s_undo() {
+    let host = Fixture::new();
+    let parts = Fake::new(plan());
+    parts.extra.borrow_mut().push(Adoption {
+        name: "state".into(),
+        undo: Undo::State {
+            account: "bob".into(),
+        },
+    });
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    assert_eq!(state(&host, &id), RunState::Failed);
+    assert_eq!(parts.logged("state bob"), 0);
+    let step = Journal::open(&host)
+        .unwrap()
+        .step(&id, "adoption bob")
+        .unwrap()
+        .unwrap();
+    assert!(step.error.unwrap().contains("invalid change"));
+}
+
+#[test]
 fn a_pattern_names_each_entry_that_starts_with_it() {
     let host = Fixture::new();
     host.write("etc/cpanel_lang", "x");
@@ -1588,4 +1660,56 @@ fn a_pattern_names_each_entry_that_starts_with_it() {
     );
     assert!(expand(&host, Path::new("/etc/missing")).unwrap().is_empty());
     assert!(expand(&host, Path::new("/etc/a*b*")).is_err());
+}
+
+#[test]
+fn the_account_goes_into_state_once_after_its_services_start_and_its_rows_join_the_report() {
+    let host = Fixture::new();
+    let parts = Fake::new(plan());
+    // The first verification fails and waits; the resumed run puts nothing into state again.
+    parts.after.set("500");
+    let req = ApplyRequest {
+        no_auto_rollback: true,
+        ..request()
+    };
+    let id = run_id(apply(&host, &parts, &req).unwrap());
+    assert_eq!(state(&host, &id), RunState::Running);
+    let journal = Journal::open(&host).unwrap();
+    let steps = journal.steps(&id).unwrap();
+    let at = |name: &str| steps.iter().position(|s| s.name == name).unwrap();
+    assert!(at("start-units") < at("state bob"));
+    assert_eq!(
+        steps[at("state bob")].undo,
+        Undo::State {
+            account: "bob".into()
+        }
+    );
+    assert_eq!(steps[at("state bob")].state, StepState::Done);
+    drop(journal);
+    parts.after.set("200");
+    let resumed = ApplyRequest {
+        run_id: Some(id.clone()),
+        ..ApplyRequest::default()
+    };
+    run_id(apply(&host, &parts, &resumed).unwrap());
+    assert_eq!(state(&host, &id), RunState::Verified);
+    assert_eq!(parts.logged("state bob"), 1);
+
+    // The import's row of the mailbox is the report's own row; its owner row joins the report.
+    let rows = Journal::open(&host).unwrap().mapping(&id).unwrap();
+    let of = |kind: &str, subject: &str| {
+        rows.iter()
+            .filter(|m| m.kind == kind && m.subject == subject)
+            .collect::<Vec<_>>()
+    };
+    let mailbox = of("mailbox", "info@a.test");
+    assert_eq!(mailbox.len(), 1, "{rows:?}");
+    assert_eq!(mailbox[0].state, MappingState::Converted);
+    assert_eq!(
+        mailbox[0].note.as_deref(),
+        Some("moved into the account's mail folder")
+    );
+    let owner = of("owner", "root");
+    assert_eq!(owner.len(), 1, "{rows:?}");
+    assert_eq!(owner[0].state, MappingState::Same);
 }

@@ -76,7 +76,8 @@ fn concrete(path: &str) -> String {
 /// refuses bearer credentials, the public hooks (health, branding, webhooks, DDNS, handoffs,
 /// shares) authenticate with their own secrets or none, and `/api/mcp` is the MCP endpoint
 /// that serves this contract. Assistant management requires an interactive root session.
-/// Account retention accepts direct root sessions and the local root CLI only.
+/// Account retention accepts direct root sessions and the local root CLI only, and an in-place
+/// run's account state only the local root CLI its engine runs.
 fn excluded(file: &str, path: &str) -> bool {
     file == "hooks.rs"
         || (file == "xmail.rs" && !authz::mailbox_token_route(path))
@@ -85,6 +86,7 @@ fn excluded(file: &str, path: &str) -> bool {
         || matches!(
             path,
             "/api/server/account-trash"
+                | "/api/server/inplace/runs/{id}/accounts/{user}"
                 | "/api/server/assistant"
                 | "/api/server/assistant/{action}"
                 | "/api/server/ops-assistant"

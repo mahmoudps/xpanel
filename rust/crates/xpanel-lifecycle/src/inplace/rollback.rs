@@ -101,6 +101,7 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
             engine.parts.unadopt(host, &engine.ctx, account, change)
         }
         Undo::Database(m) => undo_database(engine, m),
+        Undo::State { account } => engine.parts.unstate(host, &engine.ctx, account),
     }
 }
 

@@ -2808,7 +2808,7 @@ impl AppState {
                     obj.insert("_mariadbNames".to_owned(), held);
                 }
             }
-            "transfers.cpanel_imports.import" => {
+            "transfers.cpanel_imports.import" | "transfers.inplace_imports.import" => {
                 // Nobody knows this password: it stands in for the account and the mailboxes whose
                 // cPanel hash the archive does not hold, and the owner sets new ones for them.
                 let unknown = crate::auth::random_token_b64url(32);
@@ -2824,10 +2824,15 @@ impl AppState {
                 let observed = self
                     .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
                     .await?;
-                let held = self.mariadb_names(caller).await;
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert("_observedPhp".to_owned(), observed);
-                    obj.insert("_mariadbNames".to_owned(), held);
+                }
+                // An adopted account's databases are on this server already.
+                if op == "transfers.cpanel_imports.import" {
+                    let held = self.mariadb_names(caller).await;
+                    if let Some(obj) = params.as_object_mut() {
+                        obj.insert("_mariadbNames".to_owned(), held);
+                    }
                 }
             }
             "service_users.create" | "service_users.update" => {
@@ -2869,7 +2874,10 @@ impl AppState {
             return Ok(());
         };
         match op {
-            "accounts.create" | "transfers.cpanel_imports.import" | "transfers.accounts.import" => {
+            "accounts.create"
+            | "transfers.cpanel_imports.import"
+            | "transfers.inplace_imports.import"
+            | "transfers.accounts.import" => {
                 if let (Some(acc_id), Some(username), Some(pw_hash)) = (
                     res.get("account")
                         .and_then(|v| v.get("id"))
@@ -2943,6 +2951,26 @@ impl AppState {
                         Ok::<_, XpanelError>(())
                     })
                     .await;
+                }
+            }
+            // The account goes back to the panel it came from: so does its login.
+            "transfers.inplace_imports.forget" => {
+                if let Some(aid) = res
+                    .get("accountId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                {
+                    let removed = tokio::task::spawn_blocking(move || {
+                        revoke_account_sessions_and_tokens(&db, &aid)?;
+                        if let Some(p) = find_principal_by_account_id(&db, &aid)? {
+                            xpanel_db::repos::principals::delete_principal(&db, &p.id)?;
+                        }
+                        Ok::<_, XpanelError>(())
+                    })
+                    .await;
+                    if !matches!(removed, Ok(Ok(()))) {
+                        tracing::warn!(op, "the account's panel login was not removed");
+                    }
                 }
             }
             "accounts.suspend" | "transfers.live.freeze" => {
@@ -6594,6 +6622,10 @@ fn dispatch_store_mutate(
         "transfers.cpanel_imports.discard" => cpanel_imports::discard(store, params),
         "transfers.cpanel_imports.sync" => cpanel_imports::sync_start(store, params),
         "transfers.cpanel_imports.import" => cpanel_imports::import(store, params),
+        "transfers.inplace_imports.import" => {
+            cpanel_imports::inplace::import(store, caller, params)
+        }
+        "transfers.inplace_imports.forget" => cpanel_imports::inplace::forget(store, params),
         "transfers.cpanel_packages.import" => cpanel_imports::import_packages(store, params),
         "transfers.cpanel_settings.apply" => cpanel_settings::apply(store, params, &opts),
         "transfers.accounts.import" => transfer_runs::import_account(store, params),
