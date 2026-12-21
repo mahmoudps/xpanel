@@ -1003,6 +1003,11 @@ pub enum ZoneRecordType {
     Txt,
     Srv,
     Caa,
+    Ptr,
+    Ds,
+    Tlsa,
+    Sshfp,
+    Naptr,
 }
 
 impl ZoneRecordType {
@@ -1017,6 +1022,11 @@ impl ZoneRecordType {
             Self::Txt => "TXT",
             Self::Srv => "SRV",
             Self::Caa => "CAA",
+            Self::Ptr => "PTR",
+            Self::Ds => "DS",
+            Self::Tlsa => "TLSA",
+            Self::Sshfp => "SSHFP",
+            Self::Naptr => "NAPTR",
         }
     }
 
@@ -1031,6 +1041,11 @@ impl ZoneRecordType {
             "TXT" => Some(Self::Txt),
             "SRV" => Some(Self::Srv),
             "CAA" => Some(Self::Caa),
+            "PTR" => Some(Self::Ptr),
+            "DS" => Some(Self::Ds),
+            "TLSA" => Some(Self::Tlsa),
+            "SSHFP" => Some(Self::Sshfp),
+            "NAPTR" => Some(Self::Naptr),
             _ => None,
         }
     }

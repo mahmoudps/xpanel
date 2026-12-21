@@ -282,6 +282,22 @@ pub fn to_fqdn(name: &str, zone: &str) -> Result<String> {
 }
 
 pub fn normalize_owner(name: &str, zone: &str) -> Result<String> {
+    // A wildcard is one leading `*` label over a name of the zone (RFC 4592).
+    let trimmed = name.trim();
+    if trimmed == "*" {
+        return Ok("*".to_string());
+    }
+    if let Some(below) = trimmed.strip_prefix("*.") {
+        return match normalize_owner(below, zone)?.as_str() {
+            "@" => Ok("*".to_string()),
+            owner if owner.starts_with('*') => Err(invalid(
+                "record name",
+                name,
+                "may hold only one wildcard label",
+            )),
+            owner => Ok(format!("*.{owner}")),
+        };
+    }
     let fqdn = to_fqdn(name, zone)?;
     let z = normalize_zone(zone)?;
     let apex = format!("{z}.");
@@ -463,6 +479,90 @@ fn validate_caa(content: &str) -> Result<String> {
     Ok(format!("{flags} {tag} \"{escaped}\""))
 }
 
+/// Whole numbers in their ranges, then hex data that may be split into words: the form of DS,
+/// TLSA and SSHFP data. The hex is written as one uppercase word.
+fn validate_hex_record(kind: &str, content: &str, fields: &[(&str, u32, u32)]) -> Result<String> {
+    let parts: Vec<&str> = content.split_whitespace().collect();
+    if parts.len() <= fields.len() {
+        let names: Vec<&str> = fields.iter().map(|f| f.0).collect();
+        return Err(invalid(
+            kind,
+            content,
+            &format!("must be \"{} data\"", names.join(" ")),
+        ));
+    }
+    let mut out = Vec::with_capacity(fields.len() + 1);
+    for (tok, (what, min, max)) in parts.iter().zip(fields) {
+        out.push(parse_u32_strict(tok, &format!("{kind} {what}"), *min, *max)?.to_string());
+    }
+    let hex = parts[fields.len()..].concat();
+    if hex.len() % 2 != 0 || hex.len() > 4096 || !is_ascii_hex_str(&hex) {
+        return Err(invalid(
+            kind,
+            content,
+            "data must be an even number of hex digits, at most 4096",
+        ));
+    }
+    out.push(hex.to_ascii_uppercase());
+    Ok(out.join(" "))
+}
+
+/// One `"..."` string at the start of `rest`, unescaped, and what follows it.
+fn take_quoted(rest: &str) -> Option<(String, &str)> {
+    let body = rest.trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = body.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &body[i + 1..])),
+            '\\' => out.push(chars.next()?.1),
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn quote_naptr(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// `order preference "flags" "services" "regexp" replacement` (RFC 3403).
+fn validate_naptr(content: &str) -> Result<String> {
+    let bad = || {
+        invalid(
+            "NAPTR",
+            content,
+            "must be: order preference \"flags\" \"services\" \"regexp\" replacement",
+        )
+    };
+    let mut words = content.trim().splitn(3, char::is_whitespace);
+    let order = parse_u32_strict(words.next().ok_or_else(bad)?, "NAPTR order", 0, 65535)?;
+    let preference = parse_u32_strict(words.next().ok_or_else(bad)?, "NAPTR preference", 0, 65535)?;
+    let rest = words.next().ok_or_else(bad)?;
+    let (flags, rest) = take_quoted(rest).ok_or_else(bad)?;
+    let (services, rest) = take_quoted(rest).ok_or_else(bad)?;
+    let (regexp, rest) = take_quoted(rest).ok_or_else(bad)?;
+    if !flags.bytes().all(|b| b.is_ascii_alphanumeric()) || flags.len() > 16 {
+        return Err(invalid("NAPTR flags", &flags, "must be letters and digits"));
+    }
+    assert_no_control("NAPTR services", &services, 255)?;
+    assert_no_control("NAPTR regexp", &regexp, 255)?;
+    // The replacement is often a service name (`_sip._udp`), so labels may hold `_`.
+    let replacement = match rest.trim() {
+        "." => ".".to_string(),
+        target => format!(
+            "{}.",
+            normalize_dns_name(target.trim_end_matches('.'), "NAPTR replacement")?
+        ),
+    };
+    Ok(format!(
+        "{order} {preference} {} {} {} {replacement}",
+        quote_naptr(&flags),
+        quote_naptr(&services),
+        quote_naptr(&regexp)
+    ))
+}
+
 pub fn validate_record(input: &RecordInput) -> Result<ZoneRecord> {
     let zone = normalize_zone(&input.zone)?;
     let name = normalize_owner(&input.name, &zone)?;
@@ -527,6 +627,32 @@ pub fn validate_record(input: &RecordInput) -> Result<ZoneRecord> {
             (validate_srv(&input.content)?, Some(prio))
         }
         ZoneRecordType::Caa => (validate_caa(&input.content)?, None),
+        ZoneRecordType::Ptr => (canonical_dns_target(&input.content, "PTR target")?, None),
+        ZoneRecordType::Ds => {
+            // A DS record names a delegated child zone; the apex's own sits in the parent.
+            if name == "@" {
+                return Err(invalid(
+                    "DS owner",
+                    &name,
+                    "DS belongs to a delegated name, not the zone apex",
+                ));
+            }
+            let fields = [
+                ("key tag", 0, 65535),
+                ("algorithm", 1, 255),
+                ("digest type", 1, 255),
+            ];
+            (validate_hex_record("DS", &input.content, &fields)?, None)
+        }
+        ZoneRecordType::Tlsa => {
+            let fields = [("usage", 0, 3), ("selector", 0, 1), ("matching type", 0, 2)];
+            (validate_hex_record("TLSA", &input.content, &fields)?, None)
+        }
+        ZoneRecordType::Sshfp => {
+            let fields = [("algorithm", 1, 255), ("fingerprint type", 1, 255)];
+            (validate_hex_record("SSHFP", &input.content, &fields)?, None)
+        }
+        ZoneRecordType::Naptr => (validate_naptr(&input.content)?, None),
     };
 
     Ok(ZoneRecord {
@@ -1422,7 +1548,7 @@ pub fn parse_bind_zone(raw: &str, zone_input: &str) -> Result<BindZoneFile> {
                 let target = qualify_bind_name(&rest[3], &origin, &zone);
                 (format!("{} {} {}", rest[1], rest[2], target), Some(prio))
             }
-            ZoneRecordType::Cname | ZoneRecordType::Ns => {
+            ZoneRecordType::Cname | ZoneRecordType::Ns | ZoneRecordType::Ptr => {
                 if rest.is_empty() {
                     return Err(invalid("BIND record", &line, "missing target"));
                 }
@@ -1515,6 +1641,11 @@ pub fn render_bind_zone(zone_input: &str, records: &[ZoneRecord]) -> Result<Stri
             ZoneRecordType::Txt => 6,
             ZoneRecordType::Srv => 7,
             ZoneRecordType::Caa => 8,
+            ZoneRecordType::Ptr => 9,
+            ZoneRecordType::Ds => 10,
+            ZoneRecordType::Tlsa => 11,
+            ZoneRecordType::Sshfp => 12,
+            ZoneRecordType::Naptr => 13,
         };
         rank(a.record_type)
             .cmp(&rank(b.record_type))
@@ -2022,4 +2153,90 @@ pub fn hex_fingerprint_is_valid(s: &str) -> bool {
 
 pub fn stamp_serial_utc(epoch_secs: i64) -> String {
     format_compact_utc_stamp(epoch_secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(name: &str, kind: &str, content: &str) -> Result<ZoneRecord> {
+        validate_record(&RecordInput {
+            zone: "example.com".into(),
+            name: name.into(),
+            record_type: kind.into(),
+            ttl: 3600,
+            content: content.into(),
+            priority: None,
+        })
+    }
+
+    #[test]
+    fn a_wildcard_owner_is_one_leading_label_over_a_name_of_the_zone() {
+        assert_eq!(record("*", "A", "192.0.2.1").unwrap().name, "*");
+        assert_eq!(
+            record("*.example.com.", "A", "192.0.2.1").unwrap().name,
+            "*"
+        );
+        assert_eq!(record("*.shop", "A", "192.0.2.1").unwrap().name, "*.shop");
+        assert!(record("*.*.shop", "A", "192.0.2.1").is_err());
+        assert!(record("a*b", "A", "192.0.2.1").is_err());
+    }
+
+    #[test]
+    fn the_added_types_are_checked_and_written_in_one_form() {
+        assert_eq!(
+            record("1.2", "PTR", "host.example.net").unwrap().content,
+            "host.example.net."
+        );
+        assert_eq!(
+            record("child", "DS", "60485 13 2 d4b7 d520")
+                .unwrap()
+                .content,
+            "60485 13 2 D4B7D520"
+        );
+        assert!(record("@", "DS", "60485 13 2 D4B7").is_err());
+        assert!(record("child", "DS", "60485 13 2 D4B").is_err());
+        assert_eq!(
+            record("_443._tcp.www", "TLSA", "3 1 1 ab12")
+                .unwrap()
+                .content,
+            "3 1 1 AB12"
+        );
+        assert!(record("_443._tcp", "TLSA", "4 1 1 ab12").is_err());
+        assert_eq!(
+            record("@", "SSHFP", "4 2 aa bb").unwrap().content,
+            "4 2 AABB"
+        );
+        assert_eq!(
+            record(
+                "@",
+                "NAPTR",
+                r#"100 10 "u" "E2U+sip" "!^.*$!sip:info@example.com!" ."#
+            )
+            .unwrap()
+            .content,
+            r#"100 10 "u" "E2U+sip" "!^.*$!sip:info@example.com!" ."#
+        );
+        assert!(record("@", "NAPTR", r#"100 10 "u;" "E2U+sip" "" ."#).is_err());
+        assert!(record("@", "NAPTR", r#"100 10 "u" "E2U+sip" ."#).is_err());
+    }
+
+    #[test]
+    fn the_zone_file_writes_the_added_types_after_the_others() {
+        let recs = [
+            record(
+                "@",
+                "NAPTR",
+                r#"1 1 "s" "SIP+D2U" "" _sip._udp.example.com."#,
+            )
+            .unwrap(),
+            record("*", "A", "192.0.2.1").unwrap(),
+        ];
+        let text = render_bind_zone("example.com", &recs).unwrap();
+        let a = text.find("*\t3600\tIN\tA\t192.0.2.1").unwrap();
+        let naptr = text
+            .find("@\t3600\tIN\tNAPTR\t1 1 \"s\" \"SIP+D2U\" \"\" _sip._udp.example.com.")
+            .unwrap();
+        assert!(a < naptr);
+    }
 }

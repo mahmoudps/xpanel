@@ -3,6 +3,7 @@
 //! and, once the account is saved and applied, restores its home, databases and certificates
 //! (`/restore`). A failed import removes only the account it created.
 
+mod carry;
 mod cleanup;
 mod mail;
 
@@ -898,6 +899,37 @@ fn limit_of(v: &Value) -> Limit {
     serde_json::from_value(v.clone()).unwrap_or(Limit::Unlimited)
 }
 
+/// A mailbox's quota: `quotaMb`, else `quotaBytes` in whole MiB up, else no limit.
+fn mailbox_quota(m: &Value) -> Limit {
+    match (m.get("quotaMb"), m["quotaBytes"].as_u64()) {
+        (Some(mb), _) if !mb.is_null() => limit_of(mb),
+        (_, Some(bytes)) => Limit::Bounded(bytes.div_ceil(1024 * 1024).max(1)),
+        _ => Limit::Unlimited,
+    }
+}
+
+/// What an import made beside the account, removed again when the import does not happen.
+#[derive(Default)]
+struct Made {
+    plan: Option<String>,
+    feature_list: Option<String>,
+    reseller: Option<String>,
+}
+
+impl Made {
+    fn undo(&self, store: &StateStore, opts: &MutationOptions) {
+        if let Some(p) = &self.plan {
+            let _ = store.delete_plan(p, opts);
+        }
+        if let Some(f) = &self.feature_list {
+            let _ = store.delete_feature_list(f, opts);
+        }
+        if let Some(r) = &self.reseller {
+            let _ = store.delete_reseller(r, opts);
+        }
+    }
+}
+
 /// Parents before children; an alias or subdomain names its parent domain.
 pub(crate) fn parents_first(domains: Vec<Value>, primary: &str) -> xpanel_core::Result<Vec<Value>> {
     let mut placed = BTreeSet::from([primary.to_owned()]);
@@ -1005,18 +1037,24 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let acc = &plan["account"];
     let username = acc["username"].as_str().unwrap_or_default().to_owned();
     let primary = acc["primaryDomain"].as_str().unwrap_or_default().to_owned();
+    let source_name = plan["sourceUsername"]
+        .as_str()
+        .unwrap_or(username.as_str())
+        .to_owned();
     let opts = MutationOptions::default();
-    let (plan_id, created_plan) = match chosen {
-        Some(p) => (p.to_owned(), None),
+    let mut report = carry::Report::new(&username);
+    let (plan_id, mut created) = match chosen {
+        Some(p) => (p.to_owned(), Made::default()),
         None => source_plan(store, acc, &opts)?,
     };
     let plan_id = plan_id.as_str();
-    // A plan made for this import goes again when the import does not happen.
-    let drop_created = || {
-        if let Some(p) = &created_plan {
-            let _ = store.delete_plan(p, &opts);
-        }
-    };
+    // What was made for this import goes again when the import does not happen.
+    let owner =
+        carry::owner(store, acc, &mut report, &opts).inspect_err(|_| created.undo(store, &opts))?;
+    if owner.created {
+        created.reseller = owner.id.clone();
+    }
+    let drop_created = || created.undo(store, &opts);
     let chosen_plan = store
         .get_plan(plan_id)?
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "plan not found"))?;
@@ -1024,19 +1062,25 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         drop_created();
         return Err(e);
     }
+    let shell = carry::shell(acc, &source_name, chosen_plan.shell, &mut report);
+    // A plan of the archive's name that was here already keeps its values; the account keeps
+    // its own where they differ.
+    let own_limits = (from_source && created.plan.is_none())
+        .then(|| carry::overrides(&chosen_plan, &carry::source_limits(acc)))
+        .flatten();
     let made = store.create_account(
         &NewAccount {
             username: username.clone(),
             primary_domain: primary.clone(),
             plan_id: plan_id.to_owned(),
-            owner_id: None,
+            owner_id: owner.id.clone(),
             contact_email: acc["contactEmail"]
                 .as_str()
                 .map_or_else(|| format!("{username}@{primary}"), str::to_owned),
             ipv4: crate::resolve_create_ipv4(store, &json!({}), None, plan_id)?,
             ipv6: None,
             extra_ips: None,
-            shell: xpanel_core::ShellAccess::None,
+            shell,
             home_base: None,
             php: php_for(
                 store,
@@ -1049,7 +1093,18 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         &opts,
     );
     let (account, _) = made.inspect_err(|_| drop_created())?;
-    let built = build(store, &account, &plan, params);
+    if source_name == username {
+        report.same("account", &source_name, Some(&source_name), &username);
+    } else {
+        report.converted(
+            "account",
+            &source_name,
+            Some(&source_name),
+            &username,
+            "account-renamed: this server gives the account another name",
+        );
+    }
+    let built = build(store, &account, &plan, params, own_limits, report);
     let summary = match built {
         Ok(s) => s,
         Err(mut e) => {
@@ -1166,7 +1221,7 @@ fn source_plan(
     store: &StateStore,
     acc: &Value,
     opts: &MutationOptions,
-) -> xpanel_core::Result<(String, Option<String>)> {
+) -> xpanel_core::Result<(String, Made)> {
     let name = acc["sourcePlan"].as_str().ok_or_else(|| {
         unchanged(
             ErrorCode::PreconditionFailed,
@@ -1176,71 +1231,84 @@ fn source_plan(
     plan_named(store, name, acc, opts)
 }
 
-/// The global plan called `name`, or a new one with the disk, bandwidth and counts `limits`
-/// states over this server's defaults. Returns its id and, when made now, the id again.
+/// The global plan called `name`, or a new one with the limits, shell and features `limits`
+/// states over this server's defaults. Returns its id and what was made now.
 fn plan_named(
     store: &StateStore,
     name: &str,
     limits: &Value,
     opts: &MutationOptions,
-) -> xpanel_core::Result<(String, Option<String>)> {
+) -> xpanel_core::Result<(String, Made)> {
     if let Some(p) = store
         .list_plans(Some(None))?
         .into_iter()
         .find(|p| p.name == name)
     {
-        return Ok((p.id, None));
+        return Ok((p.id, Made::default()));
     }
     let acc = limits;
-    // The feature list the package names when one of that name is here, else the first one.
-    let lists = store.list_feature_lists(Some(None))?;
-    let named = acc["featureList"]
-        .as_str()
-        .and_then(|n| lists.iter().position(|f| f.name.eq_ignore_ascii_case(n)));
-    let features = lists.into_iter().nth(named.unwrap_or(0)).ok_or_else(|| {
-        unchanged(
-            ErrorCode::PreconditionFailed,
-            "this server has no feature list for a new plan",
-        )
-    })?;
+    let mut made = Made::default();
+    // The features the source switched off, in a list of their own; without them the feature
+    // list the package names when one of that name is here, else the first one.
+    let feature_list_id = match carry::disabled_features(acc) {
+        Some(disabled) => {
+            let list_name = acc["featureList"].as_str().unwrap_or(name);
+            let (id, new) = carry::feature_list(store, list_name, &disabled, opts)?;
+            if new {
+                made.feature_list = Some(id.clone());
+            }
+            id
+        }
+        None => {
+            let lists = store.list_feature_lists(Some(None))?;
+            let named = acc["featureList"]
+                .as_str()
+                .and_then(|n| lists.iter().position(|f| f.name.eq_ignore_ascii_case(n)));
+            lists
+                .into_iter()
+                .nth(named.unwrap_or(0))
+                .ok_or_else(|| {
+                    unchanged(
+                        ErrorCode::PreconditionFailed,
+                        "this server has no feature list for a new plan",
+                    )
+                })?
+                .id
+        }
+    };
     // A value the archive does not state, or states in a form not read here, keeps the default.
-    let read = |v: Option<&Value>, default: Limit| {
-        v.and_then(|v| serde_json::from_value::<Limit>(v.clone()).ok())
-            .unwrap_or(default)
-    };
     let mut resources = crate::default_resource_limits();
-    resources.disk_mb = read(acc.get("diskQuotaMb"), resources.disk_mb);
-    resources.bandwidth_mb_month = read(acc.get("bandwidthMbMonth"), resources.bandwidth_mb_month);
-    let base = crate::default_plan_caps();
-    let cap = |key: &str, default: Limit| read(acc["caps"].get(key), default);
-    let caps = xpanel_core::PlanCaps {
-        addon_domains: cap("addonDomains", base.addon_domains),
-        alias_domains: cap("aliasDomains", base.alias_domains),
-        subdomains: cap("subdomains", base.subdomains),
-        mailboxes: cap("mailboxes", base.mailboxes),
-        forwarders: base.forwarders,
-        mailing_lists: cap("mailingLists", base.mailing_lists),
-        ftp_accounts: cap("ftpAccounts", base.ftp_accounts),
-        databases: cap("databases", base.databases),
-        php_workers: base.php_workers,
-    };
-    let plan = store.create_plan(
-        &xpanel_state::NewPlan {
-            name: name.to_owned(),
-            owner_id: None,
-            feature_list_id: features.id,
-            resources,
-            caps,
-            dedicated_ip: false,
-            shell: xpanel_core::ShellAccess::None,
-            default_mailbox_quota_mb: Limit::Bounded(1024),
-            enforce_bandwidth: None,
-            updated_at: Some(crate::session::now_iso_utc()),
-            updated_by: Some("cpanel-import".to_owned()),
-        },
-        opts,
-    )?;
-    Ok((plan.id.clone(), Some(plan.id)))
+    let mut caps = crate::default_plan_caps();
+    let mut mailbox_quota = Limit::Bounded(1024);
+    carry::set_limits(
+        &mut resources,
+        &mut caps,
+        &mut mailbox_quota,
+        &carry::source_limits(acc),
+    );
+    let plan = store
+        .create_plan(
+            &xpanel_state::NewPlan {
+                name: name.to_owned(),
+                owner_id: None,
+                feature_list_id,
+                resources,
+                caps,
+                dedicated_ip: false,
+                shell: acc["shell"]
+                    .as_str()
+                    .and_then(carry::shell_of)
+                    .unwrap_or(xpanel_core::ShellAccess::None),
+                default_mailbox_quota_mb: mailbox_quota,
+                enforce_bandwidth: None,
+                updated_at: Some(crate::session::now_iso_utc()),
+                updated_by: Some("cpanel-import".to_owned()),
+            },
+            opts,
+        )
+        .inspect_err(|_| made.undo(store, opts))?;
+    made.plan = Some(plan.id.clone());
+    Ok((plan.id, made))
 }
 
 /// Makes a global plan for each cPanel package read from the source; a package whose name a
@@ -1254,8 +1322,8 @@ pub(crate) fn import_packages(store: &StateStore, params: &Value) -> xpanel_core
             .as_str()
             .ok_or_else(|| unchanged(ErrorCode::Validation, "every package needs a name"))?;
         match plan_named(store, name, package, &opts)? {
-            (_, Some(_)) => created.push(name.to_owned()),
-            (_, None) => existing.push(name.to_owned()),
+            (_, Made { plan: Some(_), .. }) => created.push(name.to_owned()),
+            _ => existing.push(name.to_owned()),
         }
     }
     Ok(json!({
@@ -1377,8 +1445,40 @@ fn build(
     account: &xpanel_state::StoredAccount,
     plan: &Value,
     params: &Value,
+    own_limits: Option<xpanel_state::AccountLimits>,
+    mut report: carry::Report,
 ) -> xpanel_core::Result<Value> {
     let opts = MutationOptions::default();
+    let mut account = account.clone();
+    if let Some(limits) = own_limits {
+        let limits = xpanel_state::validate::validate_account_limits(&limits)?;
+        store.assert_reseller_account_quota_for_change(
+            &account,
+            account.owner_id.as_deref(),
+            &account.plan_id,
+            limits.as_ref(),
+        )?;
+        account.limits = limits;
+        store.write_json(
+            &xpanel_state::paths::account_file(&account.username),
+            &account,
+            0o600,
+            &opts,
+        )?;
+    }
+    let account = &account;
+    let package = store
+        .get_plan(&account.plan_id)?
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "plan not found"))?;
+    let effective = xpanel_state::validate::effective_plan(&package, account);
+    carry::limit_rows(&plan["account"], &effective, &mut report);
+    let disabled = store
+        .list_feature_lists(None)?
+        .into_iter()
+        .find(|f| f.id == package.feature_list_id)
+        .map(|f| f.disabled)
+        .unwrap_or_default();
+    carry::feature_rows(&plan["account"], &disabled, &mut report);
     let aid = account.id.clone();
     let home = account.home.clone();
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
@@ -1408,6 +1508,18 @@ fn build(
     if let Some(p) = planned.iter().find(|d| d["name"] == primary.as_str()) {
         let root = doc_root(p)?;
         let (pid, _) = domains[&primary].clone();
+        report.same("domain", &primary, Some("primary"), "primary");
+        let php = p["phpIni"]
+            .is_object()
+            .then(|| -> xpanel_core::Result<_> {
+                let mut php = store
+                    .get_domain_by_id(&pid)?
+                    .ok_or_else(|| unchanged(ErrorCode::NotFound, "domain not found"))?
+                    .php;
+                carry::php_ini(&mut php, p, &mut report);
+                Ok(php)
+            })
+            .transpose()?;
         store.update_domain(
             &pid,
             &DomainPatch {
@@ -1415,6 +1527,7 @@ fn build(
                 wildcard: Some(p["wildcard"] == true),
                 redirect: planned_redirect(p).map(Some),
                 suspended: (p["suspended"] == true).then_some(true),
+                php,
                 ..DomainPatch::default()
             },
             &opts,
@@ -1434,6 +1547,10 @@ fn build(
             (DomainKind::Alias, Some((_, parent_root))) => parent_root.clone(),
             _ => doc_root(&d)?,
         };
+        let kind_name = d["kind"].as_str().unwrap_or_default();
+        report.same("domain", &name, Some(kind_name), kind_name);
+        let mut php = php_for(store, observed, d["phpVersion"].as_str());
+        carry::php_ini(&mut php, &d, &mut report);
         let created = store.create_domain(
             &NewDomain {
                 account_id: aid.clone(),
@@ -1444,7 +1561,7 @@ fn build(
                 site_type: SiteType::Php,
                 upstream: None,
                 redirect: planned_redirect(&d),
-                php: php_for(store, observed, d["phpVersion"].as_str()),
+                php,
                 wildcard: d["wildcard"] == true,
                 certificate_id: None,
                 suspended: d["suspended"] == true,
@@ -1469,6 +1586,18 @@ fn build(
         let name = db["name"].as_str().unwrap_or_default();
         free(held, "databases", name)?;
         databases.insert(name.to_owned(), store.keep_database(&aid, name, &opts)?.id);
+        let source = db["sourceName"].as_str().unwrap_or(name);
+        if source == name {
+            report.same("database", source, Some(source), name);
+        } else {
+            report.converted(
+                "database",
+                source,
+                Some(source),
+                name,
+                "database-renamed: names here start with the account name",
+            );
+        }
     }
     let users = list(&plan["dbUsers"]);
     for user in &users {
@@ -1487,21 +1616,67 @@ fn build(
             },
             &opts,
         )?;
-        let grants: Vec<DatabaseGrant> = list(&user["grants"])
-            .iter()
-            .filter_map(|g| {
-                let privileges: Vec<String> =
-                    serde_json::from_value(g["privileges"].clone()).ok()?;
-                Some(DatabaseGrant {
-                    database_id: databases.get(g["database"].as_str()?)?.clone(),
-                    privileges: grant_privileges(&privileges),
-                })
-            })
-            .filter(|g| !g.privileges.is_empty())
-            .collect();
+        let source = user["sourceName"].as_str().unwrap_or(name);
+        if source == name {
+            report.same("database-user", source, Some(source), name);
+        } else {
+            report.converted(
+                "database-user",
+                source,
+                Some(source),
+                name,
+                "database-user-renamed: names here start with the account name",
+            );
+        }
+        let mut grants: Vec<DatabaseGrant> = Vec::new();
+        for g in list(&user["grants"]) {
+            let database = g["database"].as_str().unwrap_or_default();
+            let subject = format!("{name} on {database}");
+            let privileges: Vec<String> =
+                serde_json::from_value(g["privileges"].clone()).unwrap_or_default();
+            let source = privileges.join(", ");
+            let Some(id) = databases.get(database) else {
+                report.not_carried(
+                    "grant",
+                    &subject,
+                    Some(&source),
+                    "grant-not-carried: the database is not imported",
+                );
+                continue;
+            };
+            let here = grant_privileges(&privileges);
+            if here.is_empty() {
+                report.not_carried(
+                    "grant",
+                    &subject,
+                    Some(&source),
+                    "grant-not-carried: no privilege of it is granted here",
+                );
+                continue;
+            }
+            if here == privileges {
+                report.same("grant", &subject, Some(&source), &source);
+            } else {
+                report.converted(
+                    "grant",
+                    &subject,
+                    Some(&source),
+                    &here.join(", "),
+                    "grant-converted: written as this server grants it",
+                );
+            }
+            grants.push(DatabaseGrant {
+                database_id: id.clone(),
+                privileges: here,
+            });
+        }
         if !grants.is_empty() {
             store.set_database_user_grants(&created.id, grants, &opts)?;
         }
+    }
+    let remote = carry::remote_hosts(plan, &account.ipv4, &mut report);
+    if !remote.is_empty() {
+        store.set_database_remote_access(&aid, remote, &opts)?;
     }
     let mailbox_hash = params["_servicePasswordHash"]
         .as_str()
@@ -1541,8 +1716,39 @@ fn build(
             }
             quota
         } else {
-            limit_of(&m["quotaMb"])
+            mailbox_quota(m)
         };
+        let address = m["address"].as_str().unwrap_or_default();
+        report.same("mailbox", address, Some(address), address);
+        let source_quota = match m["quotaBytes"].as_u64() {
+            Some(bytes) => format!("{} bytes", bytes),
+            None => m["quotaMb"]
+                .as_u64()
+                .map_or_else(|| "unlimited".to_owned(), |mb| format!("{mb} MB")),
+        };
+        let here_quota = match quota {
+            Limit::Unlimited => "unlimited".to_owned(),
+            Limit::Bounded(mb) => format!("{mb} MB"),
+        };
+        if main {
+            report.converted(
+                "quota",
+                address,
+                None,
+                &here_quota,
+                "main-inbox: the account's own inbox is a mailbox here with the plan's default quota",
+            );
+        } else if source_quota == here_quota {
+            report.same("quota", address, Some(&source_quota), &here_quota);
+        } else {
+            report.converted(
+                "quota",
+                address,
+                Some(&source_quota),
+                &here_quota,
+                "quota-converted: in whole MB",
+            );
+        }
         let mailbox = store.create_service_user(
             &NewServiceUser {
                 id: None,
@@ -1570,6 +1776,8 @@ fn build(
     }
     let ftp_accounts = list(&plan["ftpAccounts"]);
     for f in &ftp_accounts {
+        let login = f["login"].as_str().unwrap_or_default();
+        report.same("ftp", login, Some(login), login);
         store.create_service_user(
             &NewServiceUser {
                 id: None,
@@ -1589,9 +1797,40 @@ fn build(
             &opts,
         )?;
     }
-    let zones = import_zones(store, account, plan, &domains)?;
+    let (zones, skipped) = import_zones(store, account, plan, &domains)?;
+    for zone in &zones {
+        report.same("zone", zone, Some(zone), zone);
+    }
+    for r in &skipped {
+        report.not_carried(
+            "zone",
+            &format!(
+                "{} {} {}",
+                r["zone"].as_str().unwrap_or_default(),
+                r["name"].as_str().unwrap_or_default(),
+                r["type"].as_str().unwrap_or_default()
+            ),
+            r["content"].as_str(),
+            &format!(
+                "dns-record-skipped: {}",
+                r["reason"].as_str().unwrap_or_default()
+            ),
+        );
+    }
     let cron = list(&plan["cronJobs"]);
     for job in &cron {
+        let line = format!(
+            "{} {}",
+            job["schedule"].as_str().unwrap_or_default(),
+            job["command"].as_str().unwrap_or_default()
+        );
+        report.converted(
+            "cron",
+            &line,
+            Some(&line),
+            &line,
+            "cron-paused: imported jobs start paused; review each before enabling",
+        );
         store.create_cron_job(
             &aid,
             job["schedule"].as_str().unwrap_or_default(),
@@ -1614,11 +1853,77 @@ fn build(
         )?;
     }
     let (forwarders, default_addresses) = mail::apply(store, account, plan, &opts)?;
+    for row in list(&plan["mail"]) {
+        let domain = row["domain"].as_str().unwrap_or_default();
+        let default = &row["defaultAddress"];
+        let routes = list(&row["forwarders"])
+            .into_iter()
+            .map(|f| {
+                (
+                    f["local"].as_str().unwrap_or_default().to_owned(),
+                    f["to"].clone(),
+                )
+            })
+            .chain(
+                default["kind"]
+                    .as_str()
+                    .map(|kind| (format!("* ({kind})"), default["to"].clone())),
+            );
+        for (local, to) in routes {
+            let address = format!("{local}@{domain}");
+            let to = to
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if plan["importMailRouting"] == true {
+                report.same("forwarder", &address, Some(&to), &to);
+            } else {
+                report.not_carried(
+                    "forwarder",
+                    &address,
+                    Some(&to),
+                    "mail-routing-not-imported: the review left mail routing out",
+                );
+            }
+        }
+    }
+    let planned_responders = list(&plan["autoresponders"]);
     let (autoresponders, autoresponders_refused) =
-        crate::mail_responders::import(store, &aid, &list(&plan["autoresponders"]), &opts)?;
+        crate::mail_responders::import(store, &aid, &planned_responders, &opts)?;
+    for r in &planned_responders {
+        let address = r["address"].as_str().unwrap_or_default();
+        match autoresponders_refused
+            .iter()
+            .find(|x| x["address"].as_str() == Some(address))
+        {
+            None => report.same("autoresponder", address, Some(address), address),
+            Some(x) => report.not_carried(
+                "autoresponder",
+                address,
+                Some(address),
+                &format!(
+                    "autoresponder-not-imported: {}",
+                    x["reason"]
+                        .as_str()
+                        .or(x["message"].as_str())
+                        .unwrap_or_default()
+                ),
+            ),
+        }
+    }
+    carry::spam(store, &aid, plan, &mut report, &opts)?;
+    carry::cron_mailto(store, &aid, plan, &mut report)?;
+    let filters_kept = carry::mail_filters(store, &aid, plan, &mut report)?;
+    carry::mailing_lists(store, &aid, plan, &mut report, &opts)?;
+    carry::git_repositories(store, &aid, plan, &mut report, &opts);
+    let web_config = carry::web_config(plan, &mut report);
+    carry::not_carried(plan, &mut report);
     let mut names: Vec<&String> = domains.keys().collect();
     names.sort();
-    Ok(json!({
+    let mut result = json!({
         "username": account.username,
         "domains": names,
         "databases": databases.keys().collect::<Vec<_>>(),
@@ -1636,17 +1941,22 @@ fn build(
         "certificates": 0,
         "home": null,
         "passwordResetRequired": true,
-    }))
+        "webConfigNotImported": web_config,
+        "mailFiltersNotImported": filters_kept,
+    });
+    report.append_to(&mut result);
+    Ok(result)
 }
 
 /// The archive's zones with this server's name servers at the apex; A records that named the
-/// old server's address name the account's address.
+/// old server's address name the account's address. Each record is checked and written as the
+/// zone editor writes it; one this server cannot serve is left out and returned with why.
 pub(crate) fn import_zones(
     store: &StateStore,
     account: &xpanel_state::StoredAccount,
     plan: &Value,
     domains: &HashMap<String, (String, String)>,
-) -> xpanel_core::Result<Vec<String>> {
+) -> xpanel_core::Result<(Vec<String>, Vec<Value>)> {
     let nameservers = store
         .get_server_settings()?
         .map(|s| s.settings.nameservers)
@@ -1659,6 +1969,7 @@ pub(crate) fn import_zones(
         .collect();
     let skip = cleanup::skipped_records(plan)?;
     let mut out = Vec::new();
+    let mut skipped = Vec::new();
     for zone in plan["dnsZones"].as_array().into_iter().flatten() {
         let name = zone["zone"].as_str().unwrap_or_default().to_owned();
         if !domains.contains_key(&name) {
@@ -1688,19 +1999,37 @@ pub(crate) fn import_zones(
                 ("TXT", Some(c)) => sender_policy_here(c, &source_ips, &account.ipv4),
                 (_, c) => c.unwrap_or_default().to_owned(),
             };
-            records.push(DnsRecord {
-                id: Uuid::new_v4().to_string(),
+            let owner = r["name"].as_str().unwrap_or("@");
+            let checked = xpanel_os::dns::validate_record(&xpanel_os::RecordInput {
                 zone: name.clone(),
-                name: r["name"].as_str().unwrap_or("@").to_owned(),
-                r#type: serde_json::from_value(json!(kind))
-                    .map_err(|_| invalid(format!("{name} has an unsupported record type")))?,
+                name: owner.to_owned(),
+                record_type: kind.to_owned(),
                 ttl: r["ttl"]
                     .as_u64()
                     .and_then(|t| u32::try_from(t).ok())
                     .unwrap_or(3600),
-                content,
+                content: content.clone(),
                 priority: r["priority"].as_u64().and_then(|p| u16::try_from(p).ok()),
+            })
+            .and_then(|rec| {
+                let saved_type = serde_json::from_value(json!(rec.record_type.as_str()))
+                    .map_err(|_| invalid(format!("{kind} records are not saved here")))?;
+                Ok((rec, saved_type))
             });
+            match checked {
+                Ok((rec, saved_type)) => records.push(DnsRecord {
+                    id: Uuid::new_v4().to_string(),
+                    zone: name.clone(),
+                    name: rec.name,
+                    r#type: saved_type,
+                    ttl: rec.ttl,
+                    content: rec.content,
+                    priority: rec.priority,
+                }),
+                Err(e) => skipped.push(json!({
+                    "zone": name, "name": owner, "type": kind, "content": content, "reason": e.message,
+                })),
+            }
         }
         for ns in &nameservers {
             records.push(DnsRecord {
@@ -1728,7 +2057,7 @@ pub(crate) fn import_zones(
         )?;
         out.push(name);
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 /// The account an import in `importing` created.
@@ -1750,15 +2079,62 @@ fn restoring(store: &StateStore, id: &str) -> xpanel_core::Result<String> {
 pub(crate) fn certificates(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
     let id = params["id"].as_str().unwrap_or_default().to_owned();
     let aid = restoring(store, &id)?;
+    let plan = read_all(store)?
+        .into_iter()
+        .find(|r| r["id"] == id.as_str())
+        .map(|r| r["plan"].clone())
+        .unwrap_or_default();
     let opts = MutationOptions::default();
+    let mut report = carry::Report::new(plan["account"]["username"].as_str().unwrap_or_default());
     let mut bound = 0;
+    let installed: BTreeSet<&str> = params["certificates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["domain"].as_str())
+        .collect();
+    for c in plan["certificates"].as_array().into_iter().flatten() {
+        let domain = c["domain"].as_str().unwrap_or_default();
+        if !installed.contains(domain) {
+            report.not_carried(
+                "certificate",
+                domain,
+                c["notAfter"].as_str(),
+                if c["hasKey"] == true {
+                    "certificate-not-installed: the certificate was not installed; AutoSSL issues one"
+                } else {
+                    "certificate-key-missing: the archive holds no key for it; AutoSSL issues one"
+                },
+            );
+        }
+    }
     for c in params["certificates"].as_array().into_iter().flatten() {
+        let name = c["domain"].as_str().unwrap_or_default();
         let domain = store
             .list_domains(Some(&aid))?
             .into_iter()
-            .find(|d| d.name == c["domain"].as_str().unwrap_or_default())
+            .find(|d| d.name == name)
             .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
-        let saved = crate::save_uploaded_certificate(store, Some(&aid), c, &opts)?;
+        // An ACME issuer at the source (Let's Encrypt, Sectigo's AutoSSL) renews here too.
+        let acme =
+            list_ref(&plan["certificates"]).any(|p| p["domain"] == name && p["acme"] == true);
+        let saved = crate::save_uploaded_certificate(store, Some(&aid), c, acme, &opts)?;
+        if acme {
+            report.converted(
+                "certificate",
+                name,
+                Some(&saved.not_after),
+                &saved.not_after,
+                "certificate-renews: issued by ACME at the source, renewed by AutoSSL here",
+            );
+        } else {
+            report.same(
+                "certificate",
+                name,
+                Some(&saved.not_after),
+                &saved.not_after,
+            );
+        }
         store.update_domain(
             &domain.id,
             &DomainPatch {
@@ -1771,6 +2147,7 @@ pub(crate) fn certificates(store: &StateStore, params: &Value) -> xpanel_core::R
     }
     let rec = update(store, &id, |rec| {
         rec["result"]["certificates"] = json!(bound);
+        report.append_to(&mut rec["result"]);
         Ok(rec.clone())
     })?;
     Ok(json!({ "cpanelImport": project(&rec), "_accountId": aid }))
@@ -1798,6 +2175,12 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
             _ => json!([]),
         };
         rec["result"]["leechProtectionApplied"] = params["leechApplied"].clone();
+        let rows = params["mapping"].as_array().cloned().unwrap_or_default();
+        if let Some(mapping) = rec["result"]["mapping"].as_array_mut() {
+            mapping.extend(rows);
+        } else {
+            rec["result"]["mapping"] = json!(rows);
+        }
         Ok(rec.clone())
     })?;
     Ok(json!({ "cpanelImport": project(&rec) }))
@@ -1947,6 +2330,12 @@ async fn restore_steps(
             )
             .await?;
     }
+    // Webmail data goes through the mail store, which needs the restored mailboxes; what it
+    // cannot take is named and the import goes on.
+    let mut report = carry::Report::new(username);
+    carry::webmail(state, plan, &mut report).await;
+    let mut mapping = json!({});
+    report.append_to(&mut mapping);
     // Suspended last: the restore ran as the account, which a suspended account cannot.
     if plan["account"]["suspended"] == true {
         state
@@ -1965,7 +2354,7 @@ async fn restore_steps(
         .store_mutate(
             caller,
             "transfers.cpanel_imports.complete",
-            json!({ "id": id, "restore": restored, "leechApplied": applied }),
+            json!({ "id": id, "restore": restored, "leechApplied": applied, "mapping": mapping["mapping"] }),
         )
         .await?;
     Ok(())

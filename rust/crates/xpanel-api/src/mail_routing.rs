@@ -430,6 +430,21 @@ pub fn lists_create(
     )?;
     let scope = scope(store, caller)?;
     let ctx = context(store)?;
+    let (rec, address) = list_record(&ctx, &scope, body)?;
+    store.update_mail_routing(opts, |routing| {
+        let before = routing.clone();
+        add_list(routing, rec.clone(), &address)?;
+        check_change(&ctx, &records(&before), &records(routing))?;
+        Ok(json!({ "mailingList": public_list(&rec) }))
+    })
+}
+
+/// A new mailing list of `body` for an account of `scope`, and its address.
+fn list_record(
+    ctx: &RoutingContext,
+    scope: &Option<BTreeSet<String>>,
+    body: &Value,
+) -> Result<(Value, String)> {
     let raw = match str_field(body, "address").trim() {
         "" => format!(
             "{}@{}",
@@ -439,7 +454,7 @@ pub fn lists_create(
         a => a.to_owned(),
     };
     let addr = normalize_hosted_email(&raw.to_ascii_lowercase(), "mailing list address")?;
-    let account = owner_of(&ctx, &scope, &addr.domain)?;
+    let account = owner_of(ctx, scope, &addr.domain)?;
     if body
         .get("accountId")
         .is_some_and(|a| a.as_str() != Some(account.as_str()))
@@ -487,21 +502,48 @@ pub fn lists_create(
         "selfSubscription": one_of(body, "selfSubscription", &["open", "closed"], "closed")?,
         "createdAt": now_iso_utc(),
     });
+    Ok((rec, addr.address))
+}
+
+fn add_list(routing: &mut MailRoutingState, rec: Value, address: &str) -> Result<()> {
+    let lists = routing.mailing_lists.get_or_insert_with(Vec::new);
+    if lists.iter().any(|l| str_field(l, "address") == address) {
+        return Err(err(
+            ErrorCode::Conflict,
+            "a mailing list with this address already exists",
+        ));
+    }
+    lists.push(rec);
+    Ok(())
+}
+
+/// Saves the mailing lists an import read for account `account_id`, each in the fields a new
+/// list takes. Returns for each list whether it was saved, or why not.
+pub(crate) fn lists_import(
+    store: &StateStore,
+    account_id: &str,
+    lists: &[Value],
+    opts: &MutationOptions,
+) -> Result<Vec<std::result::Result<(), String>>> {
+    if lists.is_empty() {
+        return Ok(Vec::new());
+    }
+    let scope = Some([account_id.to_owned()].into());
+    let ctx = context(store)?;
     store.update_mail_routing(opts, |routing| {
-        let before = routing.clone();
-        let lists = routing.mailing_lists.get_or_insert_with(Vec::new);
-        if lists
-            .iter()
-            .any(|l| str_field(l, "address") == addr.address)
-        {
-            return Err(err(
-                ErrorCode::Conflict,
-                "a mailing list with this address already exists",
-            ));
+        let mut out = Vec::with_capacity(lists.len());
+        for body in lists {
+            let before = routing.clone();
+            let saved = list_record(&ctx, &scope, body).and_then(|(rec, address)| {
+                add_list(routing, rec, &address)?;
+                check_change(&ctx, &records(&before), &records(routing))
+            });
+            if saved.is_err() {
+                *routing = before;
+            }
+            out.push(saved.map_err(|e| e.message));
         }
-        lists.push(rec.clone());
-        check_change(&ctx, &records(&before), &records(routing))?;
-        Ok(json!({ "mailingList": public_list(&rec) }))
+        Ok(out)
     })
 }
 

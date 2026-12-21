@@ -640,7 +640,20 @@ fn build(
         "account": { "sourceIps": [b["account"]["ipv4"]] },
         "dnsZones": list(&b["zones"]).iter().map(|z| json!({ "zone": z["name"], "records": z["records"] })).collect::<Vec<_>>(),
     });
-    let zones = crate::cpanel_imports::import_zones(store, account, &shaped, &domains)?;
+    let (zones, skipped) = crate::cpanel_imports::import_zones(store, account, &shaped, &domains)?;
+    // Both servers hold the same record types: a record this one refuses stops the move.
+    if let Some(r) = skipped.first() {
+        return Err(XpanelError::new(
+            ErrorCode::PreconditionFailed,
+            format!(
+                "the {} record {} of {} is refused here: {}",
+                r["type"].as_str().unwrap_or_default(),
+                r["name"].as_str().unwrap_or_default(),
+                r["zone"].as_str().unwrap_or_default(),
+                r["reason"].as_str().unwrap_or_default()
+            ),
+        ));
+    }
     let cron = list(&b["cron"]);
     for job in &cron {
         let command = job["command"]

@@ -2540,6 +2540,7 @@ dependencies = [
  "xpanel-contract",
  "xpanel-core",
  "xpanel-db",
+ "xpanel-lifecycle",
  "xpanel-mcp",
  "xpanel-os",
  "xpanel-peer-identity",
