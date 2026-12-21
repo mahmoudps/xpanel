@@ -401,6 +401,9 @@ pub enum Undo {
     Owners { paths: Vec<PathBuf> },
     /// Stop and disable xPanel's units and remove what its installer put in place.
     Install,
+    /// Put back one change the adoption of an account made that is not a rename or an owner
+    /// change (a database renamed in place, a file the readers edited): the adoption undoes it.
+    Adoption { account: String, change: String },
 }
 
 /// One check of the server, before or after the cutover.

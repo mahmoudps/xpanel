@@ -1,0 +1,830 @@
+//! What the engine keeps in one place: its folders, the services every panel shares that it stops
+//! and starts, the settings it keeps, the package tool of each system, the guards on the paths it
+//! moves or removes, and the live [`Host`].
+
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use super::model::{Host, Output};
+use crate::error::{LifecycleError, Result};
+
+/// The journal's folder (0700); it exists before xPanel is installed.
+pub const JOURNAL_DIR: &str = "/var/lib/xpanel-inplace";
+pub const JOURNAL_FILE: &str = "/var/lib/xpanel-inplace/journal.sqlite";
+pub const LOCK_FILE: &str = "/run/xpanel-inplace.lock";
+/// `<base>/<run>/`: the run's settings archive, unit states, package files and owner lists.
+pub const SNAPSHOT_BASE: &str = "/var/backups/xpanel-inplace";
+/// `<base>/<run>/<path>`: the old panel's folders, moved by a rename at the cutover.
+pub const QUARANTINE_BASE: &str = "/var/lib/xpanel-inplace/quarantine";
+/// The quarantine at the mount point of a path on another filesystem than the journal's.
+pub const MOUNT_QUARANTINE: &str = ".xpanel-inplace-quarantine";
+/// `<base>/<run>/`: files the parts stage for a run (rendered settings checked before use).
+pub const WORK_BASE: &str = "/var/lib/xpanel-inplace/work";
+
+/// Web, mail, FTP and DNS servers the panels run: stopped and disabled at the cutover, so nothing
+/// changes while the accounts are adopted.
+pub const FREEZE_UNITS: &[&str] = &[
+    "httpd.service",
+    "apache2.service",
+    "nginx.service",
+    "lsws.service",
+    "lshttpd.service",
+    "exim.service",
+    "exim4.service",
+    "postfix.service",
+    "dovecot.service",
+    "courier-imap.service",
+    "courier-authdaemon.service",
+    "pure-ftpd.service",
+    "proftpd.service",
+    "vsftpd.service",
+    "named.service",
+    "bind9.service",
+    "pdns.service",
+];
+
+/// The scheduler: stopped at the cutover and left enabled, so the accounts' jobs run again after it.
+pub const SCHEDULER_UNITS: &[&str] = &["cron.service", "crond.service"];
+
+/// The servers xPanel runs, started in this order after the install where installed and enabled:
+/// databases, DNS, mail, FTP, web, the scheduler. The agent starts each account's PHP-FPM unit
+/// itself when it serves the account.
+pub const START_ORDER: &[&str] = &[
+    "mariadb.service",
+    "mysql.service",
+    "mysqld.service",
+    "pdns.service",
+    "exim4.service",
+    "exim.service",
+    "dovecot.service",
+    "pure-ftpd.service",
+    "httpd.service",
+    "apache2.service",
+    "nginx.service",
+    "cron.service",
+    "crond.service",
+];
+
+/// xPanel's own units, started last, as its installer enables them.
+pub const XPANEL_START: &[&str] = &[
+    "xpanel-lifecycle.socket",
+    "xpanel-agent.service",
+    "xpanel-api.service",
+];
+
+/// What xPanel's installer puts in place outside the system's packages; a rollback moves each one
+/// aside with xPanel's unit files and its links in `/usr/local/bin`.
+pub const XPANEL_PATHS: &[&str] = &[
+    "/opt/xpanel",
+    "/etc/xpanel",
+    "/var/lib/xpanel",
+    "/var/lib/xpanel-agent",
+    "/var/lib/xpanel-lifecycle",
+    "/var/log/xpanel",
+    "/etc/tmpfiles.d/xpanel-account-probe.conf",
+];
+
+/// The settings folders of the servers every panel shares, kept in the snapshot's archive.
+pub const SERVICE_SETTINGS: &[&str] = &[
+    "/etc/nginx",
+    "/etc/apache2",
+    "/etc/httpd",
+    "/etc/php",
+    "/etc/php.ini",
+    "/etc/php.d",
+    "/etc/php-fpm.conf",
+    "/etc/php-fpm.d",
+    "/etc/exim4",
+    "/etc/exim",
+    "/etc/exim.conf",
+    "/etc/postfix",
+    "/etc/dovecot",
+    "/etc/bind",
+    "/etc/named",
+    "/etc/named.conf",
+    "/etc/powerdns",
+    "/etc/pdns",
+    "/etc/pure-ftpd",
+    "/etc/pure-ftpd.conf",
+    "/etc/proftpd",
+    "/etc/proftpd.conf",
+    "/etc/vsftpd",
+    "/etc/vsftpd.conf",
+    "/etc/mysql",
+    "/etc/my.cnf",
+    "/etc/my.cnf.d",
+    "/etc/firewalld",
+    "/etc/csf",
+    "/etc/ufw",
+    "/etc/nftables.conf",
+    "/etc/sysconfig/iptables",
+];
+
+pub const IDENTITY_FILES: &[&str] = &["/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"];
+pub const CRON_SPOOL: &str = "/var/spool/cron";
+/// Root's schedule on EL and on Debian.
+pub const ROOT_CRONTABS: &[&str] = &["/var/spool/cron/root", "/var/spool/cron/crontabs/root"];
+
+/// The database servers' data: adopted where it lies, never moved or removed.
+pub const DATA_PATHS: &[&str] = &["/var/lib/mysql", "/var/lib/pgsql", "/var/lib/postgresql"];
+
+/// Folders of the system itself: never moved or removed whole.
+const SYSTEM_FOLDERS: &[&str] = &[
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/etc/systemd",
+    "/etc/systemd/system",
+    "/home",
+    "/lib",
+    "/lib/systemd/system",
+    "/lib64",
+    "/media",
+    "/mnt",
+    "/opt",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/srv",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/lib/systemd",
+    "/usr/lib/systemd/system",
+    "/usr/lib64",
+    "/usr/local",
+    "/usr/local/bin",
+    "/usr/local/lib",
+    "/usr/sbin",
+    "/usr/share",
+    "/var",
+    "/var/backups",
+    "/var/cache",
+    "/var/lib",
+    "/var/log",
+    "/var/mail",
+    "/var/spool",
+    "/var/tmp",
+    "/var/www",
+];
+
+/// A database server's packages stay through a rollback: the newer server keeps the data folder
+/// it opened (section 18.4), so they are neither cached nor installed again.
+pub fn is_database_server_package(name: &str) -> bool {
+    [
+        "mariadb",
+        "MariaDB",
+        "mysql",
+        "MySQL",
+        "galera",
+        "percona",
+        "Percona",
+        "postgresql",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+pub fn now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
+}
+
+/// A server path taken from a panel's files or the plan: absolute, normal, not `/`.
+pub fn server_path(path: &Path) -> Result<PathBuf> {
+    let bytes = path.as_os_str().as_bytes();
+    // Read the bytes, not `components()`, which drops `.` and repeated slashes.
+    let normal = bytes.len() > 1
+        && bytes.len() <= 4096
+        && bytes[0] == b'/'
+        && !bytes.iter().any(|b| *b < 0x20 || *b == 0x7f)
+        && bytes[1..]
+            .split(|b| *b == b'/')
+            .all(|s| !s.is_empty() && s != b"." && s != b"..");
+    if !normal {
+        return Err(LifecycleError::usage(
+            "INPLACE_INVALID_PATH",
+            format!("{} is not a valid server path", path.display()),
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// Whether one path is the other or lies inside it.
+pub fn related(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// Refuses a path the engine would move or remove when it is a folder of the system or holds, or
+/// lies inside, a protected path (a home, a mail folder, a database's data, xPanel's own files).
+pub fn guard(path: &Path, protected: &[PathBuf]) -> Result<()> {
+    server_path(path)?;
+    if SYSTEM_FOLDERS.iter().any(|f| path == Path::new(f)) {
+        return Err(LifecycleError::prerequisite(
+            "INPLACE_SYSTEM_FOLDER",
+            format!("{} is a folder of the system", path.display()),
+        ));
+    }
+    if let Some(kept) = protected.iter().find(|p| related(path, p)) {
+        return Err(LifecycleError::prerequisite(
+            "INPLACE_PROTECTED_PATH",
+            format!(
+                "{} holds or lies inside {}, which the migration keeps",
+                path.display(),
+                kept.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub fn valid_unit(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 256
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'@' | b'-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(LifecycleError::usage(
+            "INPLACE_INVALID_UNIT",
+            format!("{name} is not a valid unit name"),
+        ))
+    }
+}
+
+pub fn valid_package(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 200
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'_' | b'-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(LifecycleError::usage(
+            "INPLACE_INVALID_PACKAGE",
+            format!("{name} is not a valid package name"),
+        ))
+    }
+}
+
+/// The paths a fact names: itself when present, or, for a pattern ending in `*`, each entry of its
+/// folder whose name starts with the rest, in name order.
+pub fn expand(host: &dyn Host, pattern: &Path) -> Result<Vec<PathBuf>> {
+    let bytes = pattern.as_os_str().as_bytes();
+    let Some(prefix) = bytes.strip_suffix(b"*") else {
+        server_path(pattern)?;
+        return Ok(exists(host, pattern)
+            .then(|| pattern.to_path_buf())
+            .into_iter()
+            .collect());
+    };
+    let invalid = || {
+        LifecycleError::usage(
+            "INPLACE_INVALID_PATH",
+            format!("{} is not a valid server path", pattern.display()),
+        )
+    };
+    let at = prefix
+        .iter()
+        .rposition(|b| *b == b'/')
+        .ok_or_else(invalid)?;
+    let folder = Path::new(std::ffi::OsStr::from_bytes(&prefix[..at.max(1)]));
+    let start = &prefix[at + 1..];
+    if prefix.contains(&b'*') || (folder != Path::new("/") && server_path(folder).is_err()) {
+        return Err(invalid());
+    }
+    let mut found = Vec::new();
+    match fs::read_dir(host.path(folder)) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(LifecycleError::io_with("read a folder"))?;
+                let name = entry.file_name();
+                if name.as_bytes().starts_with(start) {
+                    found.push(folder.join(name));
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(LifecycleError::io(format!("read {}", folder.display()), e)),
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Whether a server path is present, a dangling link included.
+pub fn exists(host: &dyn Host, path: &Path) -> bool {
+    fs::symlink_metadata(host.path(path)).is_ok()
+}
+
+pub fn run(host: &dyn Host, argv: &[&str]) -> Result<Output> {
+    host.run(argv, None)
+        .map_err(|e| LifecycleError::io(format!("run {}", argv[0]), e))
+}
+
+/// Runs a program and fails with its own last words when it does not succeed.
+pub fn run_ok(host: &dyn Host, argv: &[&str]) -> Result<Output> {
+    let out = run(host, argv)?;
+    if out.ok() {
+        return Ok(out);
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let said: String = said
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no output")
+        .chars()
+        .take(300)
+        .collect();
+    let command = argv[..argv.len().min(2)].join(" ");
+    Err(LifecycleError::prerequisite(
+        "INPLACE_COMMAND_FAILED",
+        format!(
+            "{command} ended with status {status}: {said}",
+            status = out.status
+        ),
+    ))
+}
+
+/// A unit's state as `systemctl show` gives it, recorded in the snapshot's `units.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitState {
+    pub unit: String,
+    /// `loaded`, `not-found`, `masked`.
+    pub load: String,
+    /// `active`, `inactive`, `failed` ...
+    pub active: String,
+    /// `enabled`, `disabled`, `static`, `masked`; empty when there is no unit file.
+    pub enabled: String,
+}
+
+impl UnitState {
+    pub fn loaded(&self) -> bool {
+        self.load == "loaded"
+    }
+
+    pub fn running(&self) -> bool {
+        matches!(self.active.as_str(), "active" | "reloading" | "activating")
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled == "enabled"
+    }
+}
+
+pub fn unit_state(host: &dyn Host, unit: &str) -> Result<UnitState> {
+    valid_unit(unit)?;
+    let out = run_ok(
+        host,
+        &[
+            "systemctl",
+            "show",
+            "--property=LoadState,ActiveState,UnitFileState",
+            unit,
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    };
+    Ok(UnitState {
+        unit: unit.to_owned(),
+        load: value("LoadState"),
+        active: value("ActiveState"),
+        enabled: value("UnitFileState"),
+    })
+}
+
+/// The system's package tool, by `ID` of `/etc/os-release`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Packager {
+    Apt,
+    Dnf,
+}
+
+impl Packager {
+    pub fn of(os_id: &str) -> Result<Self> {
+        match os_id {
+            "debian" | "ubuntu" => Ok(Packager::Apt),
+            "rhel" | "almalinux" | "rocky" | "centos" | "ol" | "cloudlinux" | "fedora" => {
+                Ok(Packager::Dnf)
+            }
+            other => Err(LifecycleError::prerequisite(
+                "INPLACE_UNKNOWN_PACKAGER",
+                format!("the package tool of {other} is not known"),
+            )),
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Packager::Apt => "deb",
+            Packager::Dnf => "rpm",
+        }
+    }
+
+    /// The installed ones of `names`, each with the exact version to fetch again.
+    pub fn installed(self, host: &dyn Host, names: &[String]) -> Result<Vec<(String, String)>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut argv: Vec<&str> = match self {
+            Packager::Apt => vec![
+                "dpkg-query",
+                "-W",
+                "-f=${Package}\t${Version}\t${db:Status-Status}\n",
+            ],
+            Packager::Dnf => vec![
+                "rpm",
+                "-q",
+                "--qf",
+                "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\tinstalled\n",
+            ],
+        };
+        for name in names {
+            valid_package(name)?;
+            argv.push(name);
+        }
+        // Both tools end with status 1 when one of the names is not installed.
+        let out = run(host, &argv)?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut found = Vec::new();
+        for line in text.lines() {
+            let mut cols = line.split('\t');
+            if let (Some(name), Some(version), Some("installed")) =
+                (cols.next(), cols.next(), cols.next())
+                && names.iter().any(|n| n == name)
+                && !version.is_empty()
+            {
+                found.push((name.to_owned(), version.to_owned()));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Fetches each package at its installed version into `dir` (a server path).
+    pub fn download(self, host: &dyn Host, dir: &Path, list: &[(String, String)]) -> Result<()> {
+        if list.is_empty() {
+            return Ok(());
+        }
+        let real = host.path(dir).to_string_lossy().into_owned();
+        let specs: Vec<String> = list
+            .iter()
+            .map(|(name, version)| match self {
+                Packager::Apt => format!("{name}={version}"),
+                Packager::Dnf => format!("{name}-{version}"),
+            })
+            .collect();
+        let mut argv: Vec<&str> = match self {
+            Packager::Apt => vec!["env", "-C", &real, "apt-get", "-q", "download"],
+            Packager::Dnf => vec!["dnf", "-q", "download", "--destdir", &real],
+        };
+        argv.extend(specs.iter().map(String::as_str));
+        run_ok(host, &argv).map(|_| ())
+    }
+
+    pub fn remove(self, host: &dyn Host, names: &[String]) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let mut argv: Vec<&str> = match self {
+            Packager::Apt => vec![
+                "env",
+                "DEBIAN_FRONTEND=noninteractive",
+                "apt-get",
+                "-y",
+                "-q",
+                "remove",
+            ],
+            Packager::Dnf => vec![
+                "dnf",
+                "-y",
+                "-q",
+                "--setopt=clean_requirements_on_remove=False",
+                "remove",
+            ],
+        };
+        for name in names {
+            valid_package(name)?;
+            argv.push(name);
+        }
+        run_ok(host, &argv).map(|_| ())
+    }
+
+    /// Installs package files (server paths) again, older versions included, keeping the settings
+    /// files that are there.
+    pub fn reinstall(self, host: &dyn Host, files: &[PathBuf]) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let real: Vec<String> = files
+            .iter()
+            .map(|f| host.path(f).to_string_lossy().into_owned())
+            .collect();
+        let mut argv: Vec<&str> = match self {
+            Packager::Apt => vec![
+                "env",
+                "DEBIAN_FRONTEND=noninteractive",
+                "dpkg",
+                "-i",
+                "--force-confold",
+            ],
+            Packager::Dnf => vec!["rpm", "-Uvh", "--replacepkgs", "--oldpackage"],
+        };
+        argv.extend(real.iter().map(String::as_str));
+        run_ok(host, &argv).map(|_| ())
+    }
+}
+
+/// Creates a folder of the engine's own with mode 0700; missing folders above it are made as the
+/// system makes them.
+pub fn private_dir(host: &dyn Host, dir: &Path) -> Result<()> {
+    let real = host.path(dir);
+    let context = || format!("create {}", dir.display());
+    if let Some(parent) = real.parent() {
+        fs::create_dir_all(parent).map_err(|e| LifecycleError::io(context(), e))?;
+    }
+    match fs::DirBuilder::new().mode(0o700).create(&real) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && real.is_dir() => {}
+        Err(e) => return Err(LifecycleError::io(context(), e)),
+    }
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o700))
+        .map_err(|e| LifecycleError::io(format!("protect {}", dir.display()), e))
+}
+
+/// Writes a file only root reads (0600).
+pub fn write_private(real: &Path, bytes: &[u8]) -> Result<()> {
+    let context = || format!("write {}", real.display());
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(real)
+        .map_err(|e| LifecycleError::io(context(), e))?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .and_then(|_| file.write_all(bytes))
+        .and_then(|_| file.sync_all())
+        .map_err(|e| LifecycleError::io(context(), e))
+}
+
+pub fn sha256_file(real: &Path) -> Result<String> {
+    let mut file = fs::File::open(real)
+        .map_err(|e| LifecycleError::io(format!("read {}", real.display()), e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| LifecycleError::io(format!("read {}", real.display()), e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn device(host: &dyn Host, path: &Path) -> Result<u64> {
+    fs::symlink_metadata(host.path(path))
+        .map(|m| m.dev())
+        .map_err(|e| LifecycleError::io(format!("read {}", path.display()), e))
+}
+
+/// The device of the nearest present folder at or above `path`.
+fn nearest_device(host: &dyn Host, path: &Path) -> Result<u64> {
+    let mut at = Some(path);
+    while let Some(p) = at {
+        if exists(host, p) {
+            return device(host, p);
+        }
+        at = p.parent();
+    }
+    device(host, Path::new("/"))
+}
+
+/// Where `path` goes in the quarantine folder `folder` (the run's id, or `<id>.replaced` for what a
+/// rollback moves aside): below the journal's quarantine on the same filesystem, else at the mount
+/// point of its own, so that the move is a rename. A mount point itself is refused.
+pub fn quarantine_target(host: &dyn Host, folder: &str, path: &Path) -> Result<PathBuf> {
+    server_path(path)?;
+    let dev = device(host, path)?;
+    let parent = path.parent().unwrap_or(Path::new("/"));
+    if device(host, parent)? != dev {
+        return Err(LifecycleError::prerequisite(
+            "INPLACE_MOUNT_POINT",
+            format!("{} is a mount point", path.display()),
+        ));
+    }
+    let rel = path.strip_prefix("/").unwrap_or(path);
+    if nearest_device(host, Path::new(QUARANTINE_BASE))? == dev {
+        return Ok(Path::new(QUARANTINE_BASE).join(folder).join(rel));
+    }
+    let mut mount = parent;
+    while let Some(up) = mount.parent() {
+        if device(host, up)? != dev {
+            break;
+        }
+        mount = up;
+    }
+    let inside = path.strip_prefix(mount).unwrap_or(rel);
+    Ok(mount.join(MOUNT_QUARANTINE).join(folder).join(inside))
+}
+
+/// `path`, or `path.1`, `path.2` ... the first that is not there.
+pub fn unique(host: &dyn Host, path: &Path) -> PathBuf {
+    if !exists(host, path) {
+        return path.to_path_buf();
+    }
+    (1u32..)
+        .map(|n| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(format!(".{n}"));
+            PathBuf::from(name)
+        })
+        .find(|p| !exists(host, p))
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Renames `from` to `to` (server paths), creating `to`'s folder first. A quarantine at a mount
+/// point is made 0700.
+pub fn move_path(host: &dyn Host, from: &Path, to: &Path) -> Result<()> {
+    if let Some(q) = to
+        .ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == MOUNT_QUARANTINE))
+    {
+        private_dir(host, q)?;
+    }
+    if let Some(parent) = to.parent() {
+        private_dir(host, parent)?;
+    }
+    fs::rename(host.path(from), host.path(to))
+        .map_err(|e| LifecycleError::io(format!("move {} to {}", from.display(), to.display()), e))
+}
+
+/// Walks a tree below `real` without following links or crossing into another filesystem, in name
+/// order, giving each entry's path relative to `real` (empty for the top) and its metadata.
+pub fn walk(real: &Path, mut each: impl FnMut(&Path, &fs::Metadata) -> Result<()>) -> Result<()> {
+    let top = fs::symlink_metadata(real)
+        .map_err(|e| LifecycleError::io(format!("read {}", real.display()), e))?;
+    each(Path::new(""), &top)?;
+    if !top.is_dir() {
+        return Ok(());
+    }
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let dir = real.join(&rel);
+        let mut names: Vec<_> = fs::read_dir(&dir)
+            .map_err(|e| LifecycleError::io(format!("read {}", dir.display()), e))?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<std::io::Result<_>>()
+            .map_err(|e| LifecycleError::io(format!("read {}", dir.display()), e))?;
+        names.sort();
+        let mut folders = Vec::new();
+        for name in names {
+            let child = rel.join(&name);
+            let meta = match fs::symlink_metadata(real.join(&child)) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(LifecycleError::io(format!("read {}", child.display()), e)),
+            };
+            if meta.dev() != top.dev() {
+                continue;
+            }
+            each(&child, &meta)?;
+            if meta.is_dir() {
+                folders.push(child);
+            }
+        }
+        stack.extend(folders.into_iter().rev());
+    }
+    Ok(())
+}
+
+/// The live server: its own root and its own programs, run with no shell.
+pub struct SystemHost;
+
+impl Host for SystemHost {
+    fn root(&self) -> &Path {
+        Path::new("/")
+    }
+
+    fn run(&self, argv: &[&str], input: Option<&[u8]>) -> std::io::Result<Output> {
+        let (program, args) = argv
+            .split_first()
+            .ok_or_else(|| std::io::Error::other("an empty command"))?;
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+            stdin.write_all(bytes)?;
+        }
+        let out = child.wait_with_output()?;
+        let status = out.status.code().unwrap_or_else(|| {
+            use std::os::unix::process::ExitStatusExt;
+            128 + out.status.signal().unwrap_or(0)
+        });
+        Ok(Output {
+            status,
+            stdout: out.stdout,
+            stderr: out.stderr,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_path_is_absolute_and_normal() {
+        for good in ["/usr/local/cpanel", "/etc/apt/sources.list.d/x.list"] {
+            assert!(server_path(Path::new(good)).is_ok(), "{good}");
+        }
+        for bad in [
+            "relative",
+            "/",
+            "/a/../etc",
+            "/a/./b",
+            "/a//b",
+            "/a/",
+            "/a\nb",
+            "",
+        ] {
+            assert!(server_path(Path::new(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_guard_refuses_system_folders_and_whatever_holds_or_lies_in_a_kept_path() {
+        let kept = [PathBuf::from("/home/bob"), PathBuf::from("/var/lib/mysql")];
+        assert!(guard(Path::new("/usr/local/cpanel"), &kept).is_ok());
+        for bad in [
+            "/etc",
+            "/home",
+            "/home/bob",
+            "/home/bob/public_html/x",
+            "/var/lib/mysql/psa",
+            "/var/lib",
+        ] {
+            assert!(guard(Path::new(bad), &kept).is_err(), "{bad}");
+        }
+        assert!(!related(Path::new("/home/bo"), Path::new("/home/bob")));
+    }
+
+    #[test]
+    fn names_given_to_programs_are_checked() {
+        assert!(valid_unit("cpanel.service").is_ok());
+        assert!(valid_unit("getty@tty1.service").is_ok());
+        assert!(valid_unit("-x").is_err());
+        assert!(valid_unit("a b").is_err());
+        assert!(valid_unit("cpanel*").is_err());
+        assert!(valid_package("ea-apache24-mod_ssl").is_ok());
+        assert!(valid_package("libstdc++6").is_ok());
+        assert!(valid_package("-y").is_err());
+        assert!(valid_package("cpanel-*").is_err());
+        assert!(valid_package("a;b").is_err());
+    }
+
+    #[test]
+    fn the_package_tool_follows_the_system() {
+        assert_eq!(Packager::of("ubuntu").unwrap(), Packager::Apt);
+        assert_eq!(Packager::of("almalinux").unwrap(), Packager::Dnf);
+        assert!(Packager::of("arch").is_err());
+        assert!(is_database_server_package("MariaDB-server"));
+        assert!(is_database_server_package("mariadb-server-10.11"));
+        assert!(!is_database_server_package("cpanel-perl-536"));
+    }
+}
