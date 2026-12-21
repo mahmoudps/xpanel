@@ -1,0 +1,1026 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::inplace::model::{
+    Certificate, Database, DatabaseUser, Detection, Domain, Feature, Forwarder, FtpUser, Grant,
+    Inventory, Limit, Mailbox, OsFacts, Output, Panel, Retired, Stack,
+};
+use crate::inplace::panels::fixture::{Fixture, account};
+
+fn ok(stdout: impl Into<String>) -> Output {
+    Output {
+        status: 0,
+        stdout: stdout.into().into_bytes(),
+        stderr: Vec::new(),
+    }
+}
+
+fn failed() -> Output {
+    Output {
+        status: 1,
+        stdout: Vec::new(),
+        stderr: b"refused\n".to_vec(),
+    }
+}
+
+fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
+const INFO_ID: &str = "0b4c9e0e-6a5f-4f57-9c43-2b1b8f0d1a01";
+const SALES_ID: &str = "7d1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b";
+
+/// An address book and a calendar of a principal in Radicale's store, as xPanel keeps them.
+fn address_book(fx: &Fixture, principal: &str, cards: usize) {
+    let root = format!("/home/bob/.caldav/collection-root/{principal}");
+    fx.file(
+        &format!("{root}/addressbook/.Radicale.props"),
+        "{\"tag\": \"VADDRESSBOOK\"}",
+    )
+    .file(
+        &format!("{root}/calendar/.Radicale.props"),
+        "{\"tag\": \"VCALENDAR\"}",
+    )
+    .file(&format!("{root}/calendar/event.ics"), "");
+    for n in 0..cards {
+        fx.file(&format!("{root}/addressbook/{n}.vcf"), "");
+    }
+}
+
+/// Roundcube's count of contacts for each user, in the database HestiaCP names `roundcube`.
+fn roundcube(statement: &str, rows: &[(&str, u64)]) -> Option<Output> {
+    if !statement.starts_with("SELECT HEX(u.username)") {
+        return None;
+    }
+    if !statement.contains("FROM `roundcube`.users") {
+        return Some(failed());
+    }
+    let text: String = rows
+        .iter()
+        .map(|(u, n)| format!("{}\t{n}\n", hex::encode_upper(u)))
+        .collect();
+    Some(ok(text))
+}
+
+fn plan_of(accounts: Vec<Account>, notices: Vec<Notice>) -> Plan {
+    Plan {
+        detection: Detection {
+            panel: Panel::Cpanel,
+            panel_version: None,
+            also_present: Vec::new(),
+            os: OsFacts {
+                id: "almalinux".to_owned(),
+                version_id: "9.4".to_owned(),
+                supported: true,
+                container: None,
+            },
+            stack: Stack::default(),
+            free_bytes: Vec::new(),
+            ports: Vec::new(),
+            database: None,
+        },
+        inventory: Inventory {
+            accounts,
+            packages: Vec::new(),
+            settings_files: Vec::new(),
+        },
+        adopted: Vec::new(),
+        converted: Vec::new(),
+        retired: Retired::default(),
+        notices,
+        refusals: Vec::new(),
+        needed_bytes: 0,
+    }
+}
+
+fn domain(name: &str, kind: &str, parent: Option<&str>, root: Option<&str>) -> Domain {
+    Domain {
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+        parent: parent.map(str::to_owned),
+        doc_root: root.map(PathBuf::from),
+        wildcard: false,
+        php: None,
+        dkim_selector: None,
+    }
+}
+
+fn mailbox(
+    address: &str,
+    maildir: &str,
+    quota_mb: Option<u64>,
+    messages: Option<u64>,
+    responder: bool,
+) -> Mailbox {
+    Mailbox {
+        address: address.to_owned(),
+        maildir: PathBuf::from(maildir),
+        password: None,
+        quota_bytes: quota_mb.map(|q| q << 20),
+        messages,
+        autoresponder: responder,
+    }
+}
+
+fn db_user(
+    name: &str,
+    xpanel: Option<&str>,
+    host: &str,
+    plugin: &str,
+    grants: &[(&str, &[&str])],
+) -> DatabaseUser {
+    DatabaseUser {
+        name: name.to_owned(),
+        xpanel_name: xpanel.map(str::to_owned),
+        host: host.to_owned(),
+        plugin: plugin.to_owned(),
+        grants: grants
+            .iter()
+            .map(|(db, p)| Grant {
+                database: (*db).to_owned(),
+                privileges: p.iter().map(|s| (*s).to_owned()).collect(),
+            })
+            .collect(),
+    }
+}
+
+fn limit(name: &str, value: &str, xpanel: Option<&str>) -> Limit {
+    Limit {
+        source_name: name.to_owned(),
+        source_value: value.to_owned(),
+        xpanel_name: xpanel.map(str::to_owned),
+    }
+}
+
+/// The source accounts: one with an item of every kind in every state it can take, one that xPanel
+/// named again, and one xPanel does not hold.
+fn mapped_plan() -> Plan {
+    let mut bob = account("bob");
+    bob.owner = Some("resel".to_owned());
+    bob.shell = "full".to_owned();
+    bob.limits = vec![
+        limit("MAXADDON", "5", Some("addonDomains")),
+        limit("QUOTA", "1024", Some("diskMb")),
+        limit("MAXLST", "2", None),
+        limit("MAXSQL", "unlimited", Some("databases")),
+        limit("MAXFTP", "3", Some("ftpAccounts")),
+    ];
+    bob.features = vec![
+        Feature {
+            source_name: "cron".to_owned(),
+            enabled: true,
+            xpanel_name: Some("cron-jobs".to_owned()),
+        },
+        Feature {
+            source_name: "ssh".to_owned(),
+            enabled: true,
+            xpanel_name: Some("terminal".to_owned()),
+        },
+        Feature {
+            source_name: "lists".to_owned(),
+            enabled: false,
+            xpanel_name: None,
+        },
+    ];
+    bob.domains = vec![
+        domain(
+            "example.test",
+            "primary",
+            None,
+            Some("/home/bob/public_html"),
+        ),
+        domain(
+            "shop.test",
+            "addon",
+            Some("example.test"),
+            Some("/home/bob/public_html/shop"),
+        ),
+        domain("old.test", "redirect", Some("example.test"), None),
+        domain(
+            "gone.test",
+            "addon",
+            Some("example.test"),
+            Some("/home/bob/gone"),
+        ),
+    ];
+    bob.mailboxes = vec![
+        mailbox(
+            "info@example.test",
+            "/home/bob/mail/example.test/info",
+            Some(250),
+            Some(3),
+            true,
+        ),
+        mailbox(
+            "sales@example.test",
+            "/home/bob/mail/example.test/sales",
+            None,
+            Some(5),
+            true,
+        ),
+        mailbox(
+            "lost@example.test",
+            "/home/bob/mail/example.test/lost",
+            Some(10),
+            Some(0),
+            false,
+        ),
+    ];
+    bob.forwarders = vec![
+        Forwarder {
+            address: "team@example.test".to_owned(),
+            to: vec!["a@x.test".to_owned()],
+        },
+        Forwarder {
+            address: "info2@example.test".to_owned(),
+            to: vec!["b@x.test".to_owned()],
+        },
+        Forwarder {
+            address: "missing@example.test".to_owned(),
+            to: vec!["d@x.test".to_owned()],
+        },
+    ];
+    bob.databases = vec![
+        Database {
+            name: "bob_wp".to_owned(),
+            xpanel_name: None,
+            engine: "mariadb".to_owned(),
+        },
+        Database {
+            name: "bob-shop".to_owned(),
+            xpanel_name: Some("bob_shop".to_owned()),
+            engine: "mariadb".to_owned(),
+        },
+        Database {
+            name: "bob_old".to_owned(),
+            xpanel_name: None,
+            engine: "mariadb".to_owned(),
+        },
+    ];
+    bob.database_users = vec![
+        db_user(
+            "bob_wp",
+            None,
+            "localhost",
+            "mysql_native_password",
+            &[("bob_wp", &["ALL"]), ("bob-shop", &["SELECT"])],
+        ),
+        db_user(
+            "bob-ro",
+            Some("bob_ro"),
+            "localhost",
+            "ed25519",
+            &[("bob_old", &["SELECT"])],
+        ),
+        db_user("bob_gone", None, "%", "mysql_native_password", &[]),
+    ];
+    bob.ftp_users = vec![
+        FtpUser {
+            name: "bob_ftp".to_owned(),
+            home: PathBuf::from("/home/bob/public_html/shop"),
+            password: None,
+        },
+        FtpUser {
+            name: "bob_up".to_owned(),
+            home: PathBuf::from("/home/bob/uploads"),
+            password: None,
+        },
+        FtpUser {
+            name: "bob_x".to_owned(),
+            home: PathBuf::from("/home/bob"),
+            password: None,
+        },
+    ];
+    bob.cron_jobs = vec![
+        "*/5 * * * * php cron.php".to_owned(),
+        "0 3 * * * php nightly.php".to_owned(),
+        "0 4 * * * php gone.php".to_owned(),
+    ];
+    bob.zones = vec!["example.test".to_owned(), "shop.test".to_owned()];
+    bob.backups = vec![
+        PathBuf::from("/backup/bob.2026-12-01.tar"),
+        PathBuf::from("/home/bob/backup-12.1.2026_10-00-00_bob.tar.gz"),
+        PathBuf::from("/backup/bob.2026-11-01.tar"),
+    ];
+    bob.certificates = vec![
+        Certificate {
+            domain: "example.test".to_owned(),
+            path: PathBuf::new(),
+            not_after: Some("2027-03-01T12:00:00Z".to_owned()),
+        },
+        Certificate {
+            domain: "blog.example.test".to_owned(),
+            path: PathBuf::new(),
+            not_after: Some("2026-12-30T00:00:00Z".to_owned()),
+        },
+        Certificate {
+            domain: "gone.test".to_owned(),
+            path: PathBuf::new(),
+            not_after: None,
+        },
+    ];
+    let mut web = account("web-user");
+    web.xpanel_user = Some("webuser".to_owned());
+    let mut gone = account("gone");
+    gone.domains = vec![domain("gone-site.test", "primary", None, None)];
+    plan_of(
+        vec![bob, web, gone],
+        vec![Notice {
+            code: "mailbox-skipped".to_owned(),
+            message: "the mailbox lost@example.test has a name xPanel cannot keep".to_owned(),
+            subject: Some("bob".to_owned()),
+        }],
+    )
+}
+
+fn data(v: Value) -> String {
+    json!({ "status": 200, "data": v }).to_string()
+}
+
+/// xPanel's saved state after the cutover, as `xwhmapi` and `xuapi` give it, and the database and
+/// mail servers' own answers.
+fn xpanel_server() -> Fixture {
+    let mut fx = Fixture::new();
+    fx.answer(&["xwhmapi", "GET", "/api/plans"], &data(json!({"plans": [{
+            "id": "p1", "featureListId": "f1",
+            "resources": {"diskMb": 2048, "bandwidthMbMonth": "unlimited"},
+            "caps": {"addonDomains": 5, "databases": "unlimited"}}]})))
+        .answer(&["xwhmapi", "GET", "/api/feature-lists"], &data(json!({"featureLists": [{"id": "f1", "disabled": ["terminal"]}]})))
+        .answer(&["xwhmapi", "GET", "/api/resellers"], &data(json!({"resellers": [{"id": "r1", "username": "resel"}]})))
+        .answer(&["xwhmapi", "GET", "/api/dns/zones"], &data(json!({"zones": [
+            {"accountId": "a1", "name": "example.test"}, {"accountId": "a9", "name": "shop.test"}]})))
+        .answer(&["xwhmapi", "GET", "/api/mail/forwarders"], &data(json!({"forwarders": [
+            {"accountId": "a1", "sourceAddress": "team@example.test", "destinations": ["A@x.test"]},
+            {"accountId": "a1", "sourceAddress": "info2@example.test", "destinations": ["c@x.test"]},
+            {"accountId": "a2", "sourceAddress": "missing@example.test", "destinations": ["d@x.test"]}]})))
+        .answer(&["xwhmapi", "GET", "/api/accounts/bob"], &data(json!({
+            "account": {"id": "a1", "username": "bob", "ownerId": "r1", "shell": "jailed", "planId": "p1"},
+            "domains": [
+                {"id": "d1", "name": "example.test", "kind": "primary", "parentId": null, "docRoot": "public_html", "redirect": null},
+                {"id": "d2", "name": "shop.test", "kind": "addon", "parentId": "d1", "docRoot": "/home/bob/shop", "redirect": null},
+                {"id": "d3", "name": "old.test", "kind": "addon", "parentId": "d1", "docRoot": null, "redirect": {"to": "https://example.test/"}}]})))
+        .answer(&["xwhmapi", "GET", "/api/accounts/webuser"], &data(json!({
+            "account": {"id": "a2", "username": "webuser", "ownerId": "r1", "shell": "none", "planId": null}, "domains": []})))
+        .answer_with(&["xwhmapi", "GET", "/api/accounts/gone"], |_, _| Output {
+            status: 3,
+            stdout: json!({"status": 404, "error": {"code": "not_found", "message": "no such account"}}).to_string().into_bytes(),
+            stderr: Vec::new(),
+        })
+        .answer(&["xwhmapi", "GET", "/api/accounts/bob/ssl"], &data(json!({"certificates": [
+            {"names": ["example.test", "www.example.test"], "notAfter": "2027-03-01T12:00:00Z"},
+            {"names": ["*.example.test"], "notAfter": "2027-06-01T00:00:00Z"}]})))
+        .answer(&["xwhmapi", "GET", "/api/service-users", "accountId=a1"], &data(json!({"serviceUsers": [
+            {"id": INFO_ID, "login": "info@example.test", "services": {"email": true, "ftp": false}, "mailboxQuotaMb": 250},
+            {"id": SALES_ID, "login": "sales@example.test", "services": {"email": true}, "mailboxQuotaMb": 100},
+            {"login": "bob_ftp", "services": {"ftp": true}, "ftpDir": "public_html/shop/"},
+            {"login": "bob_up", "services": {"ftp": true}, "ftpDir": "/up"}]})))
+        .answer(&["xwhmapi", "GET", "/api/databases", "accountId=a1"], &data(json!({
+            "databases": [{"name": "bob_wp"}, {"name": "bob_shop"}],
+            "databaseUsers": [{"name": "bob_wp"}, {"name": "bob_ro"}]})))
+        .answer(&["xwhmapi", "GET", "/api/mail/autoresponders", "accountId=a1"], &data(json!({"autoresponders": [{"address": "INFO@example.test"}]})))
+        .answer(&["xuapi", "--user=bob", "GET", "/api/account/cron"], &data(json!({"jobs": [
+            {"schedule": "*/5 * * * *", "command": "php cron.php", "enabled": true},
+            {"schedule": "0 3 * * *", "command": "php nightly.php", "enabled": false}]})))
+        .answer(&["xwhmapi"], &data(json!({})))
+        .answer(&["xuapi"], &data(json!({})))
+        .answer_with(&["mariadb"], |args, _| {
+            assert!(args.iter().any(|a| a == XPANEL_DB_SIGN_IN), "xPanel's own sign-in");
+            let statement = arg_after(args, "-e").unwrap_or("");
+            let row = |u: &str, h: &str, p: &str| format!("{}\t{}\t{p}\n", hex::encode_upper(u), hex::encode_upper(h));
+            if let Some(answer) = roundcube(statement, &[("info@example.test", 4), ("sales@example.test", 2)]) {
+                return answer;
+            }
+            match statement {
+                s if s.contains("FROM mysql.user") => ok(row("bob_wp", "localhost", "mysql_native_password") + &row("bob_ro", "localhost", "mysql_native_password")),
+                "SHOW GRANTS FOR 'bob_wp'@'localhost'" => ok("GRANT USAGE ON *.* TO `bob_wp`@`localhost`\nGRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`localhost`\nGRANT SELECT, INSERT ON `bob\\_shop`.* TO `bob_wp`@`localhost`\n"),
+                "SHOW GRANTS FOR 'bob_ro'@'localhost'" => ok("GRANT USAGE ON *.* TO `bob_ro`@`localhost`\nGRANT SELECT ON `bob\\_shop`.* TO `bob_ro`@`localhost`\n"),
+                _ => failed(),
+            }
+        })
+        .answer_with(&["doveadm", "-f", "flow", "mailbox", "status", "-u"], |args, _| match args[6].as_str() {
+            "info@example.test" => ok("mailbox=INBOX messages=2\nmailbox=Sent messages=1\n"),
+            "sales@example.test" => ok("mailbox=INBOX messages=2\n"),
+            _ => failed(),
+        });
+    fx
+}
+
+#[test]
+fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
+    let fx = xpanel_server();
+    address_book(&fx, INFO_ID, 4);
+    address_book(&fx, SALES_ID, 1);
+    fx.file("/home/bob/backups/cpanel/bob.2026-12-01.tar", "")
+        .file("/home/bob/backup-12.1.2026_10-00-00_bob.tar.gz", "");
+    let rows = mapping(&fx, &mapped_plan()).expect("mapping");
+    let by: BTreeMap<(String, String, String), &Mapping> = rows
+        .iter()
+        .map(|r| ((r.account.clone(), r.kind.clone(), r.subject.clone()), r))
+        .collect();
+    assert_eq!(by.len(), rows.len(), "one row per item");
+    let state = |account: &str, kind: &str, subject: &str| {
+        by.get(&(account.to_owned(), kind.to_owned(), subject.to_owned()))
+            .map(|r| r.state)
+            .unwrap_or_else(|| panic!("no row {account} {kind} {subject}"))
+    };
+    use MappingState::{Converted as C, NotCarried as N, Same as S};
+    for (account, kind, subject, want) in [
+        ("bob", "account", "bob", S),
+        ("web-user", "account", "web-user", C),
+        ("gone", "account", "gone", N),
+        ("bob", "owner", "bob", S),
+        ("web-user", "owner", "web-user", C),
+        ("bob", "shell", "bob", C),
+        ("web-user", "shell", "web-user", S),
+        ("bob", "limit", "MAXADDON", S),
+        ("bob", "limit", "QUOTA", C),
+        ("bob", "limit", "MAXLST", N),
+        ("bob", "limit", "MAXSQL", S),
+        ("bob", "limit", "MAXFTP", N),
+        ("bob", "feature", "cron", S),
+        ("bob", "feature", "ssh", N),
+        ("bob", "feature", "lists", N),
+        ("bob", "domain", "example.test", S),
+        ("bob", "domain", "shop.test", C),
+        ("bob", "domain", "old.test", S),
+        ("bob", "domain", "gone.test", N),
+        ("gone", "domain", "gone-site.test", N),
+        ("bob", "mailbox", "info@example.test", S),
+        ("bob", "mailbox", "sales@example.test", N),
+        ("bob", "mailbox", "lost@example.test", N),
+        ("bob", "quota", "info@example.test", S),
+        ("bob", "quota", "sales@example.test", C),
+        ("bob", "autoresponder", "info@example.test", S),
+        ("bob", "autoresponder", "sales@example.test", N),
+        ("bob", "forwarder", "team@example.test", S),
+        ("bob", "forwarder", "info2@example.test", C),
+        ("bob", "forwarder", "missing@example.test", N),
+        ("bob", "database", "bob_wp", S),
+        ("bob", "database", "bob-shop", C),
+        ("bob", "database", "bob_old", N),
+        ("bob", "database-user", "bob_wp@localhost", S),
+        ("bob", "database-user", "bob-ro@localhost", C),
+        ("bob", "database-user", "bob_gone@%", N),
+        ("bob", "grant", "bob_wp@localhost on bob_wp", S),
+        ("bob", "grant", "bob_wp@localhost on bob-shop", C),
+        ("bob", "grant", "bob-ro@localhost on bob_old", N),
+        ("bob", "ftp", "bob_ftp", S),
+        ("bob", "ftp", "bob_up", C),
+        ("bob", "ftp", "bob_x", N),
+        ("bob", "cron", "*/5 * * * * php cron.php", S),
+        ("bob", "cron", "0 3 * * * php nightly.php", C),
+        ("bob", "cron", "0 4 * * * php gone.php", N),
+        ("bob", "zone", "example.test", S),
+        ("bob", "zone", "shop.test", N),
+        ("bob", "certificate", "example.test", S),
+        ("bob", "certificate", "blog.example.test", C),
+        ("bob", "certificate", "gone.test", N),
+        ("bob", "webmail", "info@example.test", S),
+        ("bob", "webmail", "sales@example.test", N),
+        ("bob", "backup", "/backup/bob.2026-12-01.tar", C),
+        (
+            "bob",
+            "backup",
+            "/home/bob/backup-12.1.2026_10-00-00_bob.tar.gz",
+            S,
+        ),
+        ("bob", "backup", "/backup/bob.2026-11-01.tar", N),
+    ] {
+        assert_eq!(
+            state(account, kind, subject),
+            want,
+            "{account} {kind} {subject}"
+        );
+    }
+    let row = |account: &str, kind: &str, subject: &str| {
+        by[&(account.to_owned(), kind.to_owned(), subject.to_owned())]
+    };
+    let lost = row("bob", "mailbox", "lost@example.test");
+    assert!(
+        lost.note
+            .as_deref()
+            .is_some_and(|n| n.starts_with("mailbox-skipped: ")),
+        "the review's code is the note"
+    );
+    let sales = row("bob", "mailbox", "sales@example.test");
+    assert_eq!(
+        (sales.source.as_deref(), sales.xpanel.as_deref()),
+        (Some("5 messages"), Some("2 messages"))
+    );
+    let renamed = row("bob", "database", "bob-shop");
+    assert_eq!(renamed.xpanel.as_deref(), Some("bob_shop"));
+    let grant = row("bob", "grant", "bob_wp@localhost on bob_wp");
+    assert_eq!(grant.source, grant.xpanel, "ALL is ALL PRIVILEGES");
+    let plugin = row("bob", "database-user", "bob-ro@localhost");
+    assert_eq!(
+        plugin.xpanel.as_deref(),
+        Some("bob_ro@localhost mysql_native_password")
+    );
+    let contacts = row("bob", "webmail", "sales@example.test");
+    assert_eq!(
+        (contacts.source.as_deref(), contacts.xpanel.as_deref()),
+        (Some("2 contacts"), Some("1 contacts"))
+    );
+    assert_eq!(
+        contacts.note.as_deref(),
+        Some("1 of 2 contacts are not in its address book")
+    );
+    let archive = row("bob", "backup", "/backup/bob.2026-12-01.tar");
+    assert_eq!(
+        archive.xpanel.as_deref(),
+        Some("/home/bob/backups/cpanel/bob.2026-12-01.tar")
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.kind == "webmail" && r.subject == "lost@example.test"),
+        "no webmail user, no row"
+    );
+    let shop = row("bob", "domain", "shop.test");
+    assert_eq!(
+        shop.source.as_deref(),
+        Some("addon, parent example.test, root /home/bob/public_html/shop")
+    );
+    assert_eq!(
+        shop.xpanel.as_deref(),
+        Some("addon, parent example.test, root /home/bob/shop")
+    );
+
+    let critical: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| is_critical(r))
+        .map(|r| (r.kind.as_str(), r.subject.as_str()))
+        .collect();
+    assert!(critical.contains(&("limit", "MAXFTP")));
+    assert!(
+        !critical.contains(&("limit", "MAXLST")),
+        "a limit xPanel has no field for is named, not failed"
+    );
+    for kind in [
+        "feature",
+        "forwarder",
+        "ftp",
+        "cron",
+        "zone",
+        "certificate",
+        "autoresponder",
+    ] {
+        assert!(
+            !critical.iter().any(|(k, _)| *k == kind),
+            "{kind} is reviewed, not failed"
+        );
+    }
+    for kind in [
+        "account",
+        "domain",
+        "mailbox",
+        "database",
+        "database-user",
+        "grant",
+        "webmail",
+        "backup",
+    ] {
+        assert!(
+            critical.iter().any(|(k, _)| *k == kind),
+            "{kind} not carried fails"
+        );
+    }
+    for call in fx.calls() {
+        let reads = match call[0].as_str() {
+            "xwhmapi" => call[1] == "GET",
+            "xuapi" => call[2] == "GET",
+            "mariadb" => arg_after(&call, "-e")
+                .is_some_and(|s| s.starts_with("SELECT ") || s.starts_with("SHOW GRANTS ")),
+            "doveadm" => call[3] == "mailbox" && call[4] == "status",
+            _ => false,
+        };
+        assert!(reads, "the mapping only reads: {call:?}");
+    }
+}
+
+/// The server's tools as the probes call them: curl for sites, portals and mail banners,
+/// openssl for certificates, dig for zones, doveadm and the database client.
+fn probed_server(fx: &mut Fixture, xpanel: bool) {
+    fx.answer(&["hostname", "-I"], "192.0.2.10 2001:db8::10\n")
+        .answer_with(&["curl"], |args, _| {
+            let url = args.last().map(String::as_str).unwrap_or("");
+            let resolve = args.iter().filter(|a| a.contains(":80:")).cloned().collect::<Vec<_>>().join(" ");
+            match url {
+                "http://example.test/" if resolve.ends_with("127.0.0.1") => ok("301 after 1 redirects"),
+                "http://example.test/" => ok("000 after 0 redirects"),
+                "http://blog.example.test/" => ok("200 after 0 redirects"),
+                u if u.starts_with("https://192.0.2.10:2083/") => ok("{\"ok\": true}\n200"),
+                u if u.starts_with("https://192.0.2.10:2087/") => ok("{\"ok\":false}\n503"),
+                u if u.starts_with("https://") => ok("\n000"),
+                "smtp://192.0.2.10:25/" => Output { status: 0, stdout: Vec::new(), stderr: b"* Connected\n< 220 host ESMTP ready\n".to_vec() },
+                _ => Output { status: 7, stdout: Vec::new(), stderr: b"* Failed to connect\n".to_vec() },
+            }
+        })
+        .answer(&["openssl", "s_client"], "-----BEGIN CERTIFICATE-----\nnot a real one\n-----END CERTIFICATE-----\n")
+        .answer_with(&["openssl", "x509"], |_, input| {
+            let given = input.is_some_and(|i| i.starts_with(b"-----BEGIN"));
+            assert!(given, "the certificate s_client gave is read");
+            ok("X509v3 Subject Alternative Name: \n    DNS:*.example.test, DNS:example.test\nnotAfter=Mar  1 12:00:00 2099 GMT\n")
+        })
+        .answer_with(&["dig", "+short", "SOA"], |args, _| {
+            if args[3] == "example.test" { ok("ns1.example.test. hostmaster.example.test. 2026122101 3600 600 1209600 300\n") } else { ok("") }
+        })
+        .answer_with(&["doveadm", "user"], |args, _| if args[2] == "info@example.test" { ok("field\tvalue\n") } else { failed() })
+        .answer_with(&["mariadb"], move |args, input| {
+            assert_eq!(args.iter().any(|a| a == XPANEL_DB_SIGN_IN), xpanel, "the server's sign-in of the pass");
+            let statement = arg_after(args, "-e").unwrap_or("");
+            if let Some(answer) = roundcube(statement, &[("info@example.test", 3), ("none@example.test", 0)]) {
+                return answer;
+            }
+            let h = |s: &str| hex::encode_upper(s);
+            if statement.starts_with("SELECT HEX(s.schema_name)") {
+                let wanted = if xpanel { "bob_shop" } else { "bob-shop" };
+                assert!(statement.contains(&format!("X'{}'", hex::encode(wanted))), "names go as hex: {statement}");
+                return ok(format!("{}\t{}\n{}\t{}\n{}\t\n", h("bob_wp"), h("posts"), h("bob_wp"), h("we`ird"), h(wanted)));
+            }
+            if statement.starts_with("SHOW GRANTS FOR 'bob_wp'@'localhost'") {
+                return ok("GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`localhost`\n");
+            }
+            if args.iter().any(|a| a == "--force") {
+                let script = String::from_utf8_lossy(input.unwrap_or_default()).into_owned();
+                assert!(script.contains("`bob_wp`.`we``ird`"), "backticks doubled: {script}");
+                let rows: Vec<String> = script
+                    .lines()
+                    .map(|l| {
+                        let schema = l.split('\'').nth(1).unwrap_or("");
+                        format!("{schema}\t{}", if l.contains("posts") { 7 } else { 2 })
+                    })
+                    .collect();
+                return ok(rows.join("\n") + "\n");
+            }
+            failed()
+        });
+}
+
+fn probed_plan() -> Plan {
+    let mut bob = account("bob");
+    bob.domains = vec![
+        domain("example.test", "primary", None, None),
+        domain("blog.example.test", "subdomain", Some("example.test"), None),
+        domain("*.example.test", "subdomain", Some("example.test"), None),
+        domain("down.test", "addon", Some("example.test"), None),
+    ];
+    bob.mailboxes = vec![
+        mailbox("info@example.test", "/var/mail/old/info", None, None, false),
+        mailbox("none@example.test", "/var/mail/old/none", None, None, false),
+    ];
+    bob.backups = vec![
+        PathBuf::from("/backup/bob.2026-12-01.tar"),
+        PathBuf::from("/backup/bob.2026-11-01.tar"),
+    ];
+    bob.databases = vec![
+        Database {
+            name: "bob_wp".to_owned(),
+            xpanel_name: None,
+            engine: "mariadb".to_owned(),
+        },
+        Database {
+            name: "bob-shop".to_owned(),
+            xpanel_name: Some("bob_shop".to_owned()),
+            engine: "mariadb".to_owned(),
+        },
+        Database {
+            name: "bob_pg".to_owned(),
+            xpanel_name: None,
+            engine: "postgresql".to_owned(),
+        },
+    ];
+    bob.database_users = vec![db_user(
+        "bob_wp",
+        None,
+        "localhost",
+        "",
+        &[("bob_wp", &["ALL"]), ("bob-shop", &["SELECT"])],
+    )];
+    bob.zones = vec!["example.test".to_owned(), "nozone.test".to_owned()];
+    bob.certificates = vec![
+        Certificate {
+            domain: "example.test".to_owned(),
+            path: PathBuf::new(),
+            not_after: None,
+        },
+        Certificate {
+            domain: "other.test".to_owned(),
+            path: PathBuf::new(),
+            not_after: None,
+        },
+    ];
+    plan_of(vec![bob], Vec::new())
+}
+
+fn find<'a>(checks: &'a [Check], kind: &str, subject: &str) -> &'a Check {
+    checks
+        .iter()
+        .find(|c| c.kind == kind && c.subject == subject)
+        .unwrap_or_else(|| panic!("no {kind} check of {subject}: {checks:?}"))
+}
+
+#[test]
+fn before_the_cutover_each_site_mailbox_and_database_is_probed_as_the_old_panel_serves_it() {
+    let mut fx = Fixture::new();
+    fx.file("/usr/bin/mariadb", "")
+        .file("/var/mail/old/info/cur/1", "")
+        .file("/var/mail/old/info/new/2", "")
+        .file("/backup/bob.2026-12-01.tar", "")
+        .file("/backup/bob.2026-11-01.tar", "");
+    probed_server(&mut fx, false);
+    let before = probe(&fx, &probed_plan(), Pass::Before).expect("probe");
+    let site = find(&before, "site", "example.test");
+    assert_eq!(
+        (site.state, site.before.as_deref(), site.critical),
+        (CheckState::Passed, Some("301 after 1 redirects"), true)
+    );
+    assert_eq!(
+        find(&before, "site", "blog.example.test").before.as_deref(),
+        Some("200 after 0 redirects")
+    );
+    assert_eq!(
+        find(&before, "site", "down.test").state,
+        CheckState::NotProbed,
+        "no answer before is not a failure"
+    );
+    assert!(
+        !before.iter().any(|c| c.subject.starts_with("*.")),
+        "a wildcard has no address to ask"
+    );
+    assert_eq!(
+        find(&before, "mailbox", "info@example.test")
+            .before
+            .as_deref(),
+        Some("2 messages")
+    );
+    assert_eq!(
+        find(&before, "webmail", "info@example.test")
+            .before
+            .as_deref(),
+        Some("3 contacts")
+    );
+    assert_eq!(
+        find(&before, "webmail", "none@example.test")
+            .before
+            .as_deref(),
+        Some("0 contacts")
+    );
+    assert_eq!(
+        find(&before, "backup", "bob").before.as_deref(),
+        Some("2 archives")
+    );
+    assert_eq!(
+        find(&before, "database", "bob_wp").before.as_deref(),
+        Some("2 tables, 9 rows")
+    );
+    assert_eq!(
+        find(&before, "database", "bob-shop").before.as_deref(),
+        Some("0 tables, 0 rows")
+    );
+    assert!(
+        !before.iter().any(|c| c.subject == "bob_pg"),
+        "PostgreSQL is not counted through MariaDB"
+    );
+    assert!(!before.iter().any(|c| matches!(
+        c.kind.as_str(),
+        "portal" | "tls" | "grant" | "dns" | "smtp" | "imap" | "mail-user"
+    )));
+}
+
+#[test]
+fn after_the_cutover_xpanel_answers_for_what_it_serves_and_compare_names_each_difference() {
+    let mut fx = Fixture::new();
+    fx.file("/usr/bin/mariadb", "")
+        .file("/home/bob/mail/example.test/info/cur/1", "")
+        .file("/home/bob/backups/cpanel/bob.2026-12-01.tar", "");
+    address_book(&fx, INFO_ID, 3);
+    fx.answer(
+        &["xwhmapi", "GET", "/api/accounts/bob"],
+        &data(json!({"account": {"id": "a1"}})),
+    )
+    .answer(
+        &["xwhmapi", "GET", "/api/service-users", "accountId=a1"],
+        &data(json!({"serviceUsers": [
+            {"id": INFO_ID, "login": "info@example.test", "services": {"email": true}},
+            {"id": "../../etc", "login": "none@example.test", "services": {"email": true}}]})),
+    );
+    probed_server(&mut fx, true);
+    let plan = probed_plan();
+    let after = probe(&fx, &plan, Pass::After).expect("probe");
+    assert_eq!(
+        find(&after, "mailbox", "info@example.test")
+            .after
+            .as_deref(),
+        Some("1 messages"),
+        "counted in its new folder"
+    );
+    assert_eq!(
+        find(&after, "database", "bob-shop").after.as_deref(),
+        Some("0 tables, 0 rows"),
+        "found by its new name"
+    );
+    assert_eq!(
+        find(&after, "webmail", "info@example.test")
+            .after
+            .as_deref(),
+        Some("3 contacts"),
+        "the vCards of its address book"
+    );
+    assert_eq!(
+        find(&after, "webmail", "none@example.test").state,
+        CheckState::Failed,
+        "a principal that is not an id is never made a path"
+    );
+    let backups = find(&after, "backup", "bob");
+    assert_eq!(
+        (backups.after.as_deref(), backups.critical),
+        (Some("1 archives"), true),
+        "one archive is gone"
+    );
+    assert_eq!(find(&after, "site", "down.test").state, CheckState::Failed);
+    let portal = find(&after, "portal", "xPanel on 2083");
+    assert_eq!((portal.state, portal.critical), (CheckState::Passed, true));
+    assert_eq!(
+        find(&after, "portal", "xWHM on 2087").state,
+        CheckState::Failed
+    );
+    assert_eq!(
+        find(&after, "portal", "xMail on 2096").state,
+        CheckState::Failed
+    );
+    let tls = find(&after, "tls", "example.test");
+    assert_eq!((tls.state, tls.critical), (CheckState::Passed, false));
+    assert_eq!(
+        find(&after, "tls", "other.test").state,
+        CheckState::Failed,
+        "the names do not cover it"
+    );
+    let grant = find(&after, "grant", "bob_wp@localhost");
+    assert_eq!(grant.state, CheckState::Failed);
+    assert_eq!(grant.detail.as_deref(), Some("no grant on bob_shop"));
+    assert_eq!(
+        find(&after, "dns", "example.test").state,
+        CheckState::Passed
+    );
+    assert_eq!(find(&after, "dns", "nozone.test").state, CheckState::Failed);
+    assert_eq!(
+        find(&after, "mail-user", "info@example.test").state,
+        CheckState::Passed
+    );
+    assert_eq!(
+        find(&after, "smtp", "192.0.2.10").after.as_deref(),
+        Some("220 host ESMTP ready")
+    );
+    assert_eq!(find(&after, "imap", "192.0.2.10").state, CheckState::Failed);
+    assert_eq!(
+        probe(&fx, &plan, Pass::Final).expect("final").len(),
+        after.len(),
+        "the final pass checks the same"
+    );
+
+    let before = vec![
+        Check {
+            kind: "site".to_owned(),
+            subject: "example.test".to_owned(),
+            state: CheckState::Passed,
+            critical: true,
+            before: Some("301 after 1 redirects".to_owned()),
+            after: None,
+            detail: None,
+        },
+        Check {
+            kind: "site".to_owned(),
+            subject: "down.test".to_owned(),
+            state: CheckState::NotProbed,
+            critical: true,
+            before: None,
+            after: None,
+            detail: None,
+        },
+        Check {
+            kind: "mailbox".to_owned(),
+            subject: "info@example.test".to_owned(),
+            state: CheckState::Passed,
+            critical: true,
+            before: Some("2 messages".to_owned()),
+            after: None,
+            detail: None,
+        },
+        Check {
+            kind: "database".to_owned(),
+            subject: "bob_wp".to_owned(),
+            state: CheckState::Passed,
+            critical: true,
+            before: Some("2 tables, 9 rows".to_owned()),
+            after: None,
+            detail: None,
+        },
+        Check {
+            kind: "database".to_owned(),
+            subject: "bob_gone".to_owned(),
+            state: CheckState::Passed,
+            critical: true,
+            before: Some("1 tables, 1 rows".to_owned()),
+            after: None,
+            detail: None,
+        },
+        Check {
+            kind: "webmail".to_owned(),
+            subject: "info@example.test".to_owned(),
+            state: CheckState::Passed,
+            critical: true,
+            before: Some("3 contacts".to_owned()),
+            after: None,
+            detail: None,
+        },
+        Check {
+            kind: "backup".to_owned(),
+            subject: "bob".to_owned(),
+            state: CheckState::Passed,
+            critical: true,
+            before: Some("2 archives".to_owned()),
+            after: None,
+            detail: None,
+        },
+    ];
+    let compared = compare(&before, &after);
+    assert_eq!(
+        find(&compared, "site", "example.test").state,
+        CheckState::Passed
+    );
+    assert_eq!(
+        find(&compared, "site", "down.test").state,
+        CheckState::NotProbed,
+        "never counted as passed"
+    );
+    let mail = find(&compared, "mailbox", "info@example.test");
+    assert_eq!(
+        (mail.state, mail.detail.as_deref()),
+        (
+            CheckState::Failed,
+            Some("2 messages before, 1 messages now")
+        )
+    );
+    assert_eq!(
+        find(&compared, "database", "bob_wp").state,
+        CheckState::Passed
+    );
+    assert_eq!(
+        find(&compared, "webmail", "info@example.test").state,
+        CheckState::Passed
+    );
+    let lost = find(&compared, "backup", "bob");
+    assert_eq!(
+        (lost.state, lost.detail.as_deref()),
+        (
+            CheckState::Failed,
+            Some("2 archives before, 1 archives now")
+        )
+    );
+    assert_eq!(
+        find(&compared, "database", "bob_gone").state,
+        CheckState::Failed
+    );
+    assert!(find(&compared, "database", "bob_gone").critical);
+    assert_eq!(
+        find(&compared, "portal", "xPanel on 2083").state,
+        CheckState::Passed,
+        "checks of xPanel alone are kept"
+    );
+    assert!(
+        !compared.iter().any(|c| c.subject == "blog.example.test"),
+        "a site not probed before is not compared"
+    );
+}
+
+#[test]
+fn certificate_names_and_dates_are_read_as_openssl_prints_them() {
+    assert!(covers("*.example.test", "www.example.test"));
+    assert!(!covers("*.example.test", "example.test"));
+    assert!(!covers("*.example.test", "a.b.example.test"));
+    assert!(covers("example.test", "EXAMPLE.test"));
+    assert_eq!(
+        not_after("Mar  1 12:00:00 2027 GMT"),
+        Some((2027, 3, 1, 12, 0, 0))
+    );
+    assert_eq!(not_after("garbage"), None);
+    assert!(not_after("Jan  1 00:00:00 2000 GMT") < Some(now()));
+    assert_eq!(
+        parse_grant("GRANT SELECT, INSERT ON `we``ird\\_db`.* TO `u`@`localhost`"),
+        Some((
+            "we`ird_db".to_owned(),
+            vec!["SELECT".to_owned(), "INSERT".to_owned()]
+        ))
+    );
+    assert_eq!(
+        privileges(&["select".to_owned(), "ALL".to_owned(), "SELECT".to_owned()]),
+        "ALL PRIVILEGES, SELECT"
+    );
+}

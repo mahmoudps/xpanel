@@ -1,0 +1,108 @@
+{
+  "bytes": 0,
+  "plan": {
+    "format": "cpanel",
+    "sourceUsername": "bob",
+    "account": {
+      "username": "bob",
+      "primaryDomain": "example.test",
+      "sourcePlan": "Gold",
+      "diskQuotaMb": 1024,
+      "bandwidthMbMonth": 0,
+      "caps": { "addonDomains": 5, "subdomains": "unlimited" },
+      "suspended": false,
+      "passwordResetRequired": false,
+      "authString": "$6$placeholder$placeholder",
+      "limits": [
+        { "sourceName": "MAXADDON", "sourceValue": "5", "xpanelName": "addonDomains" },
+        { "sourceName": "QUOTA", "sourceValue": "1024", "xpanelName": "diskMb" },
+        { "sourceName": "MAXLST", "sourceValue": "2", "xpanelName": null }
+      ],
+      "features": [
+        { "sourceName": "cron", "enabled": true, "xpanelName": "cron-jobs" },
+        { "sourceName": "lists", "enabled": false, "xpanelName": null }
+      ],
+      "shell": "full",
+      "owner": "resel"
+    },
+    "domains": [
+      { "name": "example.test", "kind": "primary", "parent": null, "docRoot": "public_html", "phpVersion": "8.2", "wildcard": false, "redirect": null },
+      { "name": "shop.test", "kind": "addon", "parent": "example.test", "docRoot": "public_html/shop", "redirect": null },
+      { "name": "blog.example.test", "kind": "subdomain", "parent": "example.test", "docRoot": "/home/bob/public_html/blog" },
+      { "name": "alias.test", "kind": "alias", "parent": "example.test", "docRoot": null },
+      { "name": "old.test", "kind": "addon", "parent": "example.test", "docRoot": "public_html/old", "redirect": { "to": "https://example.test/", "code": 301, "keepPath": false } },
+      { "name": "../evil", "kind": "addon", "parent": "example.test", "docRoot": "public_html" },
+      { "name": "bad-root.test", "kind": "addon", "parent": "example.test", "docRoot": "../../etc" }
+    ],
+    "databases": [
+      { "sourceName": "bob_wp", "name": "bob_wp" },
+      { "sourceName": "bob-shop", "name": "bob_shop" }
+    ],
+    "dbUsers": [
+      {
+        "sourceName": "bob_wp",
+        "name": "bob_wp",
+        "hosts": ["localhost", "10.0.0.%"],
+        "grants": [
+          { "database": "bob_wp", "privileges": ["ALL PRIVILEGES"] },
+          { "database": "bob_shop", "privileges": ["SELECT"] }
+        ],
+        "passwordResetRequired": false
+      }
+    ],
+    "dnsZones": [
+      {
+        "zone": "example.test",
+        "records": [
+          { "name": "default._domainkey", "type": "TXT", "ttl": 300, "content": "v=DKIM1; p=placeholder", "priority": null },
+          { "name": "www", "type": "A", "ttl": 300, "content": "192.0.2.10", "priority": null }
+        ]
+      },
+      {
+        "zone": "shop.test",
+        "records": [
+          { "name": "x1._domainkey.shop.test.", "type": "TXT", "ttl": 300, "content": "v=DKIM1; p=placeholder", "priority": null }
+        ]
+      }
+    ],
+    "mailboxes": [
+      { "address": "info@example.test", "quotaMb": 250, "maildir": "mail/example.test/info", "hasMaildir": true, "passwordResetRequired": false, "authString": "$1$placeholder$placeholder" },
+      { "address": "sales@example.test", "quotaMb": 0, "maildir": "mail/example.test/sales", "hasMaildir": true, "passwordResetRequired": true },
+      { "address": "bad@../x", "quotaMb": 0, "maildir": "mail/x", "hasMaildir": true }
+    ],
+    "ftpAccounts": [
+      { "login": "bob_ftp", "ftpDir": "public_html/shop", "passwordResetRequired": false, "authString": "$6$placeholder$placeholder" },
+      { "login": "escape", "ftpDir": "../../etc", "passwordResetRequired": false }
+    ],
+    "dkimKept": ["example.test"],
+    "mail": [
+      { "domain": "example.test", "default": null, "forwarders": [ { "local": "team", "to": ["owner@other.test", "not an address"] } ] }
+    ],
+    "autoresponders": [
+      { "address": "info@example.test", "enabled": true, "subject": "Away", "body": "Back soon", "htmlBody": false, "startDate": null, "endDate": null, "replyIntervalHours": 24 }
+    ],
+    "certificates": [
+      { "names": ["example.test", "www.example.test"], "domain": "example.test", "notAfter": "2027-03-01T12:00:00Z", "hasKey": true }
+    ],
+    "cronJobs": [
+      { "schedule": "*/5 * * * *", "command": "php /home/bob/public_html/cron.php" }
+    ],
+    "warnings": []
+  },
+  "unmapped": [
+    { "tag": "lists", "code": "mailing-list-skipped", "message": "the mailing list team-list@example.test is not carried" }
+  ],
+  "adopt": {
+    "home": "/home/bob",
+    "maildirs": [
+      { "address": "info@example.test", "path": "/home/bob/mail/example.test/info" },
+      { "address": "sales@example.test", "path": "/home/bob/mail/.sales@example_test" }
+    ],
+    "databases": [
+      { "name": "bob_wp", "engine": "mariadb" },
+      { "name": "bob-shop", "engine": "mariadb" }
+    ],
+    "certificates": ["/var/cpanel/ssl/apache_tls/example.test/combined"],
+    "edits": []
+  }
+}

@@ -1,0 +1,2079 @@
+//! Phase 0 of an in-place migration (section 18.3): what the server runs, every account it hosts
+//! and the plan of the run, read without changing anything. Each panel's module holds what that
+//! panel installs and owns and how it lists its accounts; an account's details come from the
+//! release's live reader, `xpanel-agent inplace-read`, so no panel record is parsed twice.
+
+pub mod cpanel;
+pub mod cyberpanel;
+pub mod directadmin;
+pub mod generic;
+pub mod hestia;
+pub mod plesk;
+pub mod stack;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::error::{LifecycleError, Result};
+use crate::inplace::checks;
+use crate::inplace::model::{
+    Account, Certificate, Database, DatabaseServer, DatabaseUser, Detection, Domain, Feature,
+    Forwarder, FreeSpace, FtpUser, Grant, HashScheme, Host, Inventory, Limit, Mailbox, Notice,
+    OsFacts, Output, Panel, PanelFacts, Plan, PlanItem, PortUse, Retired,
+};
+
+/// The ports xPanel takes, and what listens on them is named in the plan.
+pub const PORTS: [u16; 11] = [80, 443, 25, 465, 587, 993, 995, 53, 2083, 2087, 2096];
+
+/// The filesystems the migration writes to: free space is read for each.
+const SPACE_PATHS: [&str; 3] = ["/", "/home", "/var"];
+
+/// The panels told by their marker files, in the order they are named when several are present.
+const MARKED: [Panel; 5] = [
+    Panel::Cpanel,
+    Panel::Directadmin,
+    Panel::Plesk,
+    Panel::Hestia,
+    Panel::Cyberpanel,
+];
+
+/// Folders of the system itself: never moved, whatever a panel's lists say.
+const SYSTEM_PATHS: &[&str] = &[
+    "/",
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/home",
+    "/lib",
+    "/lib64",
+    "/media",
+    "/mnt",
+    "/opt",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/snap",
+    "/srv",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/lib64",
+    "/usr/local",
+    "/usr/sbin",
+    "/usr/share",
+    "/var",
+    "/var/cache",
+    "/var/lib",
+    "/var/log",
+    "/var/mail",
+    "/var/spool",
+    "/var/www",
+];
+
+/// Units whose running state names the stack beside its packages.
+const STACK_UNITS: &[&str] = &[
+    "apache2",
+    "httpd",
+    "nginx",
+    "lshttpd",
+    "lsws",
+    "openlitespeed",
+    "exim",
+    "exim4",
+    "postfix",
+    "dovecot",
+    "courier-imap",
+    "named",
+    "bind9",
+    "pdns",
+    "firewalld",
+    "csf",
+    "lfd",
+    "ufw",
+    "nftables",
+    "iptables",
+    "netfilter-persistent",
+    "hestia-iptables",
+];
+
+const UNIT_DIRS: [&str; 4] = [
+    "/etc/systemd/system",
+    "/run/systemd/system",
+    "/usr/lib/systemd/system",
+    "/lib/systemd/system",
+];
+
+/// What `panel` installs and owns.
+pub fn facts(panel: Panel) -> &'static PanelFacts {
+    match panel {
+        Panel::Cpanel => &cpanel::FACTS,
+        Panel::Directadmin => &directadmin::FACTS,
+        Panel::Plesk => &plesk::FACTS,
+        Panel::Hestia => &hestia::FACTS,
+        Panel::Cyberpanel => &cyberpanel::FACTS,
+        Panel::Generic => &generic::FACTS,
+    }
+}
+
+/// The panel, the system and the servers, read without changing anything.
+pub fn detect(host: &dyn Host) -> Result<Detection> {
+    let os = os_facts(host);
+    let found: Vec<Panel> = MARKED
+        .into_iter()
+        .filter(|p| facts(*p).markers.iter().any(|m| exists(host, m)))
+        .collect();
+    let panel = found.first().copied().unwrap_or(Panel::Generic);
+    let panel_version = match panel {
+        Panel::Cpanel => cpanel::version(host),
+        Panel::Directadmin => directadmin::version(host),
+        Panel::Plesk => plesk::version(host),
+        Panel::Hestia => hestia::version(host),
+        Panel::Cyberpanel => cyberpanel::version(host),
+        Panel::Generic => None,
+    };
+    let debian = debian_family(host);
+    let installed = installed(host, debian)?;
+    let active = active_units(host, STACK_UNITS)?;
+    let php = run_quiet(host, &["php", "-v"])
+        .filter(Output::ok)
+        .and_then(|o| stack::php_cli_version(&String::from_utf8_lossy(&o.stdout)));
+    let database = stack::database_server(&installed).map(|(engine, p)| DatabaseServer {
+        engine: engine.to_owned(),
+        version: stack::upstream_version(&p.version),
+        package: p.name.clone(),
+        source: database_source(host, debian, engine),
+    });
+    Ok(Detection {
+        panel,
+        panel_version,
+        also_present: found.into_iter().skip(1).collect(),
+        os,
+        stack: stack::read(&installed, &active, php),
+        free_bytes: free_space(host)?,
+        ports: ports(host)?,
+        database,
+    })
+}
+
+/// The package source file that offers the database server: one named after its engine, or one
+/// whose addresses are the engine's own repository. None when it is the system's own.
+fn database_source(host: &dyn Host, debian: bool, engine: &str) -> Option<PathBuf> {
+    let dir = if debian {
+        "/etc/apt/sources.list.d"
+    } else {
+        "/etc/yum.repos.d"
+    };
+    let site = if engine == "mariadb" {
+        "mariadb."
+    } else {
+        "repo.mysql.com"
+    };
+    list_dir(host, dir)
+        .ok()?
+        .into_iter()
+        .filter(|(_, is_dir)| !is_dir)
+        .map(|(name, _)| format!("{dir}/{name}"))
+        .find(|path| {
+            let name = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+            name.contains(engine)
+                || read_text(host, path).is_some_and(|t| t.to_ascii_lowercase().contains(site))
+        })
+        .map(PathBuf::from)
+}
+
+/// The whole plan: every account as the live reader gives it, what is adopted, converted and
+/// retired, each notice and each refusal. Reads only; the reader writes its answer into a
+/// private folder below the journal's own, removed before this returns.
+pub fn plan(host: &dyn Host, detection: &Detection) -> Result<Plan> {
+    let panel = detection.panel;
+    let f = facts(panel);
+    let mut notices = Vec::new();
+    let mut refusals = Vec::new();
+    refuse_system(host, detection, f, &mut refusals);
+
+    let ids = match panel {
+        Panel::Cpanel => cpanel::accounts(host)?,
+        Panel::Directadmin => directadmin::accounts(host)?,
+        Panel::Plesk => plesk::accounts(host)?,
+        Panel::Hestia => hestia::accounts(host)?,
+        Panel::Cyberpanel => cyberpanel::accounts(host)?,
+        Panel::Generic => generic::accounts(host)?,
+    };
+    let passwd = passwd(host);
+    let database = LiveDatabase::read(host, panel);
+    let mounts = mounts(host);
+    let mut accounts = Vec::new();
+    for id in &ids {
+        match read_account(host, panel, id, &passwd, &database) {
+            Ok((mut account, mut found)) => {
+                account.home_base = home_base(&mounts, &account.home);
+                account.backups = backups_of(host, f, &account);
+                notices.append(&mut found);
+                accounts.push(account);
+            }
+            Err(why) => refusals.push(notice(
+                "account-unreadable",
+                format!("the account {id} could not be read: {why}"),
+                Some(id),
+            )),
+        }
+    }
+    let packages = match panel {
+        Panel::Cpanel => cpanel::packages(host)?,
+        Panel::Directadmin => directadmin::packages(host)?,
+        Panel::Plesk => plesk::packages(host)?,
+        Panel::Hestia => hestia::packages(host)?,
+        Panel::Cyberpanel => cyberpanel::packages(host)?,
+        Panel::Generic => Vec::new(),
+    };
+
+    let debian = debian_family(host);
+    let installed = installed(host, debian)?;
+    let kept = kept_paths(f, &accounts, &database);
+    let source = detection
+        .database
+        .as_ref()
+        .and_then(|d| d.source.as_deref());
+    let retired = retired(
+        host,
+        f,
+        debian,
+        &installed,
+        &database,
+        &kept,
+        source,
+        &mut refusals,
+    )?;
+    let adopted = adopted(host, f, &accounts, &database)?;
+    let converted = converted(&accounts);
+    pair_refusals(host, &mounts, f, &accounts, &retired, &mut refusals);
+    account_notices_of_plan(host, panel, &accounts, &mut notices);
+    database_notices(detection, &database, &accounts, &mut notices, &mut refusals);
+    if f.measured.is_none() && panel != Panel::Generic {
+        notices.push(notice(
+            "panel-layout-documented",
+            format!(
+                "what {} installs and owns comes from its documented layout and was not read on a server of it",
+                panel.label()
+            ),
+            None,
+        ));
+    }
+
+    let settings_files = existing(host, f.settings.iter().chain(stack::COMMON_SETTINGS));
+    let snapshot: Vec<PathBuf> = settings_files
+        .iter()
+        .cloned()
+        .chain(existing(host, stack::CONFIG.iter().chain(stack::IDENTITY)))
+        .chain(
+            accounts
+                .iter()
+                .flat_map(|a| a.certificates.iter().map(|c| c.path.clone())),
+        )
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    let snapshot_refs: Vec<&Path> = snapshot.iter().map(PathBuf::as_path).collect();
+    let package_bytes: u64 = installed
+        .iter()
+        .filter(|p| retired.packages.contains(&p.name))
+        .map(|p| p.bytes)
+        .sum();
+    let needed_bytes = du(host, &snapshot_refs)?.unwrap_or(0) + package_bytes;
+    if let Some(free) = detection
+        .free_bytes
+        .iter()
+        .find(|s| s.path == Path::new("/var"))
+        .map(|s| s.free_bytes)
+        && free < needed_bytes
+    {
+        refusals.push(notice(
+            "space-short",
+            format!(
+                "the snapshot of the settings and the package files needs {} MiB in /var and {} MiB are free",
+                needed_bytes.div_ceil(1 << 20),
+                free >> 20
+            ),
+            Some("/var"),
+        ));
+    }
+
+    Ok(Plan {
+        detection: detection.clone(),
+        inventory: Inventory {
+            accounts,
+            packages,
+            settings_files,
+        },
+        adopted,
+        converted,
+        retired,
+        notices,
+        refusals,
+        needed_bytes,
+    })
+}
+
+/// The folder a home stays below: `/home` (None) when the home is on its filesystem, otherwise
+/// the home's own folder (a Plesk `/var/www/vhosts`), so the rename never crosses filesystems.
+fn home_base(mounts: &[PathBuf], home: &Path) -> Option<PathBuf> {
+    if mount_of(mounts, home) == mount_of(mounts, Path::new("/home")) {
+        return None;
+    }
+    home.parent()
+        .filter(|p| *p != Path::new("/"))
+        .map(Path::to_path_buf)
+}
+
+/// Where an account lives once xPanel holds it.
+pub(crate) fn xpanel_home(a: &Account) -> PathBuf {
+    a.home_base
+        .as_deref()
+        .unwrap_or(Path::new("/home"))
+        .join(a.xpanel_user.as_deref().unwrap_or(&a.user))
+}
+
+const ARCHIVES: [&str; 8] = [
+    ".tar", ".tar.gz", ".tgz", ".tar.zst", ".tzst", ".tar.bz2", ".zst", ".zip",
+];
+
+/// Folders a backup walk goes below, and the entries it reads at most.
+const BACKUP_DEPTH: usize = 4;
+const BACKUP_ENTRIES: usize = 20_000;
+
+fn is_archive(name: &str) -> bool {
+    ARCHIVES.iter().any(|e| name.ends_with(e))
+}
+
+/// Whether a file or folder name names the account, by each panel's naming only, so another
+/// account's archive is never taken: its login or one of its domains (cPanel's
+/// `accounts/<u>.tar.gz`, Plesk's `domains/<d>/`), HestiaCP's `<u>.<date>.tar`, DirectAdmin's
+/// `user.<reseller>.<u>.tar.gz` and cPanel's `backup-<date>_<u>.tar.gz`.
+fn names_account(name: &str, login: &str, domains: &[&str]) -> bool {
+    let stem = ARCHIVES
+        .iter()
+        .find_map(|e| name.strip_suffix(e))
+        .unwrap_or(name);
+    let date =
+        |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || "-_.".contains(c));
+    stem == login
+        || domains.contains(&stem)
+        || stem
+            .strip_prefix(login)
+            .and_then(|r| r.strip_prefix('.'))
+            .is_some_and(date)
+        || stem
+            .strip_prefix("user.")
+            .and_then(|r| r.split_once('.'))
+            .is_some_and(|(reseller, user)| valid_user(reseller) && user == login)
+        || stem
+            .strip_prefix("backup-")
+            .and_then(|r| r.strip_suffix(login))
+            .and_then(|r| r.strip_suffix('_'))
+            .is_some_and(date)
+}
+
+/// Archive files below `dir`, links not followed, at most `depth` folders down.
+pub(crate) fn archives_below(host: &dyn Host, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let mut budget = BACKUP_ENTRIES;
+    walk_archives(host, dir, depth, &mut budget, out);
+}
+
+fn walk_archives(
+    host: &dyn Host,
+    dir: &Path,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut Vec<PathBuf>,
+) {
+    let Ok(entries) = list_dir(host, &dir.to_string_lossy()) else {
+        return;
+    };
+    for (name, is_dir) in entries {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let path = dir.join(&name);
+        if is_dir && depth > 0 {
+            walk_archives(host, &path, depth - 1, budget, out);
+        } else if !is_dir && is_archive(&name) && plain(host, &path, false) {
+            out.push(path);
+        }
+    }
+}
+
+/// Whether `path` is a folder (or a file) itself, not a link to one.
+fn plain(host: &dyn Host, path: &Path, folder: bool) -> bool {
+    std::fs::symlink_metadata(host.path(path))
+        .is_ok_and(|m| if folder { m.is_dir() } else { m.is_file() })
+}
+
+/// The account's backup archives: in its home (at its top and in its `backup` and `backups`
+/// folders) and, where a part of the path names the account, in the panel's backup folders.
+fn backups_of(host: &dyn Host, f: &PanelFacts, a: &Account) -> Vec<PathBuf> {
+    let domains: Vec<&str> = a.domains.iter().map(|d| d.name.as_str()).collect();
+    let mut out = Vec::new();
+    for dir in f.backups {
+        let mut found = Vec::new();
+        archives_below(host, Path::new(dir), BACKUP_DEPTH, &mut found);
+        out.extend(found.into_iter().filter(|p| {
+            p.strip_prefix(dir).is_ok_and(|rel| {
+                rel.iter()
+                    .any(|part| names_account(&part.to_string_lossy(), &a.user, &domains))
+            })
+        }));
+    }
+    let mut found = Vec::new();
+    archives_below(host, &a.home, 0, &mut found);
+    for sub in ["backup", "backups"].map(|s| a.home.join(s)) {
+        // The account owns its home: a link there is never followed.
+        if plain(host, &sub, true) {
+            archives_below(host, &sub, 2, &mut found);
+        }
+    }
+    out.extend(found);
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What stays where it is whatever a panel's lists say: homes, mail, backups and the
+/// database server's data.
+fn kept_paths(f: &PanelFacts, accounts: &[Account], database: &LiveDatabase) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = f
+        .mail_roots
+        .iter()
+        .chain(f.backups)
+        .map(PathBuf::from)
+        .chain(std::iter::once(PathBuf::from("/var/lib/mysql")))
+        .chain(database.datadir.clone())
+        .collect();
+    for a in accounts {
+        out.push(a.home.clone());
+        out.extend(a.mailboxes.iter().map(|m| m.maildir.clone()));
+        out.extend(a.backups.iter().cloned());
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `path` without what must stay: nothing when it lies inside a kept path; each of its entries,
+/// treated the same, when it holds one; itself otherwise.
+fn without_kept(host: &dyn Host, path: &Path, kept: &[PathBuf]) -> Vec<PathBuf> {
+    if kept.iter().any(|k| path.starts_with(k)) {
+        return Vec::new();
+    }
+    if !kept.iter().any(|k| k.starts_with(path)) {
+        return vec![path.to_path_buf()];
+    }
+    list_dir(host, &path.to_string_lossy())
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|(name, _)| without_kept(host, &path.join(name), kept))
+        .collect()
+}
+
+/// What stays and is taken over as it lies: homes, mail outside them, the panel's mail roots,
+/// the backups and the database server's data folder, each with its size.
+fn adopted(
+    host: &dyn Host,
+    f: &PanelFacts,
+    accounts: &[Account],
+    database: &LiveDatabase,
+) -> Result<Vec<PlanItem>> {
+    let mut out = Vec::new();
+    for a in accounts {
+        out.push(PlanItem {
+            what: format!("home of {}", a.user),
+            path: Some(a.home.clone()),
+            bytes: Some(a.disk_bytes),
+        });
+        for m in a
+            .mailboxes
+            .iter()
+            .filter(|m| !m.maildir.starts_with(&a.home))
+        {
+            out.push(PlanItem {
+                what: format!("mail of {}", m.address),
+                path: Some(m.maildir.clone()),
+                bytes: du(host, &[m.maildir.as_path()])?,
+            });
+        }
+        let outside: Vec<&Path> = a
+            .backups
+            .iter()
+            .filter(|b| !b.starts_with(&a.home))
+            .map(PathBuf::as_path)
+            .collect();
+        if !outside.is_empty() {
+            out.push(PlanItem {
+                what: format!(
+                    "backup archives of {} outside its home: {}",
+                    a.user,
+                    outside.len()
+                ),
+                path: None,
+                bytes: du(host, &outside)?,
+            });
+        }
+    }
+    for root in f.mail_roots.iter().filter(|r| exists(host, r)) {
+        out.push(PlanItem {
+            what: "mail root, renamed into the homes mailbox by mailbox".to_owned(),
+            path: Some(PathBuf::from(root)),
+            bytes: du(host, &[Path::new(root)])?,
+        });
+    }
+    for dir in f.backups.iter().filter(|r| exists(host, r)) {
+        out.push(PlanItem {
+            what: "backup folder, kept where it is".to_owned(),
+            path: Some(PathBuf::from(dir)),
+            bytes: du(host, &[Path::new(dir)])?,
+        });
+    }
+    if let Some(dir) = &database.datadir {
+        out.push(PlanItem {
+            what: "database data folder".to_owned(),
+            path: Some(dir.clone()),
+            bytes: du(host, &[dir.as_path()])?,
+        });
+    }
+    Ok(out)
+}
+
+/// Every pair a rename joins must lie on one filesystem, since a rename across filesystems is a
+/// copy: a home and its place here, mail outside a home and that home, a backup archive and
+/// its account's home, the panel's web logs and xPanel's. A mount point among the folders that
+/// move is refused too.
+fn pair_refusals(
+    host: &dyn Host,
+    mounts: &[PathBuf],
+    f: &PanelFacts,
+    accounts: &[Account],
+    retired: &Retired,
+    out: &mut Vec<Notice>,
+) {
+    let mut moving: Vec<&Path> = retired.paths.iter().map(PathBuf::as_path).collect();
+    let mut named = BTreeSet::new();
+    for a in accounts {
+        let here = xpanel_home(a);
+        let target = mount_of(mounts, &here);
+        if mount_of(mounts, &a.home) != target {
+            out.push(notice(
+                "home-other-filesystem",
+                format!(
+                    "the home of {} ({}) has no place on its own filesystem: a home is renamed into place, never copied",
+                    a.user,
+                    a.home.display()
+                ),
+                Some(&a.user),
+            ));
+        }
+        if a.home != here {
+            moving.push(&a.home);
+        }
+        for m in a
+            .mailboxes
+            .iter()
+            .filter(|m| !m.maildir.starts_with(&a.home))
+        {
+            moving.push(&m.maildir);
+            if mount_of(mounts, &m.maildir) != target {
+                out.push(notice(
+                    "mail-other-filesystem",
+                    format!(
+                        "the mail of {} ({}) is on another filesystem than the home of {}: mail is renamed into its home, never copied",
+                        m.address,
+                        m.maildir.display(),
+                        a.user
+                    ),
+                    Some(&m.address),
+                ));
+            }
+        }
+        for b in a.backups.iter().filter(|b| !b.starts_with(&a.home)) {
+            let folder = b.parent().unwrap_or(b);
+            if mount_of(mounts, b) != target && named.insert(folder.to_path_buf()) {
+                out.push(notice(
+                    "backup-other-filesystem",
+                    format!(
+                        "the backups of {} in {} are on another filesystem than its home: a backup is renamed into the home, never copied",
+                        a.user,
+                        folder.display()
+                    ),
+                    Some(&folder.to_string_lossy()),
+                ));
+            }
+        }
+    }
+    let logs_here = mount_of(mounts, Path::new("/var/log/xpanel"));
+    for log in f.logs.iter().filter(|l| exists(host, l)) {
+        if mount_of(mounts, Path::new(log)) != logs_here {
+            out.push(notice(
+                "log-other-filesystem",
+                format!("the web logs in {log} are on another filesystem than /var/log: logs are renamed into xPanel's, never copied"),
+                Some(log),
+            ));
+        }
+    }
+    let excused = f.unmount.map(Path::new);
+    for path in moving {
+        for m in mounts {
+            if !m.starts_with(path) || excused.is_some_and(|e| m.starts_with(e) && m != e) {
+                continue;
+            }
+            if named.insert(m.clone()) {
+                out.push(notice(
+                    "mount-point-moves",
+                    format!(
+                        "{} is a mount point at or below {}, which the migration renames: unmount it first",
+                        m.display(),
+                        path.display()
+                    ),
+                    Some(&m.to_string_lossy()),
+                ));
+            }
+        }
+    }
+}
+
+/// What each account loses or keeps in another form: a full shell, a home kept below another
+/// folder, and Plesk's mailbox and protected-folder passwords.
+fn account_notices_of_plan(
+    host: &dyn Host,
+    panel: Panel,
+    accounts: &[Account],
+    out: &mut Vec<Notice>,
+) {
+    for a in accounts {
+        if a.shell == "full" {
+            out.push(notice(
+                "shell-jailed",
+                format!(
+                    "{} signs in with a full shell; xPanel gives it a jailed one, so a tool outside the jail stops working for it",
+                    a.user
+                ),
+                Some(&a.user),
+            ));
+        }
+        if let Some(base) = &a.home_base {
+            out.push(notice(
+                "home-base",
+                format!(
+                    "the home of {} stays on its own filesystem, below {}",
+                    a.user,
+                    base.display()
+                ),
+                Some(&a.user),
+            ));
+        }
+        if panel != Panel::Plesk {
+            continue;
+        }
+        let unhashed = a
+            .mailboxes
+            .iter()
+            .filter(|m| !m.password.is_some_and(HashScheme::kept))
+            .count();
+        if unhashed > 0 {
+            out.push(notice(
+                "mailbox-password-encrypted",
+                format!(
+                    "Plesk keeps the passwords of {unhashed} mailboxes of {} encrypted with its own key and no hash: each gets a new password",
+                    a.user
+                ),
+                Some(&a.user),
+            ));
+        }
+        for d in &a.domains {
+            let pd = format!("/var/www/vhosts/system/{}/pd", d.name);
+            if list_dir(host, &pd).is_ok_and(|e| !e.is_empty()) {
+                out.push(notice(
+                    "protected-directory-md5",
+                    format!(
+                        "the protected folders of {} have users with MD5-crypt passwords, which are set again",
+                        d.name
+                    ),
+                    Some(&d.name),
+                ));
+            }
+        }
+    }
+}
+
+/// The database server's notices: an engine MariaDB cannot open, the server kept as it is, and
+/// PostgreSQL databases.
+fn database_notices(
+    d: &Detection,
+    database: &LiveDatabase,
+    accounts: &[Account],
+    notices: &mut Vec<Notice>,
+    refusals: &mut Vec<Notice>,
+) {
+    let major = |v: &str| v.split('.').next()?.parse::<u32>().ok();
+    let mysql8 = database
+        .version
+        .as_deref()
+        .filter(|v| !v.to_ascii_lowercase().contains("mariadb"))
+        .and_then(major)
+        .is_some_and(|m| m >= 8)
+        || d.database
+            .as_ref()
+            .is_some_and(|s| s.engine == "mysql" && major(&s.version).is_some_and(|m| m >= 8));
+    if mysql8 {
+        refusals.push(notice(
+            "database-mysql8",
+            "this server runs MySQL 8, whose data folder MariaDB cannot open: move the accounts to an xPanel server from xWHM (Transfers, server to server), which needs no room here",
+            database.version.as_deref(),
+        ));
+    } else if let Some(s) = &d.database {
+        let source = s.source.as_ref().map_or_else(
+            || "the system's own source".to_owned(),
+            |p| p.display().to_string(),
+        );
+        notices.push(notice(
+            "database-server-kept",
+            format!(
+                "the database server ({} {}, package {} from {source}) stays as it is, with its package source, and keeps serving the databases where they lie",
+                s.engine, s.version, s.package
+            ),
+            Some(&s.package),
+        ));
+    }
+    let postgres = d
+        .stack
+        .databases
+        .iter()
+        .any(|e| e.starts_with("postgresql "));
+    for a in accounts {
+        for db in a.databases.iter().filter(|db| db.engine == "postgresql") {
+            notices.push(notice(
+                "postgresql-database",
+                format!("{} is a PostgreSQL database of {}; it is kept in its server and named for review", db.name, a.user),
+                Some(&db.name),
+            ));
+        }
+    }
+    if postgres
+        && !accounts
+            .iter()
+            .any(|a| a.databases.iter().any(|db| db.engine == "postgresql"))
+    {
+        notices.push(notice(
+            "postgresql-database",
+            "a PostgreSQL server runs here; no account names a database of it",
+            None,
+        ));
+    }
+}
+
+/// What is written again for xPanel: each site's web and PHP settings, each zone and each
+/// certificate's binding.
+fn converted(accounts: &[Account]) -> Vec<PlanItem> {
+    let mut out = Vec::new();
+    for a in accounts {
+        for d in &a.domains {
+            out.push(PlanItem {
+                what: format!("web and PHP settings of {}", d.name),
+                path: d.doc_root.clone(),
+                bytes: None,
+            });
+        }
+        for z in &a.zones {
+            out.push(PlanItem {
+                what: format!("DNS zone {z}"),
+                path: None,
+                bytes: None,
+            });
+        }
+        for c in &a.certificates {
+            out.push(PlanItem {
+                what: format!("certificate of {}", c.domain),
+                path: Some(c.path.clone()).filter(|p| !p.as_os_str().is_empty()),
+                bytes: None,
+            });
+        }
+    }
+    out
+}
+
+/// What the cutover stops and quarantines and `cleanup` removes: the panel's own units,
+/// packages, sources, folders, users and databases, and the servers xPanel replaces (Exim,
+/// BIND, vsftpd, ProFTPD, qmail). Never the database server's packages or source, a home, mail,
+/// a backup or the database server's data.
+#[allow(clippy::too_many_arguments)]
+fn retired(
+    host: &dyn Host,
+    f: &PanelFacts,
+    debian: bool,
+    installed: &[Installed],
+    database: &LiveDatabase,
+    kept: &[PathBuf],
+    database_source: Option<&Path>,
+    refusals: &mut Vec<Notice>,
+) -> Result<Retired> {
+    let unit_patterns: Vec<&str> = f
+        .monitor_units
+        .iter()
+        .chain(f.units)
+        .chain(stack::REPLACED_UNITS)
+        .copied()
+        .collect();
+    let units = unit_files(host, &unit_patterns)?;
+    let replaced = if debian {
+        stack::REPLACED_PACKAGES_DEBIAN
+    } else {
+        stack::REPLACED_PACKAGES_RHEL
+    };
+    let mut packages: Vec<String> = installed
+        .iter()
+        .filter(|p| {
+            !stack::kept(f.panel, &p.name)
+                && f.packages
+                    .iter()
+                    .chain(replaced)
+                    .any(|g| glob_match(g, &p.name))
+        })
+        .map(|p| p.name.clone())
+        .collect();
+    packages.sort();
+    packages.dedup();
+    let mut paths = Vec::new();
+    for p in existing(
+        host,
+        f.paths
+            .iter()
+            .chain(stack::REPLACED_CONFIG)
+            .chain(stack::REPLACED_STATE),
+    ) {
+        if SYSTEM_PATHS.contains(&p.to_string_lossy().as_ref()) {
+            refusals.push(notice(
+                "system-folder-moves",
+                format!(
+                    "{} would be moved with the old panel, and it is a folder of the system itself",
+                    p.display()
+                ),
+                Some(&p.to_string_lossy()),
+            ));
+            continue;
+        }
+        for p in without_kept(host, &p, kept) {
+            if !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+    }
+    let users = passwd(host);
+    let system_users = f
+        .system_users
+        .iter()
+        .filter(|u| users.get(**u).is_some_and(|e| e.uid != 0))
+        .map(|u| (*u).to_owned())
+        .collect();
+    let databases = f
+        .databases
+        .iter()
+        .filter(|db| {
+            database
+                .datadir
+                .as_ref()
+                .is_some_and(|dir| host.path(&dir.join(db)).is_dir())
+        })
+        .map(|db| (*db).to_owned())
+        .collect();
+    let package_sources = existing(host, f.package_sources.iter())
+        .into_iter()
+        .filter(|p| Some(p.as_path()) != database_source)
+        .collect();
+    Ok(Retired {
+        units,
+        packages,
+        package_sources,
+        paths,
+        system_users,
+        databases,
+        cron_mark: f.cron_mark.map(str::to_owned),
+    })
+}
+
+/// The refusals the system itself gives: its version, a container, several panels, xPanel
+/// already here, and the sign-in left when the old panel's users go.
+fn refuse_system(host: &dyn Host, d: &Detection, f: &PanelFacts, out: &mut Vec<Notice>) {
+    if !d.os.supported {
+        out.push(notice(
+            "os-unsupported",
+            format!(
+                "xPanel installs on Ubuntu 22.04 and 24.04 and on AlmaLinux, Rocky Linux and CentOS Stream 9 and 10, not on {} {}",
+                d.os.id, d.os.version_id
+            ),
+            None,
+        ));
+    }
+    if let Some(kind) = &d.os.container {
+        out.push(notice(
+            "container",
+            format!("this is a container ({kind}): xPanel needs a machine or a virtual machine with its own kernel"),
+            None,
+        ));
+    }
+    if !d.also_present.is_empty() {
+        let names: Vec<&str> = std::iter::once(d.panel)
+            .chain(d.also_present.iter().copied())
+            .map(Panel::label)
+            .collect();
+        out.push(notice(
+            "panels-several",
+            format!(
+                "more than one control panel is installed ({}): remove the one that is not in use first",
+                names.join(", ")
+            ),
+            None,
+        ));
+    }
+    if exists(host, "/opt/xpanel/current") {
+        out.push(notice(
+            "xpanel-installed",
+            "xPanel is already installed on this server",
+            None,
+        ));
+    }
+    if d.panel == Panel::Generic {
+        return;
+    }
+    let me = std::env::var("SUDO_USER")
+        .ok()
+        .filter(|u| !u.is_empty() && u != "root");
+    if let Some(me) = me {
+        if f.system_users.contains(&me.as_str()) {
+            out.push(notice(
+                "sign-in-lost",
+                format!("you are signed in as {me}, a user of the old panel that the migration removes: sign in as root with a key"),
+                Some(&me),
+            ));
+        }
+        return;
+    }
+    let keyed = read_text(host, "/root/.ssh/authorized_keys").is_some_and(|t| {
+        t.lines()
+            .any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+    });
+    if !keyed {
+        out.push(notice(
+            "sign-in-lost",
+            "root has no key to sign in with (/root/.ssh/authorized_keys): put your key there first",
+            Some("/root/.ssh/authorized_keys"),
+        ));
+    }
+    if permit_root_login(host).as_deref() == Some("no") {
+        out.push(notice(
+            "sign-in-lost",
+            "root may not sign in over SSH here (PermitRootLogin no): allow it with a key for the migration",
+            Some("/etc/ssh/sshd_config"),
+        ));
+    }
+}
+
+/// The first `PermitRootLogin` sshd reads outside a `Match` block: its drop-in folder comes first
+/// where the main file includes it there, as the stock files of every supported system do.
+fn permit_root_login(host: &dyn Host) -> Option<String> {
+    let mut files: Vec<String> = list_dir(host, "/etc/ssh/sshd_config.d")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(n, dir)| !dir && n.ends_with(".conf"))
+        .map(|(n, _)| format!("/etc/ssh/sshd_config.d/{n}"))
+        .collect();
+    files.sort();
+    files.push("/etc/ssh/sshd_config".to_owned());
+    for file in files {
+        let Some(text) = read_text(host, &file) else {
+            continue;
+        };
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            match words.next().map(str::to_ascii_lowercase).as_deref() {
+                Some("match") => break,
+                Some("permitrootlogin") => return words.next().map(str::to_ascii_lowercase),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+// --- One account, as the live reader gives it ----------------------------------------------------
+
+/// Reads `id` with the release's live reader and maps its answer onto the account.
+fn read_account(
+    host: &dyn Host,
+    panel: Panel,
+    id: &str,
+    passwd: &BTreeMap<String, PasswdEntry>,
+    database: &LiveDatabase,
+) -> Result<(Account, Vec<Notice>)> {
+    let dir = host
+        .path(&Path::new("/var/lib/xpanel-inplace/read").join(uuid::Uuid::new_v4().to_string()));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(LifecycleError::io_with(format!("create {}", dir.display())))?;
+    let out = dir.join("plan.json");
+    let answer = run_reader(host, panel, id, &out);
+    let text = answer.and_then(|()| {
+        std::fs::read(&out).map_err(LifecycleError::io_with("read the account's plan"))
+    });
+    // The answer holds password hashes: its folder goes whether it was read or not.
+    let _ = std::fs::remove_dir_all(&dir);
+    let read: Value = serde_json::from_slice(&text?)
+        .map_err(LifecycleError::json_with("the account's plan is not JSON"))?;
+    let mut account = account_of(panel, id, &read, passwd, database)?;
+    account.disk_bytes = du(host, &[account.home.as_path()])?.unwrap_or(0);
+    for m in &mut account.mailboxes {
+        m.messages = checks::count_messages(&host.path(&m.maildir));
+    }
+    let notices = account_notices(&account, &read);
+    Ok((account, notices))
+}
+
+fn run_reader(host: &dyn Host, panel: Panel, id: &str, out: &Path) -> Result<()> {
+    let agent = release_program("xpanel-agent");
+    let (agent, out) = (agent.to_string_lossy(), out.to_string_lossy());
+    let root = host.root().to_string_lossy().into_owned();
+    let mut argv = vec![
+        agent.as_ref(),
+        "inplace-read",
+        "--panel",
+        panel_name(panel),
+        "--account",
+        id,
+        "--out",
+        out.as_ref(),
+    ];
+    if root != "/" {
+        argv.extend(["--root", root.as_str()]);
+    }
+    let o = run(host, &argv)?;
+    if o.ok() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&o.stderr);
+    Err(LifecycleError::prerequisite(
+        "INPLACE_ACCOUNT_UNREADABLE",
+        why.lines()
+            .next()
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or("the reader failed")
+            .chars()
+            .take(300)
+            .collect::<String>(),
+    ))
+}
+
+/// A program of the release this program runs from: `<release>/rust/bin/<name>`.
+pub(crate) fn release_program(name: &str) -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join(name)))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// The panel's name as the reader takes it.
+pub fn panel_name(panel: Panel) -> &'static str {
+    match panel {
+        Panel::Cpanel => "cpanel",
+        Panel::Directadmin => "directadmin",
+        Panel::Plesk => "plesk",
+        Panel::Hestia => "hestia",
+        Panel::Cyberpanel => "cyberpanel",
+        Panel::Generic => "generic",
+    }
+}
+
+/// The account a reader answer describes. Every name and path in it came from the panel's files
+/// and is checked again here; an item that fails is left out and named.
+fn account_of(
+    panel: Panel,
+    id: &str,
+    read: &Value,
+    passwd: &BTreeMap<String, PasswdEntry>,
+    database: &LiveDatabase,
+) -> Result<Account> {
+    let plan = &read["plan"];
+    let acc = &plan["account"];
+    let adopt = &read["adopt"];
+    let named_by_domain = matches!(panel, Panel::Plesk | Panel::Cyberpanel);
+    let user = text(&plan["sourceUsername"])
+        .or_else(|| (!named_by_domain).then(|| id.to_owned()))
+        .filter(|u| valid_user(u))
+        .ok_or_else(|| {
+            LifecycleError::prerequisite(
+                "INPLACE_ACCOUNT_USER",
+                format!("the reader named no valid system user for {id}"),
+            )
+        })?;
+    let xpanel_user = text(&acc["username"]).filter(|u| valid_user(u) && *u != user);
+    let entry = passwd.get(&user);
+    let home = text(&adopt["home"])
+        .map(PathBuf::from)
+        .or_else(|| entry.map(|e| e.home.clone()))
+        .unwrap_or_else(|| Path::new("/home").join(&user));
+    if !safe_path(&home) {
+        return Err(LifecycleError::prerequisite(
+            "INPLACE_ACCOUNT_HOME",
+            format!("the home of {user} is not a plain absolute path"),
+        ));
+    }
+    let shell = text(&acc["shell"])
+        .filter(|s| matches!(s.as_str(), "none" | "jailed" | "full"))
+        .unwrap_or_else(|| shell_of(entry.map(|e| e.shell.as_str()).unwrap_or("")).to_owned());
+    let zones: Vec<Value> = list(&plan["dnsZones"]).cloned().collect();
+    let dkim_kept: Vec<String> = list(&plan["dkimKept"])
+        .filter_map(text)
+        .map(|d| d.to_ascii_lowercase())
+        .collect();
+    let domains = list(&plan["domains"])
+        .filter_map(|d| domain_of(d, &home, &zones, &dkim_kept))
+        .collect();
+    let maildirs: BTreeMap<String, PathBuf> = list(&adopt["maildirs"])
+        .filter_map(|m| {
+            let path = PathBuf::from(text(&m["path"])?);
+            safe_path(&path).then_some(())?;
+            Some((text(&m["address"])?.to_ascii_lowercase(), path))
+        })
+        .collect();
+    let responders: BTreeSet<String> = list(&plan["autoresponders"])
+        .filter(|r| r["enabled"] != Value::Bool(false))
+        .filter_map(|r| text(&r["address"]))
+        .map(|a| a.to_ascii_lowercase())
+        .collect();
+    let mailboxes = list(&plan["mailboxes"])
+        .filter_map(|m| {
+            let address = text(&m["address"])
+                .filter(|a| valid_address(a))?
+                .to_ascii_lowercase();
+            let maildir = maildirs.get(&address).cloned().or_else(|| {
+                let rel = PathBuf::from(text(&m["maildir"])?);
+                (rel.is_relative() && safe_path(&Path::new("/").join(&rel))).then(|| home.join(rel))
+            })?;
+            Some(Mailbox {
+                autoresponder: responders.contains(&address),
+                address,
+                maildir,
+                password: scheme(m),
+                quota_bytes: megabytes(&m["quotaMb"]),
+                messages: None,
+            })
+        })
+        .collect();
+    let forwarders = list(&plan["mail"])
+        .flat_map(|group| {
+            let domain = text(&group["domain"]).unwrap_or_default();
+            list(&group["forwarders"])
+                .filter_map(|f| {
+                    let local = text(&f["local"])?;
+                    let address = if local.contains('@') {
+                        local
+                    } else {
+                        format!("{local}@{domain}")
+                    };
+                    let to: Vec<String> = list(&f["to"])
+                        .filter_map(text)
+                        .filter(|t| valid_address(t))
+                        .collect();
+                    valid_address(&address).then(|| Forwarder {
+                        address: address.to_ascii_lowercase(),
+                        to,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let engines: BTreeMap<String, String> = list(&adopt["databases"])
+        .filter_map(|d| match d {
+            Value::String(name) => Some((name.clone(), "mariadb".to_owned())),
+            _ => Some((
+                text(&d["name"])?,
+                text(&d["engine"]).unwrap_or_else(|| "mariadb".to_owned()),
+            )),
+        })
+        .collect();
+    let databases: Vec<Database> = list(&plan["databases"])
+        .filter_map(|d| {
+            let here = text(&d["name"]).filter(|n| valid_database(n))?;
+            let name = text(&d["sourceName"])
+                .filter(|n| valid_database(n))
+                .unwrap_or_else(|| here.clone());
+            Some(Database {
+                engine: engines
+                    .get(&name)
+                    .or_else(|| engines.get(&here))
+                    .cloned()
+                    .unwrap_or_else(|| "mariadb".to_owned()),
+                xpanel_name: (here != name).then_some(here),
+                name,
+            })
+        })
+        .collect();
+    let source_of = |name: &str| {
+        databases
+            .iter()
+            .find(|d| d.xpanel_name.as_deref() == Some(name))
+            .map_or_else(|| name.to_owned(), |d| d.name.clone())
+    };
+    let database_users = list(&plan["dbUsers"])
+        .flat_map(|u| {
+            let here = text(&u["name"]).filter(|n| valid_database(n));
+            let name = text(&u["sourceName"])
+                .filter(|n| valid_database(n))
+                .or_else(|| here.clone());
+            let hosts: Vec<String> = list(&u["hosts"])
+                .filter_map(text)
+                .filter(|h| valid_db_host(h))
+                .collect();
+            let hosts = if hosts.is_empty() {
+                vec!["localhost".to_owned()]
+            } else {
+                hosts
+            };
+            let grants: Vec<Grant> = list(&u["grants"])
+                .filter_map(|g| {
+                    Some(Grant {
+                        database: source_of(&text(&g["database"])?),
+                        privileges: list(&g["privileges"]).filter_map(text).collect(),
+                    })
+                })
+                .collect();
+            let plugin = text(&u["authPlugin"]);
+            hosts
+                .into_iter()
+                .filter_map(|host| {
+                    let name = name.clone()?;
+                    Some(DatabaseUser {
+                        plugin: plugin
+                            .clone()
+                            .or_else(|| {
+                                database.plugins.get(&(name.clone(), host.clone())).cloned()
+                            })
+                            .unwrap_or_default(),
+                        xpanel_name: here.clone().filter(|h| *h != name),
+                        name,
+                        host,
+                        grants: grants.clone(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let certificate_paths: Vec<PathBuf> = list(&adopt["certificates"])
+        .filter_map(text)
+        .map(PathBuf::from)
+        .filter(|p| safe_path(p))
+        .collect();
+    let certificates = list(&plan["certificates"])
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let domain = text(&c["domain"])
+                .or_else(|| list(&c["names"]).find_map(text))?
+                .to_ascii_lowercase();
+            let path = certificate_paths
+                .iter()
+                .find(|p| {
+                    p.iter().any(|part| {
+                        part.to_string_lossy()
+                            .trim_end_matches(".crt")
+                            .trim_end_matches(".pem")
+                            == domain
+                    })
+                })
+                .or_else(|| certificate_paths.get(i))
+                .cloned()
+                .unwrap_or_default();
+            Some(Certificate {
+                domain,
+                path,
+                not_after: text(&c["notAfter"]),
+            })
+        })
+        .collect();
+    let ftp_users = list(&plan["ftpAccounts"])
+        .filter_map(|f| {
+            let name = text(&f["login"]).filter(|n| {
+                !n.is_empty() && !n.chars().any(|c| c.is_control() || c.is_whitespace())
+            })?;
+            let dir = text(&f["ftpDir"]).unwrap_or_default();
+            let dir = Path::new(dir.trim_start_matches('/'));
+            (dir.as_os_str().is_empty() || safe_path(&Path::new("/").join(dir))).then(|| FtpUser {
+                password: scheme(f),
+                home: home.join(dir),
+                name,
+            })
+        })
+        .collect();
+    Ok(Account {
+        xpanel_user,
+        package: text(&acc["sourcePlan"]),
+        owner: text(&acc["owner"]).filter(|o| valid_user(o) && o != "root"),
+        suspended: acc["suspended"] == Value::Bool(true),
+        shell,
+        limits: limits_of(acc),
+        features: list(&acc["features"])
+            .filter_map(|f| serde_json::from_value::<Feature>(f.clone()).ok())
+            .collect(),
+        domains,
+        mailboxes,
+        forwarders,
+        databases,
+        database_users,
+        zones: zones
+            .iter()
+            .filter_map(|z| text(&z["zone"]))
+            .filter(|z| xpanel_os::validate::is_domain_name(z))
+            .collect(),
+        certificates,
+        cron_jobs: list(&plan["cronJobs"])
+            .filter_map(|j| {
+                Some(format!(
+                    "{} {}",
+                    text(&j["schedule"])?,
+                    text(&j["command"])?
+                ))
+            })
+            .collect(),
+        ftp_users,
+        password: scheme(acc),
+        disk_bytes: 0,
+        backups: Vec::new(),
+        home_base: None,
+        user,
+        home,
+    })
+}
+
+/// The limits with the panel's own names where the reader gives them; otherwise the plan's
+/// limits under the plan's own keys.
+fn limits_of(acc: &Value) -> Vec<Limit> {
+    let named: Vec<Limit> = list(&acc["limits"])
+        .filter_map(|l| serde_json::from_value(l.clone()).ok())
+        .collect();
+    if !named.is_empty() {
+        return named;
+    }
+    let value = |v: &Value| match v {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for (key, xpanel) in [
+        ("diskQuotaMb", "diskMb"),
+        ("bandwidthMbMonth", "bandwidthMbMonth"),
+    ] {
+        if let Some(v) = value(&acc[key]) {
+            out.push(Limit {
+                source_name: key.to_owned(),
+                source_value: v,
+                xpanel_name: Some(xpanel.to_owned()),
+            });
+        }
+    }
+    if let Some(caps) = acc["caps"].as_object() {
+        for (cap, v) in caps {
+            if let Some(v) = value(v) {
+                out.push(Limit {
+                    source_name: format!("caps.{cap}"),
+                    source_value: v,
+                    xpanel_name: Some(cap.clone()),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn domain_of(d: &Value, home: &Path, zones: &[Value], dkim_kept: &[String]) -> Option<Domain> {
+    let name = text(&d["name"])?.to_ascii_lowercase();
+    let wildcard_name = name.strip_prefix("*.").unwrap_or(&name);
+    if !xpanel_os::validate::is_domain_name(wildcard_name) {
+        return None;
+    }
+    let kind = text(&d["kind"])
+        .filter(|k| matches!(k.as_str(), "primary" | "addon" | "subdomain" | "alias"))?;
+    let kind = if kind != "primary" && d["redirect"].is_object() {
+        "redirect".to_owned()
+    } else {
+        kind
+    };
+    let doc_root = text(&d["docRoot"]).map(|r| {
+        let r = PathBuf::from(r);
+        if r.is_absolute() { r } else { home.join(r) }
+    });
+    let dkim_selector = if dkim_kept.contains(&name) {
+        dkim_selector(zones, &name)
+    } else {
+        None
+    };
+    Some(Domain {
+        parent: text(&d["parent"]).map(|p| p.to_ascii_lowercase()),
+        doc_root: doc_root.filter(|p| safe_path(p)),
+        wildcard: d["wildcard"] == Value::Bool(true),
+        php: text(&d["phpVersion"]),
+        dkim_selector,
+        kind,
+        name,
+    })
+}
+
+/// The selector of the domain's DKIM key: the `<selector>._domainkey.<domain>` TXT record of a
+/// zone, its name written in full, with a final dot, or relative to the zone.
+fn dkim_selector(zones: &[Value], domain: &str) -> Option<String> {
+    let suffix = format!("._domainkey.{domain}");
+    zones.iter().find_map(|z| {
+        let zone = text(&z["zone"])?.to_ascii_lowercase();
+        list(&z["records"]).find_map(|r| {
+            if !text(&r["type"]).is_some_and(|t| t.eq_ignore_ascii_case("TXT")) {
+                return None;
+            }
+            let rname = text(&r["name"])?.to_ascii_lowercase();
+            let full = match rname.strip_suffix('.') {
+                Some(full) => full.to_owned(),
+                None if rname == zone || rname.ends_with(&format!(".{zone}")) => rname,
+                None => format!("{rname}.{zone}"),
+            };
+            let selector = full.strip_suffix(&suffix)?;
+            (!selector.is_empty() && !selector.contains('.')).then(|| selector.to_owned())
+        })
+    })
+}
+
+/// The scheme of the hash a plan item carries; a password the reader could not keep is set again.
+fn scheme(item: &Value) -> Option<HashScheme> {
+    match text(&item["authString"]) {
+        Some(hash) => HashScheme::of(&hash),
+        None if item["passwordResetRequired"] == Value::Bool(true) => Some(HashScheme::Other),
+        None => None,
+    }
+}
+
+/// The reader's review of the account and each password set again.
+fn account_notices(a: &Account, read: &Value) -> Vec<Notice> {
+    let mut out: Vec<Notice> = list(&read["unmapped"])
+        .filter_map(|u| {
+            Some(Notice {
+                code: text(&u["code"]).filter(|c| !c.is_empty())?,
+                message: text(&u["message"]).unwrap_or_default(),
+                subject: Some(a.user.clone()),
+            })
+        })
+        .collect();
+    let lost = |p: Option<HashScheme>| p.is_some_and(|s| !s.kept());
+    let mut reset: Vec<&str> = Vec::new();
+    if lost(a.password) {
+        reset.push(&a.user);
+    }
+    reset.extend(
+        a.mailboxes
+            .iter()
+            .filter(|m| lost(m.password))
+            .map(|m| m.address.as_str()),
+    );
+    reset.extend(
+        a.ftp_users
+            .iter()
+            .filter(|f| lost(f.password))
+            .map(|f| f.name.as_str()),
+    );
+    for who in reset {
+        out.push(Notice {
+            code: "password-set-again".to_owned(),
+            message: format!("the password of {who} is stored in a form this server cannot check and is set again"),
+            subject: Some(who.to_owned()),
+        });
+    }
+    out
+}
+
+// --- The database server ----------------------------------------------------------------------
+
+/// What the plan reads of the running database server: its version, data folder and the plugin
+/// of each user. Nothing is read when no server answers.
+#[derive(Debug, Default)]
+pub(crate) struct LiveDatabase {
+    pub version: Option<String>,
+    pub datadir: Option<PathBuf>,
+    pub plugins: BTreeMap<(String, String), String>,
+}
+
+impl LiveDatabase {
+    fn read(host: &dyn Host, panel: Panel) -> Self {
+        let client = db_client(host, panel);
+        let rows = sql(host, &client, "SELECT VERSION(), @@datadir").unwrap_or_default();
+        let Some(first) = rows.first() else {
+            let datadir = exists(host, "/var/lib/mysql").then(|| PathBuf::from("/var/lib/mysql"));
+            return Self {
+                datadir,
+                ..Self::default()
+            };
+        };
+        let datadir = first
+            .get(1)
+            .map(|d| PathBuf::from(d.trim_end_matches('/')))
+            .filter(|d| safe_path(d));
+        let plugins = sql(
+            host,
+            &client,
+            "SELECT HEX(User), HEX(Host), plugin FROM mysql.user",
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| Some(((unhex(r.first()?)?, unhex(r.get(1)?)?), r.get(2)?.clone())))
+        .collect();
+        Self {
+            version: first.first().cloned(),
+            datadir,
+            plugins,
+        }
+    }
+}
+
+/// The database client of the server as the panel signs in to it, before the cutover.
+pub(crate) fn db_client(host: &dyn Host, panel: Panel) -> Vec<String> {
+    if panel == Panel::Plesk {
+        return vec!["/usr/sbin/plesk".to_owned(), "db".to_owned()];
+    }
+    let mut argv = vec![mysql_program(host)];
+    let defaults = if panel == Panel::Directadmin {
+        "/usr/local/directadmin/conf/my.cnf"
+    } else {
+        "/root/.my.cnf"
+    };
+    if exists(host, defaults) {
+        argv.push(format!("--defaults-extra-file={defaults}"));
+    }
+    argv
+}
+
+/// The MariaDB or MySQL client this server has.
+pub(crate) fn mysql_program(host: &dyn Host) -> String {
+    [
+        "/usr/bin/mariadb",
+        "/usr/bin/mysql",
+        "/usr/local/bin/mysql",
+        "/usr/local/mysql/bin/mysql",
+    ]
+    .into_iter()
+    .find(|p| exists(host, p))
+    .unwrap_or("mariadb")
+    .to_owned()
+}
+
+/// Rows of a statement that only reads, each split on tabs. None when the server did not answer.
+/// Raw output: a backslash in a value (`bob\_wp` of a grant) is printed as it is.
+pub(crate) fn sql(host: &dyn Host, client: &[String], statement: &str) -> Option<Vec<Vec<String>>> {
+    let mut argv: Vec<&str> = client.iter().map(String::as_str).collect();
+    argv.extend(["-N", "-B", "-r", "-e", statement]);
+    let o = run_quiet(host, &argv).filter(Output::ok)?;
+    Some(
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.split('\t').map(str::to_owned).collect())
+            .collect(),
+    )
+}
+
+pub(crate) fn unhex(h: &str) -> Option<String> {
+    String::from_utf8(hex::decode(h).ok()?).ok()
+}
+
+// --- The system ---------------------------------------------------------------------------------
+
+fn os_facts(host: &dyn Host) -> OsFacts {
+    let text = read_text(host, "/etc/os-release").unwrap_or_default();
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+            .map(|v| v.trim().trim_matches('"').trim_matches('\'').to_owned())
+            .unwrap_or_default()
+    };
+    let (id, version_id) = (field("ID"), field("VERSION_ID"));
+    let major = version_id.split('.').next().unwrap_or("");
+    let supported = match id.as_str() {
+        "ubuntu" => matches!(version_id.as_str(), "22.04" | "24.04"),
+        "almalinux" | "rocky" | "centos" => matches!(major, "9" | "10"),
+        _ => false,
+    };
+    OsFacts {
+        id,
+        version_id,
+        supported,
+        container: container(host),
+    }
+}
+
+/// A container the system runs in, as systemd, Docker or OpenVZ say it.
+fn container(host: &dyn Host) -> Option<String> {
+    if let Some(kind) = read_text(host, "/run/systemd/container")
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+    {
+        return Some(kind);
+    }
+    if let Ok(env) = std::fs::read(host.path(Path::new("/proc/1/environ")))
+        && let Some(kind) = env
+            .split(|b| *b == 0)
+            .find_map(|v| v.strip_prefix(b"container="))
+            .filter(|v| !v.is_empty())
+    {
+        return Some(String::from_utf8_lossy(kind).into_owned());
+    }
+    if exists(host, "/.dockerenv") {
+        return Some("docker".to_owned());
+    }
+    (exists(host, "/proc/vz") && !exists(host, "/proc/bc")).then(|| "openvz".to_owned())
+}
+
+fn debian_family(host: &dyn Host) -> bool {
+    let id = os_facts(host).id;
+    match id.as_str() {
+        "ubuntu" | "debian" => true,
+        "almalinux" | "rocky" | "centos" | "rhel" | "cloudlinux" => false,
+        _ => exists(host, "/etc/debian_version"),
+    }
+}
+
+/// An installed package: its name, version and the bytes it holds installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Installed {
+    pub name: String,
+    pub version: String,
+    pub bytes: u64,
+}
+
+/// Every installed package, as the package database lists it.
+fn installed(host: &dyn Host, debian: bool) -> Result<Vec<Installed>> {
+    let argv: &[&str] = if debian {
+        &[
+            "dpkg-query",
+            "-W",
+            "-f=${db:Status-Abbrev}\t${Package}\t${Version}\t${Installed-Size}\n",
+        ]
+    } else {
+        &["rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}\t%{SIZE}\n"]
+    };
+    let Some(o) = run_quiet(host, argv) else {
+        return Ok(Vec::new());
+    };
+    let text = String::from_utf8_lossy(&o.stdout);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let (name, version, size) = if debian {
+            // The second letter of the status is the state: installed, half-installed, held ...
+            let state = f.first().and_then(|s| s.chars().nth(1));
+            if f.len() < 4 || matches!(state, None | Some('n' | 'c')) {
+                continue;
+            }
+            (f[1], f[2], f[3].trim().parse::<u64>().unwrap_or(0) * 1024)
+        } else {
+            if f.len() < 3 {
+                continue;
+            }
+            (f[0], f[1], f[2].trim().parse::<u64>().unwrap_or(0))
+        };
+        out.push(Installed {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            bytes: size,
+        });
+    }
+    Ok(out)
+}
+
+/// The units among `names` that run now.
+fn active_units(host: &dyn Host, names: &[&str]) -> Result<Vec<String>> {
+    let mut argv = vec!["systemctl", "is-active"];
+    argv.extend(names);
+    let Some(o) = run_quiet(host, &argv) else {
+        return Ok(Vec::new());
+    };
+    Ok(String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .zip(names)
+        .filter(|(state, _)| state.trim() == "active")
+        .map(|(_, n)| (*n).to_owned())
+        .collect())
+}
+
+/// Unit files present on the system whose names match the patterns (`.service` left out),
+/// except the units xPanel runs under the same names.
+fn unit_files(host: &dyn Host, patterns: &[&str]) -> Result<Vec<String>> {
+    let mut out = BTreeSet::new();
+    for dir in UNIT_DIRS {
+        for (name, _) in list_dir(host, dir)? {
+            let Some(unit) = name.strip_suffix(".service") else {
+                continue;
+            };
+            let shared = stack::XPANEL_UNITS.iter().any(|g| glob_match(g, unit));
+            if !unit.contains('@') && !shared && patterns.iter().any(|g| glob_match(g, unit)) {
+                out.insert(name);
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+fn free_space(host: &dyn Host) -> Result<Vec<FreeSpace>> {
+    let paths: Vec<&str> = SPACE_PATHS
+        .into_iter()
+        .filter(|p| exists(host, p))
+        .collect();
+    let mut argv = vec!["df", "-P", "-B1"];
+    argv.extend(&paths);
+    let Some(o) = run_quiet(host, &argv) else {
+        return Ok(Vec::new());
+    };
+    Ok(String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .skip(1)
+        .zip(paths)
+        .filter_map(|(line, path)| {
+            Some(FreeSpace {
+                path: PathBuf::from(path),
+                free_bytes: line.split_whitespace().nth(3)?.parse().ok()?,
+            })
+        })
+        .collect())
+}
+
+/// What listens on the ports xPanel takes, from `ss -ltnp`.
+fn ports(host: &dyn Host) -> Result<Vec<PortUse>> {
+    let Some(o) = run_quiet(host, &["ss", "-ltnp"]) else {
+        return Ok(Vec::new());
+    };
+    Ok(parse_ports(&String::from_utf8_lossy(&o.stdout)))
+}
+
+pub(crate) fn parse_ports(text: &str) -> Vec<PortUse> {
+    let mut out: Vec<PortUse> = Vec::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        let Some(port) = cols
+            .get(3)
+            .and_then(|local| local.rsplit_once(':'))
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            .filter(|p| PORTS.contains(p))
+        else {
+            continue;
+        };
+        let users = cols.get(5..).map(|c| c.join(" ")).unwrap_or_default();
+        // users:(("nginx",pid=1,fd=6),("nginx",pid=2,fd=6))
+        let mut programs: Vec<String> = users
+            .split("(\"")
+            .skip(1)
+            .filter_map(|s| s.split('"').next())
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect();
+        programs.sort();
+        programs.dedup();
+        if programs.is_empty() {
+            programs.push("unknown".to_owned());
+        }
+        for program in programs {
+            let use_ = PortUse { port, program };
+            if !out.contains(&use_) {
+                out.push(use_);
+            }
+        }
+    }
+    out.sort_by(|a, b| (a.port, &a.program).cmp(&(b.port, &b.program)));
+    out
+}
+
+/// Mount points, from the kernel's own list.
+fn mounts(host: &dyn Host) -> Vec<PathBuf> {
+    read_text(host, "/proc/mounts")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .map(|m| PathBuf::from(m.replace("\\040", " ")))
+        .collect()
+}
+
+/// The mount point a path is on: the longest one it lies at or below.
+fn mount_of(mounts: &[PathBuf], path: &Path) -> PathBuf {
+    mounts
+        .iter()
+        .filter(|m| path.starts_with(m))
+        .max_by_key(|m| m.as_os_str().len())
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PasswdEntry {
+    pub uid: u32,
+    pub home: PathBuf,
+    pub shell: String,
+}
+
+pub(crate) fn passwd(host: &dyn Host) -> BTreeMap<String, PasswdEntry> {
+    read_text(host, "/etc/passwd")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() >= 7).then(|| {
+                (
+                    f[0].to_owned(),
+                    PasswdEntry {
+                        uid: f[2].parse().unwrap_or(0),
+                        home: PathBuf::from(f[5]),
+                        shell: f[6].to_owned(),
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
+/// Shell access as a login shell grants it.
+fn shell_of(shell: &str) -> &'static str {
+    let name = shell.rsplit('/').next().unwrap_or("");
+    match name {
+        "" | "nologin" | "false" | "noshell" => "none",
+        "jailshell" | "rbash" | "lshell" => "jailed",
+        _ => "full",
+    }
+}
+
+// --- Small tools --------------------------------------------------------------------------------
+
+fn notice(code: &str, message: impl Into<String>, subject: Option<&str>) -> Notice {
+    Notice {
+        code: code.to_owned(),
+        message: message.into(),
+        subject: subject.map(str::to_owned),
+    }
+}
+
+/// Runs a program; a program that is not there is an error like any other.
+pub(crate) fn run(host: &dyn Host, argv: &[&str]) -> Result<Output> {
+    host.run(argv, None)
+        .map_err(LifecycleError::io_with(format!(
+            "run {}",
+            argv.first().copied().unwrap_or("")
+        )))
+}
+
+/// Runs a program that only reads; None when it is not there or could not start.
+pub(crate) fn run_quiet(host: &dyn Host, argv: &[&str]) -> Option<Output> {
+    host.run(argv, None).ok()
+}
+
+/// Bytes below the paths that exist, as `du` counts them; None when none exists.
+fn du(host: &dyn Host, paths: &[&Path]) -> Result<Option<u64>> {
+    let present: Vec<String> = paths
+        .iter()
+        .filter(|p| std::fs::symlink_metadata(host.path(p)).is_ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if present.is_empty() {
+        return Ok(None);
+    }
+    let mut argv = vec!["du", "-s", "-b", "-c", "--"];
+    argv.extend(present.iter().map(String::as_str));
+    let Some(o) = run_quiet(host, &argv) else {
+        return Ok(None);
+    };
+    Ok(String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .last()
+        .and_then(|l| l.split_whitespace().next()?.parse().ok()))
+}
+
+pub(crate) fn exists(host: &dyn Host, path: &str) -> bool {
+    std::fs::symlink_metadata(host.path(Path::new(path))).is_ok()
+}
+
+pub(crate) fn read_text(host: &dyn Host, path: &str) -> Option<String> {
+    std::fs::read(host.path(Path::new(path)))
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The names in a folder and whether each is a folder (links not followed); none when the
+/// folder is not there.
+pub(crate) fn list_dir(host: &dyn Host, dir: &str) -> Result<Vec<(String, bool)>> {
+    let path = host.path(Path::new(dir));
+    let entries = match std::fs::read_dir(&path) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(LifecycleError::io(format!("read {dir}"), e)),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(LifecycleError::io_with(format!("read {dir}")))?;
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if let Some(name) = entry.file_name().to_str() {
+            out.push((name.to_owned(), is_dir));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The paths that exist among patterns whose last part may hold `*`.
+fn existing<'a>(host: &dyn Host, patterns: impl Iterator<Item = &'a &'a str>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for pattern in patterns {
+        let (dir, last) = pattern.rsplit_once('/').unwrap_or(("", pattern));
+        let found: Vec<PathBuf> = if last.contains(['*', '[']) {
+            list_dir(host, if dir.is_empty() { "/" } else { dir })
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(n, _)| glob_match(last, n))
+                .map(|(n, _)| Path::new(dir).join(n))
+                .collect()
+        } else if exists(host, pattern) {
+            vec![PathBuf::from(pattern)]
+        } else {
+            Vec::new()
+        };
+        for p in found {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// A shell-style match of `*` (any run of characters) and `[a-z0-9]` (one of a set).
+pub(crate) fn glob_match(pattern: &str, name: &str) -> bool {
+    fn go(p: &[u8], n: &[u8]) -> bool {
+        match p.first() {
+            None => n.is_empty(),
+            Some(b'*') => (0..=n.len()).any(|i| go(&p[1..], &n[i..])),
+            Some(b'[') => {
+                let Some(end) = p.iter().position(|c| *c == b']') else {
+                    return n.first() == Some(&b'[') && go(&p[1..], &n[1..]);
+                };
+                let Some(c) = n.first() else { return false };
+                let set = &p[1..end];
+                let mut hit = false;
+                let mut i = 0;
+                while i < set.len() {
+                    if i + 2 < set.len() && set[i + 1] == b'-' {
+                        hit |= (set[i]..=set[i + 2]).contains(c);
+                        i += 3;
+                    } else {
+                        hit |= set[i] == *c;
+                        i += 1;
+                    }
+                }
+                hit && go(&p[end + 1..], &n[1..])
+            }
+            Some(c) => n.first() == Some(c) && go(&p[1..], &n[1..]),
+        }
+    }
+    go(pattern.as_bytes(), name.as_bytes())
+}
+
+/// `KEY=value` and `KEY='value'` lines, in order.
+pub(crate) fn key_values(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (k, v) = l.trim().split_once('=')?;
+            let k = k.trim();
+            (!k.is_empty()
+                && !k.starts_with('#')
+                && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            .then(|| {
+                (
+                    k.to_owned(),
+                    v.trim().trim_matches('\'').trim_matches('"').to_owned(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// A login the panels allow: letters, digits, `-`, `_` and `.`, up to 32.
+pub(crate) fn valid_user(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// A hosting package name: up to 64 letters, digits, spaces, `_`, `.` and `-`.
+pub(crate) fn valid_package(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
+}
+
+fn valid_address(address: &str) -> bool {
+    address.rsplit_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty()
+            && local.len() <= 64
+            && !local
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == '/')
+            && xpanel_os::validate::is_domain_name(&domain.to_ascii_lowercase())
+    })
+}
+
+fn valid_database(name: &str) -> bool {
+    (1..=64).contains(&name.chars().count()) && !name.chars().any(char::is_control)
+}
+
+fn valid_db_host(host: &str) -> bool {
+    (1..=255).contains(&host.len())
+        && !host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\'')
+}
+
+/// An absolute path with no `.` or `..` part and no control character.
+pub(crate) fn safe_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    // `components` drops an inner `.`, so the text is checked too and every path kept is plain.
+    path.is_absolute()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+        && !text.split('/').any(|part| part == ".")
+        && !text.chars().any(char::is_control)
+}
+
+pub(crate) fn text(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_owned)
+}
+
+pub(crate) fn list(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
+/// A plan's `quotaMb` in bytes; None for no limit.
+fn megabytes(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|n| *n > 0).map(|n| n << 20)
+}
+
+#[cfg(test)]
+pub(crate) mod fixture;
+
+#[cfg(test)]
+mod tests;

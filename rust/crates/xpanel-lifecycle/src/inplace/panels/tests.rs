@@ -1,0 +1,1081 @@
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use super::fixture::{Fixture, account, assert_reads};
+use super::*;
+use crate::inplace::model::{HashScheme, Output};
+
+const CPANEL_READ: &str = include_str!("../../../tests/fixtures/inplace/cpanel/bob.json");
+
+fn ok(stdout: impl Into<String>) -> Output {
+    Output {
+        status: 0,
+        stdout: stdout.into().into_bytes(),
+        stderr: Vec::new(),
+    }
+}
+
+fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
+/// Answers the live reader with the answer of each account, written where `--out` names, and
+/// checks the folder it writes into is private.
+fn reader(fx: &mut Fixture, answers: Vec<(&'static str, String)>) {
+    fx.answer_with(&["xpanel-agent", "inplace-read"], move |args, _| {
+        let account = arg_after(args, "--account").unwrap_or("");
+        let Some((_, answer)) = answers.iter().find(|(a, _)| *a == account) else {
+            return Output {
+                status: 3,
+                stdout: Vec::new(),
+                stderr: b"no such account\n".to_vec(),
+            };
+        };
+        let out = Path::new(arg_after(args, "--out").expect("--out is given"));
+        let mode = std::fs::metadata(out.parent().expect("a folder"))
+            .expect("folder")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "the reader's folder is private");
+        std::fs::write(out, answer).expect("write the answer");
+        ok("")
+    });
+}
+
+/// The server's files and tools as an AlmaLinux 9 cPanel server has them.
+fn cpanel_server() -> Fixture {
+    let mut fx = Fixture::new();
+    fx.file("/etc/os-release", "NAME=\"AlmaLinux\"\nID=\"almalinux\"\nVERSION_ID=\"9.4\"\n")
+        .file("/usr/local/cpanel/cpanel", "")
+        .file("/usr/local/cpanel/version", "11.138.0.5\n")
+        .file("/var/cpanel/users/bob", "USER=bob\n")
+        .file("/var/cpanel/users/system", "")
+        .file("/var/cpanel/users/Bad Name", "")
+        .file("/var/cpanel/packages/Gold", "QUOTA=1024\nMAXADDON=5\nMAXPOP='10'\n")
+        .file("/var/cpanel/packages/bad|name", "QUOTA=1\n")
+        .file("/etc/yum.repos.d/EA4.repo", "")
+        .file("/etc/yum.repos.d/almalinux.repo", "")
+        .file(
+            "/etc/yum.repos.d/MariaDB1011.repo",
+            "[mariadb]\nbaseurl = https://dlm.mariadb.com/repo/mariadb-server/10.11/yum/rhel/9/x86_64\n",
+        )
+        .file("/usr/lib/systemd/system/cpanel.service", "")
+        .file("/usr/lib/systemd/system/tailwatchd.service", "")
+        .file("/usr/lib/systemd/system/ea-php82-php-fpm.service", "")
+        .file("/usr/lib/systemd/system/httpd.service", "")
+        .file("/usr/lib/systemd/system/exim.service", "")
+        .file("/usr/lib/systemd/system/dovecot.service", "")
+        .file("/usr/lib/systemd/system/sshd.service", "")
+        .file("/usr/lib/systemd/system/getty@.service", "")
+        .file(
+            "/etc/passwd",
+            "root:x:0:0:root:/root:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\nresel:x:1002:1002::/home/resel:/bin/bash\ncpanelphpmyadmin:x:990:990::/var/cpanel/userhomes/cpanelphpmyadmin:/usr/local/cpanel/bin/noshell\nmailnull:x:47:47::/var/spool/mqueue:/sbin/nologin\n",
+        )
+        .file("/root/.ssh/authorized_keys", "ssh-ed25519 placeholder operator\n")
+        .file("/etc/ssh/sshd_config", "PermitRootLogin without-password\n")
+        .file(
+            "/proc/mounts",
+            "/dev/md2 / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/md2 /home/virtfs/bob/home/bob ext4 rw 0 0\n",
+        )
+        .file("/usr/bin/mariadb", "")
+        .file("/root/.my.cnf", "[client]\n")
+        .file("/home/bob/public_html/index.html", "hello")
+        .file("/home/bob/backup-12.1.2026_10-00-00_bob.tar.gz", "")
+        .file("/backup/2026-12-01/accounts/bob.tar.gz", "")
+        .file("/backup/2026-12-01/accounts/carol.tar.gz", "")
+        .file("/home/bob/mail/example.test/info/cur/1.mail", "a")
+        .file("/home/bob/mail/example.test/info/new/2.mail", "b")
+        .file("/home/bob/mail/example.test/info/.Sent/cur/3.mail", "c")
+        .file("/home/bob/mail/example.test/info/dovecot.index", "")
+        .dir("/home/bob/mail/.sales@example_test/cur")
+        .dir("/var/lib/mysql/cphulkd")
+        .dir("/var/lib/mysql/bob_wp")
+        .file("/etc/exim.conf", "")
+        .file("/etc/cron.d/cpanel_upcp", "")
+        .file("/etc/hostname", "host.example.test\n")
+        .dir("/home/virtfs");
+    fx.answer(
+        &["rpm", "-qa"],
+        "cpanel-perl-536\t5.36.0\t4096\nea-apache24\t2.4.62\t8192\nea-php82-php-fpm\t8.2.20\t4096\nMariaDB-server\t10.11.8\t65536\nexim\t4.98\t2048\ndovecot\t2.3.21\t2048\nopenssh-server\t8.7p1\t1024\n",
+    )
+    .answer_with(&["systemctl", "is-active"], |args, _| {
+        let lines: Vec<&str> = args[2..]
+            .iter()
+            .map(|u| {
+                if matches!(u.as_str(), "httpd" | "exim" | "dovecot" | "lfd") {
+                    "active"
+                } else {
+                    "inactive"
+                }
+            })
+            .collect();
+        Output { status: 3, stdout: format!("{}\n", lines.join("\n")).into_bytes(), stderr: Vec::new() }
+    })
+    .answer(&["php", "-v"], "PHP 8.1.30 (cli) (built: Jun  4 2026)\n")
+    .answer_with(&["df", "-P", "-B1"], |args, _| {
+        let mut out = String::from("Filesystem 1-blocks Used Available Capacity Mounted on\n");
+        for p in &args[3..] {
+            let free: u64 = if p == "/var" { 50_000_000_000 } else { 60_000_000_000 };
+            out.push_str(&format!("/dev/md2 100000000000 1000 {free} 1% {p}\n"));
+        }
+        ok(out)
+    })
+    .answer(
+        &["ss", "-ltnp"],
+        "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:((\"httpd\",pid=10,fd=4),(\"httpd\",pid=11,fd=4))\nLISTEN 0 100 [::]:25 [::]:* users:((\"exim\",pid=20,fd=3))\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\nLISTEN 0 50 127.0.0.1:2087 0.0.0.0:* users:((\"cpsrvd\",pid=30,fd=5))\n",
+    )
+    .answer_with(&["mariadb"], |args, _| {
+        let statement = arg_after(args, "-e").unwrap_or("");
+        if statement.starts_with("SELECT VERSION()") {
+            ok("10.11.8-MariaDB-log\t/var/lib/mysql/\n")
+        } else if statement.contains("FROM mysql.user") {
+            let row = |u: &str, h: &str, p: &str| {
+                format!("{}\t{}\t{p}\n", hex::encode_upper(u), hex::encode_upper(h))
+            };
+            ok(row("bob_wp", "localhost", "mysql_native_password") + &row("bob_wp", "10.0.0.%", "ed25519"))
+        } else {
+            Output { status: 1, stdout: Vec::new(), stderr: b"unexpected\n".to_vec() }
+        }
+    })
+    .answer_with(&["du", "-s", "-b", "-c", "--"], |args, _| {
+        ok(format!("{}\ttotal\n", 1000 * (args.len() - 5)))
+    });
+    reader(&mut fx, vec![("bob", CPANEL_READ.to_owned())]);
+    fx
+}
+
+#[test]
+fn a_cpanel_server_is_detected_from_its_files_and_tools_alone() {
+    let fx = cpanel_server();
+    let d = detect(&fx).expect("detect");
+    assert_eq!(d.panel, Panel::Cpanel);
+    assert_eq!(d.panel_version.as_deref(), Some("11.138.0.5"));
+    assert!(d.also_present.is_empty());
+    assert_eq!(
+        (d.os.id.as_str(), d.os.version_id.as_str(), d.os.supported),
+        ("almalinux", "9.4", true)
+    );
+    assert_eq!(d.os.container, None);
+    assert_eq!(d.stack.web, ["apache"]);
+    assert_eq!(d.stack.php, ["8.1", "8.2"]);
+    assert_eq!(d.stack.mail, ["exim", "dovecot"]);
+    assert_eq!(d.stack.databases, ["mariadb 10.11.8"]);
+    assert_eq!(d.stack.firewall, ["csf"]);
+    assert_eq!(
+        d.database,
+        Some(DatabaseServer {
+            engine: "mariadb".to_owned(),
+            version: "10.11.8".to_owned(),
+            package: "MariaDB-server".to_owned(),
+            source: Some(PathBuf::from("/etc/yum.repos.d/MariaDB1011.repo")),
+        }),
+        "the database server and the source it came from are recorded"
+    );
+    let free: Vec<(PathBuf, u64)> = d
+        .free_bytes
+        .iter()
+        .map(|f| (f.path.clone(), f.free_bytes))
+        .collect();
+    assert_eq!(
+        free,
+        [
+            (PathBuf::from("/"), 60_000_000_000),
+            (PathBuf::from("/home"), 60_000_000_000),
+            (PathBuf::from("/var"), 50_000_000_000)
+        ]
+    );
+    let ports: Vec<(u16, &str)> = d
+        .ports
+        .iter()
+        .map(|p| (p.port, p.program.as_str()))
+        .collect();
+    assert_eq!(ports, [(25, "exim"), (80, "httpd"), (2087, "cpsrvd")]);
+    assert_reads(&fx.calls());
+}
+
+#[test]
+fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
+    let fx = cpanel_server();
+    let d = detect(&fx).expect("detect");
+    let plan = plan(&fx, &d).expect("plan");
+    assert_reads(&fx.calls());
+    assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+    let [a] = plan.inventory.accounts.as_slice() else {
+        panic!("one account: {:?}", plan.inventory.accounts)
+    };
+    assert_eq!((a.user.as_str(), a.xpanel_user.as_deref()), ("bob", None));
+    assert_eq!(a.home, Path::new("/home/bob"));
+    assert_eq!(
+        (
+            a.package.as_deref(),
+            a.owner.as_deref(),
+            a.shell.as_str(),
+            a.suspended
+        ),
+        (Some("Gold"), Some("resel"), "full", false)
+    );
+    assert_eq!(a.password, Some(HashScheme::Sha512Crypt));
+    assert_eq!(a.disk_bytes, 1000);
+    assert_eq!(a.home_base, None, "the home is on the filesystem of /home");
+    assert_eq!(
+        a.backups,
+        [
+            PathBuf::from("/backup/2026-12-01/accounts/bob.tar.gz"),
+            PathBuf::from("/home/bob/backup-12.1.2026_10-00-00_bob.tar.gz")
+        ],
+        "its archives in the home and in the panel's backup folder, not another account's"
+    );
+    let limits: Vec<(&str, &str, Option<&str>)> = a
+        .limits
+        .iter()
+        .map(|l| {
+            (
+                l.source_name.as_str(),
+                l.source_value.as_str(),
+                l.xpanel_name.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        limits,
+        [
+            ("MAXADDON", "5", Some("addonDomains")),
+            ("QUOTA", "1024", Some("diskMb")),
+            ("MAXLST", "2", None)
+        ]
+    );
+    let features: Vec<(&str, bool)> = a
+        .features
+        .iter()
+        .map(|f| (f.source_name.as_str(), f.enabled))
+        .collect();
+    assert_eq!(features, [("cron", true), ("lists", false)]);
+
+    let domains: Vec<(&str, &str, Option<&str>, Option<&Path>)> = a
+        .domains
+        .iter()
+        .map(|d| {
+            (
+                d.name.as_str(),
+                d.kind.as_str(),
+                d.parent.as_deref(),
+                d.doc_root.as_deref(),
+            )
+        })
+        .collect();
+    let bob = |p: &'static str| Some(Path::new(p));
+    assert_eq!(
+        domains,
+        [
+            (
+                "example.test",
+                "primary",
+                None,
+                bob("/home/bob/public_html")
+            ),
+            (
+                "shop.test",
+                "addon",
+                Some("example.test"),
+                bob("/home/bob/public_html/shop")
+            ),
+            (
+                "blog.example.test",
+                "subdomain",
+                Some("example.test"),
+                bob("/home/bob/public_html/blog")
+            ),
+            ("alias.test", "alias", Some("example.test"), None),
+            (
+                "old.test",
+                "redirect",
+                Some("example.test"),
+                bob("/home/bob/public_html/old")
+            ),
+            ("bad-root.test", "addon", Some("example.test"), None),
+        ],
+        "a name that is not a domain is left out, a root out of the home is dropped"
+    );
+    assert_eq!(a.domains[0].php.as_deref(), Some("8.2"));
+    assert_eq!(a.domains[0].dkim_selector.as_deref(), Some("default"));
+    assert_eq!(
+        a.domains[1].dkim_selector, None,
+        "the key of shop.test was not kept"
+    );
+
+    let boxes: Vec<_> = a
+        .mailboxes
+        .iter()
+        .map(|m| {
+            (
+                m.address.as_str(),
+                m.maildir.as_path(),
+                m.password,
+                m.quota_bytes,
+                m.messages,
+                m.autoresponder,
+            )
+        })
+        .collect();
+    assert_eq!(
+        boxes,
+        [
+            (
+                "info@example.test",
+                Path::new("/home/bob/mail/example.test/info"),
+                Some(HashScheme::Md5Crypt),
+                Some(250 << 20),
+                Some(3),
+                true
+            ),
+            (
+                "sales@example.test",
+                Path::new("/home/bob/mail/.sales@example_test"),
+                Some(HashScheme::Other),
+                None,
+                Some(0),
+                false
+            ),
+        ]
+    );
+    assert_eq!(a.forwarders.len(), 1);
+    assert_eq!(a.forwarders[0].address, "team@example.test");
+    assert_eq!(
+        a.forwarders[0].to,
+        ["owner@other.test"],
+        "a destination that is not an address is left out"
+    );
+
+    let dbs: Vec<(&str, Option<&str>, &str)> = a
+        .databases
+        .iter()
+        .map(|d| (d.name.as_str(), d.xpanel_name.as_deref(), d.engine.as_str()))
+        .collect();
+    assert_eq!(
+        dbs,
+        [
+            ("bob_wp", None, "mariadb"),
+            ("bob-shop", Some("bob_shop"), "mariadb")
+        ]
+    );
+    let users: Vec<(&str, &str, &str)> = a
+        .database_users
+        .iter()
+        .map(|u| (u.name.as_str(), u.host.as_str(), u.plugin.as_str()))
+        .collect();
+    assert_eq!(
+        users,
+        [
+            ("bob_wp", "localhost", "mysql_native_password"),
+            ("bob_wp", "10.0.0.%", "ed25519")
+        ],
+        "one user per host, each with the plugin the server names"
+    );
+    let grants: Vec<(&str, Vec<&str>)> = a.database_users[0]
+        .grants
+        .iter()
+        .map(|g| {
+            (
+                g.database.as_str(),
+                g.privileges.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        grants,
+        [
+            ("bob_wp", vec!["ALL PRIVILEGES"]),
+            ("bob-shop", vec!["SELECT"])
+        ],
+        "grants name the source database"
+    );
+
+    assert_eq!(a.zones, ["example.test", "shop.test"]);
+    assert_eq!(a.certificates.len(), 1);
+    assert_eq!(a.certificates[0].domain, "example.test");
+    assert_eq!(
+        a.certificates[0].path,
+        Path::new("/var/cpanel/ssl/apache_tls/example.test/combined")
+    );
+    assert_eq!(
+        a.cron_jobs,
+        ["*/5 * * * * php /home/bob/public_html/cron.php"]
+    );
+    let ftp: Vec<(&str, &Path, Option<HashScheme>)> = a
+        .ftp_users
+        .iter()
+        .map(|f| (f.name.as_str(), f.home.as_path(), f.password))
+        .collect();
+    assert_eq!(
+        ftp,
+        [(
+            "bob_ftp",
+            Path::new("/home/bob/public_html/shop"),
+            Some(HashScheme::Sha512Crypt)
+        )],
+        "a folder out of the home is left out"
+    );
+
+    let codes: Vec<(&str, Option<&str>)> = plan
+        .notices
+        .iter()
+        .map(|n| (n.code.as_str(), n.subject.as_deref()))
+        .collect();
+    assert!(codes.contains(&("mailing-list-skipped", Some("bob"))));
+    assert!(
+        codes.contains(&("password-set-again", Some("info@example.test"))),
+        "md5-crypt is not kept"
+    );
+    assert!(
+        codes.contains(&("password-set-again", Some("sales@example.test"))),
+        "a password the reader could not keep"
+    );
+    assert!(codes.contains(&("database-server-kept", Some("MariaDB-server"))));
+    assert!(
+        codes.contains(&("shell-jailed", Some("bob"))),
+        "bash becomes a jailed shell"
+    );
+    assert!(!codes.iter().any(|(c, _)| *c == "panel-layout-documented"));
+    let text = serde_json::to_string(&plan).expect("json");
+    assert!(
+        !text.contains("placeholder$"),
+        "no password hash is kept in the plan"
+    );
+
+    let adopted: Vec<(&str, Option<&Path>)> = plan
+        .adopted
+        .iter()
+        .map(|i| (i.what.as_str(), i.path.as_deref()))
+        .collect();
+    assert_eq!(
+        adopted,
+        [
+            ("home of bob", Some(Path::new("/home/bob"))),
+            ("backup archives of bob outside its home: 1", None),
+            (
+                "backup folder, kept where it is",
+                Some(Path::new("/backup"))
+            ),
+            ("database data folder", Some(Path::new("/var/lib/mysql")))
+        ]
+    );
+    assert!(
+        plan.converted
+            .iter()
+            .any(|i| i.what == "DNS zone shop.test")
+    );
+    assert!(
+        plan.converted
+            .iter()
+            .any(|i| i.what == "certificate of example.test")
+    );
+
+    let r = &plan.retired;
+    assert_eq!(
+        r.units,
+        [
+            "cpanel.service",
+            "ea-php82-php-fpm.service",
+            "exim.service",
+            "tailwatchd.service"
+        ],
+        "Exim is replaced; httpd and dovecot are names xPanel runs too"
+    );
+    assert_eq!(
+        r.packages,
+        ["cpanel-perl-536", "ea-apache24", "ea-php82-php-fpm", "exim"],
+        "the database server stays, and so does the system's Dovecot"
+    );
+    assert_eq!(
+        r.package_sources,
+        [PathBuf::from("/etc/yum.repos.d/EA4.repo")],
+        "MariaDB's source stays"
+    );
+    for p in [
+        "/usr/local/cpanel",
+        "/var/cpanel",
+        "/etc/exim.conf",
+        "/etc/cron.d/cpanel_upcp",
+        "/home/virtfs",
+    ] {
+        assert!(r.paths.contains(&PathBuf::from(p)), "{p} is retired");
+    }
+    assert!(!r.paths.iter().any(|p| p.starts_with("/home/bob")
+        || p.starts_with("/backup")
+        || p == Path::new("/var/lib/mysql")));
+    assert_eq!(r.system_users, ["cpanelphpmyadmin", "mailnull"]);
+    assert_eq!(r.databases, ["cphulkd"]);
+    assert_eq!(r.cron_mark.as_deref(), Some("/usr/local/cpanel/"));
+    assert_eq!(plan.inventory.packages.len(), 1);
+    assert_eq!(
+        plan.inventory.packages[0].limits,
+        [
+            ("QUOTA".to_owned(), "1024".to_owned()),
+            ("MAXADDON".to_owned(), "5".to_owned()),
+            ("MAXPOP".to_owned(), "10".to_owned())
+        ]
+    );
+    assert!(
+        plan.inventory
+            .settings_files
+            .contains(&PathBuf::from("/var/cpanel/packages"))
+    );
+    assert!(
+        plan.inventory
+            .settings_files
+            .contains(&PathBuf::from("/etc/hostname"))
+    );
+    assert!(plan.needed_bytes > 0);
+
+    let read_dir = fx.root_path().join("var/lib/xpanel-inplace/read");
+    assert_eq!(
+        std::fs::read_dir(read_dir).expect("read folder").count(),
+        0,
+        "the reader's answer, which holds hashes, is removed"
+    );
+}
+
+#[test]
+fn every_refusal_is_named_before_anything_changes() {
+    let mut fx = Fixture::new();
+    fx.file("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"20.04\"\n")
+        .file("/proc/1/environ", "PATH=/bin\0container=lxc\0")
+        .file("/usr/local/cpanel/cpanel", "")
+        .file("/usr/local/psa/version", "18.0.83 Ubuntu 24.04\n")
+        .file("/opt/xpanel/current/VERSION", "")
+        .file("/var/cpanel/users/bob", "")
+        .file("/var/cpanel/users/gone", "")
+        .file("/etc/passwd", "bob:x:1001:1001::/home/bob:/bin/bash\n")
+        .file("/root/.ssh/authorized_keys", "# none yet\n")
+        .file("/etc/ssh/sshd_config.d/10-root.conf", "PermitRootLogin no\n")
+        .file("/etc/ssh/sshd_config", "PermitRootLogin yes\n")
+        .file(
+            "/proc/mounts",
+            "/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /srv/homes/bob ext4 rw 0 0\n/dev/sdc1 /usr/local/cpanel/3rdparty ext4 rw 0 0\nproc /home/virtfs/bob/proc proc rw 0 0\n/dev/sdd1 /backup ext4 rw 0 0\n/dev/sde1 /etc/apache2/logs/domlogs ext4 rw 0 0\n",
+        )
+        .file("/backup/bob.tar.gz", "")
+        .file("/etc/apache2/logs/domlogs/bob.test", "")
+        .file("/usr/local/cpanel/3rdparty/x", "")
+        .file("/srv/homes/bob/x", "")
+        .file("/var/mail/bob/cur/1", "")
+        .dir("/home/virtfs")
+        .file("/usr/bin/mysql", "");
+    fx.answer(
+        &["dpkg-query", "-W"],
+        "ii \tmysql-server-8.0\t8.0.36-0ubuntu0.20.04.1\t100000\n",
+    )
+    .answer_with(&["df", "-P", "-B1"], |args, _| {
+        let mut out = String::from("Filesystem 1-blocks Used Available Capacity Mounted on\n");
+        for p in &args[3..] {
+            out.push_str(&format!("/dev/sda1 1000 1 10 1% {p}\n"));
+        }
+        ok(out)
+    })
+    .answer_with(&["mysql"], |args, _| {
+        if arg_after(args, "-e").is_some_and(|s| s.starts_with("SELECT VERSION()")) {
+            ok("8.0.36-0ubuntu0.20.04.1\t/var/lib/mysql\n")
+        } else {
+            ok("")
+        }
+    })
+    .answer(&["du", "-s", "-b", "-c", "--"], "5000\ttotal\n");
+    let answer = serde_json::json!({
+        "plan": {"sourceUsername": "bob", "account": {"username": "bob2"},
+                 "mailboxes": [{"address": "a@bob.test", "maildir": "mail/bob.test/a"}]},
+        "unmapped": [],
+        "adopt": {"home": "/srv/homes/bob", "maildirs": [{"address": "a@bob.test", "path": "/var/mail/bob"}]}
+    });
+    reader(&mut fx, vec![("bob", answer.to_string())]);
+    let d = detect(&fx).expect("detect");
+    assert_eq!(
+        (d.panel, d.also_present.as_slice()),
+        (Panel::Cpanel, &[Panel::Plesk][..])
+    );
+    assert_eq!(d.os.container.as_deref(), Some("lxc"));
+    assert!(!d.os.supported);
+    let plan = plan(&fx, &d).expect("plan");
+    assert_reads(&fx.calls());
+    let codes: Vec<(&str, Option<&str>)> = plan
+        .refusals
+        .iter()
+        .map(|n| (n.code.as_str(), n.subject.as_deref()))
+        .collect();
+    for want in [
+        ("os-unsupported", None),
+        ("container", None),
+        ("panels-several", None),
+        ("xpanel-installed", None),
+        ("sign-in-lost", Some("/root/.ssh/authorized_keys")),
+        ("sign-in-lost", Some("/etc/ssh/sshd_config")),
+        ("account-unreadable", Some("gone")),
+        ("home-other-filesystem", Some("bob")),
+        ("mount-point-moves", Some("/srv/homes/bob")),
+        ("backup-other-filesystem", Some("/backup")),
+        ("log-other-filesystem", Some("/etc/apache2/logs/domlogs")),
+        ("mount-point-moves", Some("/usr/local/cpanel/3rdparty")),
+        ("database-mysql8", Some("8.0.36-0ubuntu0.20.04.1")),
+        ("space-short", Some("/var")),
+    ] {
+        assert!(codes.contains(&want), "{want:?} in {codes:?}");
+    }
+    assert!(
+        !codes
+            .iter()
+            .any(|(_, s)| s.is_some_and(|s| s.starts_with("/home/virtfs"))),
+        "cPanel's own jail mounts are unmounted, not refused"
+    );
+    assert!(
+        !codes.iter().any(|(c, _)| *c == "mail-other-filesystem"),
+        "/var/mail is on the root filesystem, as the home's place below /srv/homes is"
+    );
+    let a = &plan.inventory.accounts[0];
+    assert_eq!(a.xpanel_user.as_deref(), Some("bob2"));
+    assert_eq!(
+        a.home_base.as_deref(),
+        Some(Path::new("/srv/homes")),
+        "kept below its own folder"
+    );
+    assert_eq!(xpanel_home(a), Path::new("/srv/homes/bob2"));
+    assert!(
+        plan.adopted.iter().any(|i| i.what == "mail of a@bob.test"
+            && i.path.as_deref() == Some(Path::new("/var/mail/bob")))
+    );
+}
+
+#[test]
+fn root_login_is_read_as_sshd_reads_it() {
+    let fx = Fixture::new();
+    fx.file("/etc/ssh/sshd_config", "Match User x\nPermitRootLogin no\n");
+    assert_eq!(
+        permit_root_login(&fx),
+        None,
+        "a Match block's setting is not the global one"
+    );
+    fx.file(
+        "/etc/ssh/sshd_config.d/50-cloud.conf",
+        "permitrootlogin prohibit-password\n",
+    );
+    assert_eq!(permit_root_login(&fx).as_deref(), Some("prohibit-password"));
+}
+
+#[test]
+fn each_panel_lists_its_accounts_and_packages_from_its_own_records() {
+    let fx = Fixture::new();
+    fx.file("/usr/local/directadmin/data/users/alice/user.conf", "")
+        .file("/usr/local/directadmin/data/users/admin/user.conf", "")
+        .file(
+            "/usr/local/directadmin/data/users/admin/packages/basic.pkg",
+            "quota=1000\nvdomains=unlimited\n",
+        )
+        .dir("/usr/local/directadmin/data/users/nouser")
+        .dir("/usr/local/directadmin/data/users/bad$name");
+    assert_eq!(
+        directadmin::accounts(&fx).expect("accounts"),
+        ["admin", "alice"]
+    );
+    let packages = directadmin::packages(&fx).expect("packages");
+    assert_eq!(packages.len(), 1);
+    assert_eq!(packages[0].name, "admin/basic");
+    assert_eq!(
+        packages[0].limits[1],
+        ("vdomains".to_owned(), "unlimited".to_owned())
+    );
+    assert_eq!(directadmin::version(&fx), None);
+
+    let fx = Fixture::new();
+    fx.file("/usr/local/vesta/conf/vesta.conf", "VERSION='0.9.8'\n")
+        .file(
+            "/usr/local/vesta/data/users/carol/user.conf",
+            "PACKAGE='default'\n",
+        )
+        .file(
+            "/usr/local/vesta/data/packages/default.pkg",
+            "WEB_DOMAINS='10'\nBANDWIDTH='unlimited'\n",
+        );
+    assert_eq!(hestia::version(&fx).as_deref(), Some("0.9.8"));
+    assert_eq!(hestia::accounts(&fx).expect("accounts"), ["carol"]);
+    assert_eq!(
+        hestia::packages(&fx).expect("packages")[0].limits[0],
+        ("WEB_DOMAINS".to_owned(), "10".to_owned())
+    );
+    fx.file("/usr/local/hestia/conf/hestia.conf", "VERSION='1.10.11'\n");
+    assert_eq!(
+        hestia::version(&fx).as_deref(),
+        Some("1.10.11"),
+        "HestiaCP wins where both are"
+    );
+
+    let mut fx = Fixture::new();
+    fx.answer_with(&["plesk", "db"], |args, _| {
+        if arg_after(args, "-e").unwrap_or("").contains("Subscriptions") {
+            ok("Shop.TEST\nexample.test\n../x\n")
+        } else {
+            ok("Basic\tmax_db\t5\nBasic\tdisk_space\t-1\nPremium\tmax_db\t20\nbad|name\tmax_db\t1\n")
+        }
+    });
+    fx.file(
+        "/usr/local/psa/version",
+        "18.0.83 Ubuntu 24.04 1800260212.12\n",
+    );
+    assert_eq!(plesk::version(&fx).as_deref(), Some("18.0.83"));
+    assert_eq!(
+        plesk::accounts(&fx).expect("accounts"),
+        ["shop.test", "example.test"]
+    );
+    let packages = plesk::packages(&fx).expect("packages");
+    assert_eq!(
+        packages.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["Basic", "Premium"]
+    );
+    assert_eq!(packages[0].limits.len(), 2);
+    assert_reads(&fx.calls());
+
+    let mut fx = Fixture::new();
+    fx.file(
+        "/usr/local/CyberCP/version.txt",
+        "{\"version\": \"3.0\", \"build\": 22}",
+    )
+    .file("/usr/bin/mysql", "");
+    fx.answer_with(&["mysql"], |args, _| {
+        assert!(args.iter().any(|a| a == "--database=cyberpanel"));
+        if arg_after(args, "-e")
+            .unwrap_or("")
+            .contains("websiteFunctions_websites")
+        {
+            ok("site.test\n")
+        } else {
+            ok("Default\t1000\t10000\t10\t5\t2\t1\n")
+        }
+    });
+    assert_eq!(cyberpanel::version(&fx).as_deref(), Some("3.0 build 22"));
+    assert_eq!(cyberpanel::accounts(&fx).expect("accounts"), ["site.test"]);
+    assert_eq!(
+        cyberpanel::packages(&fx).expect("packages")[0].limits[3],
+        ("dataBases".to_owned(), "5".to_owned())
+    );
+    assert_reads(&fx.calls());
+
+    let fx = Fixture::new();
+    fx.file("/var/cpanel/users/dan", "")
+        .file("/var/cpanel/users/system", "")
+        .dir("/var/cpanel/users/folder");
+    assert_eq!(cpanel::accounts(&fx).expect("accounts"), ["dan"]);
+
+    let fx = Fixture::new();
+    assert!(
+        plesk::accounts(&fx).is_err(),
+        "a database that does not answer is an error, not no accounts"
+    );
+}
+
+#[test]
+fn a_server_with_no_panel_hosts_the_users_its_web_server_serves() {
+    let fx = Fixture::new();
+    let me = std::fs::metadata(fx.root_path()).expect("root").uid();
+    let other = if me == 64000 { 64001 } else { 64000 };
+    fx.file("/etc/nginx/sites-enabled/site.conf", "server {\n  root /home/site/public_html;\n}\n")
+        .file(
+            "/etc/apache2/sites-enabled/shop.conf",
+            "<VirtualHost *:80>\n  DocumentRoot \"/var/www/shop\"\n</VirtualHost>\n",
+        )
+        .file("/etc/nginx/conf.d/bad.conf", "root ../../etc;\n")
+        .dir("/var/www/shop")
+        .file(
+            "/etc/passwd",
+            &format!(
+                "root:x:0:0::/root:/bin/bash\nsite:x:{other}:{other}::/home/site:/bin/bash\nidle:x:{}:1::/home/idle:/bin/bash\nowner:x:{me}:{me}::/srv/owner:/bin/bash\nnobody:x:65534:65534::/:/usr/sbin/nologin\n",
+                other + 1
+            ),
+        );
+    let roots = generic::document_roots(&fx).expect("roots");
+    assert_eq!(
+        roots,
+        [
+            PathBuf::from("/home/site/public_html"),
+            PathBuf::from("/var/www/shop")
+        ]
+    );
+    let accounts = generic::accounts(&fx).expect("accounts");
+    let mut want = vec!["site"];
+    if (1000..65534).contains(&me) {
+        want.insert(0, "owner");
+    }
+    assert_eq!(
+        accounts, want,
+        "the user who owns a site's folder, and the one whose home holds one"
+    );
+    assert!(facts(Panel::Generic).units.is_empty() && facts(Panel::Generic).paths.is_empty());
+}
+
+#[test]
+fn every_panel_has_its_facts_and_only_directadmin_is_documented_only() {
+    for panel in Panel::ALL {
+        let f = facts(panel);
+        assert_eq!(f.panel, panel);
+        assert_eq!(
+            f.measured.is_none(),
+            matches!(panel, Panel::Directadmin | Panel::Generic),
+            "{panel:?}"
+        );
+        for p in f
+            .paths
+            .iter()
+            .chain(f.settings)
+            .chain(f.package_sources)
+            .chain(f.markers)
+        {
+            assert!(p.starts_with('/') && !p.contains(".."), "{p}");
+            assert!(!SYSTEM_PATHS.contains(p), "{p} is a folder of the system");
+        }
+        for kept in f.mail_roots.iter().chain(f.backups) {
+            assert!(!f.paths.contains(kept), "{kept} stays");
+        }
+        assert!(
+            !f.paths.contains(&"/backup") && !f.paths.contains(&"/home/vmail"),
+            "backups and mail stay"
+        );
+        assert!(
+            !f.databases.iter().any(|db| db.contains("roundcube")),
+            "webmail data stays"
+        );
+        for p in f.packages.iter().chain(f.package_sources) {
+            assert!(
+                !p.to_ascii_lowercase().contains("mariadb"),
+                "{p}: the database server stays"
+            );
+        }
+    }
+    assert_eq!(facts(Panel::Cpanel).unmount, Some("/home/virtfs"));
+    assert_eq!(facts(Panel::Plesk).mail_roots, ["/var/qmail/mailnames"]);
+    assert_eq!(facts(Panel::Cyberpanel).mail_roots, ["/home/vmail"]);
+    assert_eq!(facts(Panel::Plesk).backups, ["/var/lib/psa/dumps"]);
+    assert_eq!(facts(Panel::Hestia).backups, ["/backup"]);
+    assert_eq!(
+        facts(Panel::Directadmin).backups,
+        ["/home/admin/admin_backups"]
+    );
+}
+
+#[test]
+fn a_directadmin_plan_says_its_lists_come_from_the_documented_layout() {
+    let mut fx = Fixture::new();
+    fx.file("/etc/os-release", "ID=almalinux\nVERSION_ID=9.4\n")
+        .file("/usr/local/directadmin/directadmin", "")
+        .file("/root/.ssh/authorized_keys", "ssh-ed25519 placeholder\n")
+        .dir("/home");
+    fx.answer(&["rpm", "-qa"], "");
+    let d = detect(&fx).expect("detect");
+    assert_eq!(
+        (d.panel, d.panel_version.as_deref()),
+        (Panel::Directadmin, None)
+    );
+    let plan = plan(&fx, &d).expect("plan");
+    assert!(
+        plan.notices
+            .iter()
+            .any(|n| n.code == "panel-layout-documented")
+    );
+    assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+    assert_reads(&fx.calls());
+}
+
+#[test]
+fn shell_patterns_match_as_the_package_tools_do() {
+    assert!(glob_match("php[0-9]*", "php82-fpm"));
+    assert!(!glob_match("php[0-9]*", "php-fpm"));
+    assert!(glob_match("ea-*", "ea-apache24"));
+    assert!(glob_match("*", ""));
+    assert!(glob_match("initialize_*_plugin", "initialize_wp_plugin"));
+    assert!(!glob_match("cpanel", "cpanel-x"));
+    assert!(glob_match("[a-c]x", "bx") && !glob_match("[a-c]x", "dx"));
+}
+
+#[test]
+fn untrusted_names_and_paths_are_checked() {
+    assert!(valid_user("bob") && valid_user("web.user-1"));
+    assert!(
+        !valid_user("") && !valid_user("-x") && !valid_user("a/b") && !valid_user(&"a".repeat(33))
+    );
+    assert!(valid_package("Gold Plan") && !valid_package("a|b"));
+    assert!(safe_path(Path::new("/home/bob")));
+    assert!(!safe_path(Path::new("home/bob")));
+    assert!(!safe_path(Path::new("/home/../etc")) && !safe_path(Path::new("/home/./x")));
+    assert!(!safe_path(Path::new("/home/a\nb")));
+    assert!(valid_address("a@b.test") && !valid_address("a b@c.test") && !valid_address("a@../x"));
+    assert_eq!(
+        key_values("A='1'\n# c=2\nb = \"3\"\nbad key=4\n"),
+        [
+            ("A".to_owned(), "1".to_owned()),
+            ("b".to_owned(), "3".to_owned())
+        ]
+    );
+    assert_eq!(shell_of("/bin/bash"), "full");
+    assert_eq!(shell_of("/usr/local/cpanel/bin/jailshell"), "jailed");
+    assert_eq!(shell_of("/sbin/nologin"), "none");
+}
+
+#[test]
+fn listening_programs_are_read_from_ss() {
+    let found = parse_ports(
+        "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 4096 *:443 *:* users:((\"nginx\",pid=1,fd=6),(\"nginx\",pid=2,fd=6))\nLISTEN 0 10 [::1]:53 [::]:*\nLISTEN 0 10 0.0.0.0:8080 0.0.0.0:* users:((\"x\",pid=3,fd=1))\n",
+    );
+    let found: Vec<(u16, &str)> = found.iter().map(|p| (p.port, p.program.as_str())).collect();
+    assert_eq!(found, [(53, "unknown"), (443, "nginx")]);
+}
+
+/// A panel whose lists name everything still loses no mail, backup, database server or source.
+#[test]
+fn what_is_retired_never_holds_mail_backups_or_the_database_server() {
+    const ALL: PanelFacts = PanelFacts {
+        panel: Panel::Plesk,
+        markers: &[],
+        version_file: None,
+        monitor_units: &[],
+        units: &["*"],
+        packages: &["*"],
+        package_sources: &["/etc/apt/sources.list.d/*"],
+        paths: &["/var/qmail", "/var/lib/psa"],
+        system_users: &[],
+        databases: &[],
+        mail_roots: &["/var/qmail/mailnames"],
+        backups: &["/var/lib/psa/dumps"],
+        logs: &[],
+        unmount: None,
+        settings: &[],
+        cron_mark: None,
+        measured: None,
+    };
+    let fx = Fixture::new();
+    fx.file("/var/qmail/control/me", "")
+        .file("/var/qmail/bin/qmail-send", "")
+        .file("/var/qmail/mailnames/shop.test/info/Maildir/cur/1", "")
+        .file("/var/lib/psa/dumps/clients/a/backup.tar", "")
+        .file("/var/lib/psa/tmp/x", "")
+        .file("/etc/apt/sources.list.d/plesk.list", "")
+        .file(
+            "/etc/apt/sources.list.d/mariadb.sources",
+            "URIs: https://deb.mariadb.org/10.11/ubuntu\n",
+        )
+        .file("/lib/systemd/system/psa.service", "")
+        .file("/lib/systemd/system/dovecot.service", "")
+        .file("/lib/systemd/system/mariadb.service", "")
+        .file("/lib/systemd/system/plesk-php83-fpm.service", "");
+    let installed: Vec<Installed> = [
+        "mariadb-server",
+        "MariaDB-client",
+        "galera-4",
+        "plesk-dovecot",
+        "postfix",
+        "psa",
+        "exim4",
+    ]
+    .into_iter()
+    .map(|n| Installed {
+        name: n.to_owned(),
+        version: "1".to_owned(),
+        bytes: 0,
+    })
+    .collect();
+    let database = LiveDatabase {
+        version: None,
+        datadir: None,
+        plugins: BTreeMap::new(),
+    };
+    let kept = kept_paths(&ALL, &[], &database);
+    let source = Path::new("/etc/apt/sources.list.d/mariadb.sources");
+    let mut refusals = Vec::new();
+    let r = retired(
+        &fx,
+        &ALL,
+        true,
+        &installed,
+        &database,
+        &kept,
+        Some(source),
+        &mut refusals,
+    )
+    .expect("retired");
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!(
+        r.packages,
+        ["exim4", "psa"],
+        "MariaDB and Plesk's mail servers stay"
+    );
+    assert_eq!(
+        r.package_sources,
+        [PathBuf::from("/etc/apt/sources.list.d/plesk.list")]
+    );
+    assert_eq!(
+        r.units,
+        ["plesk-php83-fpm.service", "psa.service"],
+        "names xPanel runs stay"
+    );
+    let mut paths = r.paths.clone();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            PathBuf::from("/var/lib/psa/tmp"),
+            PathBuf::from("/var/qmail/bin"),
+            PathBuf::from("/var/qmail/control")
+        ],
+        "the folders around the mail root and the backups go, never they"
+    );
+}
+
+#[test]
+fn a_home_stays_on_its_own_filesystem_and_backups_are_named_by_their_account() {
+    let mounts = [PathBuf::from("/"), PathBuf::from("/var/www")];
+    assert_eq!(
+        home_base(&mounts, Path::new("/var/www/vhosts/shop.test")),
+        Some(PathBuf::from("/var/www/vhosts"))
+    );
+    assert_eq!(home_base(&mounts, Path::new("/home/shop.test")), None);
+    assert_eq!(
+        home_base(
+            &[PathBuf::from("/")],
+            Path::new("/var/www/vhosts/shop.test")
+        ),
+        None
+    );
+    for (name, named) in [
+        ("bob.2026-12-01_05-10-32.tar", true),
+        ("bob.tar.gz", true),
+        ("user.admin.bob.tar.zst", true),
+        ("backup-12.1.2026_10-00-00_bob.tar.gz", true),
+        ("shop.test", true),
+        ("bobby.tar", false),
+        ("carol.tar", false),
+        ("carol_bob.tar", false),
+        ("bob.notes.tar", false),
+        ("user.admin.carol.bob.tar.gz", false),
+        ("notes.txt", false),
+    ] {
+        assert_eq!(names_account(name, "bob", &["shop.test"]), named, "{name}");
+    }
+    assert!(is_archive("x.tar.zst") && !is_archive("x.txt"));
+
+    let fx = Fixture::new();
+    fx.file("/home/bob/backups/site.tar.gz", "")
+        .file("/srv/other/carol.tar", "")
+        .file("/home/bob/backup-1.1.2026_00-00-00_bob.tar.gz", "");
+    let root = fx.root_path();
+    std::os::unix::fs::symlink(root.join("srv/other"), root.join("home/bob/backup")).expect("link");
+    std::os::unix::fs::symlink(
+        root.join("srv/other/carol.tar"),
+        root.join("home/bob/old.tar"),
+    )
+    .expect("link");
+    let bob = account("bob");
+    assert_eq!(
+        backups_of(&fx, facts(Panel::Generic), &bob),
+        [
+            PathBuf::from("/home/bob/backup-1.1.2026_00-00-00_bob.tar.gz"),
+            PathBuf::from("/home/bob/backups/site.tar.gz")
+        ],
+        "a link in the home is never followed nor taken for an archive"
+    );
+}
