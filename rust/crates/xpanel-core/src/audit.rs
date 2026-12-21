@@ -558,6 +558,15 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "server.hosts_entry.created" => Some("Added a hosts file entry"),
         "server.hosts_entry.removed" => Some("Removed a hosts file entry"),
         "server.hosts_entry.updated" => Some("Changed a hosts file entry"),
+        "server.inplace.cleanup_requested" => {
+            Some("Started the removal of the old panel after an in-place migration")
+        }
+        "server.inplace.rollback_requested" => {
+            Some("Started the rollback of an in-place migration")
+        }
+        "server.inplace.verify_requested" => {
+            Some("Started the checks of an in-place migration again")
+        }
         "server.log_cleanup.ran" => Some("Cleaned up server logs"),
         "server.logs.raw.downloaded" => Some("Downloaded a raw web server log"),
         "server.mail_auth.queued" => Some("Started the DKIM and SPF job"),
@@ -1248,12 +1257,12 @@ pub fn validate_audit_id(id: &str) -> Result<String> {
 }
 
 pub fn audit_label_count() -> usize {
-    720
+    723
 }
 
 pub fn audit_labels_map(locale: Locale) -> HashMap<&'static str, String> {
     let t = translator(locale);
-    let mut map = HashMap::with_capacity(720);
+    let mut map = HashMap::with_capacity(723);
     map.insert(
         "account.announcement.dismissed",
         t.t("Dismissed an announcement"),
@@ -2656,6 +2665,18 @@ pub fn audit_labels_map(locale: Locale) -> HashMap<&'static str, String> {
     map.insert(
         "server.hosts_entry.updated",
         t.t("Changed a hosts file entry"),
+    );
+    map.insert(
+        "server.inplace.cleanup_requested",
+        t.t("Started the removal of the old panel after an in-place migration"),
+    );
+    map.insert(
+        "server.inplace.rollback_requested",
+        t.t("Started the rollback of an in-place migration"),
+    );
+    map.insert(
+        "server.inplace.verify_requested",
+        t.t("Started the checks of an in-place migration again"),
     );
     map.insert("server.log_cleanup.ran", t.t("Cleaned up server logs"));
     map.insert(

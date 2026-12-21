@@ -1322,7 +1322,29 @@ again and compared, and the run ends `rolled-back`, or `rollback-failed` naming 
 Rollback is possible until `cleanup` removed the quarantine; after that the snapshot's packages and archive are
 gone with it, and `rollback` refuses.
 
-### 18.6 Verified and open
+### 18.6 In xWHM
+
+Server > Migration shows the runs under **In-place migrations**, with or without linked servers. The agent (root) runs
+`/opt/xpanel/current/rust/bin/xpanel-ctl inplace ... --json` with an argument array, the run id checked as a UUID
+first, and answers with the outcome's `details`; a refusal keeps the engine's code (`reason`) and message, and an
+answer it cannot read is `503`, never an empty list. Root only, with the audit of the other server routes:
+
+| Route | Does |
+|---|---|
+| `GET /api/server/inplace/runs` | The runs, newest first; an empty list on a server never migrated. |
+| `GET /api/server/inplace/runs/{id}` | One run: steps, checks, the mapping report, and whether rollback and cleanup are possible. |
+| `POST .../{id}/verify` | The checks again, as a host job. |
+| `POST .../{id}/rollback` | A host job; refused (`409`) when the run can no longer be rolled back. |
+| `POST .../{id}/cleanup` | `{"dryRun": true}` lists what goes and changes nothing; `{"dryRun": false}` is a host job, refused (`409`) when cleanup is not possible. |
+
+A job's command runs as its own transient unit (`systemd-run --wait`, named `inplace-migration-<action>-<id>`, not
+`xpanel-*`), so a rollback that stops xPanel and the agent does not stop it; the job then checks the run's state in
+the journal (`verified`, `rolled-back`, `cleaned`). The view shows the runs, a run's phases, steps, checks (before,
+after, critical) and the mapping report filtered by account, kind and result. Rollback and cleanup each ask once;
+the cleanup's question follows its dry-run list. After a rollback xPanel is stopped, so the view cannot show the end:
+the run's state is read with `xpanel-ctl inplace status <id>`.
+
+### 18.7 Verified and open
 
 Built in parallel parts that share `xpanel-lifecycle/src/inplace/model.rs`: the journal, the phases and the CLI; the
 six detectors and planners with fixture trees; the adoption import; the checks; the API and the xWHM view; the

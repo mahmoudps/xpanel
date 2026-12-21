@@ -760,6 +760,27 @@ pub fn router() -> Router<AppState> {
             "/api/server/nodes/peer/{*rest}",
             get(server_nodes_peer).post(server_nodes_peer),
         )
+        // In-place migrations of this server from another panel
+        .route(
+            "/api/server/inplace/runs",
+            get(crate::inplace_migration::runs),
+        )
+        .route(
+            "/api/server/inplace/runs/{id}",
+            get(crate::inplace_migration::run),
+        )
+        .route(
+            "/api/server/inplace/runs/{id}/verify",
+            post(crate::inplace_migration::verify),
+        )
+        .route(
+            "/api/server/inplace/runs/{id}/rollback",
+            post(crate::inplace_migration::rollback),
+        )
+        .route(
+            "/api/server/inplace/runs/{id}/cleanup",
+            post(crate::inplace_migration::cleanup),
+        )
         .route("/api/server/cluster", get(server_cluster_get))
         .route(
             "/api/server/cluster/{*rest}",

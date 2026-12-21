@@ -447,6 +447,8 @@ fn route_timeout(path: &str) -> Option<Duration> {
         || clean.starts_with("/host/services/pear")
         // A software-center preview resolves the package manager's plan before any change.
         || clean.starts_with("/host/software-center/")
+        // A cleanup dry run checks every path the cleanup would remove.
+        || clean.starts_with("/host/inplace/")
     {
         return Some(Duration::from_secs(180));
     }

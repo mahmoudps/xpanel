@@ -313,6 +313,74 @@ fn assistant_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16
     ))
 }
 
+const INPLACE_RUN: &str = "0f5a8c2e-3b1d-4e7f-9a6b-2c4d8e1f0a37";
+
+/// The in-place migration engine's answers as `xpanel-ctl inplace ... --json` gives their
+/// `details`; a marker file makes the engine unreachable.
+fn inplace_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
+    let line = head.lines().next()?;
+    let (method, rest) = line.split_once(' ')?;
+    let path = rest.split(' ').next()?;
+    let tail = path.strip_prefix("/host/inplace/runs")?;
+    let body = head.split("\r\n\r\n").nth(1).unwrap_or("");
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(drop_log)
+        .ok()?;
+    std::io::Write::write_all(&mut log, format!("{method} {path} {body}\n").as_bytes()).ok()?;
+    if drop_log.with_file_name("inplace-unavailable").exists() {
+        let problem = json!({"code":"SERVICE_UNAVAILABLE",
+            "detail":"the migration engine gave no answer that could be read"});
+        return Some((503, problem.to_string()));
+    }
+    let summary = json!({
+        "id": INPLACE_RUN, "panel": "cpanel", "panelVersion": "11.124.0.31",
+        "createdAt": "2026-12-21T08:00:00Z", "updatedAt": "2026-12-21T08:40:00Z",
+        "phase": "verify", "state": "verified",
+        "checks": {"passed": 14, "failed": 0, "notProbed": 1}, "accounts": 2
+    });
+    let detail = json!({
+        "run": summary,
+        "options": {"keepQuarantineDays": 7},
+        "plan": {"panel": "cpanel", "accounts": []},
+        "steps": [{"seq": 1, "phase": "preflight", "name": "read the server", "state": "done",
+            "startedAt": "2026-12-21T08:00:00Z", "endedAt": "2026-12-21T08:01:00Z",
+            "detail": null, "error": null, "undo": null}],
+        "checks": [{"pass": "after", "kind": "site", "subject": "shop.example.test",
+            "state": "passed", "critical": true, "before": "200", "after": "200", "detail": null}],
+        "mapping": [
+            {"account": "alice", "kind": "domain", "subject": "blog.example.test",
+             "source": "subdomain of example.test", "xpanel": "subdomain of example.test",
+             "state": "same", "note": null},
+            {"account": "alice", "kind": "database", "subject": "alice_wp",
+             "source": "alice_wp", "xpanel": "ALICE_WP", "state": "converted",
+             "note": "database names are uppercase here"}
+        ],
+        "cleanup": {"possible": true, "reason": null},
+        "rollback": {"possible": true, "reason": null}
+    });
+    let answer = match (method, tail) {
+        ("GET", "") => json!({"runs": [summary]}),
+        ("GET", t) if t == format!("/{INPLACE_RUN}") => detail,
+        ("POST", t)
+            if t == format!("/{INPLACE_RUN}/cleanup") && body.contains("\"dryRun\":true") =>
+        {
+            let mut dry = detail;
+            dry["removals"] = json!([{"kind": "path", "path": "/usr/local/cpanel"},
+                {"kind": "unit", "unit": "cpanel.service"}]);
+            dry
+        }
+        ("POST", t) => {
+            let action = t.rsplit('/').next()?;
+            json!({"job": {"id": "job-inplace-1", "status": "queued",
+                "kind": format!("server.inplace.{action}")}})
+        }
+        _ => return None,
+    };
+    Some((200, answer.to_string()))
+}
+
 fn spawn_state_apply_stub(sock: PathBuf) {
     let listener = tokio::net::UnixListener::bind(&sock).expect("bind stub agent socket");
     let drop_log = sock.with_file_name("agent-drops.log");
@@ -347,6 +415,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         .or_else(|| taken_mongodb_database_answer(&head))
                         .or_else(|| drift_answer(&head))
                         .or_else(|| assistant_agent_answer(&drop_log, &head))
+                        .or_else(|| inplace_agent_answer(&drop_log, &head))
                         .or_else(|| identity_provider_answer(&drop_log, &head))
                         .or_else(|| rename_leftover_answer(&drop_log, &head))
                         .or_else(|| quota_answer(&head)),
@@ -6757,6 +6826,152 @@ async fn saved_host_change_is_applied_and_a_failed_apply_is_reported() {
             .iter()
             .any(|l| l.starts_with("POST /state/apply ")),
         "the saved change must be sent to the agent for apply"
+    );
+}
+
+#[tokio::test]
+async fn inplace_migration_runs_reach_root_only_and_pass_the_engine_answer_through() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let drops = || {
+        std::fs::read_to_string(fix._sandbox.root.join("agent-drops.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("/host/inplace/"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let runs = "/api/server/inplace/runs";
+    let run = format!("{runs}/{INPLACE_RUN}");
+    let call = |method: Method, path: String, body: Option<Value>| {
+        let (router, cookie, csrf) = (&router, &cookie, &csrf);
+        async move {
+            authed_request(
+                router,
+                EntryPoint::Xwhm,
+                method,
+                &path,
+                cookie,
+                Some(csrf),
+                body,
+            )
+            .await
+        }
+    };
+
+    let (st, body) = call(Method::GET, runs.to_owned(), None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["runs"][0]["id"], INPLACE_RUN);
+    assert_eq!(body["runs"][0]["checks"]["notProbed"], 1);
+    let (st, body) = call(Method::GET, run.clone(), None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["mapping"][1]["xpanel"], "ALICE_WP");
+    assert_eq!(body["mapping"][1]["state"], "converted");
+    assert_eq!(body["rollback"]["possible"], true);
+
+    let (st, body) = call(
+        Method::POST,
+        format!("{run}/cleanup"),
+        Some(json!({"dryRun": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["removals"][0]["path"], "/usr/local/cpanel");
+    for action in ["verify", "rollback"] {
+        let (st, body) = call(Method::POST, format!("{run}/{action}"), Some(json!({}))).await;
+        assert_eq!(st, StatusCode::OK, "{action}: {body}");
+        assert_eq!(body["job"]["kind"], format!("server.inplace.{action}"));
+    }
+    let (st, body) = call(
+        Method::POST,
+        format!("{run}/cleanup"),
+        Some(json!({"dryRun": false})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["job"]["status"], "queued");
+    assert_eq!(
+        drops(),
+        [
+            "GET /host/inplace/runs ".to_owned(),
+            format!("GET /host/inplace/runs/{INPLACE_RUN} "),
+            format!("POST /host/inplace/runs/{INPLACE_RUN}/cleanup {{\"dryRun\":true}}"),
+            format!("POST /host/inplace/runs/{INPLACE_RUN}/verify {{}}"),
+            format!("POST /host/inplace/runs/{INPLACE_RUN}/rollback {{}}"),
+            format!("POST /host/inplace/runs/{INPLACE_RUN}/cleanup {{\"dryRun\":false}}"),
+        ]
+    );
+    let db = fix.base_state.db.as_ref().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    for action in ["verify", "rollback", "cleanup"] {
+        let entry = audit
+            .iter()
+            .find(|e| e.action == format!("server.inplace.{action}_requested"))
+            .unwrap_or_else(|| panic!("{action} is audited"));
+        assert_eq!(entry.target, format!("inplace-run:{INPLACE_RUN}"));
+        assert_eq!(entry.detail["jobId"], "job-inplace-1");
+    }
+
+    // A wrong id, a body with fields it does not take and a cleanup that does not say whether it
+    // is a dry run never reach the agent.
+    for (path, body) in [
+        (format!("{runs}/not-a-run"), None),
+        (format!("{runs}/{}", INPLACE_RUN.to_uppercase()), None),
+    ] {
+        let (st, _) = call(Method::GET, path, body).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+    }
+    for (action, body) in [
+        ("verify", json!({"force": true})),
+        ("cleanup", json!({})),
+        ("cleanup", json!({"dryRun": "yes"})),
+    ] {
+        let (st, _) = call(Method::POST, format!("{run}/{action}"), Some(body)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{action}");
+    }
+    assert_eq!(drops().len(), 6);
+
+    // An engine that cannot answer is unavailable, never an empty list or a success.
+    std::fs::write(fix._sandbox.root.join("inplace-unavailable"), "").unwrap();
+    let (st, body) = call(Method::GET, runs.to_owned(), None).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.get("runs").is_none(), "{body}");
+    let (st, _) = call(Method::POST, format!("{run}/rollback"), Some(json!({}))).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::remove_file(fix._sandbox.root.join("inplace-unavailable")).unwrap();
+    let before = drops().len();
+
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
+    let (rc, rcsrf) = (rc.unwrap(), rcsrf.unwrap());
+    for (method, path, body) in [
+        (Method::GET, runs.to_owned(), None),
+        (Method::GET, run.clone(), None),
+        (Method::POST, format!("{run}/verify"), Some(json!({}))),
+        (Method::POST, format!("{run}/rollback"), Some(json!({}))),
+        (
+            Method::POST,
+            format!("{run}/cleanup"),
+            Some(json!({"dryRun": true})),
+        ),
+    ] {
+        let (st, _) = authed_request(
+            &router,
+            EntryPoint::Xwhm,
+            method,
+            &path,
+            &rc,
+            Some(&rcsrf),
+            body,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{path}");
+    }
+    assert_eq!(
+        drops().len(),
+        before,
+        "a refused caller never reaches the agent"
     );
 }
 

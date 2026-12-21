@@ -32,6 +32,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { InplaceMigrations } from './InplaceMigrations.tsx'
 import { TRANSFER_SETUP_STATES, TransferSessionWizard, type TransferSessionEntry } from './TransferSessionWizard.tsx'
 import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './TransferRunPanel.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
@@ -437,6 +438,8 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
           )}
         </>
       )}
+
+      <InplaceMigrations locale={locale} />
 
       <Dialog
         open={grantFor !== null}
