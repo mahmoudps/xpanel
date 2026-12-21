@@ -129,7 +129,7 @@ A browser tab that stays open across an upgrade checks the served page every 5 m
 tab comes back into view. When the release has changed, the next page change loads it, so a form is
 never cut off mid-edit and no screen keeps running code of the previous release.
 
-When the agent starts on a new release, and every hour after, it installs the OS packages the release declares and the host lacks, in one host job (`system.packages.release:<version>`, scheduler `release-packages`). It starts that job once per release; `xwhmapi server upgrade_packages_retry` retries a failed one.
+When the agent starts on a new release, and every hour after, it installs the OS packages the release declares and the host lacks, in one host job (`system.packages.release:<version>`, scheduler `release-packages`). It starts that job once per release, and only when the agent runs as root; `xwhmapi server upgrade_packages_retry` retries a failed one.
 
 `GET /api/server/upgrade/packages` lists, per release feature, the declared packages and source builds that are missing, with a revision. `POST /api/server/upgrade/packages/retry` with that `expectedRevision` queues one job that installs only the missing packages (a list refresh first on Debian, one install per feature, then the EL source builds through `install.sh --el-source-build=<id>`); it refuses a stale revision, a release with nothing missing, a running job of the release, another running package manager, or a package database that needs repair. The job succeeds only when a re-read of the package database finds nothing missing.
 

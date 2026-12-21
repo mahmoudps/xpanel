@@ -170,7 +170,7 @@ async function checkExamples(browser, [surface, origin, path, role, preview], la
     } else if (preview) {
       await page.locator('.ds-page-head').getByRole('button', { name: locale.common.moreActions }).click()
       await page.getByRole('menuitem', { name: /Sieve/ }).click()
-    } else if (surface === 'xpanel') {
+    } else if (surface !== 'xwhm') {
       await page.getByRole('tab', { name: strings.title }).click()
     }
     const blocks = page.locator('section[data-code-block]')

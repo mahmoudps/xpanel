@@ -341,8 +341,12 @@ pub async fn retry(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
 pub const INTERVAL_SECS: u64 = 3600;
 
 /// Queues the install job of the running release when it declares packages the host lacks and
-/// no job of this release ran yet. A failed job is left for the operator's retry.
+/// no job of this release ran yet. A failed job is left for the operator's retry. An agent
+/// that is not root cannot install packages, so it queues nothing.
 pub async fn tick(state: &AgentAppState) -> Result<String> {
+    if !nix::unistd::geteuid().is_root() {
+        return Ok("agent is not root".to_owned());
+    }
     let view = read_view(state).await?;
     if view["summary"] != "missing" || view["jobStatus"] != "none" {
         return Ok(format!(
