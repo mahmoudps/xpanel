@@ -816,12 +816,14 @@ fn load_binary_bytes(source_root: &Path, rel_path: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The installer and every script it sources or runs; a release without one cannot install.
-pub const INSTALLER_SCRIPTS: [&str; 4] = [
+/// The installer, every script it sources or runs, and the converter that runs the installer on a
+/// server of another control panel; a release without one cannot install.
+pub const INSTALLER_SCRIPTS: [&str; 5] = [
     "scripts/install.sh",
     "scripts/install-kernel-quotas.sh",
     "scripts/el-source-builds.sh",
     "scripts/selinux-account-homes.sh",
+    "scripts/convert-server.sh",
 ];
 
 pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt> {
