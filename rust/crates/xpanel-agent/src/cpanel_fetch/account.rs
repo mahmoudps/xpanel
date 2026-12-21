@@ -281,7 +281,7 @@ pub async fn certificate(body: &Value) -> Result<Value> {
 
 fn megabytes(v: &Value) -> Option<u64> {
     let n = v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())?;
-    (n.is_finite() && n >= 0.0).then(|| (n * 1024.0 * 1024.0) as u64)
+    (n.is_finite() && n >= 0.0).then_some((n * 1024.0 * 1024.0) as u64)
 }
 
 fn names(v: &Value) -> Vec<String> {
