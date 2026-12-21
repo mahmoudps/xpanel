@@ -488,7 +488,7 @@ pub fn set_password_hash(
     })
 }
 
-/// Keeps the SHA-512-crypt password hash an account brought from the panel it moved from.
+/// Keeps the SHA-512-crypt or bcrypt password hash an account brought from the panel it moved from.
 pub fn set_moved_password_hash(db: &Db, id: &str, password_hash: &str) -> Result<()> {
     let pid = assert_id(id, "id")?;
     let hash = assert_moved_password_hash(password_hash)?;
@@ -1076,6 +1076,31 @@ mod tests {
         assert!(moved_password_hash(&db, &id).unwrap().is_none());
         assert!(!adopt_moved_password(&db, &id, ARGON_B, &kept, ARGON_A).unwrap());
         assert!(set_moved_password_hash(&db, &id, ARGON_A).is_err());
+    }
+
+    #[test]
+    fn a_moved_bcrypt_password_is_kept_and_adopted_like_sha512_crypt() {
+        let db = Db::open_test().unwrap();
+        let (id, _) = moved_principal(&db);
+        // CyberPanel's form of a panel user's password.
+        let kept = format!("{{BLF-CRYPT}}$2b$12${}", "b".repeat(53));
+        set_moved_password_hash(&db, &id, &kept).unwrap();
+        assert_eq!(
+            moved_password_hash(&db, &id).unwrap().as_deref(),
+            Some(kept.as_str())
+        );
+        assert!(adopt_moved_password(&db, &id, ARGON_A, &kept, ARGON_B).unwrap());
+        assert!(moved_password_hash(&db, &id).unwrap().is_none());
+        for refused in [
+            format!("{{BLF-CRYPT}}$2b$12${}", "b".repeat(52)),
+            format!("{{BLF-CRYPT}}$2x$12${}", "b".repeat(53)),
+            format!("$2b$12${}", "b".repeat(53)),
+        ] {
+            assert!(
+                set_moved_password_hash(&db, &id, &refused).is_err(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

@@ -293,8 +293,9 @@ fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// When the argon2id hash did not match, checks the SHA-512-crypt password an account kept from the
-/// panel it moved from; on a match it stores that password as argon2id and forgets the moved hash.
+/// When the argon2id hash did not match, checks the SHA-512-crypt or bcrypt password an account kept
+/// from the panel it moved from; on a match it stores that password as argon2id and forgets the moved
+/// hash.
 async fn adopt_moved_password(
     state: &AppState,
     principal: &mut PrincipalRecord,

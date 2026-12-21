@@ -755,6 +755,12 @@ The same plan fields carry these for every panel; a reader fills them from what 
   only the hash is in the plan. The account then signs in with the Plesk system user's password
   (`account-password-kept`). A mailbox suspended at the source arrives without its password: no mailbox is
   suspended on its own here, so nobody signs in until a password is set (`mailbox-suspended`).
+- **A kept bcrypt panel password.** `moved_password_hashes` took only SHA-512-crypt. So a CyberPanel owner's bcrypt
+  hash (`userPassword`) was refused after the account was made, and the review still said the password was kept.
+  Migration `0013_moved_password_schemes_contract.sql` lets the table hold `{BLF-CRYPT}` too. The first sign-in that
+  matches stores the password as argon2id, as for SHA-512-crypt. HestiaCP keeps the system user's yescrypt hash for
+  the account and its FTP logins (`hestia/user.conf` `MD5`, `pam/shadow`, `FTP_MD5`). Nothing here checks yescrypt,
+  so those logins need new passwords, and the review says so.
 - **PHP version of a HestiaCP site.** `BACKEND` names a pool template, often `default`. The version is then read
   from the PHP-FPM socket the site's own `conf/apache2.conf` or `conf/nginx.conf` names (`php8.3-fpm-…sock`).
 - **Wildcards.** A HestiaCP alias `*.<domain>` and a Plesk site `*.<domain>` set `wildcard` on that domain. A Plesk

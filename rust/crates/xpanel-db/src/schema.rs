@@ -109,6 +109,10 @@ pub const EMBEDDED_MIGRATION_SQLS: &[(&str, &str)] = &[
         "0012_idempotency_keys.sql",
         include_str!("migrations/0012_idempotency_keys.sql"),
     ),
+    (
+        "0013_moved_password_schemes_contract.sql",
+        include_str!("migrations/0013_moved_password_schemes_contract.sql"),
+    ),
 ];
 
 /// Immutable reference identity schema 3 predates all subsequent additive migrations.

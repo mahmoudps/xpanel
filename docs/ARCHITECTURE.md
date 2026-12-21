@@ -11,7 +11,7 @@ The architecture is a single Pure-Rust workspace (`Cargo.toml`, 15 crates under 
 | `xpanel-core` | Pure domain types, validation rules, limits, errors, authorization policy, bilingual backend i18n, audit labels, telemetry types, and embedded `catalog_manifest.json` |
 | `xpanel-os` | Distribution profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, `centos-stream-9`, EL10 plans), pure service configuration renderers, and validators |
 | `xpanel-state` | Desired-state JSON files (`/var/lib/xpanel/state`), atomic file operations, `flock(2)` writer fencing, write-intent journals, generation snapshots, and lifecycle admission |
-| `xpanel-db` | Bundled SQLite (`rusqlite`) identity, security, operational repositories, hash-chained audit log, expand-only migrations (`0001..0009`), and derived indexes |
+| `xpanel-db` | Bundled SQLite (`rusqlite`) identity, security, operational repositories, hash-chained audit log, reviewed migrations (`0001..0013`, expand-only but for one `_contract` table rebuild), and derived indexes |
 | `xpanel-peer-identity` | Linux `SO_PEERCRED` kernel peer-credential verification over `AF_UNIX` sockets |
 | `xpanel-account-files` | Confined tenant account file operations binary (`rust/bin/xpanel-account-files`) |
 | `xpanel-terminal-pty` | Confined terminal PTY helper binary (`rust/bin/xpanel-terminal-pty`) |
