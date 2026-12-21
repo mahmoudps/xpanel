@@ -1033,6 +1033,18 @@ pub struct StoredServiceUser {
     pub webdisk_read_only: Option<bool>,
 }
 
+/// The Web Disk server of one login and folder: the compiler names its socket with this id, and
+/// the sign-in answer sends each login to it.
+pub fn webdisk_instance_id(subject: &str, dir: &str, read_only: bool) -> String {
+    let mut payload = Vec::with_capacity(subject.len() + dir.len() + 4);
+    payload.extend_from_slice(subject.as_bytes());
+    payload.push(0);
+    payload.extend_from_slice(dir.as_bytes());
+    payload.push(0);
+    payload.extend_from_slice(if read_only { b"ro" } else { b"rw" });
+    crate::atomic::sha256_hex(&payload)[..12].to_string()
+}
+
 impl From<&StoredServiceUser> for ServiceUser {
     fn from(u: &StoredServiceUser) -> Self {
         Self {

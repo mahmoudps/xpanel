@@ -7,9 +7,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && node scripts/api-bodies.mjs check",
     "test": "vitest run",
-    "check:bundle": "node scripts/check-bundle.mjs"
+    "check:bundle": "node scripts/check-bundle.mjs",
+    "api-bodies": "node scripts/api-bodies.mjs"
   },
   "devDependencies": {
     "@radix-ui/react-dialog": "1.3.4",

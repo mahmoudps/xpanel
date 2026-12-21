@@ -35,7 +35,7 @@ try {
 - Operation ids (`module.function`) and path parameters are checked by the compiler.
 - Errors are RFC 9457 problems as `XpanelApiError`: `status`, `code`, `fields`, `stateChanged`, `unknownOutcome`.
 - Only idempotent calls (`GET`, `PUT`, `DELETE`) are retried, after 429, 502, 503, 504 or a network failure.
-- Bodies are `unknown` until the contract has field schemas.
+- Bodies and replies are typed `unknown`; the OpenAPI documents list the fields the panel itself sends to each operation and the fields of each reply it reads.
 
 Commands: `pnpm --filter @xpanel/sdk generate` (after the OpenAPI files change), `typecheck`, `test`.
 The package runs from its TypeScript sources on Node 26 and in any bundler.

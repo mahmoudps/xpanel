@@ -896,7 +896,6 @@ async fn bandwidth_over_an_enforced_limit_marks_the_account_and_renders_the_limi
         &os,
         None,
         None,
-        None,
     )
     .expect("compile");
     let site = compiled
@@ -920,7 +919,6 @@ async fn bandwidth_over_an_enforced_limit_marks_the_account_and_renders_the_limi
     let compiled = xpanel_agent::compiler::compile_full_generation(
         &store.read_snapshot().unwrap(),
         &os,
-        None,
         None,
         None,
     )
@@ -951,7 +949,6 @@ fn a_database_locked_over_its_size_limit_keeps_only_read_and_shrink_grants() {
         let compiled = xpanel_agent::compiler::compile_full_generation(
             &store.read_snapshot().unwrap(),
             &os,
-            None,
             Some(root),
             None,
         )
@@ -996,7 +993,6 @@ fn saved_edge_cache_turns_the_account_cache_off_and_moves_its_key_epoch() {
         xpanel_agent::compiler::compile_full_generation(
             &store.read_snapshot().unwrap(),
             &ubuntu_noble(),
-            None,
             root,
             None,
         )
@@ -1058,7 +1054,6 @@ fn web_template_pages_are_published_per_scope_with_the_owner_contact() {
     let compiled = xpanel_agent::compiler::compile_full_generation(
         &store.read_snapshot().unwrap(),
         &ubuntu_noble(),
-        None,
         Some(dir.path()),
         None,
     )
@@ -1107,7 +1102,6 @@ fn applied_nfs_shares_render_one_managed_exports_file_and_a_reexport() {
         xpanel_agent::compiler::compile_full_generation(
             &store.read_snapshot().unwrap(),
             &ubuntu_noble(),
-            None,
             Some(dir.path()),
             None,
         )
@@ -1182,7 +1176,6 @@ fn an_addon_document_root_is_created_by_its_account() {
             .read_snapshot()
             .unwrap(),
         &ubuntu_noble(),
-        None,
         Some(dir.path()),
         None,
     )
@@ -1210,7 +1203,6 @@ fn el_pure_ftpd_conf_daemonizes_for_its_forking_unit() {
             .read_snapshot()
             .unwrap(),
         &rocky,
-        None,
         Some(dir.path()),
         None,
     )
@@ -1245,7 +1237,6 @@ fn anonymous_ftp_renders_the_sign_in_map_views_and_ext_auth_only_when_allowed() 
         xpanel_agent::compiler::compile_full_generation(
             &store.read_snapshot().unwrap(),
             &ubuntu_noble(),
-            None,
             Some(dir.path()),
             None,
         )
@@ -1327,7 +1318,6 @@ fn domain_forwards_and_proxy_rules_reach_the_nginx_configuration() {
         xpanel_agent::compiler::compile_full_generation(
             &store.read_snapshot().unwrap(),
             &os,
-            None,
             Some(dir.path()),
             None,
         )
@@ -1408,8 +1398,8 @@ fn published_zones_carry_their_soa_and_the_catalog_names_their_files() {
         major: 24,
         codename: "noble".to_string(),
     };
-    let compiled = compile_full_generation(&store.read_snapshot().unwrap(), &os, None, None, None)
-        .expect("compile");
+    let compiled =
+        compile_full_generation(&store.read_snapshot().unwrap(), &os, None, None).expect("compile");
     let file = |path: &str| {
         compiled
             .files
@@ -1444,7 +1434,6 @@ fn saved_proxy_projects_render_pinned_server_blocks_of_their_own_names() {
         xpanel_agent::compiler::compile_full_generation(
             &store.read_snapshot().unwrap(),
             &ubuntu_noble(),
-            None,
             Some(dir.path()),
             None,
         )
@@ -1561,7 +1550,6 @@ fn a_saved_index_order_renders_the_domain_directory_index() {
         xpanel_agent::compiler::compile_full_generation(
             &store.read_snapshot().unwrap(),
             &ubuntu_noble(),
-            None,
             Some(dir.path()),
             None,
         )
@@ -1593,7 +1581,6 @@ fn a_saved_index_order_renders_the_domain_directory_index() {
         xpanel_agent::compiler::compile_full_generation(
             &snap,
             &ubuntu_noble(),
-            None,
             Some(dir.path()),
             None,
         )
@@ -1655,7 +1642,6 @@ fn saved_proxy_projects_never_take_names_or_certificates_of_another_owner() {
         xpanel_agent::compiler::compile_full_generation(
             &store.read_snapshot().unwrap(),
             &ubuntu_noble(),
-            None,
             Some(dir.path()),
             None,
         )
@@ -1718,7 +1704,6 @@ fn a_plan_template_publishes_its_text_pages_for_the_plans_accounts() {
     let compiled = xpanel_agent::compiler::compile_full_generation(
         &store.read_snapshot().unwrap(),
         &ubuntu_noble(),
-        None,
         Some(dir.path()),
         None,
     )
@@ -1764,7 +1749,6 @@ fn a_generation_writes_each_accounts_logs_in_its_own_log_folder() {
     let compiled = xpanel_agent::compiler::compile_full_generation(
         &store.read_snapshot().unwrap(),
         &ubuntu_noble(),
-        None,
         Some(dir.path()),
         None,
     )

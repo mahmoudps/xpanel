@@ -1570,6 +1570,7 @@ pub fn write_os_configuration_bundle(
                     xpanel_os::SystemdVerb::Stop => "stop",
                     xpanel_os::SystemdVerb::Restart => "restart",
                     xpanel_os::SystemdVerb::Reload => "reload",
+                    xpanel_os::SystemdVerb::ResetFailed => "reset-failed",
                 };
                 steps.push(format!("systemd\t{verb_str}\t{unit}"));
             }

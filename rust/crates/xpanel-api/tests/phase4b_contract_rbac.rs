@@ -515,7 +515,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("GET /accounts/alice/domains/") {
                         r#"{"state":"ready","limitMb":null,"usedBytes":null}"#
                     } else if head.starts_with("GET /accounts/alice/traffic-monitor") {
-                        r#"{"state":"read","topClientIps":[{"ip":"203.0.113.3","requests":2},{"ip":"198.51.100.4","requests":1}]}"#
+                        r#"{"context":{"username":"alice","domain":"alice.example.test","domains":["alice.example.test"]},"state":"read","observedAt":"2026-12-16T00:00:00.000Z","summary":{"totalRequests":3,"uniqueVisitors":2,"totalBytes":0,"error5xx":0,"truncated":false,"unparsedLines":0,"fileExists":true},"dailyVisitors":[],"recentRequests":[],"topUserAgents":[],"topClientIps":[{"ip":"203.0.113.3","requests":2,"bytes":0,"errors":0},{"ip":"198.51.100.4","requests":1,"bytes":0,"errors":0}]}"#
                     } else if head.starts_with("POST /generations/7/resolve-failed ") {
                         r#"{"generationId":7,"previousGenerationId":6,"checkedFiles":3}"#
                     } else if head.starts_with("POST /host/identity/root-password ") {
@@ -533,7 +533,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.contains("/leech-protection ") {
                         r#"{"capabilities":{"canSave":true,"reason":null},"folders":[]}"#
                     } else if head.contains("/htaccess/") {
-                        r#"{"capabilities":{"canSave":true,"reason":null},"application":{"status":"saved"},"document":{"revision":"r1"}}"#
+                        r#"{"context":{"accountId":"a","domainId":"d","domainName":"alice.example.test","path":"public_html/.htaccess","engine":"apache","phpHandler":null},"document":{"exists":true,"content":"","sizeBytes":0,"mtime":null,"revision":"r1"},"versions":[],"policy":{"valid":true,"issues":[],"phpLines":[],"lines":0},"capabilities":{"canValidate":true,"canSave":true,"canRestore":true,"canMigrate":false,"reason":null,"reasonCode":null},"application":{"status":"saved","nativeQualified":false,"syntaxChecked":false,"httpStatus":null},"reviewRequired":false}"#
                     } else if head.starts_with("POST /host/hooks/") {
                         r#"{"status":202}"#
                     } else if head.starts_with("POST /host/daemons ") {
@@ -541,11 +541,11 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("POST /host/ddns ") {
                         r#"{"revision":"r","reconcile":null,"id":"abc123def456"}"#
                     } else if head.starts_with("GET /host/databases/postgresql ") {
-                        r#"{"installed":true,"running":true}"#
+                        r#"{"installed":true,"running":true,"version":"16.4","accounts":2,"clientFile":"/root/.pgpass"}"#
                     } else if head.starts_with("POST /mail/op/webmail.mailbox_settings.read ") {
-                        r#"{"settings":{"plusFolders":"off"}}"#
+                        r#"{"context":{"mailbox":"info@alice.example.test"},"settings":{"addresses":[],"loginAlerts":false,"alertKnownRanges":false,"plusFolders":"off"},"senderAvailable":true}"#
                     } else if head.starts_with("POST /mail/op/webmail.mailbox_settings.update ") {
-                        r#"{"settings":{"plusFolders":"create"}}"#
+                        r#"{"context":{"mailbox":"info@alice.example.test"},"settings":{"addresses":[],"loginAlerts":false,"alertKnownRanges":false,"plusFolders":"create"},"senderAvailable":true}"#
                     } else if head.starts_with("GET /host/file-sharing ") {
                         r#"{"installed":true,"observed":{"state":"read","managedPresent":true,"shares":[],"foreignExports":[],"reason":null}}"#
                     } else if head.starts_with("POST /host/domain-forwards/certificate ") {
@@ -558,7 +558,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"host":{"load1":0.5}}"#
                     } else if head.starts_with("POST /host/dns/dnssec/") {
                         // The key store after a rollover start: the old CSK and the new one.
-                        r#"{"view":{"zone":"alice.example.test","store":"ready","served":"signed","signing":"signed","nsec":{"mode":"nsec"},"keys":[{"id":1,"type":"CSK","active":true,"published":true,"bits":256,"algorithm":"ECDSAP256SHA256","tag":11111,"ds":[]},{"id":2,"type":"CSK","active":false,"published":true,"bits":256,"algorithm":"ECDSAP256SHA256","tag":22222,"ds":[]}],"publication":"published","dnskeyTtl":3600,"observedAt":"2026-12-16T00:00:00Z"},"addedKeyIds":[2]}"#
+                        r#"{"view":{"zone":"alice.example.test","store":"ready","served":true,"signing":"signed","nsec":{"mode":"nsec","optOut":false,"narrow":false},"keys":[{"id":1,"type":"CSK","active":true,"published":true,"bits":256,"algorithm":"ECDSAP256SHA256","tag":11111,"ds":[],"dnskey":null},{"id":2,"type":"CSK","active":false,"published":true,"bits":256,"algorithm":"ECDSAP256SHA256","tag":22222,"ds":[],"dnskey":null}],"publication":"current","dnskeyTtl":3600,"observedAt":"2026-12-16T00:00:00Z"},"addedKeyIds":[2]}"#
                     } else if head.starts_with("GET /host/dns-ops/lookup?") {
                         r#"{"name":"panel.example.test","state":"answered","addresses":["203.0.113.10"]}"#
                     } else if head.contains(" /host/dns-ops/cleanup ") {
@@ -685,7 +685,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         // The agent's profile view: never a password, only what the page lists.
                         r#"{"active":"localhost","localProfile":"localhost","profiles":[{"name":"remote1","host":"db.example.test","port":3306,"user":"xpanel","description":"","validation":{"state":"passed","reason":null,"version":"11.4.4-MariaDB","clientHost":"198.51.100.20","at":"2026-12-16T00:00:00.000Z"},"createdAt":"2026-12-16T00:00:00.000Z","updatedAt":"2026-12-16T00:00:00.000Z"}]}"#
                     } else if head.starts_with("GET /host/services/web-status ") {
-                        r#"{"state":"partial","apache":null,"nginx":{"active":12,"reading":1,"writing":2,"waiting":9}}"#
+                        r#"{"state":"partial","observedAt":"2026-12-16T00:00:00.000Z","engine":"apache","apache":null,"nginx":{"active":12,"accepted":100,"handled":100,"requests":250,"reading":1,"writing":2,"waiting":9}}"#
                     } else if head.starts_with("GET /host/services/certificates ") {
                         r#"{"kind":"certificates","observedAt":"2026-12-16T00:00:00.000Z","hostname":"panel.example.test","endpoints":[{"id":"panel","state":"read","warnings":[]}]}"#
                     } else if head.starts_with("POST /host/services/openlitespeed/action ") {
@@ -877,7 +877,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("GET /accounts/alice/web-stats?")
                         || head.starts_with("GET /accounts/alice/web-stats ")
                     {
-                        r#"{"context":{"accountId":"a","username":"alice"},"sites":[],"report":null}"#
+                        r#"{"context":{"accountId":"a","username":"alice"},"observedAt":"2026-12-16T00:00:00.000Z","engines":{"analog":{"installed":true,"entitled":true},"awstats":{"installed":true,"entitled":true},"webalizer":{"installed":false,"entitled":true}},"geoip":{"installed":true,"month":"2026-12","source":"DB-IP IP to Country Lite"},"schedule":{"intervalHours":24,"lastRunAt":null,"nextRunAt":null},"choice":{"choosable":["awstats","webalizer"],"revision":null},"sites":[{"site":"alice.example.test","names":["alice.example.test"],"selected":[],"schemes":{"http":{"awstats":null,"webalizer":null,"droppedLines":0,"lostBytes":0,"pendingBytes":0},"https":{"awstats":null,"webalizer":null,"droppedLines":0,"lostBytes":0,"pendingBytes":0}}}],"selection":{"site":"alice.example.test","scheme":"https","month":"2026-12"},"months":[],"report":null}"#
                     } else if head.starts_with("POST /transfers/site-probe ") {
                         // A moved site answers here as it does at the source.
                         r#"{"status":200,"title":"Carol's shop","bytes":1024,"finalUrl":"https://carol.example.org/"}"#
@@ -921,8 +921,12 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         } else {
                             r#"{"drained":true,"remaining":0}"#
                         }
+                    } else if head.starts_with("GET /host/support ") {
+                        r#"{"summary":{"observedAt":"2026-12-16T00:00:00.000Z","release":"0.1.221","os":{"id":"debian","versionId":"13","family":"debian","prettyName":"Debian GNU/Linux 13"},"uptimeSeconds":300,"services":{"state":"read","items":[{"id":"nginx","label":"nginx","unit":"nginx.service","state":"active"}]},"generation":{"state":"read","id":2,"status":"active","createdAt":"2026-12-16T00:00:00.000Z","activatedAt":"2026-12-16T00:00:00.000Z","checksum":"c"},"drift":{"state":"read","count":0,"byReason":{}},"failedJobs":{"state":"read","items":[]}},"manifest":{"id":"0123456789abcdef","sections":[{"id":"release","text":"Installed panel release, operating system and uptime"}],"excluded":[{"id":"secrets","text":"Tokens, private keys, password hashes"}]}}"#
                     } else {
-                        r#"{"ok":true}"#
+                        // Any other request: a reply this fake does not model, so its shape is
+                        // not checked against the published one (`check_reply`).
+                        r#"{"ok":true,"unmodelled":true}"#
                     };
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -1576,6 +1580,28 @@ fn sign_in(
     (StatusCode::OK, Some(cookie), Some(csrf), Value::Null)
 }
 
+/// Every successful reply a test receives must fit the published reply schema of its operation,
+/// unless the fake agent answered with a reply it does not model.
+fn check_reply(ep: EntryPoint, method: &Method, path: &str, reply: &Value) {
+    if reply.get("unmodelled").is_some() {
+        return;
+    }
+    let surface = match ep {
+        EntryPoint::Xpanel => xpanel_contract::Surface::Account,
+        EntryPoint::Xwhm => xpanel_contract::Surface::Server,
+        EntryPoint::Xmail => xpanel_contract::Surface::Mailbox,
+    };
+    let Some(op) = xpanel_contract::route(surface, method.as_str(), path) else {
+        return;
+    };
+    if let Some(why) = xpanel_contract::reply::mismatch(&op.reply(), reply) {
+        panic!(
+            "{method} {path} ({}) does not fit its published reply: {why}\n{reply}",
+            op.id
+        );
+    }
+}
+
 async fn authed_request(
     router: &Router,
     ep: EntryPoint,
@@ -1585,6 +1611,7 @@ async fn authed_request(
     csrf: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    let checked = method.clone();
     let origin = origin_for(ep);
     let host = origin.strip_prefix("https://").unwrap();
     let mut builder = Request::builder()
@@ -1613,6 +1640,9 @@ async fn authed_request(
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 256 * 1024).await.unwrap();
     let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if status.is_success() && !parsed.is_null() {
+        check_reply(ep, &checked, path, &parsed);
+    }
     (status, parsed)
 }
 
@@ -1822,6 +1852,77 @@ fn ws_sequenced_live_event_wire_json_shape() {
     assert_eq!(wire["accountId"], json!("acct-123"));
     assert_eq!(wire["timestamp"], json!("2026-12-14T20:00:00.000Z"));
     assert_eq!(wire["payload"], json!({ "status": "active" }));
+}
+
+#[tokio::test]
+async fn account_preflight_measures_the_reseller_room() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (status, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellerb");
+    assert_eq!(status, StatusCode::OK);
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let path = format!(
+        "/api/accounts/preflight?username=newsite&primaryDomain=newsite.example.test&planId={}",
+        fix.reseller_b_plan_id
+    );
+    let store = &fix.base_state.store;
+    let owned = store.reseller_usage(&fix.reseller_b_id).unwrap().accounts;
+    let (code, body) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        &path,
+        &cookie,
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["capacity"]["status"], "fits", "{body}");
+    assert_eq!(body["capacity"]["accountsAfter"], json!(owned + 1));
+    assert_eq!(body["capacity"]["ownerUsername"], "resellerb");
+    assert_eq!(body["preview"]["home"], "/home/newsite");
+
+    store
+        .update_reseller(
+            &fix.reseller_b_id,
+            &xpanel_state::ResellerPatch {
+                max_accounts: Some(Limit::Bounded(owned as u64)),
+                ..Default::default()
+            },
+            &MutationOptions::default(),
+        )
+        .unwrap();
+    let (_, full) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        &path,
+        &cookie,
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(full["capacity"]["status"], "exceeds", "{full}");
+    assert!(
+        full["capacity"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("reseller accounts limit exceeded"),
+        "{full}"
+    );
+
+    let (_, no_plan) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts/preflight?username=newsite",
+        &cookie,
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(no_plan["capacity"]["status"], "unavailable", "{no_plan}");
 }
 
 #[tokio::test]
@@ -2072,6 +2173,14 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
             .unwrap()
             .iter()
             .any(|v| v["retainedImports"] == 1 && v["id"] == alice.id)
+    );
+    // The agent refuses an account in the trash. It must not fail the whole archive list.
+    let (st, archives) = call(Method::GET, "/api/backups/snapshots", None).await;
+    assert_eq!(st, StatusCode::OK, "{archives}");
+    let names = archives.to_string();
+    assert!(
+        !names.contains("\"alice\"") && !names.contains("\"bob\""),
+        "{names}"
     );
     let (_, transfers) = call(Method::GET, "/api/transfers/sessions", None).await;
     assert_eq!(transfers["cpanelImports"], json!([]));
@@ -3641,7 +3750,7 @@ async fn team_user_role_boundaries_enforced() {
         tokens,
         &db_cookie,
         Some(&db_csrf),
-        Some(narrow),
+        Some(narrow.clone()),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
@@ -3724,6 +3833,68 @@ async fn team_user_role_boundaries_enforced() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    // A revoked token stays in the list but no longer holds its name; an active one does.
+    let named = |name: &str| {
+        let mut body = narrow.clone();
+        body["name"] = json!(name);
+        body
+    };
+    let mut ids = Vec::new();
+    for (method, name, want) in [
+        (Method::POST, "database", StatusCode::CREATED),
+        (Method::POST, "Database", StatusCode::CONFLICT),
+        (Method::POST, "spare", StatusCode::CREATED),
+        (Method::PATCH, "database", StatusCode::CONFLICT),
+    ] {
+        let (path, body) = if method == Method::PATCH {
+            (format!("{tokens}/{}", ids[1]), json!({ "name": name }))
+        } else {
+            (tokens.to_owned(), named(name))
+        };
+        let (st, made) = authed_request(
+            &xpanel_router,
+            ep,
+            method,
+            &path,
+            &db_cookie,
+            Some(&db_csrf),
+            Some(body),
+        )
+        .await;
+        assert_eq!(st, want, "{name}: {made}");
+        if st == StatusCode::CREATED {
+            ids.push(data(made)["token"]["id"].as_str().unwrap().to_owned());
+        }
+    }
+    for (method, path, body) in [
+        (
+            Method::POST,
+            format!("{tokens}/{}/revoke", ids[0]),
+            json!({}),
+        ),
+        (
+            Method::PATCH,
+            format!("{tokens}/{}", ids[1]),
+            json!({ "name": "database" }),
+        ),
+        (
+            Method::POST,
+            format!("{tokens}/{}/revoke", ids[1]),
+            json!({}),
+        ),
+    ] {
+        let (st, answer) = authed_request(
+            &xpanel_router,
+            ep,
+            method,
+            &path,
+            &db_cookie,
+            Some(&db_csrf),
+            Some(body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{path}: {answer}");
+    }
     assert_eq!(
         token_request(&xpanel_router, ep, Method::GET, "/api/access", bearer, None)
             .await
@@ -20404,6 +20575,21 @@ async fn dav_connection_reads_saved_state_for_the_owner() {
         )
     );
 
+    // Web Disk shares the listener's names: a domain without a certificate gets no address.
+    let (st, disk) = call(Method::GET, "/api/account/web-disk", None).await;
+    assert_eq!(st, StatusCode::OK, "{disk}");
+    assert_eq!(
+        disk["addresses"],
+        json!([{ "domain": "alice.example.test", "url": "https://alice.example.test:2078" }])
+    );
+    assert_eq!(disk["unsecuredDomains"], json!([]));
+    store
+        .delete_certificate(&cert_id, &MutationOptions::default())
+        .unwrap();
+    let (_, disk) = call(Method::GET, "/api/account/web-disk", None).await;
+    assert_eq!(disk["addresses"], json!([]));
+    assert_eq!(disk["unsecuredDomains"], json!(["alice.example.test"]));
+
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, _) = authed_request(
@@ -32147,7 +32333,7 @@ async fn ops_assistant_suggestion_keeps_advisory_scope_separate_from_permission_
 }
 
 #[tokio::test]
-async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
+async fn hermes_reviews_through_the_connected_provider_and_keeps_the_reason_of_a_refusal() {
     use StatusCode as Status;
     let fix = setup_fixture(MfaRuntimeMode::Optional).await;
     let (logs, hermes) = ("analyze-logs", "hermes-review");
@@ -32156,7 +32342,6 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
         let body = json!({"action":id,"mode":mode,"revision":revision,"confirm":id});
         root.post("policy", body, Status::OK).await;
     };
-    set(logs, "automatic", 0).await;
     set(hermes, "automatic", 0).await;
     let review = async |revision: u64, expected: Status| {
         let body = json!({"action":hermes,"revision":revision});
@@ -32168,7 +32353,7 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
             .count()
     };
     let assistant = "/api/server/assistant";
-    let configure = async |model: &str, enabled: bool, hermes: bool, expected: Status| {
+    let configure = async |model: &str| {
         let view = root.request(Method::GET, assistant, None, Status::OK).await;
         let mut settings = view["settings"].clone();
         // The server writes who saved the settings and when.
@@ -32177,32 +32362,40 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
         }
         settings["provider"] = json!("deepseek");
         settings["model"] = json!(model);
-        settings["enabled"] = json!(enabled);
-        settings["hermes"] = json!(hermes);
+        settings["enabled"] = json!(true);
         let body =
             json!({"expectedRevision":view["revision"],"settings":settings,"key":"k".repeat(32)});
         root.request(
             Method::POST,
             "/api/server/assistant/settings",
             Some(body),
-            expected,
+            Status::OK,
         )
         .await;
     };
-    configure("deepseek-flash", false, true, Status::BAD_REQUEST).await;
 
-    // A connected provider alone changes nothing: no local model here, so there is no review.
-    configure("deepseek-flash", true, false, Status::OK).await;
+    // Without a provider there is no review, and the timer records nothing.
     let report = root.report().await;
     assert_eq!(report["hermes"]["state"], "unavailable");
     assert_eq!(report["hermes"]["engine"], Value::Null);
+    let before = report["history"].clone();
+    root.post("cycle", json!({}), Status::OK).await;
+    let hermes_entries = |history: &Value| {
+        let rows = history.as_array().unwrap().iter();
+        rows.filter(|e| e["action"] == hermes && e["status"] != "policy")
+            .count()
+    };
+    assert_eq!(hermes_entries(&before), 0);
+    assert_eq!(hermes_entries(&root.report().await["history"]), 0);
     review(1, Status::PRECONDITION_FAILED).await;
     assert_eq!(asked(), 0);
 
+    // Only now: the timer would have run it, and an action that just ran is not offered.
+    set(logs, "automatic", 0).await;
     // A second run within a minute needs a new revision of its policy.
     set(hermes, "denied", 1).await;
     set(hermes, "automatic", 2).await;
-    configure("deepseek-flash", true, true, Status::OK).await;
+    configure("deepseek-flash").await;
     let report = root.report().await;
     assert_eq!(report["hermes"]["state"], "ready");
     assert_eq!(
@@ -32225,7 +32418,7 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
     assert_eq!(
         entry(hermes)["advice"],
         json!({"text":"Load is 1.5 on 4 processors. Read the logs.","action":logs,
-            "decision":"executed","engine":"deepseek","fallback":null})
+            "decision":"executed","engine":"deepseek","problem":null})
     );
     assert_eq!(entry(logs)["status"], "completed");
     let sent = agent_log(&fix);
@@ -32243,12 +32436,23 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
         (&json!(960), &json!(1))
     );
 
-    // A provider that refuses never leaves a review: the local model would have to answer.
-    configure("deepseek-v4-pro", true, true, Status::OK).await;
+    // A provider that refuses leaves no choice. The history keeps why.
+    configure("deepseek-v4-pro").await;
     set(hermes, "denied", 3).await;
     set(hermes, "automatic", 4).await;
-    review(5, Status::PRECONDITION_FAILED).await;
+    assert_eq!(review(5, Status::OK).await["status"], "unavailable");
     assert_eq!(asked(), 2);
+    let history = root.report().await["history"].clone();
+    let refused = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == hermes && e["status"] == "unavailable")
+        .unwrap();
+    assert_eq!(
+        refused["advice"],
+        json!({"text":"","action":null,"decision":"none","engine":"deepseek","problem":"declined"})
+    );
 }
 
 #[tokio::test]
@@ -32665,7 +32869,7 @@ async fn ops_assistant_linux_evidence_and_model_choices_require_separate_permiss
     assert!(!root.report().await.to_string().contains("fixture-omitted"));
     let review = root.post("preview", ask(hermes), Status::OK).await;
     assert_eq!(review["impact"]["actions"], 2);
-    // A changed scope invalidates the signed plan before contacting any add-on.
+    // A changed scope invalidates the signed plan before contacting any provider.
     root.post(
         "policy",
         json!({"action":"rebuild-index","confirm":"rebuild-index","revision":0,"mode":"denied"}),
@@ -32677,4 +32881,163 @@ async fn ops_assistant_linux_evidence_and_model_choices_require_separate_permiss
     let current = root.post("preview", ask(hermes), Status::OK).await;
     assert_eq!(current["impact"]["actions"], 1);
     assert_eq!(state_applies(&fix), 0);
+}
+
+#[tokio::test]
+async fn account_shell_follows_its_plan() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let store = test_store(&fix);
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let with_shell = store.get_plan(&alice.plan_id).unwrap().unwrap();
+    assert_eq!(with_shell.shell, ShellAccess::Jailed);
+    let plan = NewPlan {
+        name: "NoShellPlan".into(),
+        owner_id: None,
+        feature_list_id: with_shell.feature_list_id.clone(),
+        resources: with_shell.resources.clone(),
+        caps: with_shell.caps.clone(),
+        dedicated_ip: false,
+        shell: ShellAccess::None,
+        default_mailbox_quota_mb: Limit::Bounded(512),
+        enforce_bandwidth: None,
+        updated_at: None,
+        updated_by: None,
+    };
+    let without = store
+        .create_plan(&plan, &MutationOptions::default())
+        .unwrap();
+    let shell = || saved_json(&fix, "accounts/alice/account.json")["shell"].clone();
+    let patch = |body: Value| root(Method::PATCH, "/api/accounts/alice".into(), Some(body));
+
+    let (st, body) = patch(json!({ "shell": "jailed" })).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(shell(), "jailed");
+    // A plan without shell access takes the shell away.
+    let (st, body) = patch(json!({ "planId": without.id })).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(shell(), "none");
+    // On that plan a jailed shell is refused, not saved without effect.
+    let (st, body) = patch(json!({ "shell": "jailed" })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.to_string().contains("NoShellPlan has no shell access"),
+        "{body}"
+    );
+    assert_eq!(shell(), "none");
+    // Back on a plan with shell access, the account gets it again.
+    let (st, body) = patch(json!({ "planId": with_shell.id })).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(shell(), "jailed");
+}
+
+#[tokio::test]
+async fn dav_sign_in_keeps_each_login_to_its_account_and_names_its_web_disk() {
+    use base64::Engine as _;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let store = &fix.base_state.store;
+    let hash = format!("{{ARGON2ID}}{}", fix.root_pw_hash);
+    let add = |account: &str, login: &str, email: bool, webdisk: bool, dir: &str| {
+        let account = store.get_account(account).unwrap().unwrap();
+        store
+            .create_service_user(
+                &NewServiceUser {
+                    id: None,
+                    account_id: account.id,
+                    login: login.into(),
+                    password_hash: hash.clone(),
+                    services: ServiceUserServices {
+                        email,
+                        ftp: false,
+                        webdisk,
+                    },
+                    mailbox_quota_mb: Limit::Bounded(256),
+                    ftp_dir: dir.into(),
+                    webdisk_read_only: webdisk.then_some(true),
+                },
+                &MutationOptions::default(),
+            )
+            .unwrap()
+    };
+    let disk = add(
+        "alice",
+        "disk@alice.example.test",
+        false,
+        true,
+        "public_html/up",
+    );
+    add("alice", "inbox@alice.example.test", true, false, "");
+    add("bob", "mail@foreign.example.test", true, true, "");
+    let host = ORIGIN_XPANEL.strip_prefix("https://").unwrap();
+    let ask = |service: &str, login: &str, password: &str| {
+        let mut req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/dav/authorize")
+            .header(header::HOST, host)
+            .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+            .header("x-forwarded-proto", "https")
+            .header("x-xpanel-dav-account", "alice")
+            .header(
+                header::AUTHORIZATION,
+                format!(
+                    "Basic {}",
+                    base64::engine::general_purpose::STANDARD.encode(format!("{login}:{password}"))
+                ),
+            );
+        if !service.is_empty() {
+            req = req.header("x-xpanel-dav-service", service);
+        }
+        let req = req.body(Body::empty()).unwrap();
+        let router = router.clone();
+        async move {
+            let resp = router.oneshot(req).await.unwrap();
+            let named = |h: &str| {
+                resp.headers()
+                    .get(h)
+                    .map(|v| v.to_str().unwrap().to_owned())
+            };
+            (
+                resp.status(),
+                named("x-xpanel-dav-user"),
+                named("x-xpanel-dav-instance"),
+            )
+        }
+    };
+
+    let (st, user, instance) = ask("webdisk", "disk@alice.example.test", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(user.as_deref(), Some("disk@alice.example.test"));
+    let expected = xpanel_state::webdisk_instance_id(&disk.id, "public_html/up", true);
+    assert_eq!(instance.as_deref(), Some(expected.as_str()));
+    let (st, user, instance) = ask("webdisk", "alice", TEST_PASSWORD).await;
+    assert_eq!((st, user.as_deref()), (StatusCode::OK, Some("alice")));
+    let main = xpanel_state::webdisk_instance_id("main", "", false);
+    assert_eq!(instance.as_deref(), Some(main.as_str()));
+    let (st, user, instance) = ask("caldav", "inbox@alice.example.test", TEST_PASSWORD).await;
+    assert_eq!(
+        (st, user.as_deref(), instance),
+        (StatusCode::OK, Some("inbox@alice.example.test"), None)
+    );
+
+    // Another account's login, a login without the service, a malformed or wrong one: all 401,
+    // never a 500 that nginx would make of any other refusal.
+    for (service, login, password) in [
+        ("webdisk", "mail@foreign.example.test", TEST_PASSWORD),
+        ("caldav", "mail@foreign.example.test", TEST_PASSWORD),
+        ("webdisk", "inbox@alice.example.test", TEST_PASSWORD),
+        ("caldav", "disk@alice.example.test", TEST_PASSWORD),
+        ("caldav", "alice", TEST_PASSWORD),
+        ("webdisk", "x", "y"),
+        ("webdisk", "alice", "wrong-password"),
+    ] {
+        let (st, user, _) = ask(service, login, password).await;
+        assert_eq!(
+            (st, user),
+            (StatusCode::UNAUTHORIZED, None),
+            "{service} {login}"
+        );
+    }
+    let (st, ..) = ask("", "alice", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
 }

@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
-import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatPercent } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { jobStatusBadge } from '../monitoring/i18n.ts'
 import type { HostJobLogPayload, HostJobView } from '../monitoring/types.ts'
+import { parseApiFailure } from './shared.tsx'
 
 export interface PackageJob {
   readonly id: string
@@ -115,37 +116,36 @@ export function PackageProgress({ job }: { readonly job: PackageJob }) {
   )
 }
 
-export function PackageControls({ job, name, disabled, onLog, reload }: {
+export function PackageControls({ job, disabled, onLog, reload }: {
   readonly job: PackageJob
-  readonly name: string
   readonly disabled: boolean
   readonly onLog: (jobId: string) => void
   readonly reload: () => Promise<void>
 }) {
-  const { t } = useI18n()
-  const [confirm, setConfirm] = useState(false)
+  const { locale, t } = useI18n()
+  const { pushToast } = useToast()
+  const [cancelling, setCancelling] = useState(false)
   const canCancel = !job.cancelRequested && job.phase !== 'verifying'
+  const cancel = async () => {
+    setCancelling(true)
+    try {
+      await apiPost(`/api/jobs/${encodeURIComponent(job.id)}/cancel`)
+      pushToast({ title: t('softwareCenter.cancelling'), description: t('softwareCenter.cancelBody'), tone: 'info' })
+      await reload()
+    } catch (err) {
+      pushToast({ title: t('softwareCenter.cancelFailed'), description: parseApiFailure(err, locale).message, tone: 'bad' })
+    } finally {
+      setCancelling(false)
+    }
+  }
   return (
     <div className="flex flex-wrap justify-end gap-2">
       <Button size="sm" onClick={() => onLog(job.id)}>{t('softwareCenter.logs')}</Button>
       {canCancel && (
-        <Button size="sm" variant="danger" disabled={disabled} onClick={() => setConfirm(true)}>
+        <Button size="sm" variant="danger" loading={cancelling} disabled={disabled} onClick={() => void cancel()}>
           {t('common.cancel')}
         </Button>
       )}
-      <ConfirmDialog
-        open={confirm && canCancel && !disabled}
-        onOpenChange={setConfirm}
-        title={t('softwareCenter.cancelTitle')}
-        description={t('softwareCenter.cancelBody')}
-        targetLabel={name}
-        confirmLabel={t('softwareCenter.stop')}
-        destructive
-        onConfirm={async () => {
-          await apiPost(`/api/jobs/${encodeURIComponent(job.id)}/cancel`)
-          await reload()
-        }}
-      />
     </div>
   )
 }

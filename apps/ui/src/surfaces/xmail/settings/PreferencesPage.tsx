@@ -45,7 +45,6 @@ interface MailboxPreferencesView {
     readonly state: 'supported' | 'not-supported' | 'unknown'
     readonly delimiter: string | null
   }
-  readonly review: 'mailbox_metadata_binding_unverified' | null
 }
 
 interface MailboxSettingsView {
@@ -200,14 +199,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={
           prefsView && !stale && !loading && !loadError ? (
-            <StatusBadge
-              tone={prefsView.review ? 'warn' : 'ok'}
-              label={
-                prefsView.review
-                  ? bi(locale, 'Binding review required', 'مراجعة الربط مطلوبة')
-                  : bi(locale, 'Applies immediately', 'يُطبّق فورًا')
-              }
-            />
+            <StatusBadge tone="ok" label={bi(locale, 'Applies immediately', 'يُطبّق فورًا')} />
           ) : undefined
         }
         primaryAction={{

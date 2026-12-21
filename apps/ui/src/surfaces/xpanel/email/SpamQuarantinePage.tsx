@@ -460,7 +460,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
           if (!open) setDeleteTarget(null)
         }}
         title={tx('Delete quarantined message', 'حذف الرسالة المحجوزة')}
-        description={tx('This permanently deletes the held message from quarantine.', 'سيؤدي هذا إلى حذف الرسالة المحجوزة نهائياً.')}
+        description={tx('The held message is deleted and is never delivered. This cannot be undone.', 'تُحذف الرسالة المحجوزة ولن تُسلَّم أبدًا. لا يمكن التراجع.')}
         targetLabel={deleteTarget ? `${deleteTarget.from} — ${deleteTarget.subject || '(no subject)'}` : undefined}
         destructive
         confirmLabel={t('common.delete')}

@@ -224,7 +224,6 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const [restoreDestMode, setRestoreDestMode] = useState<'new-folder' | 'in-place' | 'replace'>('new-folder')
   const [restorePreview, setRestorePreview] = useState<RestorationPreviewView | null>(null)
   const [restoreResult, setRestoreResult] = useState<RestorationResultView | null>(null)
-  const [restoreAck, setRestoreAck] = useState(false)
   const [wizardBusy, setWizardBusy] = useState(false)
   const [wizardError, setWizardError] = useState<string | null>(null)
 
@@ -244,7 +243,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     () => (archivesLoadError ? formatApiError(archivesLoadError, locale) : null),
     [archivesLoadError, locale],
   )
-  const [createConfirmOpen, setCreateConfirmOpen] = useState(false)
+  const [creatingBackup, setCreatingBackup] = useState(false)
   const [websiteDeleteId, setWebsiteDeleteId] = useState<string | null>(null)
   const [diffDrawerArchive, setDiffDrawerArchive] = useState<string | null>(null)
   const [diffLoading, setDiffLoading] = useState(false)
@@ -304,7 +303,6 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       setSelectedPaths(new Set())
       setRestorePreview(null)
       setRestoreResult(null)
-      setRestoreAck(false)
       pushToast({
         title: bi(locale, 'Archive opened', 'تم فتح الأرشيف'),
         description: file,
@@ -329,7 +327,6 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       })
       setRestorePreview(res)
       setRestoreResult(null)
-      setRestoreAck(false)
     } catch (err) {
       setWizardError(formatApiError(err, locale).message)
     } finally {
@@ -384,13 +381,20 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   }, [openedArchive, browseDir])
 
   const handleCreateAccountBackup = async () => {
-    const res = await apiPost<{ backup: AccountBackupArchive }>('/api/account/backups', {})
-    await loadAccountArchives()
-    pushToast({
-      title: bi(locale, 'Backup archive created', 'تم إنشاء نسخة احتياطية'),
-      description: `${res.backup.file} (${formatBytes(res.backup.bytes, locale)})`,
-      tone: 'ok',
-    })
+    setCreatingBackup(true)
+    try {
+      const res = await apiPost<{ backup: AccountBackupArchive }>('/api/account/backups', {})
+      await loadAccountArchives()
+      pushToast({
+        title: bi(locale, 'Backup archive created', 'تم إنشاء نسخة احتياطية'),
+        description: `${res.backup.file} (${formatBytes(res.backup.bytes, locale)})`,
+        tone: 'ok',
+      })
+    } catch (err) {
+      pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
+    } finally {
+      setCreatingBackup(false)
+    }
   }
 
   const handleOpenArchiveDiff = async (file: string) => {
@@ -723,21 +727,15 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 </table>
               </div>
 
-              <label className="flex items-start gap-2 text-[13px] leading-[20px] text-text-2 cursor-pointer min-h-[44px] py-1">
-                <input
-                  type="checkbox"
-                  checked={restoreAck}
-                  onChange={e => setRestoreAck(e.target.checked)}
-                  className="mt-1 size-4 accent-accent cursor-pointer"
-                />
-                <span>
+              {restoreDestMode === 'replace' && (
+                <p className="text-[13px] leading-[20px] text-warn">
                   {bi(
                     locale,
-                    'I reviewed the planned restore list and destination mode.',
-                    'راجعت قائمة الاستعادة المخططة ووضع الوجهة.',
+                    'The existing files are replaced by the copies in the archive. This cannot be undone.',
+                    'تحل النسخ الموجودة في الأرشيف محل الملفات الحالية، ولا يمكن التراجع.',
                   )}
-                </span>
-              </label>
+                </p>
+              )}
             </>
           )}
 
@@ -780,7 +778,6 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     selectedPaths,
     restoreDestMode,
     restorePreview,
-    restoreAck,
     restoreResult,
   ])
 
@@ -851,9 +848,10 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Back up now', 'نسخ احتياطي الآن'),
+          label: creatingBackup ? bi(locale, 'Backing up…', 'جارٍ النسخ…') : bi(locale, 'Back up now', 'نسخ احتياطي الآن'),
           icon: <Plus className="size-4" />,
-          onClick: () => setCreateConfirmOpen(true),
+          disabled: creatingBackup,
+          onClick: () => { void handleCreateAccountBackup() },
         }}
         secondaryActions={[
           {
@@ -912,10 +910,6 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   if (!restorePreview) {
                     return handlePreviewPartialRestore()
                   }
-                  if (!restoreAck) {
-                    setWizardError(bi(locale, 'Confirm the planned restore review checkbox first.', 'حدد مربع تأكيد مراجعة الاستعادة أولاً.'))
-                    return
-                  }
                   return handleExecutePartialRestore()
                 }}
               />
@@ -941,7 +935,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 emptyTitle={bi(locale, 'No account backup archives yet', 'لا توجد نسخ احتياطية للحساب بعد')}
                 emptyDescription={bi(locale, 'Create a full home-file archive up to 2 GiB to download or restore.', 'أنشئ أرشيفاً كاملاً لملفات الحساب حتى 2 GiB لتنزيله أو استعادته.')}
                 emptyAction={
-                  <Button variant="primary" size="sm" onClick={() => setCreateConfirmOpen(true)}>
+                  <Button variant="primary" size="sm" loading={creatingBackup} onClick={() => { void handleCreateAccountBackup() }}>
                     {bi(locale, 'Back up now', 'نسخ احتياطي الآن')}
                   </Button>
                 }
@@ -1118,21 +1112,6 @@ export function BackupWizardPage(props: WorkspacePageProps) {
           && (item.value !== 'schedule' || canBackUpSites || canSchedule))}
       />
 
-      {/* Create Home Backup Confirmation */}
-      <ConfirmDialog
-        open={createConfirmOpen}
-        onOpenChange={setCreateConfirmOpen}
-        title={bi(locale, 'Create account home backup?', 'إنشاء نسخة احتياطية للحساب؟')}
-        description={bi(
-          locale,
-          'Creates a compressed archive (up to 2 GiB) of your home directory. Mailbox data and mail settings are preserved separately.',
-          'ينشئ أرشيفاً مضغوطاً (حتى 2 GiB) لمجلد الحساب. تبقى بيانات البريد وإعداداته منفصلة.',
-        )}
-        targetLabel={username}
-        confirmLabel={bi(locale, 'Create backup', 'إنشاء النسخة')}
-        onConfirm={handleCreateAccountBackup}
-      />
-
       <ConfirmDialog
         open={websiteDeleteId !== null}
         onOpenChange={(open) => {
@@ -1141,8 +1120,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete this website snapshot?', 'حذف لقطة الموقع هذه؟')}
         description={bi(
           locale,
-          'The snapshot files and database dumps are removed from the server. The live site is not changed.',
-          'تُحذف ملفات اللقطة ونسخ قواعد البيانات من الخادم. لا يتغير الموقع الحالي.',
+          'The snapshot files and database dumps are deleted from the server. The live site does not change. This cannot be undone.',
+          'تُحذف ملفات اللقطة ونسخ قواعد البيانات من الخادم، ولا يتغير الموقع الحالي. لا يمكن التراجع.',
         )}
         targetLabel={websiteDeleteId ?? ''}
         confirmLabel={bi(locale, 'Delete snapshot', 'حذف اللقطة')}
@@ -1249,11 +1228,10 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         title={bi(locale, 'Restore home files from archive?', 'استعادة ملفات الحساب من الأرشيف؟')}
         description={bi(
           locale,
-          'A separate recovery archive of your current home files is created before replacing reviewed files. Type your account username to confirm.',
-          'تُنشأ نسخة استرداد منفصلة لملفاتك الحالية قبل الاستبدال. اكتب اسم المستخدم للتأكيد.',
+          'The files in the archive replace your current home files. An archive of the current files is made first, and you can restore it to go back.',
+          'تحل ملفات الأرشيف محل ملفات حسابك الحالية. تُحفظ نسخة من الملفات الحالية أولًا، ويمكنك استعادتها للرجوع.',
         )}
         targetLabel={username}
-        requireTypedTarget
         confirmLabel={bi(locale, 'Restore home files', 'استعادة الملفات')}
         destructive
         onConfirm={handleConfirmFullRestore}

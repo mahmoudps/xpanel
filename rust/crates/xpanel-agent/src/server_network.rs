@@ -274,7 +274,6 @@ pub fn parse_timers(text: &str) -> Option<Vec<Value>> {
                 "activates": activates,
                 "next": usec_iso(&t["next"]),
                 "last": usec_iso(&t["last"]),
-                "owner": Value::Null,
             }))
         })
         .collect()
@@ -322,7 +321,7 @@ mod tests {
         let timers = parse_timers(r#"[{"next":1765879200000000,"left":1,"last":0,"passed":null,"unit":"logrotate.timer","activates":"logrotate.service"},{"next":null,"last":1765879260500000,"unit":"old.timer","activates":["a.service","b.service"]}]"#).unwrap();
         assert_eq!(
             timers[0],
-            json!({ "unit": "logrotate.timer", "activates": "logrotate.service", "next": "2025-12-16T10:00:00.000Z", "last": null, "owner": null })
+            json!({ "unit": "logrotate.timer", "activates": "logrotate.service", "next": "2025-12-16T10:00:00.000Z", "last": null })
         );
         assert_eq!(timers[1]["last"], "2025-12-16T10:01:00.500Z");
         assert_eq!(timers[1]["activates"], "a.service, b.service");

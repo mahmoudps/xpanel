@@ -601,7 +601,7 @@ pub(crate) async fn apply(
     if input.confirm.as_deref() != Some(&format!("convert {domain}")) {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
-            format!("type the exact confirmation: convert {domain}"),
+            format!("this request does not carry the confirmation convert {domain}"),
         ));
     }
     if input.expected_revision.as_deref() != Some(review.revision.as_str()) {

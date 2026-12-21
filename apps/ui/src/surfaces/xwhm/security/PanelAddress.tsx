@@ -123,7 +123,6 @@ export function PanelAddress({ host, onChanged }: { readonly host: PanelBindingV
         title={text('Move the panel address', 'نقل عنوان اللوحة')}
         description={text('Open sessions on the old address end. You have two minutes to confirm on the new one; otherwise the old address returns.', 'تنتهي الجلسات المفتوحة على العنوان القديم. لديك دقيقتان للتأكيد على العنوان الجديد، وإلا عاد العنوان القديم.')}
         targetLabel={`xWHM :${ports.xwhm}`}
-        requireTypedTarget
         destructive
         onConfirm={async () => {
           const number = (name: Listener) => Number(ports[name])

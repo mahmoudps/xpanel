@@ -11,7 +11,6 @@ import {
   LiveReadState,
   PageHeader,
   StatusBadge,
-  Switch,
   TableSkeleton,
   useToast,
   type DataTableColumn,
@@ -67,11 +66,8 @@ export function StagingPage(props: WorkspacePageProps) {
   const [reviewLoading, setReviewLoading] = useState(false)
   const [reviewError, setReviewError] = useState<string | null>(null)
   const [reviewRecordsRevision, setReviewRecordsRevision] = useState('')
-  const [promoteAck, setPromoteAck] = useState(false)
   const [promoting, setPromoting] = useState(false)
 
-  // Copy and discard ConfirmDialogs
-  const [copyTarget, setCopyTarget] = useState<StagingRow | null>(null)
   const [discardTarget, setDiscardTarget] = useState<StagingRow | null>(null)
 
   const rows = useMemo<StagingRow[]>(() => {
@@ -109,7 +105,6 @@ export function StagingPage(props: WorkspacePageProps) {
     setReviewTarget(row)
     setReviewData(null)
     setReviewError(null)
-    setPromoteAck(false)
     setReviewRecordsRevision(workspace?.revision ?? '')
     setReviewLoading(true)
     try {
@@ -123,7 +118,7 @@ export function StagingPage(props: WorkspacePageProps) {
   }, [copy.common.saveFailed, workspace?.revision])
 
   const handlePromote = async () => {
-    if (!reviewTarget || !reviewData || !workspace || !promoteAck) return
+    if (!reviewTarget || !reviewData || !workspace) return
     setPromoting(true)
     setReviewError(null)
     try {
@@ -138,7 +133,6 @@ export function StagingPage(props: WorkspacePageProps) {
         return
       }
       const applied = done.counts?.applied ?? 0
-      setPromoteAck(false)
       setReviewData(null)
       setReviewError(copy.staging.promoteUnfinished(formatNumber(applied, locale), formatNumber(done.results?.length ?? applied, locale)))
     } catch (err) {
@@ -241,7 +235,9 @@ export function StagingPage(props: WorkspacePageProps) {
                 leadingIcon={<CopyPlus className="size-3.5" />}
                 disabled={!agentConnected || isBusy}
                 loading={isBusy}
-                onClick={() => setCopyTarget(row)}
+                onClick={() => {
+                  void handleCopyStaging(row)
+                }}
               >
                 {copy.staging.createCopy}
               </Button>
@@ -272,7 +268,7 @@ export function StagingPage(props: WorkspacePageProps) {
         )
       },
     },
-  ], [copy, renderStateBadge, locale, busyDomainId, agentConnected, openReviewDrawer])
+  ], [copy, renderStateBadge, locale, busyDomainId, agentConnected, openReviewDrawer, handleCopyStaging])
 
   const diffColumns = useMemo<DataTableColumn<StagingReviewRow>[]>(() => [
     {
@@ -329,7 +325,9 @@ export function StagingPage(props: WorkspacePageProps) {
                 label: copy.staging.createCopy,
                 icon: <CopyPlus className="size-4" />,
                 disabled: !agentConnected || busyDomainId !== null,
-                onClick: () => setCopyTarget(firstUnstaged),
+                onClick: () => {
+                  void handleCopyStaging(firstUnstaged)
+                },
               }
             : undefined
         }
@@ -382,7 +380,7 @@ export function StagingPage(props: WorkspacePageProps) {
               variant="primary"
               leadingIcon={<ArrowUpRight className="size-4" />}
               loading={promoting}
-              disabled={!reviewData || !promoteAck || promoting}
+              disabled={!reviewData || promoting}
               onClick={() => {
                 void handlePromote()
               }}
@@ -430,30 +428,11 @@ export function StagingPage(props: WorkspacePageProps) {
                 emptyTitle={copy.staging.noDiffChanges}
               />
 
-              <Switch
-                label={copy.staging.confirmPromoteLabel}
-                checked={promoteAck}
-                onCheckedChange={setPromoteAck}
-                disabled={promoting}
-              />
+              <p className="text-[13px] leading-[20px] text-text-2">{copy.staging.promoteNote}</p>
             </>
           ) : null}
         </div>
       </Drawer>
-
-      <ConfirmDialog
-        open={Boolean(copyTarget)}
-        onOpenChange={(open) => {
-          if (!open) setCopyTarget(null)
-        }}
-        title={copy.staging.copyTitle}
-        description={copy.staging.copyDesc}
-        targetLabel={copyTarget?.domain}
-        confirmLabel={copy.staging.createCopy}
-        onConfirm={async () => {
-          if (copyTarget) await handleCopyStaging(copyTarget)
-        }}
-      />
 
       <ConfirmDialog
         open={Boolean(discardTarget)}

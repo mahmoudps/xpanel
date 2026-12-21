@@ -25,7 +25,7 @@ export interface FolderCheck {
   readonly siblings: readonly FileEntry[]
 }
 
-/** `folder`: it must exist. `new`: the name must be free. `any`: the last folder is created when missing. */
+/** `folder`: it must exist. `new`: the name must be free. `any`: missing folders on the path are created. */
 export type FolderExpectation = 'folder' | 'new' | 'any'
 
 type ReadFolder = (path: string) => Promise<readonly FileEntry[] | null>
@@ -50,7 +50,7 @@ export async function checkFolder(path: string, read: ReadFolder): Promise<Folde
 export function folderAccepted(state: FolderState, expect: FolderExpectation): boolean {
   // An unanswered check never blocks: the server repeats it when the change is sent.
   if (state === 'checking' || state === 'unknown') return true
-  return expect === 'any' ? state === 'folder' || state === 'missing' : state === (expect === 'new' ? 'missing' : 'folder')
+  return expect === 'any' ? ['folder', 'missing', 'no-parent'].includes(state) : state === (expect === 'new' ? 'missing' : 'folder')
 }
 
 /** The folders inside an existing path, then the folders beside it that the typed name matches. */
@@ -78,7 +78,11 @@ function statusText(locale: LocaleCode, state: FolderState, path: string, expect
   if (state === 'checking') return bi(locale, 'Checking the folder', 'جارٍ التحقق من المجلد')
   if (state === 'unknown') return bi(locale, 'The folder could not be checked now', 'تعذّر التحقق من المجلد الآن')
   if (state === 'invalid') return bi(locale, 'Enter a path inside the account, without . or ..', 'أدخل مساراً داخل الحساب من دون . أو ..')
-  if (state === 'no-parent') return bi(locale, 'The folder above this one does not exist', 'المجلد الذي فوقه غير موجود')
+  if (state === 'no-parent') {
+    return expect === 'any'
+      ? bi(locale, 'These folders will be created', 'ستُنشأ هذه المجلدات')
+      : bi(locale, 'The folder above this one does not exist', 'المجلد الذي فوقه غير موجود')
+  }
   if (expect === 'new') {
     return state === 'missing'
       ? bi(locale, 'This name is free', 'هذا الاسم متاح')
@@ -106,6 +110,8 @@ export interface FolderPathFieldProps {
   readonly disabled?: boolean
   /** The account home when it is known, so a pasted absolute path is understood. */
   readonly home?: string
+  /** The username whose folders are read, when an administrator acts for that account; the signed-in account otherwise. */
+  readonly account?: string
   readonly autoFocus?: boolean
   readonly placeholder?: string
   /** Shows the folders from the start instead of after typing or Browse. */
@@ -117,15 +123,16 @@ export interface FolderPathFieldProps {
 
 /** An account folder: typed with live suggestions, or picked from the folders that exist, and checked on the server. */
 export function FolderPathField({
-  label, value, onChange, expect = 'folder', hint, required, disabled = false, home, autoFocus, placeholder = 'public_html',
+  label, value, onChange, expect = 'folder', hint, required, disabled = false, home, account, autoFocus, placeholder = 'public_html',
   browsing = false, problem, onCheck,
 }: FolderPathFieldProps) {
   const { locale } = useI18n()
   const { principal, me } = useAuth()
-  const username = principal?.username ?? ''
+  const username = account ?? principal?.username ?? ''
   const endpoint = `/api/accounts/${encodeURIComponent(username)}/files`
   // Without the file manager the server refuses every listing; the field is then a plain path.
-  const readable = Boolean(username) && !me?.disabledFeatures?.includes('file-manager')
+  // An administrator's own feature list does not apply to the account it acts for.
+  const readable = Boolean(username) && (account !== undefined || !me?.disabledFeatures?.includes('file-manager'))
   const [open, setOpen] = useState(browsing)
   const [active, setActive] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)

@@ -48,10 +48,10 @@ export function TrashPage(props: WorkspacePageProps) {
   const [busyId, setBusyId] = useState<string | null>(null)
 
   const [purgeTarget, setPurgeTarget] = useState<readonly TrashItem[] | null>(null)
+  const [overwriteTarget, setOverwriteTarget] = useState<readonly TrashItem[] | null>(null)
   const [emptyDialogOpen, setEmptyDialogOpen] = useState(false)
   const [emptyScope, setEmptyScope] = useState<'all' | 'older'>('all')
   const [olderThanDays, setOlderThanDays] = useState('30')
-  const [emptyConfirmText, setEmptyConfirmText] = useState('')
   const [emptyBusy, setEmptyBusy] = useState(false)
   const [emptyError, setEmptyError] = useState<string | null>(null)
 
@@ -137,7 +137,6 @@ export function TrashPage(props: WorkspacePageProps) {
       }
       const res = await callFiles<{ removed: number }>(payload)
       setEmptyDialogOpen(false)
-      setEmptyConfirmText('')
       await loadTrash()
       pushToast({
         title: bi(locale, 'Trash emptied', 'تم إفراغ سلة المحذوفات'),
@@ -242,7 +241,7 @@ export function TrashPage(props: WorkspacePageProps) {
       id: 'restore-overwrite',
       label: bi(locale, 'Restore (overwrite)', 'استعادة مع الاستبدال'),
       onAction: rows => {
-        void handleRestore(rows, true)
+        setOverwriteTarget(rows)
       },
     },
     {
@@ -267,7 +266,6 @@ export function TrashPage(props: WorkspacePageProps) {
           disabled: !validUsername || items.length === 0,
           onClick: () => {
             setEmptyError(null)
-            setEmptyConfirmText('')
             setEmptyDialogOpen(true)
           },
         }}
@@ -335,11 +333,27 @@ export function TrashPage(props: WorkspacePageProps) {
           'This action permanently deletes the selected item(s) from Trash and cannot be undone.',
           'يحذف هذا الإجراء العناصر المحددة نهائياً من السلة ولا يمكن التراجع عنه.',
         )}
-        targetLabel={purgeTarget?.length === 1 ? purgeTarget[0]!.originalPath : undefined}
-        requireTypedTarget={purgeTarget?.length === 1}
+        targetLabel={purgeTarget?.map(item => item.originalPath).join(', ')}
         confirmLabel={bi(locale, 'Delete permanently', 'حذف نهائي')}
         destructive
         onConfirm={handleConfirmPurge}
+      />
+
+      <ConfirmDialog
+        open={overwriteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setOverwriteTarget(null)
+        }}
+        title={bi(locale, 'Replace the current files?', 'استبدال الملفات الحالية؟')}
+        description={bi(
+          locale,
+          'A file that is now at the original place is replaced by the one from the trash. This cannot be undone.',
+          'يحل الملف المستعاد من السلة محل أي ملف موجود الآن في المكان الأصلي، ولا يمكن التراجع.',
+        )}
+        targetLabel={overwriteTarget?.map(item => item.originalPath).join(', ')}
+        confirmLabel={bi(locale, 'Restore and replace', 'استعادة مع الاستبدال')}
+        destructive
+        onConfirm={() => handleRestore(overwriteTarget ?? [], true)}
       />
 
       <Dialog
@@ -361,7 +375,7 @@ export function TrashPage(props: WorkspacePageProps) {
             <Button
               variant="danger"
               loading={emptyBusy}
-              disabled={emptyBusy || emptyConfirmText.trim() !== 'EMPTY'}
+              disabled={emptyBusy}
               onClick={() => {
                 void handleEmptyTrash()
               }}
@@ -405,21 +419,6 @@ export function TrashPage(props: WorkspacePageProps) {
               )}
             </Field>
           )}
-
-          <Field
-            label={bi(locale, 'Type EMPTY to confirm', 'اكتب EMPTY للتأكيد')}
-            required
-          >
-            {({ id }) => (
-              <Input
-                id={id}
-                value={emptyConfirmText}
-                onChange={e => setEmptyConfirmText(e.target.value)}
-                placeholder="EMPTY"
-                technicalLtr
-              />
-            )}
-          </Field>
 
           {emptyError && <ErrorState message={emptyError} />}
         </div>

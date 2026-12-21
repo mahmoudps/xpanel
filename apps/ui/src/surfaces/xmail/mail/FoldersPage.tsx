@@ -578,10 +578,9 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             ? mailText(locale, 'deleteNonEmptyHint', {
                 count: formatMailCount(deleteTarget.messages, locale),
               })
-            : mailText(locale, 'deleteFolderConfirmBody', { folder: deleteTarget?.name ?? '' })
+            : mailText(locale, 'deleteFolderConfirmBody')
         }
         targetLabel={deleteTarget?.folder}
-        requireTypedTarget={Boolean(deleteTarget?.messages && deleteTarget.messages > 0)}
         confirmLabel={mailText(locale, 'folderDeleteAction')}
         destructive
         onConfirm={handleConfirmDelete}

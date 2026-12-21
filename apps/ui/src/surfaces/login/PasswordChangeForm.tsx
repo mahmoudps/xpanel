@@ -83,6 +83,10 @@ export function PasswordChangeForm() {
         autoComplete="new-password"
         value={newPassword}
         onChange={event => setNewPassword(event.target.value)}
+        onGenerate={generated => {
+          setNewPassword(generated)
+          setConfirmPassword(generated)
+        }}
         disabled={submitting}
       />
 

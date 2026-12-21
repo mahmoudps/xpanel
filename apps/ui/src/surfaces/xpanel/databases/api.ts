@@ -77,32 +77,6 @@ export function validateOwnedSuffix(username: string, rawSuffix: string, engine:
   return countGrantUnits(full) > 64 ? 'long' : null
 }
 
-export function generateStrongPassword(length = 18): string {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
-  const lower = 'abcdefghijkmnopqrstuvwxyz'
-  const digits = '23456789'
-  const symbols = '!@#$%^&*-_=+'
-  const all = upper + lower + digits + symbols
-  const bytes = new Uint32Array(length)
-  crypto.getRandomValues(bytes)
-  const chars: string[] = [
-    upper[bytes[0]! % upper.length]!,
-    lower[bytes[1]! % lower.length]!,
-    digits[bytes[2]! % digits.length]!,
-    symbols[bytes[3]! % symbols.length]!,
-  ]
-  for (let i = 4; i < length; i++) {
-    chars.push(all[bytes[i]! % all.length]!)
-  }
-  for (let i = chars.length - 1; i > 0; i--) {
-    const swapIdx = (bytes[i]! % (i + 1))
-    const tmp = chars[i]!
-    chars[i] = chars[swapIdx]!
-    chars[swapIdx] = tmp
-  }
-  return chars.join('')
-}
-
 export function hasWildcardOrBroadCidr(input: string): boolean {
   const trimmed = input.trim()
   if (!trimmed) return false
@@ -237,8 +211,8 @@ export async function createMariaDbUser(payload: {
   const body = payload.databaseId
     ? { name: payload.name, password: payload.password, databaseId: payload.databaseId, privileges: payload.privileges ?? ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] }
     : { name: payload.name, password: payload.password }
-  const res = await apiPost<{ user: MariaDbUserRecord }>('/api/databases/users', body)
-  return res.user
+  const res = await apiPost<{ databaseUser: MariaDbUserRecord }>('/api/databases/users', body)
+  return res.databaseUser
 }
 
 export async function resetMariaDbUserPassword(userId: string, password: string): Promise<void> {

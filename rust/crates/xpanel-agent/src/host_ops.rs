@@ -574,10 +574,8 @@ pub async fn host_configuration_health(
 ) -> Result<serde_json::Value> {
     let info = build_host_info(executor, store).await?;
     let drift = reconciler.check_drift().await?;
-    let rev = store
-        .read_snapshot()
-        .map(|s| s.revision.to_string())
-        .unwrap_or_else(|_| "0".to_owned());
+    let desired_revision = store.read_snapshot().ok().map(|s| s.revision);
+    let rev = desired_revision.map_or_else(|| "0".to_owned(), |r| r.to_string());
     let is_root = unsafe { libc::geteuid() } == 0;
     let drift_status = if drift.manifest_missing {
         "unavailable"
@@ -652,11 +650,10 @@ pub async fn host_configuration_health(
         "observedAt": now_iso_millis_utc(),
         "revision": rev,
         "generation": generation,
-        "desired": Value::Null,
+        "desired": desired_revision.map(|revision| serde_json::json!({ "revision": revision })),
         "drift": drift_status,
         "manifest": manifest_status,
-        "pending": Value::Null,
-        "managedFiles": Value::Null,
+        "managedFiles": (!drift.manifest_missing).then_some(drift.managed_files),
         "targets": targets,
         "tests": tests,
         "canRepair": can_repair,

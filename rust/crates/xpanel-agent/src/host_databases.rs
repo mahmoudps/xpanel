@@ -747,8 +747,8 @@ async fn handle_engines(state: &AgentAppState) -> Result<Value> {
             "redis": entry(redis_pkg, redis_unit),
             "mongodb": entry(mongo_pkg, mongo_unit),
         },
-        "redisConfig": Value::Null,
-        "mongodbConfig": Value::Null,
+        "redisConfig": first_existing(REDIS_CONFIGS).map(|path| json!({ "path": path })),
+        "mongodbConfig": first_existing(&[MONGODB_CONFIG]).map(|path| json!({ "path": path })),
     }))
 }
 
@@ -756,21 +756,26 @@ async fn handle_servers(state: &AgentAppState) -> Result<Value> {
     let observed_at = now_iso_millis_utc();
     let accounts = state.store.list_account_records()?;
     let mut saved_mdb = 0usize;
-    let mut saved_pg = 0usize;
     for acc in accounts {
-        for db in state.store.list_databases(&acc.account.id)? {
-            if db.engine == "postgresql" {
-                saved_pg += 1;
-            } else {
-                saved_mdb += 1;
-            }
-        }
+        saved_mdb += state
+            .store
+            .list_databases(&acc.account.id)?
+            .iter()
+            .filter(|db| db.engine != "postgresql")
+            .count();
     }
     let mdb_unit = systemd_unit_state(state, &["mariadb.service", "mysql.service"]).await;
     let mdb_ver = run_mariadb_sql(state, "SELECT VERSION()")
         .await
         .map(|s| s.trim().to_owned());
-    let pg_unit = systemd_unit_state(state, &["postgresql.service"]).await;
+    let variables = run_mariadb_sql(
+        state,
+        "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('bind_address', 'port')",
+    )
+    .await
+    .map(|out| settings_rows(&out))
+    .filter(|rows| rows.get("port").is_some())
+    .map(|rows| json!({ "bind_address": rows["bind_address"]["value"], "port": rows["port"]["value"] }));
 
     Ok(json!({
         "engines": [
@@ -779,27 +784,13 @@ async fn handle_servers(state: &AgentAppState) -> Result<Value> {
                 "label": "MariaDB",
                 "savedDatabases": saved_mdb,
                 "service": mdb_unit.as_ref().map(|(u, a, _)| json!({ "state": a, "unit": u })),
-                "configuration": { "protocol": "unix+tcp", "socket": "/run/mysqld/mysqld.sock" },
                 "observed": {
                     "state": if mdb_ver.is_some() { "read" } else { "unavailable" },
-                    "observedAt": mdb_ver.as_ref().map(|_| observed_at.clone()),
+                    "observedAt": mdb_ver.as_ref().map(|_| observed_at),
                     "version": mdb_ver,
-                    "variables": Value::Null,
+                    "variables": variables,
                 },
             },
-            {
-                "engine": "postgresql",
-                "label": "PostgreSQL",
-                "savedDatabases": saved_pg,
-                "service": pg_unit.as_ref().map(|(u, a, _)| json!({ "state": a, "unit": u })),
-                "configuration": Value::Null,
-                "observed": {
-                    "state": if pg_unit.is_some() { "read" } else { "unavailable" },
-                    "observedAt": pg_unit.as_ref().map(|_| observed_at),
-                    "version": Value::Null,
-                    "variables": Value::Null,
-                },
-            }
         ],
     }))
 }
@@ -887,7 +878,6 @@ async fn handle_service_panel(state: &AgentAppState, svc_rest: &str) -> Result<V
         "passwordConfigured": live.password,
         "admin": live.admin,
         "backups": live.backups,
-        "pendingRestart": [],
         "service": unit.as_ref().map(|(u, a, e)| json!({ "unit": u, "active": a, "enabled": e })),
         "runtime": live.runtime,
     }))
@@ -937,6 +927,13 @@ async fn engine_facts(engine: &str, running: bool, version: Option<String>) -> E
     facts
 }
 
+const REDIS_CONFIGS: &[&str] = &[
+    "/etc/valkey/valkey.conf",
+    "/etc/redis/redis.conf",
+    "/etc/redis.conf",
+];
+const MONGODB_CONFIG: &str = "/etc/mongod.conf";
+
 /// `name<TAB>value[<TAB>unit]` rows as `{ name: { value, unit } }`.
 fn settings_rows(out: &str) -> Value {
     let rows: serde_json::Map<String, Value> = out
@@ -967,12 +964,7 @@ async fn service_settings(state: &AgentAppState, engine: &str) -> (Value, Value)
             (rows.map_or(Value::Null, |r| settings_rows(&r)), Value::Null)
         }
         "redis" => {
-            let text = first_existing(&[
-                "/etc/valkey/valkey.conf",
-                "/etc/redis/redis.conf",
-                "/etc/redis.conf",
-            ])
-            .and_then(|p| std::fs::read_to_string(p).ok());
+            let text = first_existing(REDIS_CONFIGS).and_then(|p| std::fs::read_to_string(p).ok());
             let facts = text.map_or(Value::Null, |t| {
                 let get = |k: &str| config_value(&t, None, k);
                 json!({
@@ -986,7 +978,7 @@ async fn service_settings(state: &AgentAppState, engine: &str) -> (Value, Value)
             (Value::Null, facts)
         }
         "mongodb" => {
-            let facts = std::fs::read_to_string("/etc/mongod.conf")
+            let facts = std::fs::read_to_string(MONGODB_CONFIG)
                 .ok()
                 .map_or(Value::Null, |t| {
                     json!({

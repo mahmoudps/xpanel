@@ -790,7 +790,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         open={deleteDefTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteDefTarget(null) }}
         title={bi(locale, 'Delete enhancement', 'حذف الترقية')}
-        description={bi(locale, 'This also removes all assignments and reseller limits referencing this enhancement.', 'سيؤدي ذلك أيضًا إلى إزالة جميع التعيينات وحدود الموزعين المرتبطة بهذه الترقية.')}
+        description={bi(locale, 'The enhancement, its assignments and its reseller limits are deleted, and accounts lose what it gave them. This cannot be undone.', 'تُحذف الترقية وجميع تعييناتها وحدود الموزعين المرتبطة بها، وتفقد الحسابات ما كانت تمنحه. لا يمكن التراجع.')}
         targetLabel={deleteDefTarget?.label}
         destructive
         confirmLabel={t('common.delete')}

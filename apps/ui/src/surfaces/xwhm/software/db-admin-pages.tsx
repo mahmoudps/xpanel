@@ -1,5 +1,5 @@
 import { CheckCircle2, ExternalLink, RefreshCw, RotateCcw, ShieldCheck, XCircle } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -242,9 +242,9 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
           <Skeleton heightClass="h-40" />
         </Card>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-7 space-y-6">
-            <Card>
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <Card className="xl:col-span-7">
               <CardHeader title={bi(locale, 'Single sign-on status', 'حالة الدخول الموحد')} />
               <CardBody className="space-y-4">
                 <FactGrid
@@ -280,132 +280,133 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
               </CardBody>
             </Card>
 
-            <Card>
-              <CardHeader
-                title={bi(locale, 'Public listener & basic auth', 'الوصول العام والمصادقة الأساسية')}
-                subtitle={bi(
-                  locale,
-                  'Keep public access off to restrict phpMyAdmin to panel single sign-on.',
-                  'اترك الوصول العام معطلاً لقصر phpMyAdmin على الدخول الموحد عبر اللوحة.',
-                )}
-              />
-              <CardBody className="space-y-4">
-                <LiveFormNotice form={accessForm} />
-                <Switch
-                  checked={publicAccess}
-                  onCheckedChange={setPublicAccess}
-                  disabled={busy || !access?.host?.installed || !access?.actions.save}
-                  label={bi(locale, 'Enable public phpMyAdmin listener', 'تفعيل منفذ الوصول العام لـ phpMyAdmin')}
-                />
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <Field label={bi(locale, 'HTTPS port', 'منفذ HTTPS')}>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="number"
-                        technicalLtr
-                        value={httpsPort}
-                        onChange={e => setHttpsPort(e.target.value)}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                      />
-                    )}
-                  </Field>
-                  <Field label={bi(locale, 'HTTP port (optional)', 'منفذ HTTP (اختياري)')}>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="number"
-                        technicalLtr
-                        value={httpPort}
-                        onChange={e => setHttpPort(e.target.value)}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                      />
-                    )}
-                  </Field>
-                  <Field label={bi(locale, 'PHP-FPM version', 'إصدار PHP-FPM')}>
-                    {({ id }) => (
-                      <Select
-                        id={id}
-                        value={phpVersion}
-                        onValueChange={setPhpVersion}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                        options={[
-                          { value: '', label: bi(locale, 'Newest available', 'الأحدث المتاح') },
-                          ...(access?.host?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
-                        ]}
-                      />
-                    )}
-                  </Field>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Field label={bi(locale, 'Basic auth username (optional)', 'اسم مستخدم المصادقة الأساسية (اختياري)')}>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        technicalLtr
-                        value={basicAuthUser}
-                        onChange={e => setBasicAuthUser(e.target.value)}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                      />
-                    )}
-                  </Field>
-                  <Field label={bi(locale, 'Basic auth password', 'كلمة مرور المصادقة الأساسية')}>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="password"
-                        allowPasswordToggle
-                        technicalLtr
-                        value={basicAuthPassword}
-                        onChange={e => setBasicAuthPassword(e.target.value)}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                        autoComplete="new-password"
-                      />
-                    )}
-                  </Field>
-                </div>
-                {access && !access.actions.save && (
-                  <p role="note" className="text-sm text-muted">
-                    {bi(
-                      locale,
-                      'xPanel does not publish phpMyAdmin on this server, so these settings are shown only.',
-                      'لا ينشر xPanel أداة phpMyAdmin على هذا الخادم، لذا تُعرض هذه الإعدادات للاطلاع فقط.',
-                    )}
-                  </p>
-                )}
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={busy || !access || !access.host?.installed || !access.actions.save}
-                  onClick={() => void saveAccess()}
-                >
-                  {bi(locale, 'Save access settings', 'حفظ إعدادات الوصول')}
-                </Button>
-              </CardBody>
-            </Card>
+            <aside className="xl:col-span-5">
+              <Card>
+                <CardHeader title={bi(locale, 'Sign-on prerequisites', 'متطلبات الدخول الموحد')} />
+                <CardBody>
+                  <ol className="p-0 list-none space-y-3">
+                    {checks.map(item => (
+                      <li key={item.label} className="flex items-center justify-between gap-3 py-1 border-b border-line last:border-b-0">
+                        <span className="text-[14px] leading-[22px] text-text">{item.label}</span>
+                        {item.status === 'ok' ? (
+                          <CheckCircle2 className="size-4 text-ok shrink-0" aria-label={bi(locale, 'Passed', 'ناجح')} />
+                        ) : item.status === 'bad' ? (
+                          <XCircle className="size-4 text-bad shrink-0" aria-label={bi(locale, 'Failed', 'فشل')} />
+                        ) : (
+                          <span className="text-[12px] text-muted">—</span>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                </CardBody>
+              </Card>
+            </aside>
           </div>
 
-          <aside className="lg:col-span-5">
-            <Card>
-              <CardHeader title={bi(locale, 'Sign-on prerequisites', 'متطلبات الدخول الموحد')} />
-              <CardBody>
-                <ol className="p-0 list-none space-y-3">
-                  {checks.map(item => (
-                    <li key={item.label} className="flex items-center justify-between gap-3 py-1 border-b border-line last:border-b-0">
-                      <span className="text-[14px] leading-[22px] text-text">{item.label}</span>
-                      {item.status === 'ok' ? (
-                        <CheckCircle2 className="size-4 text-ok shrink-0" aria-label={bi(locale, 'Passed', 'ناجح')} />
-                      ) : item.status === 'bad' ? (
-                        <XCircle className="size-4 text-bad shrink-0" aria-label={bi(locale, 'Failed', 'فشل')} />
-                      ) : (
-                        <span className="text-[12px] text-muted">—</span>
-                      )}
-                    </li>
-                  ))}
-                </ol>
-              </CardBody>
-            </Card>
-          </aside>
+          <Card>
+            <CardHeader
+              title={bi(locale, 'Public listener & basic auth', 'الوصول العام والمصادقة الأساسية')}
+              subtitle={bi(
+                locale,
+                'Keep public access off to restrict phpMyAdmin to panel single sign-on.',
+                'اترك الوصول العام معطلاً لقصر phpMyAdmin على الدخول الموحد عبر اللوحة.',
+              )}
+            />
+            <CardBody className="space-y-4">
+              <LiveFormNotice form={accessForm} />
+              <Switch
+                checked={publicAccess}
+                onCheckedChange={setPublicAccess}
+                disabled={busy || !access?.host?.installed || !access?.actions.save}
+                label={bi(locale, 'Enable public phpMyAdmin listener', 'تفعيل منفذ الوصول العام لـ phpMyAdmin')}
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <Field label={bi(locale, 'HTTPS port', 'منفذ HTTPS')}>
+                  {({ id }) => (
+                    <Input
+                      id={id}
+                      type="number"
+                      technicalLtr
+                      value={httpsPort}
+                      onChange={e => setHttpsPort(e.target.value)}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                    />
+                  )}
+                </Field>
+                <Field label={bi(locale, 'HTTP port (optional)', 'منفذ HTTP (اختياري)')}>
+                  {({ id }) => (
+                    <Input
+                      id={id}
+                      type="number"
+                      technicalLtr
+                      value={httpPort}
+                      onChange={e => setHttpPort(e.target.value)}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                    />
+                  )}
+                </Field>
+                <Field label={bi(locale, 'PHP-FPM version', 'إصدار PHP-FPM')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={phpVersion}
+                      onValueChange={setPhpVersion}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                      options={[
+                        { value: '', label: bi(locale, 'Newest available', 'الأحدث المتاح') },
+                        ...(access?.host?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
+                      ]}
+                    />
+                  )}
+                </Field>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field label={bi(locale, 'Basic auth username (optional)', 'اسم مستخدم المصادقة الأساسية (اختياري)')}>
+                  {({ id }) => (
+                    <Input
+                      id={id}
+                      technicalLtr
+                      value={basicAuthUser}
+                      onChange={e => setBasicAuthUser(e.target.value)}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                    />
+                  )}
+                </Field>
+                <Field label={bi(locale, 'Basic auth password', 'كلمة مرور المصادقة الأساسية')}>
+                  {({ id }) => (
+                    <Input
+                      id={id}
+                      type="password"
+                      allowPasswordToggle
+                      technicalLtr
+                      value={basicAuthPassword}
+                      onChange={e => setBasicAuthPassword(e.target.value)}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                      autoComplete="new-password"
+                      onGenerate={setBasicAuthPassword}
+                    />
+                  )}
+                </Field>
+              </div>
+              {access && !access.actions.save && (
+                <p role="note" className="text-sm text-muted">
+                  {bi(
+                    locale,
+                    'xPanel does not publish phpMyAdmin on this server, so these settings are shown only.',
+                    'لا ينشر xPanel أداة phpMyAdmin على هذا الخادم، لذا تُعرض هذه الإعدادات للاطلاع فقط.',
+                  )}
+                </p>
+              )}
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || !access || !access.host?.installed || !access.actions.save}
+                onClick={() => void saveAccess()}
+              >
+                {bi(locale, 'Save access settings', 'حفظ إعدادات الوصول')}
+              </Button>
+            </CardBody>
+          </Card>
         </div>
       )}
     </div>
@@ -791,8 +792,8 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
         }
         description={bi(
           locale,
-          'MariaDB restarts if required and automatically restores the previous configuration if verification fails.',
-          'تُعاد تشغيل MariaDB عند الحاجة مع الاستعادة التلقائية للإعدادات السابقة إذا فشل التحقق.',
+          'MariaDB may restart, and sites then lose their database for a moment. The previous configuration returns by itself if the check fails.',
+          'قد يُعاد تشغيل MariaDB فتفقد المواقع قاعدة بياناتها للحظات. تعود الإعدادات السابقة تلقائيًا إذا فشل التحقق.',
         )}
         destructive={confirmMode === 'rollback'}
         confirmLabel={confirmMode === 'rollback' ? bi(locale, 'Roll back', 'تراجع') : bi(locale, 'Apply tuning', 'تطبيق الضبط')}
@@ -827,18 +828,11 @@ interface DbServersPayload {
     readonly label: string
     readonly savedDatabases: number
     readonly service: { readonly state: string; readonly unit: string | null } | null
-    readonly configuration: { readonly protocol: string; readonly socket: string | null } | null
     readonly observed: {
       readonly state: string
       readonly observedAt: string | null
       readonly version: string | null
-      readonly variables: {
-        readonly port: number
-        readonly socket: string
-        readonly bind_address: string
-        readonly skip_networking: string
-        readonly max_connections: number
-      } | null
+      readonly variables: { readonly bind_address: string; readonly port: string } | null
     }
   }[]
 }
@@ -935,6 +929,21 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
     readonly destructive?: boolean
     readonly onConfirm: () => Promise<void>
   } | null>(null)
+
+  const runChange = useCallback(
+    async (work: () => Promise<void>) => {
+      setBusy(true)
+      setError(null)
+      try {
+        await work()
+      } catch (err) {
+        setError(parseApiFailure(err, locale))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [locale],
+  )
 
   const saveProfile = async () => {
     setBusy(true)
@@ -1054,22 +1063,23 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
               variant="primary"
               disabled={busy || isActive}
               onClick={() =>
-                setConfirmAction({
-                  title: biTpl(locale, 'Activate profile {name}?', 'تفعيل الملف {name}؟', { name: row.name }),
-                  description: bi(
-                    locale,
-                    'New databases will be created on that server. Existing databases are never migrated automatically.',
-                    'سيتم إنشاء قواعد البيانات الجديدة على هذا الخادم. لن تُنقل القواعد الحالية تلقائياً.',
-                  ),
-                  targetLabel: row.name,
-                  onConfirm: async () => {
-                    await apiPost<DbProfilesPayload>(
-                      `/api/server/db-profiles/${encodeURIComponent(row.name)}/activate`,
-                      {},
-                    )
+                void runChange(async () => {
+                  const activate = async (name: string) => {
+                    await apiPost<DbProfilesPayload>(`/api/server/db-profiles/${encodeURIComponent(name)}/activate`, {})
                     await reload()
-                    pushToast({ title: bi(locale, 'Active profile updated.', 'تم تحديث الملف النشط.'), tone: 'ok' })
-                  },
+                  }
+                  const previous = profiles?.active
+                  await activate(row.name)
+                  pushToast({
+                    title: bi(locale, 'Active profile updated.', 'تم تحديث الملف النشط.'),
+                    description: bi(
+                      locale,
+                      'New databases are created on this server. Existing databases stay where they are.',
+                      'تُنشأ قواعد البيانات الجديدة على هذا الخادم، وتبقى القواعد الحالية في مكانها.',
+                    ),
+                    tone: 'ok',
+                    onUndo: previous ? () => activate(previous) : undefined,
+                  })
                 })
               }
             >
@@ -1101,7 +1111,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   onClick={() =>
                     setConfirmAction({
                       title: biTpl(locale, 'Delete profile {name}?', 'حذف الملف {name}؟', { name: row.name }),
-                      description: bi(locale, 'Saved credentials will be removed.', 'سيتم حذف بيانات الاعتماد المحفوظة.'),
+                      description: bi(locale, 'The saved address and password are deleted. Databases on that server stay. This cannot be undone.', 'يُحذف العنوان وكلمة المرور المحفوظان، وتبقى قواعد البيانات على ذلك الخادم. لا يمكن التراجع.'),
                       targetLabel: row.name,
                       destructive: true,
                       onConfirm: async () => {
@@ -1122,7 +1132,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
         )
       },
     },
-  ], [busy, locale, profiles, pushToast, reload])
+  ], [busy, locale, profiles, pushToast, reload, runChange])
 
   const allProfiles = useMemo<DbProfileRow[]>(() => {
     if (!profiles) return []
@@ -1288,7 +1298,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                         onClick={() =>
                           setConfirmAction({
                             title: bi(locale, 'Apply MariaDB settings?', 'تطبيق إعدادات MariaDB؟'),
-                            description: bi(locale, 'MariaDB restarts if its configuration changed.', 'تُعاد تشغيل MariaDB عند تغير الإعدادات.'),
+                            description: bi(locale, 'If the configuration changed, MariaDB restarts and sites lose their database for a moment. You can change the settings back.', 'إذا تغيّرت الإعدادات يُعاد تشغيل MariaDB وتفقد المواقع قاعدة بياناتها للحظات. يمكنك إعادة الإعدادات السابقة.'),
                             onConfirm: async () => {
                               if (!dbSettings) return
                               await apiPut<DbSettingsPayload>('/api/server/databases/settings', {
@@ -1333,6 +1343,10 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                               onChange={e => setRootNewPwd(e.target.value)}
                               disabled={busy || rootPwdState?.mariadb !== 'connected'}
                               autoComplete="new-password"
+                              onGenerate={generated => {
+                                setRootNewPwd(generated)
+                                setRootConfirmPwd(generated)
+                              }}
                             />
                           )}
                         </Field>
@@ -1357,21 +1371,12 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                         leadingIcon={<ShieldCheck className="size-4" />}
                         disabled={busy || rootPwdState?.mariadb !== 'connected' || rootNewPwd.length < 8 || rootNewPwd !== rootConfirmPwd}
                         onClick={() =>
-                          setConfirmAction({
-                            title: bi(locale, 'Change MariaDB root password?', 'تغيير كلمة مرور جذر MariaDB؟'),
-                            description: bi(
-                              locale,
-                              'Updates root@localhost and writes /root/.my.cnf with mode 0600.',
-                              'يحدث كلمة مرور root@localhost ويكتب /root/.my.cnf بصلاحيات 0600.',
-                            ),
-                            destructive: true,
-                            onConfirm: async () => {
-                              await apiPost('/api/server/databases/root-password', { password: rootNewPwd })
-                              setRootNewPwd('')
-                              setRootConfirmPwd('')
-                              pushToast({ title: bi(locale, 'MariaDB root password updated.', 'تم تحديث كلمة مرور جذر MariaDB.'), tone: 'ok' })
-                              await load()
-                            },
+                          void runChange(async () => {
+                            await apiPost('/api/server/databases/root-password', { password: rootNewPwd })
+                            setRootNewPwd('')
+                            setRootConfirmPwd('')
+                            pushToast({ title: bi(locale, 'MariaDB root password updated.', 'تم تحديث كلمة مرور جذر MariaDB.'), tone: 'ok' })
+                            await load()
                           })
                         }
                       >
@@ -1450,6 +1455,10 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                                 onChange={e => setPgRolePassword(e.target.value)}
                                 disabled={busy || !pgTools.running}
                                 autoComplete="new-password"
+                                onGenerate={generated => {
+                                  setPgRolePassword(generated)
+                                  setPgRoleConfirm(generated)
+                                }}
                               />
                             )}
                           </Field>
@@ -1473,18 +1482,13 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                           variant="primary"
                           disabled={busy || !pgTools.running || pgRolePassword.length < 8 || pgRolePassword !== pgRoleConfirm}
                           onClick={() =>
-                            setConfirmAction({
-                              title: bi(locale, 'Change PostgreSQL admin password?', 'تغيير كلمة مرور مدير PostgreSQL؟'),
-                              description: bi(locale, 'Updates the postgres password and writes /root/.pgpass.', 'يحدث كلمة مرور postgres ويكتب /root/.pgpass.'),
-                              destructive: true,
-                              onConfirm: async () => {
-                                await apiPost('/api/server/databases/postgresql/superuser-password', {
-                                  password: pgRolePassword,
-                                })
-                                setPgRolePassword('')
-                                setPgRoleConfirm('')
-                                pushToast({ title: bi(locale, 'PostgreSQL password updated.', 'تم تحديث كلمة مرور PostgreSQL.'), tone: 'ok' })
-                              },
+                            void runChange(async () => {
+                              await apiPost('/api/server/databases/postgresql/superuser-password', {
+                                password: pgRolePassword,
+                              })
+                              setPgRolePassword('')
+                              setPgRoleConfirm('')
+                              pushToast({ title: bi(locale, 'PostgreSQL password updated.', 'تم تحديث كلمة مرور PostgreSQL.'), tone: 'ok' })
                             })
                           }
                         >
@@ -1512,16 +1516,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
         targetLabel={confirmAction?.targetLabel}
         destructive={confirmAction?.destructive}
         onConfirm={async () => {
-          if (!confirmAction) return
-          setBusy(true)
-          setError(null)
-          try {
-            await confirmAction.onConfirm()
-          } catch (err) {
-            setError(parseApiFailure(err, locale))
-          } finally {
-            setBusy(false)
-          }
+          if (confirmAction) await runChange(confirmAction.onConfirm)
         }}
       />
     </div>

@@ -1,5 +1,45 @@
 [
   {
+    "version": "0.1.222",
+    "notes": [
+      "Reseller privileges shows the saved privilege lists again, and Create control snapshot is available as soon as the snapshot list has loaded.",
+      "The security advisor reads the SSH password and root sign-in rows from the SSH settings the panel applies, instead of always reporting them unavailable.",
+      "Delivery reports keep a message refused before it was queued as its own row, and the PHP page reads its pool defaults from one source.",
+      "The account API no longer lists the server backup operations it never served; they stay in the server API, its SDK and its OpenAPI document."
+    ]
+  },
+  {
+    "version": "0.1.221",
+    "notes": [
+      "Web Disk works: an account signs in with its own password or a Web Disk user, each lands in its own folder, and a login of another account is refused. Calendar sign-in is held to the account too.",
+      "Disk, CPU, memory, process and I/O limits are enforced by the kernel and shown as it reads them, with live rates, in Resource limits and Resources.",
+      "Create account checks the reseller's room before it starts. The Traffic monitor shows this month's requests, errors and bytes per site.",
+      "A release's new system packages install on their own after an upgrade, and a stock service they bring is switched off cleanly.",
+      "Shell access follows the plan, and the isolated SSH view lets the account read its own name.",
+      "Perl modules need make, which the cpanminus component now installs.",
+      "Every new password field has a button that makes a strong random password, and every folder field uses the folder picker; a document root may name folders that do not exist yet.",
+      "Columns on every page end together: wizards show their summary under the step, and mail security puts password, two-factor and API access in tabs. An open tab loads a new release on the next page change.",
+      "System updates opens at once: the package list is read again only when packages, lists or sources change.",
+      "Fields the server never filled are gone from the pages, and the mail, database and configuration pages show values read from the server."
+    ]
+  },
+  {
+    "version": "0.1.220",
+    "notes": [
+      "Hermes asks the AI provider connected in Server assistant and nothing else. The local model and its service are removed, and without a provider the page says so.",
+      "The web application firewall can be installed and removed in the software center. It runs in nginx for every hosted website, leaves the panels alone, and shows its real state, mode and rule set version.",
+      "Two firewall rule sets with the same rule numbers are refused by name before anything changes, and a large upload passes.",
+      "A question appears only before something that cannot simply be taken back. It takes one press and names the item, what happens and whether it can be undone. Other actions run at once, many with Undo.",
+      "A note or reason is optional everywhere.",
+      "Alerts, update results, backup results and the other messages the server sends follow the default language of the panel.",
+      "Two-factor sign-in can be set up in xWHM under My preferences, and a recovery code can switch it off.",
+      "BoxTrapper holds mail from unknown senders when its notices were never edited.",
+      "The name of a revoked or expired API token can be used again.",
+      "The check of installed files reports on the installed release only.",
+      "The backup list works while an account is in the trash, and a damaged process log starts again instead of failing the page."
+    ]
+  },
+  {
     "version": "0.1.219",
     "notes": [
       "Saved host controls take effect: process limits, compiler access, disabled PHP functions, account isolation over SSH, WebDisk certificates, cron mail, automatic panel updates, DNS secondaries and allowed proxy targets.",

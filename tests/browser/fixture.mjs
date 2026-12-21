@@ -560,7 +560,6 @@ export async function createBrowserFixture(options = {}) {
         XPANEL_AGENT_SOCKET_GID: String(gid),
         XPANEL_ALLOW_DEV_OS: '1',
         XPANEL_BACKUP_DIR: backupDir,
-        XPANEL_QUOTA_FS: 'none',
         XPANEL_LIFECYCLE_UPGRADE_SOCK: join(directory, 'lifecycle-upgrade.sock'),
         XPANEL_LIFECYCLE_OPERATOR_SOCK: join(directory, 'lifecycle-operator.sock'),
         XPANEL_FILE_HELPER_BINARY: join(directory, 'no-file-helper'),

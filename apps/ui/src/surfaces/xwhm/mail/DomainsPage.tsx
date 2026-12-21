@@ -26,6 +26,7 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { FolderPathField, withoutHome } from '../../xpanel/files/FolderPathField.tsx'
 import {
   bi,
   buildBreadcrumbs,
@@ -131,7 +132,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
   const [createKind, setCreateKind] = useState<'addon' | 'alias' | 'subdomain'>('alias')
   const [createName, setCreateName] = useState('')
   const [createParentId, setCreateParentId] = useState('')
-  const [createDocRoot, setCreateDocRoot] = useState('')
+  // `null` until edited: the field then shows the folder the server creates by default.
+  const [createDocRoot, setCreateDocRoot] = useState<string | null>(null)
   const [createSiteType, setCreateSiteType] = useState<'php' | 'static'>('php')
   const [createSubmitting, setCreateSubmitting] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -208,7 +210,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
 
   const openManageDrawer = async (domain: WhmDomain) => {
     setActiveDomain(domain)
-    setEditDocRoot(domain.docRoot)
+    setEditDocRoot(withoutHome(domain.docRoot, accountMap.get(domain.accountId)?.home ?? ''))
     setDrawerLoading(true)
     setDrawerWorkspace(null)
     try {
@@ -299,7 +301,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         payload.parentId = createParentId
       }
       if (createKind !== 'alias') {
-        if (createDocRoot.trim()) payload.docRoot = createDocRoot.trim()
+        if (createDocRoot?.trim()) payload.docRoot = createDocRoot.trim()
         payload.siteType = createSiteType
       }
       await apiPost('/api/domains', payload)
@@ -310,7 +312,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       })
       setCreateOpen(false)
       setCreateName('')
-      setCreateDocRoot('')
+      setCreateDocRoot(null)
       await loadData()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -864,22 +866,16 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
 
           {createKind !== 'alias' && (
             <>
-              <Field
+              <FolderPathField
                 label={bi(locale, 'Document root (optional)', 'مجلد الجذر (اختياري)')}
                 hint={bi(locale, 'Leave blank to use the default path under the account home.', 'اتركه فارغاً لاستخدام المسار الافتراضي تحت الحساب.')}
-              >
-                {({ id, describedBy, invalid }) => (
-                  <Input
-                    id={id}
-                    aria-describedby={describedBy}
-                    aria-invalid={invalid || undefined}
-                    technicalLtr
-                    value={createDocRoot}
-                    onChange={e => setCreateDocRoot(e.target.value)}
-                    placeholder="domains/example.org/public_html"
-                  />
-                )}
-              </Field>
+                expect="any"
+                value={createDocRoot ?? createName.trim().toLowerCase()}
+                onChange={setCreateDocRoot}
+                account={accountMap.get(createAccountId)?.username ?? ''}
+                home={accountMap.get(createAccountId)?.home}
+                placeholder="domains/example.org/public_html"
+              />
               <Field label={bi(locale, 'Site type', 'نوع الموقع')}>
                 {({ id, describedBy, invalid }) => (
                   <Select
@@ -960,26 +956,20 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
               </div>
             </dl>
 
-            <Field
+            <FolderPathField
               label={bi(locale, 'Document root', 'مجلد الجذر')}
               hint={
                 activeDomain.kind === 'alias'
                   ? bi(locale, 'Alias domains inherit their parent domain document root.', 'النطاقات المستعارة ترث مجلد جذر النطاق الرئيسي.')
                   : bi(locale, 'Updating this setting changes configuration only without moving files.', 'يغيّر هذا الإعداد التهيئة فقط دون نقل الملفات.')
               }
-            >
-              {({ id, describedBy, invalid }) => (
-                <Input
-                  id={id}
-                  aria-describedby={describedBy}
-                  aria-invalid={invalid || undefined}
-                  technicalLtr
-                  disabled={activeDomain.kind === 'alias' || drawerLoading}
-                  value={editDocRoot}
-                  onChange={e => setEditDocRoot(e.target.value)}
-                />
-              )}
-            </Field>
+              expect="any"
+              disabled={activeDomain.kind === 'alias' || drawerLoading}
+              value={editDocRoot}
+              onChange={setEditDocRoot}
+              account={accountMap.get(activeDomain.accountId)?.username ?? ''}
+              home={accountMap.get(activeDomain.accountId)?.home}
+            />
 
             {drawerRemoval && !drawerRemoval.canRemove && activeDomain.kind !== 'primary' && (
               <div className="rounded-control border border-warn-line bg-warn-soft p-3 text-[13px] leading-[20px] text-text flex items-start gap-2">
@@ -1003,9 +993,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
           if (!open) setDeleteTarget(null)
         }}
         title={bi(locale, 'Remove domain', 'حذف النطاق')}
-        description={bi(locale, 'Type the exact domain name to confirm removing this saved domain.', 'اكتب اسم النطاق بالضبط لتأكيد حذفه.')}
+        description={bi(locale, 'The site stops working and the domain settings are deleted. The files stay on disk. This cannot be undone.', 'يتوقف الموقع وتُحذف إعدادات النطاق، وتبقى الملفات على القرص. لا يمكن التراجع.')}
         targetLabel={deleteTarget?.name}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteDomain}
@@ -1019,8 +1008,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         title={bi(locale, 'Delete selected domains', 'حذف النطاقات المحددة')}
         description={bi(
           locale,
-          `This will delete ${formatNumber(bulkDeleteRows?.length ?? 0, locale)} selected domain(s) that have no dependents.`,
-          `سيتم حذف ${formatNumber(bulkDeleteRows?.length ?? 0, locale)} نطاق/نطاقات محددة لا تحتوي على تبعيات.`,
+          `${formatNumber(bulkDeleteRows?.length ?? 0, locale)} domain(s) stop working and their settings are deleted. The files stay on disk. A domain that others depend on is refused. This cannot be undone.`,
+          `تتوقف النطاقات المحددة (${formatNumber(bulkDeleteRows?.length ?? 0, locale)}) وتُحذف إعداداتها، وتبقى الملفات على القرص. يُرفض حذف نطاق تعتمد عليه نطاقات أخرى. لا يمكن التراجع.`,
         )}
         targetLabel={bulkDeleteRows?.map(r => r.name).join(', ')}
         destructive

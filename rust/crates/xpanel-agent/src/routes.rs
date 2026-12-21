@@ -45,8 +45,8 @@ use crate::firewall_services::{
 use crate::host_info::{
     HostMetricsService, build_host_info, observe_user_quota, probe_dkim_outcome,
     probe_host_capabilities_measured, read_account_live_resources, read_account_usage,
-    read_host_services, read_monitoring_metrics, read_quota_usage, read_server_limits,
-    resolve_home_quota_filesystem, restart_host_service,
+    read_host_services, read_monitoring_metrics, read_quota_usage, resolve_home_quota_filesystem,
+    restart_host_service,
 };
 use crate::host_ops::{
     account_cron_action, account_ssh_keys, delete_panel_backup, host_configuration_health,
@@ -1838,17 +1838,8 @@ async fn host_server_limits_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let usernames: Vec<String> = uri
-        .query()
-        .unwrap_or("")
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .filter(|(k, _)| *k == "username")
-        .map(|(_, v)| v.to_string())
-        .filter(|v| is_valid_username(v))
-        .collect();
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let report = read_server_limits(&state.executor, &state.store, &usernames)
+        let report = crate::account_limits::report(&state.executor, &state.metrics, &state.store)
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
         Ok(json_no_store(StatusCode::OK, &report))
@@ -3040,7 +3031,6 @@ async fn host_mail_server_handler(
     let desired = crate::reconciler::compile_desired_generation_for_root(
         &snapshot,
         &state.os,
-        state.reconciler.quota_filesystem.as_deref(),
         Some(state.store.root_dir()),
         crate::reconciler::resolve_host_bin_dir().as_deref(),
     )
@@ -3598,8 +3588,14 @@ async fn account_resources_live_handler(
     )
     .await?;
     let plan = state.store.get_plan(&acc.account.plan_id).ok().flatten();
-    let res =
-        read_account_live_resources(&state.executor, &acc, plan.as_ref(), &state.bandwidth).await;
+    let res = read_account_live_resources(
+        &state.executor,
+        &state.metrics,
+        &acc,
+        plan.as_ref(),
+        &state.bandwidth,
+    )
+    .await;
     let payload =
         crate::account_views::build_account_live_resources(&state.store, &acc, plan.as_ref(), &res);
     Ok(json_no_store(StatusCode::OK, &payload))
@@ -11815,7 +11811,6 @@ pub(crate) mod tests {
             db.clone(),
             executor.clone(),
             os.clone(),
-            None,
         ));
         let metrics = Arc::new(HostMetricsService::new(executor.clone(), db.clone()));
         let bandwidth = Arc::new(BandwidthMeterService::new(store.clone()));

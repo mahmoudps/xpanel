@@ -550,8 +550,8 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                   type="password"
                   value={addPass}
                   onChange={e => setAddPass(e.target.value)}
-                  allowPasswordToggle
                   technicalLtr
+                  onGenerate={setAddPass}
                 />
               )}
             </Field>
@@ -649,6 +649,9 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                             const nextVal = e.target.value
                             setEditUsers(prev => prev.map((row, i) => (i === idx ? { ...row, password: nextVal } : row)))
                           }}
+                          onGenerate={generated =>
+                            setEditUsers(prev => prev.map((row, i) => (i === idx ? { ...row, password: generated } : row)))
+                          }
                         />
                       )}
                     </Field>
@@ -679,8 +682,8 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                     type="password"
                     value={newHtPass}
                     onChange={e => setNewHtPass(e.target.value)}
-                    allowPasswordToggle
                     technicalLtr
+                    onGenerate={setNewHtPass}
                   />
                 )}
               </Field>
@@ -723,8 +726,8 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
         title={bi(locale, 'Remove directory protection?', 'إزالة حماية المجلد؟')}
         description={bi(
           locale,
-          'Removes the .htaccess protection block and .htpasswd users for this directory.',
-          'يزيل إعدادات الحماية من .htaccess ومستخدمي .htpasswd لهذا المجلد.',
+          'Anyone can open this folder without a password, and its users are deleted. This cannot be undone, but you can protect the folder again.',
+          'يصبح هذا المجلد متاحًا للجميع دون كلمة مرور، ويُحذف مستخدموه. لا يمكن التراجع، لكن يمكنك حماية المجلد من جديد.',
         )}
         targetLabel={removeTarget?.path}
         confirmLabel={bi(locale, 'Remove protection', 'إزالة الحماية')}

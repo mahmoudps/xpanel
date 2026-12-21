@@ -19,13 +19,12 @@ import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
+import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import { PhpGuardian } from '../server/HostWatch.tsx'
 import {
   ApiErrorBanner,
-  FactGrid,
   JobReceiptBanner,
   parseApiFailure,
   stateTone,
@@ -47,11 +46,6 @@ interface FpmSettings {
   readonly maxSpareServers: number
   readonly maxRequests: number
   readonly processIdleTimeoutSec: number
-}
-
-interface PhpFpmSummaryPayload {
-  readonly fpmPoolDefaults: FpmSettings | null
-  readonly fpmPoolCount: number
 }
 
 interface PhpInventoryVersion {
@@ -141,17 +135,15 @@ export function PhpPage(props: WorkspacePageProps) {
 
   const { data, loading, error: loadError, reload } = useLiveResource(
     async (signal) => {
-      const [fpmRes, invRes, mngRes, iniRes] = await Promise.all([
-        apiGet<PhpFpmSummaryPayload>('/api/server/php/fpm-summary', { signal }).catch(() => null),
+      const [invRes, mngRes, iniRes] = await Promise.all([
         apiGet<PhpInventoryPayload>('/api/server/php/inventory', { signal }).catch(() => null),
         apiGet<PhpManagePayload>('/api/server/php/manage', { signal }).catch(() => null),
         apiGet<PhpIniPayload>('/api/server/php/ini', { signal }).catch(() => null),
       ])
-      return { fpmSummary: fpmRes, inventory: invRes, manage: mngRes, iniData: iniRes }
+      return { inventory: invRes, manage: mngRes, iniData: iniRes }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
-  const fpmSummary = data?.fpmSummary ?? null
   const inventory = data?.inventory ?? null
   const manage = data?.manage ?? null
   const iniData = data?.iniData ?? null
@@ -181,7 +173,7 @@ export function PhpPage(props: WorkspacePageProps) {
 
   // FPM pool form
   const savedPool = useMemo(() => {
-    const pool = manage?.poolDefaults?.pool ?? fpmSummary?.fpmPoolDefaults
+    const pool = manage?.poolDefaults?.pool
     if (!pool) return null
     return {
       poolMode: pool.mode,
@@ -193,7 +185,7 @@ export function PhpPage(props: WorkspacePageProps) {
       poolMaxRequests: String(pool.maxRequests),
       revision: manage?.poolDefaults?.revision ?? '',
     }
-  }, [fpmSummary, manage])
+  }, [manage])
   const poolForm = useLiveForm(savedPool, {
     poolMode: 'ondemand' as 'ondemand' | 'dynamic' | 'static',
     poolMaxChildren: '5',
@@ -228,14 +220,14 @@ export function PhpPage(props: WorkspacePageProps) {
   } | null>(null)
 
   const capState: CapabilityState = useMemo(() => {
-    if (!manage && !inventory && !fpmSummary) return error ? 'unavailable' : 'verified'
+    if (!manage && !inventory) return error ? 'unavailable' : 'verified'
     if (manage?.state === 'unavailable' || inventory?.state === 'unavailable') return 'host-gated'
     return 'verified'
-  }, [error, fpmSummary, inventory, manage])
+  }, [error, inventory, manage])
 
   const stats = useMemo<StatItem[]>(() => {
-    const poolCount = manage?.poolDefaults?.poolCount ?? fpmSummary?.fpmPoolCount
-    const poolModeLabel = manage?.poolDefaults?.pool.mode ?? fpmSummary?.fpmPoolDefaults?.mode
+    const poolCount = manage?.poolDefaults?.poolCount
+    const poolModeLabel = manage?.poolDefaults?.pool.mode
     return [
       {
         id: 'default-php',
@@ -264,7 +256,19 @@ export function PhpPage(props: WorkspacePageProps) {
           : undefined,
       },
     ]
-  }, [fpmSummary, inventory, locale, manage])
+  }, [inventory, locale, manage])
+
+  const runChange = async (work: () => Promise<void>) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await work()
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const submitManageOp = useCallback(
     async (payload: Record<string, unknown>, successMsg: string) => {
@@ -402,8 +406,8 @@ export function PhpPage(props: WorkspacePageProps) {
                   title: biTpl(locale, 'Remove PHP {v}?', 'إزالة PHP {v}؟', { v: r.version }),
                   description: bi(
                     locale,
-                    'Removes runtime and FPM packages for this PHP version.',
-                    'يزيل حزم التشغيل وFPM لإصدار PHP هذا.',
+                    'The packages of this PHP version are removed. No site uses it now, and you can install it again.',
+                    'تُزال حزم إصدار PHP هذا. لا يستخدمه أي موقع الآن، ويمكنك تثبيته من جديد.',
                   ),
                   targetLabel: `PHP ${r.version}`,
                   destructive: true,
@@ -471,21 +475,24 @@ export function PhpPage(props: WorkspacePageProps) {
           }
           label={r.enabled === true ? bi(locale, 'On', 'مفعل') : r.enabled === false ? bi(locale, 'Off', 'معطل') : bi(locale, 'Unavailable', 'غير متاح')}
           onCheckedChange={checked => {
+            const apply = () =>
+              submitManageOp(
+                { operation: 'set-extension', version: selectedVersion, extension: r.module, enabled: checked },
+                bi(locale, 'Extension update job submitted.', 'تم إرسال مهمة تحديث الإضافة.'),
+              )
+            if (checked) {
+              void apply()
+              return
+            }
             setConfirmState({
-              title: checked
-                ? biTpl(locale, 'Enable {ext} on PHP {v}?', 'تفعيل {ext} على PHP {v}؟', { ext: r.module, v: selectedVersion })
-                : biTpl(locale, 'Disable {ext} on PHP {v}?', 'تعطيل {ext} على PHP {v}؟', { ext: r.module, v: selectedVersion }),
+              title: biTpl(locale, 'Disable {ext} on PHP {v}?', 'تعطيل {ext} على PHP {v}؟', { ext: r.module, v: selectedVersion }),
               description: bi(
                 locale,
-                'Account FPM pools on this version will test config and reload.',
-                'سيتم اختبار الإعدادات وإعادة تحميل تجمعات FPM للحسابات على هذا الإصدار.',
+                'Sites on this PHP version that need the extension stop working. You can turn it on again.',
+                'تتوقف المواقع التي تحتاج إلى هذه الإضافة على هذا الإصدار. يمكنك تفعيلها من جديد.',
               ),
               targetLabel: `${r.module} (PHP ${selectedVersion})`,
-              onConfirm: () =>
-                submitManageOp(
-                  { operation: 'set-extension', version: selectedVersion, extension: r.module, enabled: checked },
-                  bi(locale, 'Extension update job submitted.', 'تم إرسال مهمة تحديث الإضافة.'),
-                ),
+              onConfirm: apply,
             })
           }}
         />
@@ -509,7 +516,7 @@ export function PhpPage(props: WorkspacePageProps) {
     },
     {
       id: 'reason',
-      header: bi(locale, 'Reason', 'السبب'),
+      header: bi(locale, 'Note', 'ملاحظة'),
       cell: r => r.reason,
     },
     {
@@ -531,7 +538,7 @@ export function PhpPage(props: WorkspacePageProps) {
           onClick={() =>
             setConfirmState({
               title: biTpl(locale, 'Revoke exception for {account}?', 'إلغاء الاستثناء للحساب {account}؟', { account: r.account }),
-              description: bi(locale, 'Account pools reload with all restricted functions disabled.', 'تُعاد تحميل التجمعات مع تعطيل جميع الدوال المقيدة.'),
+              description: bi(locale, 'The restricted functions are off again for this account, and a site that calls them can fail. You can allow them again.', 'تُعطَّل الدوال المقيدة من جديد لهذا الحساب، وقد يتعطل موقع يستخدمها. يمكنك السماح بها من جديد.'),
               targetLabel: r.account,
               destructive: true,
               onConfirm: async () => {
@@ -570,7 +577,7 @@ export function PhpPage(props: WorkspacePageProps) {
         <JobReceiptBanner jobId={jobReceipt.id} referenceCode={jobReceipt.referenceCode} locale={locale} />
       )}
 
-      {loading && !manage && !fpmSummary ? (
+      {loading && !manage ? (
         <TableSkeleton rows={6} columns={5} />
       ) : (
         <div className="space-y-4">
@@ -604,20 +611,10 @@ export function PhpPage(props: WorkspacePageProps) {
                               leadingIcon={<Plus className="size-4" />}
                               disabled={busy || !installCandidate || !manage.actions?.manage}
                               onClick={() =>
-                                setConfirmState({
-                                  title: biTpl(locale, 'Install PHP {v}?', 'تثبيت PHP {v}؟', { v: installCandidate }),
-                                  description: bi(
-                                    locale,
-                                    'Installs PHP side by side without changing existing domain assignments.',
-                                    'يثبت PHP بشكل متوازٍ دون تغيير إعدادات النطاقات الحالية.',
-                                  ),
-                                  targetLabel: `PHP ${installCandidate}`,
-                                  onConfirm: () =>
-                                    submitManageOp(
-                                      { operation: 'install-version', version: installCandidate },
-                                      biTpl(locale, 'Install job submitted for PHP {v}.', 'تم إرسال مهمة تثبيت PHP {v}.', { v: installCandidate }),
-                                    ),
-                                })
+                                void submitManageOp(
+                                  { operation: 'install-version', version: installCandidate },
+                                  biTpl(locale, 'Install job submitted for PHP {v}.', 'تم إرسال مهمة تثبيت PHP {v}.', { v: installCandidate }),
+                                )
                               }
                             >
                               {bi(locale, 'Install version', 'تثبيت إصدار')}
@@ -703,25 +700,17 @@ export function PhpPage(props: WorkspacePageProps) {
                             variant="primary"
                             disabled={busy || !iniData}
                             onClick={() =>
-                              setConfirmState({
-                                title: bi(locale, 'Save global php.ini overrides?', 'حفظ تجاوزات php.ini العامة؟'),
-                                description: bi(
-                                  locale,
-                                  'Applies directives across managed pools and verifies configuration syntax.',
-                                  'يطبق التوجيهات على التجمعات المدارة ويتحقق من صحة الإعدادات.',
-                                ),
-                                onConfirm: async () => {
-                                  if (!iniData) return
-                                  await apiPost<PhpIniPayload>('/api/server/php/ini/apply', {
-                                    version: selectedVersion || iniData.version || '8.3',
-                                    ini: iniValues,
-                                    expectedRevision: iniForm.values.revision,
-                                  })
-                                  iniForm.markSaved()
-                                  setIniPreviewText(null)
-                                  await reload()
-                                  pushToast({ title: bi(locale, 'Global php.ini saved.', 'تم حفظ php.ini العام.'), tone: 'ok' })
-                                },
+                              void runChange(async () => {
+                                if (!iniData) return
+                                await apiPost<PhpIniPayload>('/api/server/php/ini/apply', {
+                                  version: selectedVersion || iniData.version || '8.3',
+                                  ini: iniValues,
+                                  expectedRevision: iniForm.values.revision,
+                                })
+                                iniForm.markSaved()
+                                setIniPreviewText(null)
+                                await reload()
+                                pushToast({ title: bi(locale, 'Global php.ini saved.', 'تم حفظ php.ini العام.'), tone: 'ok' })
                               })
                             }
                           >
@@ -745,22 +734,11 @@ export function PhpPage(props: WorkspacePageProps) {
                     <CardHeader
                       title={bi(locale, 'PHP-FPM global pool defaults', 'الإعدادات العامة لتجمعات PHP-FPM')}
                       subtitle={biTpl(locale, 'Active pools reported by server: {count}', 'التجمعات النشطة على الخادم: {count}', {
-                        count: formatNumber(manage?.poolDefaults?.poolCount ?? fpmSummary?.fpmPoolCount ?? 0, locale),
+                        count: formatNumber(manage?.poolDefaults?.poolCount ?? 0, locale),
                       })}
                     />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={poolForm} />
-                      {fpmSummary?.fpmPoolDefaults && (
-                        <FactGrid
-                          columns={4}
-                          items={[
-                            { id: 'pm-mode', label: 'pm', value: fpmSummary.fpmPoolDefaults.mode, technical: true },
-                            { id: 'pm-max', label: 'pm.max_children', value: formatNumber(fpmSummary.fpmPoolDefaults.maxChildren, locale), technical: true },
-                            { id: 'pm-idle', label: 'pm.process_idle_timeout', value: formatDuration(fpmSummary.fpmPoolDefaults.processIdleTimeoutSec, locale), technical: true },
-                            { id: 'pm-req', label: 'pm.max_requests', value: formatNumber(fpmSummary.fpmPoolDefaults.maxRequests, locale), technical: true },
-                          ]}
-                        />
-                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
                         <Field label="pm">
                           {({ id }) => (
@@ -801,29 +779,21 @@ export function PhpPage(props: WorkspacePageProps) {
                         variant="primary"
                         disabled={busy || !manage?.poolDefaults || !manage.actions?.manage}
                         onClick={() =>
-                          setConfirmState({
-                            title: bi(locale, 'Save global PHP-FPM pool defaults?', 'حفظ الإعدادات العامة لتجمعات PHP-FPM؟'),
-                            description: bi(
-                              locale,
-                              'Inherited account pools test php-fpm -t and reload. Previous defaults are restored automatically on failure.',
-                              'يتم اختبار تجمعات الحسابات الموروثة وإعادة تحميلها، وتُستعاد القيم السابقة تلقائياً عند الفشل.',
-                            ),
-                            onConfirm: async () => {
-                              if (!manage?.poolDefaults) return
-                              await apiPut('/api/server/php/pool-defaults', {
-                                mode: poolMode,
-                                maxChildren: Number(poolMaxChildren),
-                                startServers: Number(poolStartServers),
-                                minSpareServers: Number(poolMinSpare),
-                                maxSpareServers: Number(poolMaxSpare),
-                                maxRequests: Number(poolMaxRequests),
-                                processIdleTimeoutSec: Number(poolIdleTimeout),
-                                expectedRevision: poolForm.values.revision,
-                              })
-                              poolForm.markSaved()
-                              pushToast({ title: bi(locale, 'FPM pool defaults saved.', 'تم حفظ إعدادات FPM الافتراضية.'), tone: 'ok' })
-                              await load()
-                            },
+                          void runChange(async () => {
+                            if (!manage?.poolDefaults) return
+                            await apiPut('/api/server/php/pool-defaults', {
+                              mode: poolMode,
+                              maxChildren: Number(poolMaxChildren),
+                              startServers: Number(poolStartServers),
+                              minSpareServers: Number(poolMinSpare),
+                              maxSpareServers: Number(poolMaxSpare),
+                              maxRequests: Number(poolMaxRequests),
+                              processIdleTimeoutSec: Number(poolIdleTimeout),
+                              expectedRevision: poolForm.values.revision,
+                            })
+                            poolForm.markSaved()
+                            pushToast({ title: bi(locale, 'FPM pool defaults saved.', 'تم حفظ إعدادات FPM الافتراضية.'), tone: 'ok' })
+                            await load()
                           })
                         }
                       >
@@ -859,8 +829,8 @@ export function PhpPage(props: WorkspacePageProps) {
                           <Field label={bi(locale, 'Account username', 'اسم المستخدم')}>
                             {({ id }) => <Input id={id} technicalLtr value={excAccount} onChange={e => setExcAccount(e.target.value)} disabled={busy} />}
                           </Field>
-                          <Field label={bi(locale, 'Justification', 'السبب')}>
-                            {({ id }) => <Input id={id} value={excReason} onChange={e => setExcReason(e.target.value)} disabled={busy} />}
+                          <Field label={bi(locale, 'Note (optional)', 'ملاحظة (اختيارية)')}>
+                            {({ id }) => <Input id={id} value={excReason} maxLength={500} onChange={e => setExcReason(e.target.value)} disabled={busy} />}
                           </Field>
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
@@ -882,7 +852,6 @@ export function PhpPage(props: WorkspacePageProps) {
                             busy ||
                             !manage ||
                             !excAccount.trim() ||
-                            !excReason.trim() ||
                             !DANGEROUS_FUNCTIONS.some(fn => excFunctions[fn])
                           }
                           onClick={() => {
@@ -894,8 +863,8 @@ export function PhpPage(props: WorkspacePageProps) {
                               }),
                               description: bi(
                                 locale,
-                                'Recorded in the audit log. Account pools reload after php-fpm -t passes.',
-                                'يُوثق في سجل التدقيق وتُعاد تحميل تجمعات الحساب بعد اجتياز php-fpm -t.',
+                                'Sites of this account can run commands on the server, which weakens its protection. You can revoke this at any time.',
+                                'تستطيع مواقع هذا الحساب تشغيل أوامر على الخادم، وهذا يضعف حمايته. يمكنك إلغاء ذلك في أي وقت.',
                               ),
                               targetLabel: excAccount.trim(),
                               destructive: true,
@@ -948,16 +917,7 @@ export function PhpPage(props: WorkspacePageProps) {
         targetLabel={confirmState?.targetLabel}
         destructive={confirmState?.destructive}
         onConfirm={async () => {
-          if (!confirmState) return
-          setBusy(true)
-          setError(null)
-          try {
-            await confirmState.onConfirm()
-          } catch (err) {
-            setError(parseApiFailure(err, locale))
-          } finally {
-            setBusy(false)
-          }
+          if (confirmState) await runChange(confirmState.onConfirm)
         }}
       />
     </div>

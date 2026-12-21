@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bulkConfirmation, bulkRequest } from '../surfaces/xwhm/accounts/BulkChangeDialog.tsx'
+import { bulkRequest } from '../surfaces/xwhm/accounts/BulkChangeDialog.tsx'
 import { addressRequests } from '../surfaces/xwhm/server/AccountAddresses.tsx'
 
 const account = (id: string) => ({ id, username: id, primaryDomain: `${id}.example`, ipv4: '192.0.2.1' })
@@ -11,7 +11,6 @@ describe('bulk account changes', () => {
     expect(request.operationId).toMatch(/^[0-9a-f-]{36}$/)
     expect(bulkRequest('plan', [account('a')], 'p1')).toMatchObject({ planId: 'p1' })
     expect(bulkRequest('shell', [account('a')], 'jailed')).toMatchObject({ shell: 'jailed' })
-    expect(bulkConfirmation('terminate', 3)).toBe('terminate 3')
   })
 })
 

@@ -2436,6 +2436,7 @@ dependencies = [
  "xpanel-assistant",
  "xpanel-core",
  "xpanel-db",
+ "xpanel-host-programs",
  "xpanel-lifecycle",
  "xpanel-os",
  "xpanel-peer-identity",
@@ -2622,6 +2623,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "xpanel-core",
+ "xpanel-host-programs",
 ]
 
 [[package]]

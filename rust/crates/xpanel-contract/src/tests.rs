@@ -104,6 +104,18 @@ fn account_trash_is_absent_from_every_token_surface() {
 }
 
 #[test]
+fn the_server_backup_workspace_is_only_on_the_server_surface() {
+    let on = |surface| {
+        operations(surface)
+            .iter()
+            .any(|op| op.path.starts_with("/api/backups/workspace"))
+    };
+    assert!(on(Surface::Server));
+    assert!(!on(Surface::Account));
+    assert!(!on(Surface::Mailbox));
+}
+
+#[test]
 fn every_token_route_of_the_router_is_in_the_contract() {
     let catalog: Vec<_> = XUAPI_FUNCTIONS
         .iter()
@@ -276,6 +288,38 @@ fn published(surface: Surface) -> std::path::PathBuf {
         .join(format!("{}.json", surface.as_str()))
 }
 
+#[test]
+fn a_change_names_the_fields_the_interface_sends() {
+    let op = |path: &str, method: &str| {
+        operations(Surface::Server)
+            .iter()
+            .find(|o| o.path == path && o.method == method)
+            .unwrap()
+    };
+    let waf = op("/api/server/sec/waf", "PUT").body();
+    assert_eq!(
+        waf["properties"]["policy"]["properties"]["modsecurity"]["type"],
+        "boolean"
+    );
+    assert_eq!(
+        waf["x-xpanel-always-sent"],
+        serde_json::json!(["expectedRevision", "policy"])
+    );
+    // The path parameter keeps its own name in the contract.
+    let hook = op("/api/plans/{id}", "PATCH").body();
+    assert!(
+        hook["properties"]
+            .as_object()
+            .is_some_and(|p| !p.is_empty())
+    );
+    let described = Surface::ALL
+        .iter()
+        .flat_map(|s| operations(*s))
+        .filter(|o| o.body()["properties"].is_object())
+        .count();
+    assert!(described >= 440, "{described}");
+}
+
 /// The SDK is generated from these files; `XPANEL_WRITE_OPENAPI=1` rewrites them.
 #[test]
 fn the_published_openapi_documents_are_current() {
@@ -362,4 +406,43 @@ fn team_mailbox_and_domain_access_are_narrowed_before_discovery() {
         assert_eq!(own.path, "/api/access");
         assert!(own.needs_no_scope());
     }
+}
+
+#[test]
+fn a_request_path_reaches_its_operation_and_the_most_specific_one() {
+    let op = crate::route(Surface::Server, "GET", "/api/access?x=1").expect("access is published");
+    assert_eq!(op.path, "/api/access");
+    for op in operations(Surface::Server)
+        .iter()
+        .filter(|op| !op.path.contains("{*"))
+    {
+        let filled = op
+            .path
+            .split('/')
+            .map(|s| if s.starts_with('{') { "x1" } else { s })
+            .collect::<Vec<_>>()
+            .join("/");
+        let reached = crate::route(Surface::Server, op.method, &filled)
+            .expect("every path reaches an operation");
+        assert!(
+            reached.path_params.len() <= op.path_params.len(),
+            "{} reached {}",
+            op.path,
+            reached.path
+        );
+    }
+    assert!(crate::route(Surface::Server, "GET", "/api/not-a-route").is_none());
+}
+
+#[test]
+fn replies_describe_the_operations_the_interface_reads() {
+    let described = Surface::ALL
+        .iter()
+        .flat_map(|s| operations(*s))
+        .filter(|op| op.reply().as_object().is_some_and(|o| !o.is_empty()))
+        .count();
+    assert!(
+        described > 500,
+        "only {described} operations describe their reply"
+    );
 }

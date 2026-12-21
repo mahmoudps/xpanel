@@ -364,26 +364,6 @@ export const PLAN_CAP_FIELDS: readonly {
   { key: 'phpWorkers', en: 'PHP workers', ar: 'عمال PHP', min: 1, max: 1024 },
 ]
 
-export function generateStrongPassword(length = 16): string {
-  const lower = 'abcdefghijkmnpqrstuvwxyz'
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
-  const digits = '23456789'
-  const symbols = '!@#$%^&*-_=+'
-  const all = lower + upper + digits + symbols
-  const buf = new Uint32Array(length)
-  crypto.getRandomValues(buf)
-  const chars = [
-    lower[buf[0]! % lower.length]!,
-    upper[buf[1]! % upper.length]!,
-    digits[buf[2]! % digits.length]!,
-    symbols[buf[3]! % symbols.length]!,
-  ]
-  for (let i = 4; i < length; i++) {
-    chars.push(all[buf[i]! % all.length]!)
-  }
-  return chars.join('')
-}
-
 export interface HandoffGrant {
   readonly action: string
   readonly token: string

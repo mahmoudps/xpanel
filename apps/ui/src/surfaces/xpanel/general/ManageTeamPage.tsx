@@ -308,16 +308,12 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     event.preventDefault()
     if (!team || !suspendingMember || suspendPending) return
     const reason = suspendReason.trim()
-    if (!reason) {
-      setSuspendError(bi(locale, 'Enter a reason for suspension.', 'أدخل سبب التعليق.'))
-      return
-    }
     setSuspendPending(true)
     setSuspendError(null)
     try {
       await apiPost<TeamViewResponse>(
         `/api/account/team/${encodeURIComponent(suspendingMember.id)}/suspend`,
-        { expectedRevision: suspendRevision, reason },
+        { expectedRevision: suspendRevision, ...(reason ? { reason } : {}) },
       )
       await loadTeam()
       setSuspendingMember(null)
@@ -765,7 +761,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           </Field>
 
           {expiresLocal.trim() !== '' && (
-            <Field label={bi(locale, 'Expiry reason', 'سبب انتهاء الصلاحية')}>
+            <Field label={bi(locale, 'Expiry reason (optional)', 'سبب انتهاء الصلاحية (اختياري)')}>
               {({ id }) => (
                 <Input
                   id={id}
@@ -811,7 +807,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         }
       >
         <form id="suspend-member-form" className="ds-form" onSubmit={(e) => { void handleSuspendConfirm(e) }} noValidate>
-          <Field label={bi(locale, 'Suspension reason', 'سبب التعليق')} required>
+          <Field label={bi(locale, 'Note (optional)', 'ملاحظة (اختيارية)')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -835,11 +831,10 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         title={bi(locale, 'Remove team member', 'إزالة عضو الفريق')}
         description={bi(
           locale,
-          'This removes the team member and revokes their active sessions and credentials. Type their username to confirm.',
-          'سيؤدي هذا إلى إزالة عضو الفريق وإنهاء جلساته وبيانات دخوله. اكتب اسم المستخدم للتأكيد.',
+          'The team member is removed, their sessions end and they can no longer sign in. This cannot be undone.',
+          'يُزال عضو الفريق وتنتهي جلساته ولن يتمكن من الدخول. لا يمكن التراجع.',
         )}
         targetLabel={deletingMember?.username}
-        requireTypedTarget
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteMember}

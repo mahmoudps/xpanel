@@ -102,8 +102,12 @@ export function RootPasswordDialog({ onClose }: { readonly onClose: () => void }
         )}
         <Field label={text('New root password', 'كلمة مرور root الجديدة')} error={password ? weak : null} required>
           {({ id, describedBy, invalid }) => (
-            <Input id={id} type="password" value={password} autoComplete="new-password" allowPasswordToggle required
-              aria-describedby={describedBy} aria-invalid={invalid || undefined} onChange={e => setPassword(e.target.value)} />
+            <Input id={id} type="password" value={password} autoComplete="new-password" required
+              aria-describedby={describedBy} aria-invalid={invalid || undefined} onChange={e => setPassword(e.target.value)}
+              onGenerate={generated => {
+                setPassword(generated)
+                setConfirm(generated)
+              }} />
           )}
         </Field>
         <Field label={t('auth.confirmPasswordLabel')} error={confirm ? mismatch : null} required>

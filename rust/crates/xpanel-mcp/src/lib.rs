@@ -205,10 +205,9 @@ fn operation_schema(op: &Operation) -> Value {
         }),
     );
     if op.method != "GET" {
-        props.insert(
-            "body".to_owned(),
-            json!({ "type": "object", "description": "The JSON request body." }),
-        );
+        let mut body = op.body();
+        body["description"] = json!("The JSON request body.");
+        props.insert("body".to_owned(), body);
     }
     if op.effect == Effect::Destructive {
         props.insert(
@@ -282,7 +281,7 @@ pub fn catalog_tools() -> Vec<Value> {
         json!({
             "name": "describe_operation",
             "title": "Describe an operation",
-            "description": "Show one operation's method, path, parameters, scope and effect.",
+            "description": "Show one operation's method, path, parameters, request fields, scope and effect.",
             "inputSchema": { "type": "object", "properties": { "operation": { "type": "string" } }, "required": ["operation"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         }),
@@ -484,7 +483,12 @@ impl<D: Dispatch> Server<'_, D> {
         match (self.mode, name) {
             (ToolMode::Catalog, "find_operations") => Ok(self.find_operations(&args)),
             (ToolMode::Catalog, "describe_operation") => {
-                let view = serde_json::to_value(self.find(operation_arg())?).unwrap_or_default();
+                let op = self.find(operation_arg())?;
+                let mut view = serde_json::to_value(op).unwrap_or_default();
+                if op.method != "GET" {
+                    view["body"] = op.body();
+                }
+                view["reply"] = op.reply();
                 Ok(tool_result(view.to_string(), view, false))
             }
             (ToolMode::Catalog, "read" | "change") => {

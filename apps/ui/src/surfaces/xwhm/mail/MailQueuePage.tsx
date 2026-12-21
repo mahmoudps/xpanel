@@ -220,6 +220,12 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
     void loadQueue();
   };
 
+  // Deleting a message, or sending one that was held, cannot be taken back: those ask first.
+  const startAction = (action: QueueAction, rows: readonly MailQueueMessage[]) => {
+    if (action === 'delete' || rows.some((r) => r.queue === 'hold')) setPendingAction({ action, rows });
+    else void runQueueActions(action, rows);
+  };
+
   const columns: DataTableColumn<MailQueueMessage>[] = [
     {
       id: 'queueId',
@@ -294,35 +300,35 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
                         {
                           id: 'deliver',
                           label: actionLabel('deliver'),
-                          onSelect: () => setPendingAction({ action: 'deliver', rows: [r] }),
+                          onSelect: () => startAction('deliver', [r]),
                         },
                       ]
                     : []),
                   {
                     id: 'requeue',
                     label: actionLabel('requeue'),
-                    onSelect: () => setPendingAction({ action: 'requeue', rows: [r] }),
+                    onSelect: () => startAction('requeue', [r]),
                   },
                   ...(r.queue !== 'hold'
                     ? [
                         {
                           id: 'hold',
                           label: actionLabel('hold'),
-                          onSelect: () => setPendingAction({ action: 'hold', rows: [r] }),
+                          onSelect: () => startAction('hold', [r]),
                         },
                       ]
                     : [
                         {
                           id: 'release',
                           label: actionLabel('release'),
-                          onSelect: () => setPendingAction({ action: 'release', rows: [r] }),
+                          onSelect: () => startAction('release', [r]),
                         },
                       ]),
                   {
                     id: 'delete',
                     label: actionLabel('delete'),
                     destructive: true,
-                    onSelect: () => setPendingAction({ action: 'delete', rows: [r] }),
+                    onSelect: () => startAction('delete', [r]),
                   },
                 ]}
               />
@@ -375,7 +381,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
                 {
                   id: 'flush-deferred',
                   label: bi(locale, 'Flush deferred', 'إرسال المؤجل'),
-                  onSelect: () => setPendingAction({ action: 'deliver', rows: flushableRows }),
+                  onSelect: () => startAction('deliver', flushableRows),
                 },
               ]
             : undefined
@@ -478,40 +484,28 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
             {
               id: 'deliver',
               label: bi(locale, 'Flush selected', 'إرسال المحدد'),
-              onAction: (rows) =>
-                setPendingAction({
-                  action: 'deliver',
-                  rows: rows.filter((r) => r.queue === 'deferred'),
-                }),
+              onAction: (rows) => startAction('deliver', rows.filter((r) => r.queue === 'deferred')),
             },
             {
               id: 'requeue',
               label: bi(locale, 'Requeue selected', 'إعادة جدولة المحدد'),
-              onAction: (rows) => setPendingAction({ action: 'requeue', rows }),
+              onAction: (rows) => startAction('requeue', rows),
             },
             {
               id: 'hold',
               label: bi(locale, 'Hold selected', 'تعليق المحدد'),
-              onAction: (rows) =>
-                setPendingAction({
-                  action: 'hold',
-                  rows: rows.filter((r) => r.queue !== 'hold'),
-                }),
+              onAction: (rows) => startAction('hold', rows.filter((r) => r.queue !== 'hold')),
             },
             {
               id: 'release',
               label: bi(locale, 'Release selected', 'فك تعليق المحدد'),
-              onAction: (rows) =>
-                setPendingAction({
-                  action: 'release',
-                  rows: rows.filter((r) => r.queue === 'hold'),
-                }),
+              onAction: (rows) => startAction('release', rows.filter((r) => r.queue === 'hold')),
             },
             {
               id: 'delete',
               label: bi(locale, 'Delete selected', 'حذف المحدد'),
               variant: 'danger',
-              onAction: (rows) => setPendingAction({ action: 'delete', rows }),
+              onAction: (rows) => startAction('delete', rows),
             },
           ]}
           emptyTitle={bi(locale, 'Queue is empty', 'طابور البريد فارغ')}
@@ -585,12 +579,17 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
           pendingAction
             ? bi(
                 locale,
-                `Apply "${actionLabel(pendingAction.action)}" to ${formatNumber(pendingAction.rows.length, locale)} queued message(s)?`,
-                `تطبيق "${actionLabel(pendingAction.action)}" على ${formatNumber(pendingAction.rows.length, locale)} رسالة في الطابور؟`,
+                pendingAction.action === 'delete'
+                  ? 'These messages are deleted and never delivered. This cannot be undone.'
+                  : 'Held messages go out at once and cannot be called back.',
+                pendingAction.action === 'delete'
+                  ? 'تُحذف هذه الرسائل ولن تُسلَّم أبدًا. لا يمكن التراجع.'
+                  : 'تُرسل الرسائل المعلقة فورًا ولا يمكن استرجاعها.',
               )
             : ''
         }
-        confirmLabel={t('common.confirm')}
+        targetLabel={pendingAction?.rows.map((r) => r.queueId).join(', ')}
+        confirmLabel={pendingAction ? actionLabel(pendingAction.action) : undefined}
       />
     </div>
   );

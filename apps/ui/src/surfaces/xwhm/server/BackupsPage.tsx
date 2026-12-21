@@ -7,7 +7,6 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
-  ConfirmDialog,
   CronBuilder,
   DataTable,
   ErrorState,
@@ -171,7 +170,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
   const draft = scheduleForm.values
   const setDraft = scheduleForm.setValues
   const [saving, setSaving] = useState(false)
-  const [runNowOpen, setRunNowOpen] = useState(false)
+  const [startingRun, setStartingRun] = useState(false)
 
   const handleSave = async () => {
     if (!workspace) return
@@ -216,16 +215,24 @@ export default function BackupsPage(props: WorkspacePageProps) {
 
   const handleRunNow = async () => {
     if (!workspace || !runsData) return
-    const res = await apiPost<{ runId: string; state: string }>('/api/backups/workspace/runs', {
-      expectedRevision: workspace.revision,
-      expectedRunsRevision: runsData.revision,
-    })
-    pushToast({
-      title: bi(locale, 'Backup run started', 'بدأ تشغيل النسخ الاحتياطي'),
-      description: res.runId,
-      tone: 'ok',
-    })
-    await loadAll()
+    setStartingRun(true)
+    try {
+      const res = await apiPost<{ runId: string; state: string }>('/api/backups/workspace/runs', {
+        expectedRevision: workspace.revision,
+        expectedRunsRevision: runsData.revision,
+      })
+      pushToast({
+        title: bi(locale, 'Backup run started', 'بدأ تشغيل النسخ الاحتياطي'),
+        description: res.runId,
+        tone: 'ok',
+      })
+      await loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: bi(locale, 'Could not start the backup', 'تعذر بدء النسخ الاحتياطي'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      setStartingRun(false)
+    }
   }
 
   const toggleAccount = (username: string, checked: boolean) => {
@@ -421,8 +428,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
             id: 'run-now',
             label: bi(locale, 'Run backup now', 'تشغيل النسخ الآن'),
             icon: <Play className="size-4" />,
-            disabled: !workspace || !runsData,
-            onSelect: () => setRunNowOpen(true),
+            disabled: !workspace || !runsData || startingRun,
+            onSelect: () => void handleRunNow(),
           },
           {
             id: 'refresh',
@@ -606,29 +613,6 @@ export default function BackupsPage(props: WorkspacePageProps) {
                             label={bi(locale, 'Strict retention', 'احتفاظ صارم')}
                             description={bi(locale, 'Remove old archives after every run, even when a backup or upload failed. Off: only after the account was backed up and sent everywhere.', 'حذف الأرشيفات القديمة بعد كل تشغيل حتى إذا فشل النسخ أو الرفع. عند الإيقاف: فقط بعد نسخ الحساب وإرساله إلى كل الوجهات.')}
                           />
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                            <Switch
-                              checked={draft.includeDatabases}
-                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDatabases: v }))}
-                              label={bi(locale, 'Include databases', 'تضمين قواعد البيانات')}
-                            />
-                            <Switch
-                              checked={draft.includeMail}
-                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeMail: v }))}
-                              label={bi(locale, 'Include mailboxes', 'تضمين صناديق البريد')}
-                            />
-                            <Switch
-                              checked={draft.includeDns}
-                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDns: v }))}
-                              label={bi(locale, 'Include DNS zones', 'تضمين مناطق DNS')}
-                            />
-                            <Switch
-                              checked={draft.includeControl}
-                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeControl: v }))}
-                              label={bi(locale, 'Include panel state', 'تضمين حالة اللوحة')}
-                            />
-                          </div>
                         </div>
                       </CardBody>
                       <CardFooter>
@@ -693,6 +677,34 @@ export default function BackupsPage(props: WorkspacePageProps) {
                           </div>
                         </CardBody>
                       </Card>
+
+                      <Card>
+                        <CardHeader title={bi(locale, 'Backup content', 'محتوى النسخ الاحتياطي')} />
+                        <CardBody>
+                          <div className="space-y-3">
+                            <Switch
+                              checked={draft.includeDatabases}
+                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDatabases: v }))}
+                              label={bi(locale, 'Include databases', 'تضمين قواعد البيانات')}
+                            />
+                            <Switch
+                              checked={draft.includeMail}
+                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeMail: v }))}
+                              label={bi(locale, 'Include mailboxes', 'تضمين صناديق البريد')}
+                            />
+                            <Switch
+                              checked={draft.includeDns}
+                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDns: v }))}
+                              label={bi(locale, 'Include DNS zones', 'تضمين مناطق DNS')}
+                            />
+                            <Switch
+                              checked={draft.includeControl}
+                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeControl: v }))}
+                              label={bi(locale, 'Include panel state', 'تضمين حالة اللوحة')}
+                            />
+                          </div>
+                        </CardBody>
+                      </Card>
                     </div>
                   </div>
                 ),
@@ -731,15 +743,6 @@ export default function BackupsPage(props: WorkspacePageProps) {
           />
         </>
       )}
-
-      <ConfirmDialog
-        open={runNowOpen}
-        onOpenChange={setRunNowOpen}
-        title={bi(locale, 'Run server backup now', 'تشغيل النسخ الاحتياطي الآن')}
-        description={bi(locale, 'Starts an immediate backup run using the currently saved schedule and destinations.', 'سيبدأ تشغيل نسخ احتياطي فوري باستخدام الجدول والوجهات المحفوظة حالياً.')}
-        confirmLabel={bi(locale, 'Start backup run', 'بدء النسخ')}
-        onConfirm={handleRunNow}
-      />
     </div>
   )
 }

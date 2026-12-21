@@ -115,7 +115,6 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
   const [savingLimit, setSavingLimit] = useState(false)
 
   const [resetTargets, setResetTargets] = useState<readonly CombinedBandwidthRow[] | null>(null)
-  const [reliefTargets, setReliefTargets] = useState<readonly CombinedBandwidthRow[] | null>(null)
 
   const { data, loading, error: loadError, reload: load } = useLiveResource(
     async (signal) => {
@@ -244,6 +243,25 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
     }
   }
 
+  const handleRelief = useCallback(async (rows: readonly CombinedBandwidthRow[]) => {
+    try {
+      await apiPost('/api/accounts/bandwidth/relief', { accounts: rows.map(r => r.accountId) })
+      pushToast({
+        title: bi(locale, 'Bandwidth relief granted until the end of today (UTC)', 'مُنح الإعفاء حتى نهاية اليوم بتوقيت UTC'),
+        description: rows.map(r => r.username).join(', '),
+        tone: 'ok',
+      })
+      await load()
+    } catch (err) {
+      const info = extractErrorMessage(err, locale)
+      pushToast({
+        title: bi(locale, 'Could not grant relief', 'تعذر منح الإعفاء'),
+        description: info.message,
+        tone: info.unknownOutcome ? 'warn' : 'bad',
+      })
+    }
+  }, [load, locale, pushToast])
+
   const columns = useMemo<DataTableColumn<CombinedBandwidthRow>[]>(() => [
     {
       id: 'account',
@@ -361,10 +379,10 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         id: 'relief',
         label: bi(locale, 'Grant today relief', 'منح إعفاء اليوم'),
         variant: 'secondary',
-        onAction: selected => setReliefTargets(selected),
+        onAction: (selected) => { void handleRelief(selected) },
       },
     ]
-  }, [isRoot, locale])
+  }, [handleRelief, isRoot, locale])
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -487,7 +505,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         open={resetTargets !== null}
         onOpenChange={(open) => { if (!open) setResetTargets(null) }}
         title={bi(locale, 'Reset custom bandwidth limits', 'إعادة ضبط حدود النطاق الترددي المخصصة')}
-        description={bi(locale, 'Selected accounts will revert to their package bandwidth limit.', 'ستعود الحسابات المحددة إلى حد النطاق الترددي في خطتها.')}
+        description={bi(locale, 'The custom limits are deleted and these accounts use the limit of their plan. Sites over that limit stop. The old limits cannot be brought back.', 'تُحذف الحدود المخصصة وتعمل هذه الحسابات بحد خطتها. تتوقف المواقع التي تجاوزت هذا الحد، ولا يمكن إعادة الحدود القديمة.')}
         targetLabel={resetTargets?.map(r => r.username).join(', ')}
         confirmLabel={bi(locale, 'Reset', 'إعادة الضبط')}
         onConfirm={async () => {
@@ -496,25 +514,6 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
           pushToast({
             title: bi(locale, 'Bandwidth limits reset', 'تمت إعادة ضبط الحدود'),
             description: formatNumber(resetTargets.length, locale),
-            tone: 'ok',
-          })
-          await load()
-        }}
-      />
-
-      <ConfirmDialog
-        open={reliefTargets !== null}
-        onOpenChange={(open) => { if (!open) setReliefTargets(null) }}
-        title={bi(locale, 'Grant bandwidth relief for today', 'منح إعفاء من حد النطاق الترددي لليوم')}
-        description={bi(locale, 'Temporarily lifts bandwidth limit enforcement through today UTC.', 'يرفع تقييد النطاق الترددي مؤقتًا حتى نهاية اليوم بتوقيت UTC.')}
-        targetLabel={reliefTargets?.map(r => r.username).join(', ')}
-        confirmLabel={bi(locale, 'Grant relief', 'منح الإعفاء')}
-        onConfirm={async () => {
-          if (!reliefTargets) return
-          await apiPost('/api/accounts/bandwidth/relief', { accounts: reliefTargets.map(r => r.accountId) })
-          pushToast({
-            title: bi(locale, 'Bandwidth relief granted', 'تم منح الإعفاء'),
-            description: formatNumber(reliefTargets.length, locale),
             tone: 'ok',
           })
           await load()

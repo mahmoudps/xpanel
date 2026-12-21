@@ -74,7 +74,7 @@ export function InstalledFiles() {
   if (!data) return <Skeleton heightClass="h-60" />
   const { check, builds } = data
   const states: Record<PackageCheck['state'], { tone: StatusTone; label: string }> = {
-    not_run: { tone: 'neutral', label: bi(locale, 'Checked for the first time tonight', 'يُفحص لأول مرة الليلة') },
+    not_run: { tone: 'neutral', label: bi(locale, 'This release is checked tonight', 'يُفحص هذا الإصدار الليلة') },
     clean: { tone: 'ok', label: bi(locale, 'Every file matches the release', 'كل الملفات مطابقة للإصدار') },
     modified: { tone: 'bad', label: bi(locale, 'Some files differ from the release', 'بعض الملفات مختلفة عن الإصدار') },
     unavailable: { tone: 'warn', label: bi(locale, 'The release manifest could not be read', 'تعذّرت قراءة بيان الإصدار') },

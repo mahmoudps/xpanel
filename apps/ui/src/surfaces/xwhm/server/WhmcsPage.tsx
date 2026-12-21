@@ -181,6 +181,20 @@ export default function WhmcsPage(props: WorkspacePageProps) {
     })
   }
 
+  // The first token replaces nothing; a new one cuts WHMCS off until it is entered there.
+  const requestToken = async () => {
+    if (data?.token) {
+      setRotateConfirmOpen(true)
+      return
+    }
+    try {
+      await handleRotateToken()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: bi(locale, 'Could not issue the token', 'تعذر إصدار الرمز'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    }
+  }
+
   const activityColumns = useMemo<DataTableColumn<WhmcsActivityRow>[]>(
     () => [
       {
@@ -238,7 +252,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
             id: 'rotate-token',
             label: bi(locale, 'Issue / rotate API token', 'إصدار / تدوير رمز API'),
             icon: <KeyRound className="size-4" />,
-            onSelect: () => setRotateConfirmOpen(true),
+            onSelect: () => void requestToken(),
             disabled: loading || !data,
           },
           {
@@ -403,7 +417,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                         <Button
                           variant="secondary"
                           leadingIcon={<KeyRound className="size-4" />}
-                          onClick={() => setRotateConfirmOpen(true)}
+                          onClick={() => void requestToken()}
                         >
                           {bi(locale, 'Rotate token', 'تدوير الرمز')}
                         </Button>
@@ -450,9 +464,10 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         title={bi(locale, 'Rotate WHMCS provisioning token', 'تدوير رمز تزويد WHMCS')}
         description={bi(
           locale,
-          'Generating a new token immediately invalidates the previous WHMCS server credential.',
-          'سيؤدي إنشاء رمز جديد إلى إبطال بيانات الاعتماد السابقة في WHMCS فوراً.',
+          'WHMCS cannot reach this server until you enter the new token there. The old token cannot be brought back.',
+          'لن يتصل WHMCS بهذا الخادم حتى تُدخل الرمز الجديد فيه. لا يمكن إعادة الرمز القديم.',
         )}
+        targetLabel={data?.token?.hint}
         confirmLabel={bi(locale, 'Generate token', 'إنشاء الرمز')}
         destructive
         onConfirm={handleRotateToken}

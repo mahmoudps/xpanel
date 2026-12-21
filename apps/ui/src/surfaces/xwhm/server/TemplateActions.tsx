@@ -96,7 +96,8 @@ export function TemplateActions({ event, revision, dirty, onReset }: TemplateAct
         open={resetting}
         onOpenChange={setResetting}
         title={bi(locale, 'Restore original text', 'استعادة النص الأصلي')}
-        description={bi(locale, 'The English and Arabic text of this event go back to the original. Your text is lost.', 'يعود النص الإنجليزي والعربي لهذا الحدث إلى الأصل، ويُفقد نصك.')}
+        description={bi(locale, 'The English and Arabic text of this event go back to the original. Your text is lost and cannot be brought back.', 'يعود النص الإنجليزي والعربي لهذا الحدث إلى الأصل، ويُفقد نصك ولا يمكن استرجاعه.')}
+        targetLabel={event}
         destructive
         confirmLabel={bi(locale, 'Restore', 'استعادة')}
         onConfirm={async () => {

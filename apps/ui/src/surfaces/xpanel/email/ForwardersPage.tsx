@@ -699,7 +699,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
           if (!open) setDeleteFwd(null)
         }}
         title={tx('Delete forwarder', 'حذف الموحِّل')}
-        description={tx('Mail sent to this address will no longer be forwarded.', 'لن يتم توجيه البريد المرسل إلى هذا العنوان بعد الآن.')}
+        description={tx('Mail sent to this address is no longer forwarded. This cannot be undone, but you can add the forwarder again.', 'لن يُعاد توجيه البريد المرسل إلى هذا العنوان. لا يمكن التراجع، لكن يمكنك إضافة الموحِّل من جديد.')}
         targetLabel={deleteFwd?.sourceAddress}
         destructive
         confirmLabel={t('common.delete')}
@@ -718,7 +718,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
           if (!open) setDeleteDomFwd(null)
         }}
         title={tx('Delete domain forwarder', 'حذف محوّل النطاق')}
-        description={tx('Unrouted mail for this domain will stop forwarding to the target domain.', 'سيتوقف توجيه البريد غير المعرف لهذا النطاق.')}
+        description={tx('Unrouted mail of this domain is no longer forwarded to the target domain. This cannot be undone, but you can add the forwarder again.', 'لن يُعاد توجيه بريد هذا النطاق غير المعرّف إلى النطاق الهدف. لا يمكن التراجع، لكن يمكنك إضافة المحوّل من جديد.')}
         targetLabel={deleteDomFwd ? `${deleteDomFwd.sourceDomain} -> ${deleteDomFwd.targetDomain}` : undefined}
         destructive
         confirmLabel={t('common.delete')}

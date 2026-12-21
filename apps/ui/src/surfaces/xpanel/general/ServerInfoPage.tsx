@@ -185,27 +185,46 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-            <Card>
-              <CardHeader title={bi(locale, 'Host & network identity', 'هوية الخادم والشبكة')} />
-              <CardBody>
-                <dl className="grid grid-cols-2 gap-4">
-                  <FactItem label={bi(locale, 'Hostname', 'اسم الخادم')} value={serverInfo?.hostname} mono />
-                  <FactItem label={bi(locale, 'Operating system', 'نظام التشغيل')} value={osString} mono />
-                  <FactItem label={bi(locale, 'Architecture', 'المعمارية')} value={serverInfo?.os.arch} mono />
-                  <FactItem label={bi(locale, 'Kernel', 'النواة')} value={serverInfo?.os.kernel} mono />
-                  <FactItem label={bi(locale, 'Shared / Dedicated IPv4', 'عنوان IPv4')} value={home.account.ipv4} mono />
-                  <FactItem label={bi(locale, 'IPv6 address', 'عنوان IPv6')} value={home.account.ipv6 ?? t('common.none')} mono />
-                  <FactItem label={bi(locale, 'Account username', 'اسم المستخدم')} value={home.account.username} mono />
-                  <FactItem
-                    label="UID / GID"
-                    value={`${formatNumber(home.account.uid, locale)} / ${formatNumber(home.account.gid, locale)}`}
-                    mono
-                  />
-                  <FactItem label={bi(locale, 'Home directory', 'المجلد الرئيسي')} value={home.account.home} mono />
-                  <FactItem label={bi(locale, 'Shell access', 'صلاحية الطرفية')} value={home.account.shell} mono />
-                </dl>
-              </CardBody>
-            </Card>
+            <div className="space-y-6">
+              <Card>
+                <CardHeader title={bi(locale, 'Host & network identity', 'هوية الخادم والشبكة')} />
+                <CardBody>
+                  <dl className="grid grid-cols-2 gap-4">
+                    <FactItem label={bi(locale, 'Hostname', 'اسم الخادم')} value={serverInfo?.hostname} mono />
+                    <FactItem label={bi(locale, 'Operating system', 'نظام التشغيل')} value={osString} mono />
+                    <FactItem label={bi(locale, 'Architecture', 'المعمارية')} value={serverInfo?.os.arch} mono />
+                    <FactItem label={bi(locale, 'Kernel', 'النواة')} value={serverInfo?.os.kernel} mono />
+                    <FactItem label={bi(locale, 'Shared / Dedicated IPv4', 'عنوان IPv4')} value={home.account.ipv4} mono />
+                    <FactItem label={bi(locale, 'IPv6 address', 'عنوان IPv6')} value={home.account.ipv6 ?? t('common.none')} mono />
+                    <FactItem label={bi(locale, 'Account username', 'اسم المستخدم')} value={home.account.username} mono />
+                    <FactItem
+                      label="UID / GID"
+                      value={`${formatNumber(home.account.uid, locale)} / ${formatNumber(home.account.gid, locale)}`}
+                      mono
+                    />
+                    <FactItem label={bi(locale, 'Home directory', 'المجلد الرئيسي')} value={home.account.home} mono />
+                    <FactItem label={bi(locale, 'Shell access', 'صلاحية الطرفية')} value={home.account.shell} mono />
+                  </dl>
+                </CardBody>
+              </Card>
+              <Card>
+                <CardHeader title={bi(locale, 'Account provisioning metadata', 'بيانات تهيئة الحساب')} />
+                <CardBody>
+                  <dl className="grid grid-cols-2 gap-4">
+                    <FactItem label={bi(locale, 'Created at', 'تاريخ الإنشاء')} value={formatDateTime(home.account.createdAt, locale)} />
+                    <FactItem
+                      label={bi(locale, 'Active config generation', 'رقم جيل التهيئة النشط')}
+                      value={home.generationId !== null ? formatNumber(home.generationId, locale) : '—'}
+                      mono
+                    />
+                    <FactItem
+                      label={bi(locale, 'Generation activated', 'تاريخ تفعيل الجيل')}
+                      value={home.generationActivatedAt ? formatDateTime(home.generationActivatedAt, locale) : '—'}
+                    />
+                  </dl>
+                </CardBody>
+              </Card>
+            </div>
 
             {serverInfo && <Card>
               <CardHeader title={bi(locale, 'Software versions & binary paths', 'إصدارات البرامج والمسارات')} />
@@ -248,23 +267,6 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
             </Card>}
           </div>
 
-          <Card>
-            <CardHeader title={bi(locale, 'Account provisioning metadata', 'بيانات تهيئة الحساب')} />
-            <CardBody>
-              <dl className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                <FactItem label={bi(locale, 'Created at', 'تاريخ الإنشاء')} value={formatDateTime(home.account.createdAt, locale)} />
-                <FactItem
-                  label={bi(locale, 'Active config generation', 'رقم جيل التهيئة النشط')}
-                  value={home.generationId !== null ? formatNumber(home.generationId, locale) : '—'}
-                  mono
-                />
-                <FactItem
-                  label={bi(locale, 'Generation activated', 'تاريخ تفعيل الجيل')}
-                  value={home.generationActivatedAt ? formatDateTime(home.generationActivatedAt, locale) : '—'}
-                />
-              </dl>
-            </CardBody>
-          </Card>
         </>
       ) : null}
     </div>

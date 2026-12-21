@@ -1,4 +1,4 @@
-import { KeyRound, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -34,26 +34,6 @@ import { FolderPathField } from '../files/FolderPathField.tsx'
 
 interface ServiceUsersResponse {
   readonly serviceUsers: readonly ServiceUserInfo[]
-}
-
-function generateStrongPassword(): string {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
-  const lower = 'abcdefghijkmnopqrstuvwxyz'
-  const digits = '23456789'
-  const symbols = '!@#$%^&*-_'
-  const all = upper + lower + digits + symbols
-  const bytes = new Uint32Array(16)
-  window.crypto.getRandomValues(bytes)
-  const chars = [
-    upper[bytes[0]! % upper.length]!,
-    lower[bytes[1]! % lower.length]!,
-    digits[bytes[2]! % digits.length]!,
-    symbols[bytes[3]! % symbols.length]!,
-  ]
-  for (let i = 4; i < 16; i += 1) {
-    chars.push(all[bytes[i]! % all.length]!)
-  }
-  return chars.join('')
 }
 
 export function UserManagerPage({ surface, section, page }: WorkspacePageProps) {
@@ -443,27 +423,16 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
             hint={editingUser ? bi(locale, 'Leave empty to keep the current password.', 'اتركه فارغاً للإبقاء على كلمة المرور الحالية.') : undefined}
           >
             {({ id }) => (
-              <div className="space-y-2">
-                <Input
-                  id={id}
-                  type="password"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  disabled={formSaving}
-                  allowPasswordToggle
-                  technicalLtr
-                  autoComplete="new-password"
-                />
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  leadingIcon={<KeyRound className="size-3.5" aria-hidden="true" />}
-                  onClick={() => setPassword(generateStrongPassword())}
-                  disabled={formSaving}
-                >
-                  {bi(locale, 'Generate strong password', 'توليد كلمة مرور قوية')}
-                </Button>
-              </div>
+              <Input
+                id={id}
+                type="password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                disabled={formSaving}
+                technicalLtr
+                autoComplete="new-password"
+                onGenerate={setPassword}
+              />
             )}
           </Field>
 
@@ -535,11 +504,10 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
         title={bi(locale, 'Delete service user', 'حذف مستخدم الخدمة')}
         description={bi(
           locale,
-          'This removes the service user login and its active service configuration. Type the full login to confirm.',
-          'سيؤدي هذا إلى حذف حساب الخدمة وإزالة صلاحياته. اكتب اسم الدخول كاملاً للتأكيد.',
+          'The login and every service it uses (email, FTP, Web Disk) stop working. This cannot be undone.',
+          'يتوقف هذا الحساب وكل خدمة يستخدمها (البريد وFTP وWeb Disk). لا يمكن التراجع.',
         )}
         targetLabel={deletingUser?.login}
-        requireTypedTarget
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteUser}

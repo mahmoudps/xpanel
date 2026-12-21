@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ActionMenu } from '../components/ActionMenu.tsx'
 import { Button } from '../components/Button.tsx'
 import { Combobox, filterOptions } from '../components/Combobox.tsx'
-import { ConfirmDialog, confirmationMatches, requiresReview } from '../components/ConfirmDialog.tsx'
+import { ConfirmDialog, requiresReview } from '../components/ConfirmDialog.tsx'
 import { CronBuilder, describeCronExpression } from '../components/CronBuilder.tsx'
 import { Drawer } from '../components/Drawer.tsx'
 import { Field } from '../components/Field.tsx'
@@ -114,20 +114,17 @@ describe('form controls', () => {
 })
 
 describe('confirmation safety', () => {
-  it('requires an exact target including spaces and blocks a missing required identity', () => {
-    expect(confirmationMatches(false, undefined, '')).toBe(true)
-    expect(confirmationMatches(true, undefined, '')).toBe(false)
-    expect(confirmationMatches(true, ' ', ' ')).toBe(false)
-    expect(confirmationMatches(true, 'account', ' account ')).toBe(false)
-    expect(confirmationMatches(true, 'account', 'account')).toBe(true)
+  it('names the item, asks for nothing typed and confirms with one click', () => {
     const dialog = render(
-      <ConfirmDialog open onOpenChange={vi.fn()} title="Review" description="Check the name" requireTypedTarget
+      <ConfirmDialog open onOpenChange={vi.fn()} title="Review" description="This cannot be undone."
         targetLabel="account" onConfirm={vi.fn()} />,
     )
-    expect(dialog).toContain('Type the target shown above to confirm')
-    expect(dialog).toContain('data-dialog-initial=')
-    expect(dialog).toContain('dir="ltr"')
-    expect(dialog).toMatch(/<button[^>]* disabled=""[^>]*>Confirm</)
+    expect(dialog).toMatch(/<bdi dir="ltr"[^>]*>account</)
+    expect(dialog).toContain('This cannot be undone.')
+    expect(dialog).not.toMatch(/<(input|textarea|select)\b/)
+    expect(dialog).toMatch(/<button[^>]*data-dialog-initial=[^>]*>Cancel</)
+    expect(dialog).toMatch(/<button[^>]*>Confirm</)
+    expect(dialog).not.toContain('disabled=""')
   })
 
   it('requires a new review after an unverified outcome or a changed state', () => {

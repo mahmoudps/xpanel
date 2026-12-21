@@ -1,5 +1,5 @@
 import { Activity, Ban, Download, FileText, Globe, RefreshCw, ShieldAlert } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
@@ -8,7 +8,6 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -84,7 +83,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
   const { pushToast } = useToast()
   // Empty until the user picks a domain; the server's default domain applies until then.
   const [selectedDomain, setSelectedDomain] = useState<string>('')
-  const [blockTarget, setBlockTarget] = useState<string | null>(null)
+  const [blocking, setBlocking] = useState<string | null>(null)
 
   const { data, loading, error: loadError, reload: load } = useLiveResource(
     (signal) => {
@@ -94,6 +93,20 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     { deps: [selectedDomain] },
   )
   const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+
+  const blockIp = useCallback(async (ip: string) => {
+    if (!data) return
+    setBlocking(ip)
+    try {
+      await apiPost('/api/account/traffic-monitor/block-ip', { expectedRevision: data.ipBlocker.revision, ip })
+      pushToast({ title: tr(locale, 'IP address blocked', 'تم حظر عنوان IP'), description: ip, tone: 'ok' })
+      await load()
+    } catch (err) {
+      pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+    } finally {
+      setBlocking(null)
+    }
+  }, [data, load, locale, pushToast, t])
 
   const stats = useMemo<StatItem[]>(() => {
     const summary = data?.summary
@@ -218,15 +231,16 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
         <Button
           variant="secondary"
           size="sm"
-          disabled={!data?.ipBlocker.available || row.blocked}
+          loading={blocking === row.ip}
+          disabled={!data?.ipBlocker.available || row.blocked || blocking !== null}
           leadingIcon={<Ban className="size-3.5" />}
-          onClick={() => setBlockTarget(row.ip)}
+          onClick={() => { void blockIp(row.ip) }}
         >
           {tr(locale, 'Block IP', 'حظر IP')}
         </Button>
       ),
     },
-  ], [data?.ipBlocker.available, locale, t])
+  ], [blockIp, blocking, data?.ipBlocker.available, locale, t])
 
   const agentColumns = useMemo<DataTableColumn<TrafficMonitorView['topUserAgents'][number]>[]>(() => [
     {
@@ -399,28 +413,6 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
             ]}
           />
 
-          <ConfirmDialog
-            open={blockTarget !== null}
-            onOpenChange={(open) => { if (!open) setBlockTarget(null) }}
-            title={tr(locale, 'Block IP address', 'حظر عنوان IP')}
-            description={tr(locale, 'This address will be blocked across all sites on this account.', 'سيتم حظر هذا العنوان على جميع مواقع هذا الحساب.')}
-            targetLabel={blockTarget ?? undefined}
-            confirmLabel={tr(locale, 'Block IP', 'حظر IP')}
-            destructive
-            onConfirm={async () => {
-              if (!blockTarget || !data) return
-              await apiPost('/api/account/traffic-monitor/block-ip', {
-                expectedRevision: data.ipBlocker.revision,
-                ip: blockTarget,
-              })
-              pushToast({
-                title: tr(locale, 'IP address blocked', 'تم حظر عنوان IP'),
-                description: blockTarget,
-                tone: 'ok',
-              })
-              await load()
-            }}
-          />
         </div>
       )}
     </OpsPageShell>

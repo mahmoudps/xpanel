@@ -69,10 +69,14 @@ fn read_manifest(root: &Path) -> Option<Manifest> {
     serde_json::from_slice(&raw).ok()
 }
 
-/// `GET /host/services/package-check`: the last check; `state` is `not_run` before the first one.
+/// `GET /host/services/package-check`: the last check of the installed release; `state` is
+/// `not_run` before the first one. The result of an earlier release says nothing about this one.
 async fn view(_: HostCall) -> Result<Value> {
     let last: Option<PackageCheck> = read_json_if_exists(Path::new(CHECK_PATH))?;
-    Ok(last.map_or_else(|| json!({ "state": "not_run" }), |check| json!(check)))
+    let installed = read_manifest(Path::new(RELEASE_ROOT)).map(|m| m.version);
+    Ok(last
+        .filter(|check| check.release == installed)
+        .map_or_else(|| json!({ "state": "not_run" }), |check| json!(check)))
 }
 
 /// Compares the installed tree with the digests of its own manifest, one file at a time.

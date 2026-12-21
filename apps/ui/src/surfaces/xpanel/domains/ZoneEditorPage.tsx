@@ -114,7 +114,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
   const [saving, setSaving] = useState(false)
 
   // Delete ConfirmDialogs
-  const [deleteRecordTarget, setDeleteRecordTarget] = useState<DnsRecordItem | null>(null)
+  const [deleteRecordTargets, setDeleteRecordTargets] = useState<readonly DnsRecordItem[] | null>(null)
   const [deleteZoneOpen, setDeleteZoneOpen] = useState(false)
 
   const activeZone = useMemo(
@@ -241,13 +241,14 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
   }
 
   const handleDeleteRecord = async () => {
-    if (!deleteRecordTarget || !activeZone) return
+    if (!deleteRecordTargets || !activeZone) return
+    const ids = new Set(deleteRecordTargets.map(r => r.id))
     const previousRecords = activeZone.records
-    const nextRecords = previousRecords.filter(r => r.id !== deleteRecordTarget.id)
+    const nextRecords = previousRecords.filter(r => !ids.has(r.id))
     const updated = await saveZoneRecords(activeZone.name, nextRecords, activeZone.revision)
     pushToast({
       title: copy.common.deleted,
-      description: `${deleteRecordTarget.name} (${deleteRecordTarget.type})`,
+      description: deleteRecordTargets.map(r => `${r.name} (${r.type})`).join(', '),
       tone: 'ok',
       onUndo: async () => {
         try {
@@ -259,18 +260,6 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       },
     })
   }
-
-  const handleBulkDeleteRecords = useCallback(async (rows: readonly DnsRecordItem[]) => {
-    if (!activeZone || rows.length === 0) return
-    const ids = new Set(rows.map(r => r.id))
-    const nextRecords = activeZone.records.filter(r => !ids.has(r.id))
-    try {
-      await saveZoneRecords(activeZone.name, nextRecords, activeZone.revision)
-      pushToast({ title: copy.common.deleted, tone: 'ok' })
-    } catch (err) {
-      pushToast({ title: parseApiError(err, copy.common.saveFailed).message, tone: 'bad' })
-    }
-  }, [activeZone, saveZoneRecords, pushToast, copy.common.deleted, copy.common.saveFailed])
 
   const handleDeleteZone = async () => {
     if (!activeZone) return
@@ -286,11 +275,9 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       id: 'delete-selected',
       label: t('common.delete'),
       variant: 'danger',
-      onAction: rows => {
-        void handleBulkDeleteRecords(rows)
-      },
+      onAction: rows => setDeleteRecordTargets(rows),
     },
-  ], [t, handleBulkDeleteRecords])
+  ], [t])
 
   const columns = useMemo<DataTableColumn<DnsRecordItem>[]>(() => [
     {
@@ -355,7 +342,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
             size="sm"
             iconOnly
             aria-label={`${t('common.delete')} ${r.name} ${r.type}`}
-            onClick={() => setDeleteRecordTarget(r)}
+            onClick={() => setDeleteRecordTargets([r])}
           >
             <Trash2 className="size-4 text-bad" />
           </Button>
@@ -558,13 +545,13 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
-        open={Boolean(deleteRecordTarget)}
+        open={Boolean(deleteRecordTargets)}
         onOpenChange={(open) => {
-          if (!open) setDeleteRecordTarget(null)
+          if (!open) setDeleteRecordTargets(null)
         }}
         title={copy.zoneEditor.deleteRecordTitle}
         description={copy.zoneEditor.deleteRecordDesc}
-        targetLabel={deleteRecordTarget ? `${deleteRecordTarget.name} (${deleteRecordTarget.type})` : undefined}
+        targetLabel={deleteRecordTargets?.map(r => `${r.name} (${r.type})`).join(', ')}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteRecord}
@@ -576,7 +563,6 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         title={copy.zoneEditor.deleteZoneTitle}
         description={copy.zoneEditor.deleteZoneDesc}
         targetLabel={activeZone?.name}
-        requireTypedTarget
         destructive
         confirmLabel={copy.zoneEditor.deleteZone}
         onConfirm={handleDeleteZone}

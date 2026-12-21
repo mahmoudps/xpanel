@@ -536,9 +536,8 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
           if (!open) setDeleteTarget(null)
         }}
         title={bi(locale, 'Remove IP address', 'حذف عنوان IP')}
-        description={bi(locale, 'Removes this address from the panel IP pool and triggers reconcile.', 'يزيل هذا العنوان من مجمع IP في اللوحة ويشغّل المزامنة.')}
+        description={bi(locale, 'The address leaves the pool and the server settings are applied again. Sites can no longer use it. This cannot be undone, but you can add it again.', 'يخرج العنوان من المجمع وتُطبَّق إعدادات الخادم من جديد، ولن تستخدمه المواقع. لا يمكن التراجع، لكن يمكنك إضافته من جديد.')}
         targetLabel={deleteTarget?.address}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -555,7 +554,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
           if (!open) setRangeTarget(null)
         }}
         title={bi(locale, 'Remove IPv6 range', 'حذف نطاق IPv6')}
-        description={bi(locale, 'New addresses are no longer taken from this range. Addresses already assigned stay in the pool.', 'لن تُؤخذ عناوين جديدة من هذا النطاق، وتبقى العناوين المخصصة سابقًا في المجمع.')}
+        description={bi(locale, 'New addresses are no longer taken from this range. Addresses already assigned stay in the pool. You can add the range again.', 'لن تُؤخذ عناوين جديدة من هذا النطاق، وتبقى العناوين المخصصة سابقًا في المجمع. يمكنك إضافة النطاق من جديد.')}
         targetLabel={rangeTarget?.cidr}
         destructive
         confirmLabel={t('common.delete')}

@@ -12,7 +12,7 @@ use xpanel_core::{ErrorCode, Result, StoredMessage};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
-use crate::host_info::{parse_repquota_usage, resolve_home_quota_filesystem};
+use crate::host_info::resolve_home_quota_filesystem;
 use crate::ports::{DurableJobRecord, now_iso_millis_utc, now_iso_utc};
 use crate::routes::AgentAppState;
 use crate::state_store::{atomic_write_json, read_json_if_exists};
@@ -146,54 +146,23 @@ pub async fn host_monitoring_disk(state: &AgentAppState) -> Result<Value> {
         fs_reason = Some("df binary not found".to_owned());
     }
 
-    let quota_fs = resolve_home_quota_filesystem(&state.executor, "/home")
+    let records = state.store.list_account_records()?;
+    let mount = resolve_home_quota_filesystem(&state.executor, "/home")
         .await
         .ok();
-    let mut acc_state = "unavailable";
-    let mut acc_items = Vec::new();
-    let mut acc_reason: Option<String> = None;
-
-    if let (Some(rep_bin), Some(mount)) = (
-        first_bin(&["/usr/sbin/repquota", "/sbin/repquota"]),
-        &quota_fs,
-    ) {
-        match state
-            .executor
-            .run_command(&[rep_bin, "-p".to_owned(), "-u".to_owned(), mount.clone()])
-            .await
-        {
-            Ok(res) if res.ok => {
-                if let Some(rows) = parse_repquota_usage(&res.stdout) {
-                    acc_state = "read";
-                    let accounts: HashSet<String> = state
-                        .store
-                        .list_account_records()?
-                        .into_iter()
-                        .map(|a| a.account.username)
-                        .collect();
-                    for row in rows {
-                        if accounts.is_empty() || accounts.contains(&row.username) {
-                            acc_items.push(json!({
-                                "username": row.username,
-                                "usedBytes": row.used_bytes,
-                                "limitBytes": Value::Null,
-                            }));
-                        }
-                    }
-                } else {
-                    acc_reason = Some("repquota output format unsupported".to_owned());
-                }
-            }
-            Ok(res) => {
-                acc_reason = Some(res.stderr.trim().to_owned());
-            }
-            Err(e) => {
-                acc_reason = Some(e.to_string());
-            }
-        }
-    } else {
-        acc_reason = Some("filesystem quota reporting is not enabled on /home".to_owned());
-    }
+    let quotas =
+        crate::disk_limits::read(&state.executor, &records.iter().collect::<Vec<_>>()).await;
+    let measured = !quotas.is_empty() || records.is_empty();
+    let items: Vec<Value> = quotas
+        .iter()
+        .map(|(username, quota)| {
+            json!({
+                "username": username,
+                "usedBytes": quota.used_kb * 1024,
+                "limitBytes": (quota.hard_kb > 0).then_some(quota.hard_kb * 1024),
+            })
+        })
+        .collect();
 
     Ok(json!({
         "observedAt": observed_at,
@@ -204,11 +173,12 @@ pub async fn host_monitoring_disk(state: &AgentAppState) -> Result<Value> {
             "items": fs_items,
         },
         "accounts": {
-            "state": acc_state,
+            "state": if measured { "read" } else { "unavailable" },
             "source": "repquota",
-            "mount": quota_fs,
-            "reason": acc_reason,
-            "items": acc_items,
+            "mount": mount,
+            "reason": (!measured)
+                .then_some("disk quotas are not enabled on the filesystem that holds the account homes"),
+            "items": items,
         },
     }))
 }
@@ -1091,41 +1061,11 @@ pub async fn host_monitoring_traffic(state: &AgentAppState) -> Result<Value> {
         }
     }
 
-    let bw = state.bandwidth.report().await.unwrap_or_else(|_| json!({}));
-    let rows: Vec<Value> = bw
-        .get("domains")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|d| {
-            json!({
-                "domain": d.get("domain").and_then(Value::as_str).unwrap_or(""),
-                "account": d.get("account").and_then(Value::as_str).unwrap_or(""),
-                "requests": d.get("requests").and_then(Value::as_u64).unwrap_or(0),
-                "receivedBytes": d.get("rxBytes").and_then(Value::as_u64).unwrap_or(0),
-                "sentBytes": d.get("txBytes").or_else(|| d.get("bytes")).and_then(Value::as_u64).unwrap_or(0),
-                "errors": d.get("errors").and_then(Value::as_u64).unwrap_or(0),
-            })
-        })
-        .collect();
-    let accounts: Vec<Value> = bw
-        .get("accounts")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|a| {
-            json!({
-                "account": a.get("username").or_else(|| a.get("account")).and_then(Value::as_str).unwrap_or(""),
-                "requests": a.get("requests").and_then(Value::as_u64).unwrap_or(0),
-                "receivedBytes": a.get("rxBytes").and_then(Value::as_u64).unwrap_or(0),
-                "sentBytes": a.get("usedBytes").or_else(|| a.get("bytes")).and_then(Value::as_u64).unwrap_or(0),
-                "errors": a.get("errors").and_then(Value::as_u64).unwrap_or(0),
-            })
-        })
-        .collect();
-
+    let http = state
+        .bandwidth
+        .traffic()
+        .await
+        .unwrap_or_else(|_| json!({ "state": "unavailable", "rows": [], "accounts": [] }));
     let if_state = if if_items.is_empty() {
         "unavailable"
     } else {
@@ -1140,17 +1080,7 @@ pub async fn host_monitoring_traffic(state: &AgentAppState) -> Result<Value> {
             "skipped": 0,
             "items": if_items,
         },
-        "http": {
-            "state": if rows.is_empty() && accounts.is_empty() { "unavailable" } else { "read" },
-            "rows": rows,
-            "accounts": accounts,
-            "readSites": 0,
-            "omittedRows": 0,
-            "omittedSites": 0,
-            "unavailableSites": 0,
-            "skippedLines": 0,
-            "truncated": false,
-        },
+        "http": http,
     }))
 }
 

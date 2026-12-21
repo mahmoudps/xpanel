@@ -110,7 +110,7 @@ export function FrpTab() {
         addLabel={bi(locale, 'Add tunnel', 'إضافة نفق')}
         emptyTitle={bi(locale, 'No tunnels', 'لا توجد أنفاق')}
         emptyDescription={bi(locale, 'A tunnel of the client publishes one local TCP port on the public server.', 'ينشر نفق العميل منفذ TCP محليًا واحدًا على الخادم العام.')}
-        removeDescription={bi(locale, 'The public port closes when the client applies the change.', 'يُغلق المنفذ العام عندما يطبّق العميل التغيير.')}
+        removeDescription={bi(locale, 'The public port closes when the client applies the change. You can add the entry again.', 'يُغلق المنفذ العام عندما يطبّق العميل التغيير. يمكنك إضافة المدخل من جديد.')}
       />
       {log && (
         <RecordLog

@@ -1007,6 +1007,9 @@ pub fn cli_main() -> i32 {
                 0
             }
         }
-        Err(_) => 75,
+        Err(e) => {
+            eprintln!("{e}");
+            75
+        }
     }
 }

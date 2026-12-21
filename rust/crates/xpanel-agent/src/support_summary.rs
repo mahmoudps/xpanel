@@ -155,6 +155,7 @@ mod tests {
             has_drift: true,
             manifest_missing: false,
             generation_id: Some(7),
+            managed_files: 3,
             items: vec![item("missing"), item("content_mismatch"), item("missing")],
         };
         assert_eq!(

@@ -608,6 +608,30 @@ pub fn site_zone_id(site_name: &str) -> String {
     sha256_hex(site_name.as_bytes())[..12].to_string()
 }
 
+/// The lines of a rule text that say something, each with whether it continues the one before it.
+/// A continued line is never a comment: the engine joins it to the line before it.
+fn modsec_rule_lines(text: &str) -> Vec<(bool, &str)> {
+    let mut lines = Vec::new();
+    let mut continued = false;
+    for line in text.split('\n').map(str::trim_end) {
+        let said = line.trim_start();
+        if !continued && (said.is_empty() || said.starts_with('#')) {
+            continue;
+        }
+        lines.push((continued, line));
+        continued = line.ends_with('\\');
+    }
+    lines
+}
+
+/// The rule text as the engine gets it, without its comments. A comment loads nothing, so a rule set
+/// may name any directive there. Yet inside an open quotation the engine reads a `#` line as a part
+/// of the rule, so what was not checked is not written either.
+pub fn modsec_rule_text(text: &str) -> String {
+    let lines = modsec_rule_lines(text).into_iter();
+    lines.map(|(_, line)| format!("{line}\n")).collect()
+}
+
 pub fn modsec_rule_problem(text: &str) -> Option<&'static str> {
     if text
         .replace("\r\n", "\n")
@@ -620,22 +644,25 @@ pub fn modsec_rule_problem(text: &str) -> Option<&'static str> {
     let fre = FORBIDDEN_RE.get_or_init(|| {
         Regex::new(r"(?im)\bexec:|@inspectFile\b|\bSec(?:RuleScript|RemoteRules\w*|AuditLog\w*|DebugLog\w*|DataDir|TmpDir|UploadDir|GeoLookupDb|GsbLookupDb|Unicode\w*|ChrootDir|Guardian\w*)\b|^\s*Include\b").unwrap()
     });
-    if fre.is_match(text) {
+    let lines = modsec_rule_lines(text);
+    let mut joined = String::new();
+    for line in lines.iter().map(|(_, line)| line.trim_start()) {
+        match line.strip_suffix('\\') {
+            Some(start) => joined.push_str(start),
+            None => joined.extend([line, "\n"]),
+        }
+    }
+    if fre.is_match(&joined) || lines.iter().any(|(_, line)| fre.is_match(line)) {
         return Some("forbidden_directive");
     }
     static DIR_RE: OnceLock<Regex> = OnceLock::new();
     let dre = DIR_RE.get_or_init(|| {
         Regex::new(r"^Sec(?:Rule|Action|Marker|ComponentSignature|DefaultAction|CollectionTimeout|RuleRemoveBy(?:Id|Tag|Msg)|RuleUpdate(?:ActionById|TargetBy(?:Id|Tag|Msg)))(?:\s|$)").unwrap()
     });
-    let mut continued = false;
-    for raw in text.split('\n') {
-        let line = raw.trim();
-        if !continued && !line.is_empty() && !line.starts_with('#') && !dre.is_match(line) {
-            return Some("unsupported_directive");
-        }
-        continued = line.ends_with('\\');
-    }
-    None
+    lines
+        .iter()
+        .any(|(continued, line)| !continued && !dre.is_match(line.trim_start()))
+        .then_some("unsupported_directive")
 }
 
 pub fn modsec_rule_ids(text: &str) -> Vec<u32> {
@@ -759,11 +786,19 @@ pub fn render_waf_http(
         if let Some(crs) = &m.crs_dir {
             assert_safe_abs_path(crs, "OWASP CRS directory")?;
         }
-        lines.push("modsecurity on;".to_string());
+        // Each hosted site turns the engine on for itself: the panel's own listeners share this
+        // nginx, and their requests (file saves, SQL) must not pass through the rules.
         lines.push(format!("modsecurity_rules_file {MODSEC_MAIN_PATH};"));
     }
     Ok(format!("{}\n", lines.join("\n")))
 }
+
+/// A body the engine read only in part is not a malformed one. The rules it skips then are the
+/// "body could not be parsed" checks of the packaged settings and of the OWASP set. It comes first:
+/// a rule can only skip rules that load after it.
+const LARGE_BODY_RULE: &str = "SecRule INBOUND_DATA_ERROR \"@eq 1\" \"id:430100,phase:2,pass,nolog,\
+ctl:ruleRemoveById=200002,ctl:ruleRemoveById=200003,ctl:ruleRemoveById=200004,\
+ctl:ruleRemoveById=920130,ctl:ruleRemoveById=920140\"";
 
 pub fn render_modsecurity_main(m: &ModsecuritySettings) -> Result<RenderedFile> {
     assert_safe_abs_path(&m.engine_conf, "ModSecurity engine config")?;
@@ -772,26 +807,32 @@ pub fn render_modsecurity_main(m: &ModsecuritySettings) -> Result<RenderedFile> 
     }
     let mut lines = vec![
         "# Managed by xPanel: ModSecurity rules for Nginx".to_string(),
+        LARGE_BODY_RULE.to_string(),
         format!("Include {}", m.engine_conf),
     ];
-    match m.rule_engine {
-        Some(ModsecurityRuleEngine::On) => lines.push("SecRuleEngine On".to_string()),
-        Some(ModsecurityRuleEngine::DetectionOnly) => {
-            lines.push("SecRuleEngine DetectionOnly".to_string())
-        }
-        None => {}
-    }
+    let engine = match m.rule_engine {
+        ModsecurityRuleEngine::On => "On",
+        ModsecurityRuleEngine::DetectionOnly => "DetectionOnly",
+    };
     lines.extend([
+        format!("SecRuleEngine {engine}"),
+        // nginx holds the upload limit of each site. The packaged limit would refuse every larger
+        // body; now the engine reads that much of it and lets the rest pass.
+        "SecRequestBodyLimitAction ProcessPartial".to_string(),
+        // The packaged setting reports this server to the ModSecurity project.
+        "SecStatusEngine Off".to_string(),
         "SecAuditEngine RelevantOnly".to_string(),
         "SecAuditLogType Serial".to_string(),
         "SecAuditLogFormat JSON".to_string(),
         "SecAuditLogParts ABHZ".to_string(),
         format!("SecAuditLog {MODSEC_AUDIT_LOG}"),
     ]);
-    if let Some(crs) = &m.crs_dir {
+    // A rule set with every file off loads nothing, its setup included: another set then may.
+    let crs_used = m.crs_files.as_ref().is_none_or(|files| !files.is_empty());
+    if let (Some(crs), Some(setup), true) = (&m.crs_dir, &m.crs_setup, crs_used) {
         lines.push(format!(
             "Include {}",
-            assert_include_glob(&format!("{crs}/crs-setup.conf"), "include path")?
+            assert_include_glob(setup, "include path")?
         ));
         if let Some(files) = &m.crs_files {
             for name in files {
@@ -809,9 +850,17 @@ pub fn render_modsecurity_main(m: &ModsecuritySettings) -> Result<RenderedFile> 
         }
     }
     if let Some(vendors) = &m.vendor_files {
+        let mut named = "";
         for vf in vendors {
             let v = safe_rule_file(&vf.vendor)?;
             let f = safe_rule_file(&vf.file)?;
+            if named != v {
+                // An update may change the rules and keep every file name. Only a changed file makes
+                // nginx test and load them.
+                let digest = vf.archive_sha256.chars().filter(char::is_ascii_hexdigit);
+                lines.push(format!("# {v} {}", digest.collect::<String>()));
+                named = v;
+            }
             lines.push(format!(
                 "Include {}",
                 assert_include_glob(&format!("{MODSEC_VENDOR_DIR}/{v}/{f}"), "include path")?
@@ -837,12 +886,10 @@ pub fn render_modsecurity_custom_rules(rules: &[String]) -> Result<Option<Render
             return Err(invalid("ModSecurity rule", problem, "is not accepted"));
         }
     }
-    let mut lines = vec!["# Managed by xPanel: deployed custom rules".to_string()];
-    lines.extend(rules.iter().cloned());
-    lines.push(String::new());
+    let rules: String = rules.iter().map(|rule| modsec_rule_text(rule)).collect();
     Ok(Some(RenderedFile {
         path: MODSEC_CUSTOM_RULES_PATH.to_string(),
-        content: lines.join("\n"),
+        content: format!("# Managed by xPanel: deployed custom rules\n{rules}"),
         mode: 0o644,
     }))
 }
@@ -960,8 +1007,8 @@ pub fn render_waf_site(
         }
     };
     server.push(format!("client_max_body_size {body_size};"));
-    if modsecurity_present && p.modsecurity == Some(false) {
-        server.push("modsecurity off;".to_string());
+    if modsecurity_present && p.modsecurity != Some(false) {
+        server.push("modsecurity on;".to_string());
     }
     Ok(WafSiteRender { http, server })
 }
@@ -3085,6 +3132,74 @@ mod traffic_limit_tests {
             );
             assert!(site.http.iter().any(|line| line.contains("rate=5r/s")));
         }
+    }
+}
+
+#[cfg(test)]
+mod modsecurity_tests {
+    use super::*;
+
+    fn settings(crs_files: Option<Vec<String>>) -> ModsecuritySettings {
+        ModsecuritySettings {
+            engine_conf: "/etc/nginx/modsecurity.conf".to_owned(),
+            crs_dir: Some("/usr/share/modsecurity-crs".to_owned()),
+            crs_setup: Some("/etc/modsecurity/crs/crs-setup.conf".to_owned()),
+            rule_engine: ModsecurityRuleEngine::DetectionOnly,
+            crs_files,
+            vendor_files: None,
+            custom_rules: None,
+        }
+    }
+
+    #[test]
+    fn the_engine_runs_for_hosted_sites_only() {
+        let http = render_waf_http(None, Some(&settings(None))).unwrap();
+        assert!(http.contains(&format!("modsecurity_rules_file {MODSEC_MAIN_PATH};")));
+        // The panel's own listeners inherit what stands at the top level.
+        assert!(!http.contains("modsecurity on;"));
+        let site = |choice, present| {
+            let policy = WafSitePolicy {
+                modsecurity: choice,
+                ..Default::default()
+            };
+            render_waf_site("a.test", Some(&policy), Limit::Unlimited, present, 403)
+                .unwrap()
+                .server
+                .contains(&"modsecurity on;".to_owned())
+        };
+        assert!(site(None, true) && site(Some(true), true));
+        assert!(!site(Some(false), true) && !site(None, false));
+    }
+
+    #[test]
+    fn the_rules_load_in_the_order_the_engine_needs() {
+        let text = render_modsecurity_main(&settings(None)).unwrap().content;
+        let at = |part: &str| {
+            text.find(part)
+                .unwrap_or_else(|| panic!("{part} is missing"))
+        };
+        assert!(at("id:430100") < at("Include /etc/nginx/modsecurity.conf"));
+        assert!(at("Include /etc/nginx/modsecurity.conf") < at("SecRuleEngine DetectionOnly"));
+        assert!(at("crs-setup.conf") < at("/usr/share/modsecurity-crs/rules/*.conf"));
+        // With every file off the set's setup stays out too, so another edition can load its own.
+        let off = render_modsecurity_main(&settings(Some(vec![]))).unwrap();
+        assert!(!off.content.contains("crs"));
+    }
+
+    #[test]
+    fn a_vendor_update_with_the_same_file_names_changes_the_rendered_file() {
+        let of = |digest: &str| {
+            let file = |name: &str| crate::types::VendorRuleFile {
+                vendor: "owasp".to_owned(),
+                archive_sha256: digest.to_owned(),
+                file: name.to_owned(),
+            };
+            let mut settings = settings(None);
+            settings.vendor_files = Some(vec![file("a.conf"), file("b.conf")]);
+            render_modsecurity_main(&settings).unwrap().content
+        };
+        assert_ne!(of("aa"), of("bb"));
+        assert_eq!(of("aa").matches("# owasp aa\n").count(), 1);
     }
 }
 

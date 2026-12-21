@@ -888,7 +888,6 @@ pub fn mailbox_deliveries(lines: &str, mailbox: &str) -> (Vec<Value>, usize) {
                 "size": q.size,
                 "status": status,
                 "dsn": dsn,
-                "spamScore": Value::Null,
                 "otherRecipients": all - shown.len(),
                 "recipients": shown,
                 "events": events,

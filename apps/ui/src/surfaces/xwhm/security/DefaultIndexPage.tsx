@@ -1,10 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Eye, FileCode2, RefreshCw, RotateCcw } from 'lucide-react'
 import {
   Bdi,
   Button,
   CodeBlock,
-  ConfirmDialog,
   DataTable,
   Drawer,
   Field,
@@ -62,13 +61,15 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
   const domains = data?.domains ?? []
 
   const [activeDomain, setActiveDomain] = useState<string | null>(null)
+  const shownDomain = useRef<string | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detail, setDetail] = useState<DomainIndexDetail | null>(null)
   const [indexFilesText, setIndexFilesText] = useState('')
   const [previewLines, setPreviewLines] = useState<readonly string[] | null>(null)
-  const [confirmMode, setConfirmMode] = useState<'save' | 'reset' | null>(null)
+  const [busy, setBusy] = useState<'save' | 'reset' | null>(null)
 
   const openDomain = async (domainName: string) => {
+    shownDomain.current = domainName
     setActiveDomain(domainName)
     setDetail(null)
     setPreviewLines(null)
@@ -109,41 +110,70 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
     }
   }
 
-  const executeMutation = async () => {
-    if (!activeDomain || !detail || !confirmMode) return
-    if (confirmMode === 'save') {
-      const res = await apiPut<DomainIndexDetail>(
-        `/api/server/default-index/${encodeURIComponent(activeDomain)}`,
-        {
-          expectedRevision: detail.configuration.revision,
-          indexFiles: indexFilesText,
-          confirmation: activeDomain,
-        },
-      )
+  const saveIndexFiles = async (domain: string, expectedRevision: string, indexFiles: string) => {
+    const res = await apiPut<DomainIndexDetail>(`/api/server/default-index/${encodeURIComponent(domain)}`, {
+      expectedRevision,
+      indexFiles,
+      confirmation: domain,
+    })
+    // Undo can finish after another domain was opened; that domain's form stays as it is.
+    if (shownDomain.current === domain) {
       setDetail(res)
       setIndexFilesText(res.configuration.indexFiles.join(', '))
-      pushToast({
-        tone: 'ok',
-        title: text('Default index files saved', 'تم حفظ ملفات الفهرس الافتراضية'),
-        description: activeDomain,
+      setPreviewLines(null)
+    }
+    pushToast({
+      tone: 'ok',
+      title: text('Default index files saved', 'تم حفظ ملفات الفهرس الافتراضية'),
+      description: domain,
+    })
+  }
+
+  const reportFailure = (err: unknown) => {
+    const info = describeApiError(err, locale)
+    pushToast({
+      tone: info.unknownOutcome ? 'warn' : 'bad',
+      title: text('Could not update the index files', 'تعذر تحديث ملفات الفهرس'),
+      description: info.message,
+    })
+  }
+
+  const handleSave = async () => {
+    if (!activeDomain || !detail) return
+    setBusy('save')
+    try {
+      await saveIndexFiles(activeDomain, detail.configuration.revision, indexFilesText)
+    } catch (err) {
+      reportFailure(err)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleReset = async () => {
+    if (!activeDomain || !detail) return
+    const domain = activeDomain
+    const previous = detail.configuration.indexFiles.join(', ')
+    setBusy('reset')
+    try {
+      const res = await apiPost<DomainIndexDetail>(`/api/server/default-index/${encodeURIComponent(domain)}/reset`, {
+        expectedRevision: detail.configuration.revision,
+        confirmation: domain,
       })
-    } else {
-      const res = await apiPost<DomainIndexDetail>(
-        `/api/server/default-index/${encodeURIComponent(activeDomain)}/reset`,
-        {
-          expectedRevision: detail.configuration.revision,
-          confirmation: activeDomain,
-        },
-      )
       setDetail(res)
       setIndexFilesText(res.configuration.indexFiles.join(', '))
+      setPreviewLines(null)
       pushToast({
         tone: 'ok',
         title: text('Reset to default index order', 'تمت إعادة الترتيب الافتراضي للفهرس'),
-        description: activeDomain,
+        description: domain,
+        onUndo: () => saveIndexFiles(domain, res.configuration.revision, previous),
       })
+    } catch (err) {
+      reportFailure(err)
+    } finally {
+      setBusy(null)
     }
-    setPreviewLines(null)
   }
 
   const columns = useMemo<DataTableColumn<DefaultIndexDomainRow>[]>(
@@ -234,8 +264,9 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
               <Button
                 variant="ghost"
                 leadingIcon={<RotateCcw className="size-4" aria-hidden="true" />}
-                disabled={!detail.actions.reset}
-                onClick={() => setConfirmMode('reset')}
+                loading={busy === 'reset'}
+                disabled={!detail.actions.reset || busy !== null}
+                onClick={() => void handleReset()}
               >
                 {text('Reset defaults', 'إعادة الافتراضي')}
               </Button>
@@ -249,8 +280,9 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
               </Button>
               <Button
                 variant="primary"
-                disabled={!detail.actions.save}
-                onClick={() => setConfirmMode('save')}
+                loading={busy === 'save'}
+                disabled={!detail.actions.save || busy !== null}
+                onClick={() => void handleSave()}
               >
                 {text('Save index order', 'حفظ ترتيب الفهرس')}
               </Button>
@@ -301,26 +333,6 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
           </div>
         ) : null}
       </Drawer>
-
-      <ConfirmDialog
-        open={Boolean(confirmMode)}
-        onOpenChange={(open) => {
-          if (!open) setConfirmMode(null)
-        }}
-        title={
-          confirmMode === 'reset'
-            ? text('Reset default index files', 'إعادة ضبط ملفات الفهرس الافتراضية')
-            : text('Apply default index files', 'تطبيق ملفات الفهرس الافتراضية')
-        }
-        description={text(
-          'Type the domain name to confirm updating the web server directory index configuration.',
-          'اكتب اسم النطاق لتأكيد تحديث إعدادات فهرس الدليل على خادم الويب.',
-        )}
-        targetLabel={activeDomain ?? undefined}
-        requireTypedTarget
-        confirmLabel={confirmMode === 'reset' ? text('Reset', 'إعادة ضبط') : text('Apply', 'تطبيق')}
-        onConfirm={executeMutation}
-      />
     </SecurityPageShell>
   )
 }

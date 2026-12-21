@@ -111,7 +111,7 @@ interface PhpFunctionsResponse {
   readonly observation: { readonly application: 'applied' | 'drift' | 'no_sites'; readonly files: number; readonly matching: number }
 }
 
-/** Accounts whose login keeps the host view, each with a reason. */
+/** Accounts whose login keeps the host view, each with an optional note. */
 function JailExceptions({
   accounts,
   exceptions,
@@ -140,12 +140,12 @@ function JailExceptions({
             />
           )}
         </Field>
-        <Field label={text('Reason', 'السبب')}>
+        <Field label={text('Note (optional)', 'ملاحظة (اختيارية)')}>
           {({ id }) => <Input id={id} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />}
         </Field>
         <Button
           variant="secondary"
-          disabled={!username || !reason.trim()}
+          disabled={!username}
           onClick={() => {
             onChange([...exceptions, { username, reason: reason.trim() }])
             setUsername('')

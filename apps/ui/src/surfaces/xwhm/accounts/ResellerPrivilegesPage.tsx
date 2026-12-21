@@ -42,9 +42,9 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
   const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
     const [resRes, listRes] = await Promise.all([
       apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }),
-      apiGet<{ lists: readonly ResellerAclListRecord[] }>('/api/resellers/acl-lists', { signal }),
+      apiGet<{ aclLists: readonly ResellerAclListRecord[] }>('/api/resellers/acl-lists', { signal }),
     ])
-    return { resellers: resRes.resellers ?? [], aclLists: listRes.lists ?? [] }
+    return { resellers: resRes.resellers ?? [], aclLists: listRes.aclLists }
   })
   const resellers: readonly ResellerRecord[] = data?.resellers ?? []
   const aclLists: readonly ResellerAclListRecord[] = data?.aclLists ?? []
@@ -448,7 +448,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
         open={deleteListTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteListTarget(null) }}
         title={bi(locale, 'Delete privilege list', 'حذف قائمة الصلاحيات')}
-        description={bi(locale, 'Resellers keep their current privileges.', 'يحتفظ الموزعون بصلاحياتهم الحالية.')}
+        description={bi(locale, 'The list is deleted and this cannot be undone. Resellers keep their current privileges.', 'تُحذف القائمة ولا يمكن التراجع. يحتفظ الموزعون بصلاحياتهم الحالية.')}
         targetLabel={deleteListTarget?.name}
         destructive
         confirmLabel={t('common.delete')}

@@ -621,7 +621,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         open={deleteTplTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTplTarget(null) }}
         title={bi(locale, 'Delete template', 'حذف القالب')}
-        description={bi(locale, 'Existing accounts keep their DNS records.', 'تحتفظ الحسابات الحالية بسجلات DNS الخاصة بها.')}
+        description={bi(locale, 'The template is deleted and this cannot be undone. Existing accounts keep their DNS records.', 'يُحذف القالب ولا يمكن التراجع. تحتفظ الحسابات الحالية بسجلات DNS الخاصة بها.')}
         targetLabel={deleteTplTarget?.name}
         destructive
         confirmLabel={t('common.delete')}
@@ -639,7 +639,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         open={deleteSkelTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteSkelTarget(null) }}
         title={bi(locale, 'Remove skeleton file', 'إزالة ملف القالب الأولي')}
-        description={bi(locale, 'Future accounts will no longer receive this file.', 'لن تتلقى الحسابات المستقبلية هذا الملف.')}
+        description={bi(locale, 'New accounts no longer get this file. Existing accounts keep their copy. This cannot be undone.', 'لن تحصل الحسابات الجديدة على هذا الملف، وتحتفظ الحسابات الحالية بنسختها. لا يمكن التراجع.')}
         targetLabel={deleteSkelTarget?.path}
         destructive
         confirmLabel={t('common.delete')}

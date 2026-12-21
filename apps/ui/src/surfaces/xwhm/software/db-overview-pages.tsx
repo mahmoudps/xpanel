@@ -686,7 +686,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
         open={confirmRepair}
         onOpenChange={setConfirmRepair}
         title={bi(locale, 'Run REPAIR TABLE?', 'تنفيذ REPAIR TABLE؟')}
-        description={bi(locale, 'Repair modifies table storage files on disk. Ensure backups exist first.', 'تُعدل عملية الإصلاح ملفات التخزين على القرص. تأكد من وجود نسخة احتياطية أولاً.')}
+        description={bi(locale, 'The tables are locked and their files are rewritten. Damaged rows can be lost. This cannot be undone, so back up the database first.', 'تُقفل الجداول وتُعاد كتابة ملفاتها، وقد تُفقد صفوف تالفة. لا يمكن التراجع، لذا انسخ قاعدة البيانات أولًا.')}
         targetLabel={maintDb}
         destructive
         confirmLabel={bi(locale, 'Repair tables', 'إصلاح الجداول')}
@@ -968,8 +968,8 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
         title={bi(locale, 'Push access hosts to every account?', 'تطبيق مضيفي الوصول على جميع الحسابات؟')}
         description={bi(
           locale,
-          'Every active account database user gains grants for these hosts and firewall port 3306 opens to them.',
-          'سيحصل كل مستخدم قاعدة بيانات في الحسابات النشطة على صلاحيات لهذه العناوين وسيُفتح المنفذ 3306 في الجدار الناري لها.',
+          'Every active account database user can connect from these hosts, and firewall port 3306 opens to them. There is no single step back: you remove the access again for each account.',
+          'يستطيع كل مستخدم قاعدة بيانات في الحسابات النشطة الاتصال من هذه العناوين، ويُفتح لها المنفذ 3306 في الجدار الناري. لا يوجد تراجع بخطوة واحدة: تُزال الصلاحية لكل حساب على حدة.',
         )}
         destructive
         confirmLabel={bi(locale, 'Push hosts', 'تطبيق العناوين')}
@@ -1204,8 +1204,8 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
         }
         description={bi(
           locale,
-          'The selected MariaDB thread will receive a KILL signal and re-verification will run immediately.',
-          'ستتلقى الجلسة المحددة إشارة إنهاء مع التحقق الفوري من النتيجة.',
+          'The program using it gets an error and its unfinished work is lost. This cannot be undone.',
+          'يتلقى البرنامج الذي يستخدمها خطأً ويُفقد عمله غير المكتمل. لا يمكن التراجع.',
         )}
         targetLabel={killTarget ? `${killTarget.row.id} (${killTarget.row.user})` : undefined}
         destructive

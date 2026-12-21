@@ -133,7 +133,7 @@ export function MailingListsSection() {
           {problem && <ErrorState message={problem.message} />}
           <Field label={bi(locale, 'New password', 'كلمة المرور الجديدة')} hint={bi(locale, 'At least 8 characters.', '8 أحرف على الأقل.')} required>
             {({ id, describedBy }) => (
-              <Input id={id} aria-describedby={describedBy} type="password" autoComplete="new-password" minLength={8} technicalLtr value={password} onChange={(event) => setPassword(event.target.value)} />
+              <Input id={id} aria-describedby={describedBy} type="password" autoComplete="new-password" minLength={8} technicalLtr value={password} onChange={(event) => setPassword(event.target.value)} onGenerate={setPassword} />
             )}
           </Field>
         </form>

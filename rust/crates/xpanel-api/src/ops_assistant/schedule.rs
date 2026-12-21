@@ -160,6 +160,8 @@ pub(super) async fn condition(
             let view = dispatch::host(state, actor, "/host/service-manager", None).await?;
             Ok(dispatch::failed_service(&view, &id["restart:".len()..]))
         }
+        // Without a provider there is nobody to ask, so the timer records nothing.
+        "hermes-review" => Ok(crate::assistant::hermes_provider(state).await.is_some()),
         _ => Ok(trigger(action) == "scheduled"),
     }
 }
@@ -265,6 +267,7 @@ pub(super) async fn cycle(
             };
             changed |= trigger == "condition";
             match perform(state, &actor, book, action, plan, None).await {
+                Ok(result) if result["status"] == "unavailable" => unavailable_count += 1,
                 Ok(result) => {
                     executed += 1;
                     if result["decision"] == "executed" {
@@ -322,7 +325,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scheduled_evidence_precedes_local_inference_and_conditional_recovery() {
+    fn scheduled_evidence_precedes_the_review_and_conditional_recovery() {
         for id in [
             "mail-check",
             "linux-health",

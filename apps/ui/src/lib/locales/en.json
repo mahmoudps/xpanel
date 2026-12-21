@@ -1,7 +1,6 @@
 {
   "common": {
     "discard": "Discard",
-    "typeTarget": "Type the target shown above to confirm",
     "appName": "xPanel",
     "save": "Save",
     "cancel": "Cancel",
@@ -44,7 +43,8 @@
     "details": "Details",
     "skipToContent": "Skip to main content",
     "showPassword": "Show password",
-    "hidePassword": "Hide password"
+    "hidePassword": "Hide password",
+    "generatePassword": "Generate a strong password"
   },
   "softwareCenter": {
     "choose": "Choose packages",
@@ -60,9 +60,8 @@
     "verifying": "Verifying…",
     "cancelling": "Cancellation requested",
     "logs": "Logs",
-    "cancelTitle": "Cancel this package job?",
+    "cancelFailed": "Could not cancel the job",
     "cancelBody": "A running package manager may finish the current transaction. Check the final result and installed versions.",
-    "stop": "Request cancellation",
     "logDescription": "Recent package events. Percentages apply to the current phase.",
     "stale": "Could not refresh the data. Check the current state before making changes.",
     "emptyLog": "No package events yet.",
@@ -537,7 +536,7 @@
     "domain": "Domain for",
     "filesOnly": "Files only",
     "review": "Review transfer plan",
-    "confirm": "Approve and fetch",
+    "confirm": "Fetch accounts",
     "explain": "Accounts will be fetched in the order shown. Review the archives separately before creating accounts here.",
     "incomplete": "The transfer plan is incomplete. Inspect the source again.",
     "started": "Archive fetch started",
@@ -743,7 +742,7 @@
     },
     "applyChanges": "Apply changes ({count})",
     "revertTitle": "Revert the last tuning?",
-    "revertDescription": "Every value the last tuning changed goes back to what it was before. If any of them changed since, nothing is reverted.",
+    "revertDescription": "Every value the last tuning changed goes back to what it was before. If any of them changed since, nothing is reverted. You can tune the server again.",
     "profileUnavailable": "The server profile could not be read",
     "fact": {
       "cores": "CPU cores",
@@ -881,7 +880,7 @@
     "revoke": "Revoke",
     "revoked": "API token revoked",
     "revokeTitle": "Revoke API token",
-    "revokeBody": "Revoke the token \"{name}\" now? Anything that uses it stops working.",
+    "revokeBody": "Revoke the token \"{name}\" now? Anything that uses it stops working. This cannot be undone.",
     "emptyTitle": "No API tokens yet",
     "emptyBody": "Create a token for a script, a billing system or an AI agent. It never reaches more than you do.",
     "secretTitle": "Your new API token",
@@ -1051,8 +1050,7 @@
     "connection": "Provider and access key",
     "enable": "Enable the server assistant",
     "stopHint": "Turning this off and saving stops new tasks and interrupts active tasks at the next step.",
-    "hermes": "Hermes asks this provider first",
-    "hermesHint": "Each review sends load, memory, disk, service and mail figures with the names of the permitted actions. Log text, files and account names stay on this server. If the provider does not answer, the local model reviews instead.",
+    "hermesHint": "Hermes reviews use this provider within the limits below. Each one sends load, memory, disk, service and mail figures with the names of the permitted actions. Log text, files and account names stay on this server.",
     "provider": "Provider",
     "model": "Model",
     "price": "USD per million tokens, input {input} and output {output}.",

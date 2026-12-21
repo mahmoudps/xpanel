@@ -15,19 +15,11 @@ import { useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { SecurityCheckItem, WorkspacePageProps } from './types.ts'
 
-interface SecurityWorkspaceResp {
-  readonly checkedAt: string
-  readonly configuration: {
-    readonly state: string
-    readonly panelPort?: number
-    readonly sshPort?: number
-    readonly engine?: string
+interface SshResp {
+  readonly settings: {
+    readonly passwordAuth: boolean
+    readonly rootLogin: string
   }
-  readonly checks: readonly {
-    readonly id: string
-    readonly state: 'observed-ok' | 'attention' | 'unavailable'
-    readonly value: string | null
-  }[]
 }
 
 interface OverviewResp {
@@ -37,8 +29,6 @@ interface OverviewResp {
       readonly checkedAccounts: number
       readonly gaps: readonly string[]
     }
-    readonly nginxTest?: { readonly ok: boolean }
-    readonly apacheTest?: { readonly ok: boolean }
   } | null
   readonly driftCount: number | null
 }
@@ -76,8 +66,8 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
 
   const { data, loading, error, reload: loadData } = useLiveResource(
     async (signal) => {
-      const [wsRes, ovRes, fwRes, wafRes, flRes, accRes, abRes] = await Promise.allSettled([
-        apiGet<SecurityWorkspaceResp>('/api/security/workspace', { signal }),
+      const [sshRes, ovRes, fwRes, wafRes, flRes, accRes, abRes] = await Promise.allSettled([
+        apiGet<SshResp>('/api/server/ssh', { signal }),
         apiGet<OverviewResp>('/api/server/overview', { signal }),
         apiGet<FirewallResp>('/api/firewall', { signal }),
         apiGet<WafResp>('/api/server/sec/waf', { signal }),
@@ -85,10 +75,10 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
         apiGet<AccessSummaryResp>('/api/server/security/access-summary', { signal }),
         apiGet<SshAutobanResp>('/api/server/sec/ssh-autoban', { signal }),
       ])
-      if (wsRes.status === 'rejected' && ovRes.status === 'rejected') throw wsRes.reason
+      if (sshRes.status === 'rejected' && ovRes.status === 'rejected') throw sshRes.reason
       const value = <T,>(res: PromiseSettledResult<T>): T | null => (res.status === 'fulfilled' ? res.value : null)
       return {
-        secWs: value(wsRes),
+        ssh: value(sshRes),
         overview: value(ovRes),
         firewall: value(fwRes),
         waf: value(wafRes),
@@ -98,7 +88,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       }
     },
   )
-  const secWs = data?.secWs ?? null
+  const ssh = data?.ssh ?? null
   const overview = data?.overview ?? null
   const firewall = data?.firewall ?? null
   const waf = data?.waf ?? null
@@ -109,24 +99,22 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
   const checks = useMemo<SecurityCheckItem[]>(() => {
     const list: SecurityCheckItem[] = []
 
-    // SSH checks from /api/security/workspace
-    const sshMap = new Map((secWs?.checks ?? []).map((c) => [c.id, c]))
-    const sshSvc = sshMap.get('ssh-service')
-    const sshPwd = sshMap.get('ssh-password')
-    const sshRoot = sshMap.get('ssh-root-login')
+    // The sshd settings the panel applies (/api/server/ssh).
+    const passwordAuth = ssh?.settings.passwordAuth
+    const rootLogin = ssh?.settings.rootLogin
 
     list.push({
       id: 'ssh-password',
       title: text('SSH password authentication', 'المصادقة بكلمة المرور عبر SSH'),
       category: 'ssh',
-      status: sshPwd?.state === 'observed-ok' ? 'ok' : sshPwd?.state === 'attention' ? 'warn' : 'info',
+      status: passwordAuth === false ? 'ok' : passwordAuth === true ? 'warn' : 'info',
       summary:
-        sshPwd?.state === 'observed-ok'
+        passwordAuth === false
           ? text('Password authentication is disabled; key-based SSH is enforced.', 'تم تعطيل تسجيل الدخول بكلمة مرور؛ المصادقة بالمفتاح مفعّلة.')
-          : sshPwd?.state === 'attention'
+          : passwordAuth === true
             ? text('Password authentication is enabled on sshd. Prefer SSH keys.', 'المصادقة بكلمة مرور مفعّلة على sshd. يُفضّل الاقتصار على المفاتيح.')
             : text('Host SSH observation pending or unavailable.', 'ملاحظة SSH من المضيف قيد الانتظار أو غير متاحة.'),
-      observed: sshPwd?.value ?? (sshSvc?.value ?? null),
+      observed: passwordAuth === undefined ? null : passwordAuth ? 'yes' : 'no',
       route: '/whm/security/ssh',
     })
 
@@ -134,14 +122,14 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       id: 'ssh-root',
       title: text('SSH root login policy', 'سياسة دخول root عبر SSH'),
       category: 'ssh',
-      status: sshRoot?.state === 'observed-ok' ? 'ok' : sshRoot?.state === 'attention' ? 'bad' : 'info',
+      status: rootLogin === undefined ? 'info' : rootLogin === 'yes' ? 'bad' : 'ok',
       summary:
-        sshRoot?.state === 'observed-ok'
+        rootLogin !== undefined && rootLogin !== 'yes'
           ? text('Direct root password sign-in is restricted.', 'تم تقييد دخول root المباشر بكلمة المرور.')
-          : sshRoot?.state === 'attention'
+          : rootLogin === 'yes'
             ? text('Direct root password sign-in is permitted; restrict to prohibit-password or no.', 'دخول root بكلمة مرور مسموح به؛ يُنصح بتقييده.')
             : text('Root login policy observation unavailable.', 'ملاحظة سياسة دخول root غير متاحة.'),
-      observed: sshRoot?.value ?? null,
+      observed: rootLogin ?? null,
       route: '/whm/security/ssh',
     })
 
@@ -265,7 +253,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
     })
 
     return list
-  }, [secWs, overview, firewall, waf, flood, accessSummary, autoban, text, formatNum])
+  }, [ssh, overview, firewall, waf, flood, accessSummary, autoban, text, formatNum])
 
   const filtered = useMemo(() => {
     if (statusFilter === 'all') return checks

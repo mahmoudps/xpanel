@@ -22,7 +22,6 @@ import {
   ApplicationBadge,
   EmailPageShell,
   extractDomainList,
-  generateStrongPassword,
   getErrorDetail,
   LtrCode,
   useEmailTx,
@@ -64,11 +63,6 @@ interface ListModerationView {
   readonly policy: ListPolicy
   readonly revision: string
   readonly gated: boolean
-  readonly host: {
-    readonly state: 'connected' | 'not-connected' | 'unverified'
-    readonly ready: boolean | null
-    readonly active: boolean | null
-  }
 }
 
 interface HeldQueueRow {
@@ -765,21 +759,17 @@ export function MailingListsPage(props: WorkspacePageProps) {
         <form id="list-pw-form" className="ds-form" onSubmit={e => { void handleSavePassword(e) }}>
           <Field label={tx('New administrator password', 'كلمة مرور المدير الجديدة')} required>
             {({ id }) => (
-              <div className="space-y-2">
-                <Input
-                  id={id}
-                  type="password"
-                  allowPasswordToggle
-                  technicalLtr
-                  minLength={8}
-                  value={pwValue}
-                  onChange={e => setPwValue(e.target.value)}
-                  required
-                />
-                <Button variant="ghost" size="sm" onClick={() => setPwValue(generateStrongPassword())}>
-                  {tx('Generate strong password', 'توليد كلمة مرور قوية')}
-                </Button>
-              </div>
+              <Input
+                id={id}
+                type="password"
+                technicalLtr
+                minLength={8}
+                value={pwValue}
+                onChange={e => setPwValue(e.target.value)}
+                autoComplete="new-password"
+                required
+                onGenerate={setPwValue}
+              />
             )}
           </Field>
           {pwError && <ErrorState message={pwError} />}
@@ -793,9 +783,8 @@ export function MailingListsPage(props: WorkspacePageProps) {
           if (!open) setDeleteTarget(null)
         }}
         title={tx('Delete mailing list', 'حذف القائمة البريدية')}
-        description={tx('Subscribers and moderation policy for this list will be permanently removed.', 'سيتم حذف المشتركين وسياسة الإشراف لهذه القائمة نهائياً.')}
+        description={tx('The list, its subscribers and its moderation settings are deleted, and its address stops working. This cannot be undone.', 'تُحذف القائمة ومشتركوها وإعدادات الإشراف، ويتوقف عنوانها عن العمل. لا يمكن التراجع.')}
         targetLabel={deleteTarget?.address}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

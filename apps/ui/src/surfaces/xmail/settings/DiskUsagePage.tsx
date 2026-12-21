@@ -100,13 +100,11 @@ export function DiskUsagePage(props: WorkspacePageProps) {
   const [executing, setExecuting] = useState(false)
   const [cleanupError, setCleanupError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [preview, setPreview] = useState<CleanupPreviewView | null>(null)
-  const [purgeConfirmText, setPurgeConfirmText] = useState('')
 
   const openCleanupFor = (folderName: string) => {
     setSelectedFolder(folderName)
     setPreview(null)
     setCleanupError(null)
-    setPurgeConfirmText('')
     setCleanupOpen(true)
   }
 
@@ -140,7 +138,6 @@ export function DiskUsagePage(props: WorkspacePageProps) {
     if (previewing || executing || !selectedFolder) return
     setCleanupError(null)
     setPreview(null)
-    setPurgeConfirmText('')
 
     let criteria: ReturnType<typeof buildCriteria>
     try {
@@ -339,9 +336,6 @@ export function DiskUsagePage(props: WorkspacePageProps) {
     },
   ], [locale, t, view?.trash])
 
-  const purgeNeedsConfirm = Boolean(preview?.isTrash)
-  const purgeConfirmed = !purgeNeedsConfirm || purgeConfirmText.trim() === preview?.folder
-
   return (
     <div className="space-y-6">
       <PageHeader
@@ -404,7 +398,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
               <Button
                 variant={preview.isTrash ? 'danger' : 'primary'}
                 loading={executing}
-                disabled={executing || !purgeConfirmed}
+                disabled={executing}
                 onClick={() => {
                   void handleExecuteCleanup()
                 }}
@@ -515,25 +509,9 @@ export function DiskUsagePage(props: WorkspacePageProps) {
                     </p>
                   )}
                   {preview.isTrash && preview.batch.count > 0 && (
-                    <Field
-                      label={bi(
-                        locale,
-                        `Type "${preview.folder}" to confirm permanent deletion`,
-                        `اكتب "${preview.folder}" لتأكيد الحذف النهائي`,
-                      )}
-                      required
-                    >
-                      {({ id }) => (
-                        <Input
-                          id={id}
-                          value={purgeConfirmText}
-                          onChange={e => setPurgeConfirmText(e.target.value)}
-                          placeholder={preview.folder}
-                          technicalLtr
-                          disabled={executing}
-                        />
-                      )}
-                    </Field>
+                    <p className="text-[13px] leading-[20px] text-bad">
+                      {bi(locale, 'These messages are deleted for good. This cannot be undone.', 'تُحذف هذه الرسائل نهائيًا، ولا يمكن التراجع.')}
+                    </p>
                   )}
                 </div>
               </CardBody>

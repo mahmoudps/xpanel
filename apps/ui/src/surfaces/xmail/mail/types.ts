@@ -48,12 +48,12 @@ export interface MailFolderCount {
   readonly unread: number
 }
 
+/** A saved filter of the mailbox, as the filters page keeps it. */
 export interface MailRuleSummary {
   readonly id: string
-  readonly name: string
-  readonly condition: string
-  readonly action: string
-  readonly enabled: boolean
+  readonly name: string | null
+  readonly enabled: boolean | null
+  readonly conditions: readonly { readonly field: string; readonly headerName?: string; readonly comparator: string; readonly value: string }[]
 }
 
 export interface MailboxPreferenceFields {
@@ -71,9 +71,10 @@ export interface WebmailContextPayload {
   readonly folderCounts: readonly MailFolderCount[] | null
   readonly vacationEnabled: boolean | null
   readonly sieveRules: readonly MailRuleSummary[] | null
-  readonly identityDkim: string | null
-  readonly identitySpf: string | null
-  readonly identitySize: string | null
+  /** OpenDKIM signs mail from the mailbox's domain; null when the host cannot say. */
+  readonly identityDkim: boolean | null
+  /** The domain's zone here publishes SPF and DMARC; null when no zone here holds it. */
+  readonly identitySpf: boolean | null
   readonly identitySizeBytes: number | null
   readonly preferences: MailboxPreferenceFields | null
   readonly mailListFailed?: boolean
@@ -248,7 +249,6 @@ export interface MailFolderMutationResponse {
   readonly outcome: 'confirmed' | 'unknown'
   readonly stateChanged: boolean
   readonly verificationRequired?: true
-  readonly serverCode: string | null
   readonly view: MailFolderListView
 }
 

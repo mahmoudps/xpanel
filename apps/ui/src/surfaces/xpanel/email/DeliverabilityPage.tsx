@@ -525,8 +525,8 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
         onOpenChange={open => { if (!open) setPending([]) }}
         title={reviewLabel + ' (' + pending.length + ')'}
         description={tx(
-          'Only the listed domains will change. This replaces the DKIM record for the server’s selector and adds missing SPF and DMARC records. The new DMARC policy requests quarantine and could affect legitimate mail. Check all sending services before applying. A missing zone will be created locally. External DNS providers need separate updates.',
-          'سيقتصر التعديل على النطاقات المدرجة. سيُستبدل سجل DKIM الخاص بمفتاح الخادم، وتُضاف سجلات SPF وDMARC المفقودة. تطلب سياسة DMARC الجديدة عزل الرسائل المخالفة، وقد يؤثر ذلك في رسائل سليمة. تحقّق من جميع جهات الإرسال قبل التطبيق. ستُنشأ منطقة DNS محلية إذا لم توجد. حدّث السجلات لدى مزوّد DNS الخارجي بشكل منفصل.',
+          'Only the listed domains will change. This replaces the DKIM record for the server’s selector and adds missing SPF and DMARC records. The new DMARC policy requests quarantine and could affect legitimate mail. Check all sending services before applying. A missing zone will be created locally. External DNS providers need separate updates. The replaced records do not come back automatically.',
+          'سيقتصر التعديل على النطاقات المدرجة. سيُستبدل سجل DKIM الخاص بمفتاح الخادم، وتُضاف سجلات SPF وDMARC المفقودة. تطلب سياسة DMARC الجديدة عزل الرسائل المخالفة، وقد يؤثر ذلك في رسائل سليمة. تحقّق من جميع جهات الإرسال قبل التطبيق. ستُنشأ منطقة DNS محلية إذا لم توجد. حدّث السجلات لدى مزوّد DNS الخارجي بشكل منفصل. لا تعود السجلات المستبدلة تلقائيًا.',
         )}
         targetLabel={pending.map(row => row.domain).join(', ')}
         confirmLabel={tx('Apply DNS changes', 'تطبيق تغييرات DNS')}

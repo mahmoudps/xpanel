@@ -666,8 +666,8 @@ export function SshPage(props: WorkspacePageProps) {
         }}
         title={text('Remove root SSH key', 'إزالة مفتاح SSH لحساب root')}
         description={text(
-          'Ensure another key remains active before removing this root credential.',
-          'تأكد من بقاء مفتاح آخر نشط قبل إزالة بيانات الاعتماد هذه.',
+          'Whoever uses this key can no longer sign in as root. Keep another working key. This cannot be undone, but you can add the key again.',
+          'لن يتمكن من يستخدم هذا المفتاح من الدخول بحساب root. أبقِ مفتاحًا آخر يعمل. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.',
         )}
         targetLabel={removeKeyTarget?.fingerprint}
         destructive

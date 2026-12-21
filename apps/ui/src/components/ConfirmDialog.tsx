@@ -1,12 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../lib/api-client.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Bdi } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { Dialog } from './Dialog.tsx'
 import { ErrorState } from './ErrorState.tsx'
-import { Field } from './Field.tsx'
-import { Input } from './Input.tsx'
 
 export interface ConfirmDialogProps {
   readonly open: boolean
@@ -14,14 +12,9 @@ export interface ConfirmDialogProps {
   readonly title: string
   readonly description: string
   readonly targetLabel?: string
-  readonly requireTypedTarget?: boolean
   readonly confirmLabel?: string
   readonly destructive?: boolean
   readonly onConfirm: () => Promise<void> | void
-}
-
-export function confirmationMatches(required: boolean, target: string | undefined, typed: string): boolean {
-  return !required || (Boolean(target?.trim()) && typed === target)
 }
 
 export function requiresReview(error: unknown): boolean {
@@ -38,15 +31,12 @@ function Confirmation({
   title,
   description,
   targetLabel,
-  requireTypedTarget = false,
   confirmLabel,
   destructive = false,
   onConfirm,
 }: ConfirmDialogProps) {
   const { t } = useI18n()
-  const targetId = useId()
   const active = useRef(true)
-  const [typed, setTyped] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<{ readonly message: string; readonly unknownOutcome: boolean } | null>(null)
 
@@ -55,8 +45,7 @@ function Confirmation({
     return () => { active.current = false }
   }, [])
 
-  const hasTarget = Boolean(targetLabel?.trim())
-  const canConfirm = !pending && !error?.unknownOutcome && confirmationMatches(requireTypedTarget, targetLabel, typed)
+  const canConfirm = !pending && !error?.unknownOutcome
 
   const handleConfirm = async () => {
     if (!canConfirm) return
@@ -85,7 +74,7 @@ function Confirmation({
         <>
           <Button
             variant="secondary"
-            data-dialog-initial={requireTypedTarget && hasTarget ? undefined : true}
+            data-dialog-initial
             onClick={() => onOpenChange(false)}
             disabled={pending}
           >
@@ -105,28 +94,10 @@ function Confirmation({
       }
     >
       <div className="space-y-4">
-        {hasTarget && (
-          <div id={targetId} className="rounded-control bg-subtle border border-line px-3 py-2 text-[13px] leading-(--ds-lh-13) font-mono text-text">
+        {targetLabel?.trim() && (
+          <div className="rounded-control bg-subtle border border-line px-3 py-2 text-[13px] leading-(--ds-lh-13) font-mono text-text">
             <Bdi className="whitespace-pre-wrap wrap-anywhere">{targetLabel}</Bdi>
           </div>
-        )}
-        {requireTypedTarget && !hasTarget && <ErrorState message={t('common.unavailable')} />}
-        {requireTypedTarget && hasTarget && (
-          <Field label={t('common.typeTarget')} required>
-            {({ id }) => (
-              <Input
-                id={id}
-                value={typed}
-                onChange={(e) => setTyped(e.target.value)}
-                disabled={pending || error?.unknownOutcome}
-                aria-describedby={targetId}
-                autoComplete="off"
-                required
-                technicalLtr
-                data-dialog-initial
-              />
-            )}
-          </Field>
         )}
         {pending && <p role="status" className="text-[13px] text-text-2">{t('common.pending')}</p>}
         {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}

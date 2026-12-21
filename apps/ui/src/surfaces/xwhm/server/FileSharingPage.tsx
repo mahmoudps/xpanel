@@ -443,7 +443,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
           if (!open) setRevokeTarget(null)
         }}
         title={bi(locale, 'Revoke share link', 'إلغاء رابط المشاركة')}
-        description={bi(locale, 'Immediately invalidates the download token.', 'سيؤدي هذا إلى إبطال رمز التحميل فوراً.')}
+        description={bi(locale, 'The link stops working at once for everyone who has it. This cannot be undone.', 'يتوقف الرابط فورًا لكل من يملكه. لا يمكن التراجع.')}
         targetLabel={revokeTarget?.file}
         destructive
         confirmLabel={bi(locale, 'Revoke', 'إلغاء')}

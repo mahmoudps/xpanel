@@ -7,6 +7,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CodeBlock,
   ConfirmDialog,
   DataTable,
   Dialog,
@@ -22,6 +23,7 @@ import {
 } from '../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../lib/api-client.ts'
 import { formatDateTime, toAsciiDigits } from '../lib/formatters.ts'
+import { useAuth } from '../lib/auth-context.tsx'
 import { useI18n } from '../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../lib/live-resource.ts'
 
@@ -68,6 +70,143 @@ function useText() {
     [pushToast, t, text],
   )
   return { locale, t, text, pushToast, failed }
+}
+
+interface TotpSetup {
+  readonly secret: string
+  readonly qrCodeSvg?: string
+  readonly recoveryCodes: readonly string[]
+}
+
+/** The signed-in user's own authenticator app: set up, confirm with a first code, switch off. */
+export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promise<unknown> }) {
+  const { t, text, pushToast, failed } = useText()
+  const { me, refreshSession } = useAuth()
+  const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
+  const [setup, setSetup] = useState<TotpSetup | null>(null)
+  const [busy, setBusy] = useState(false)
+  const enabled = me?.totpEnabled ?? false
+  const unavailable = (me?.mfaMode ?? 'disabled') === 'disabled'
+
+  const send = async (e: FormEvent, action: () => Promise<void>) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      await action()
+    } catch (err) {
+      failed(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const changed = async (title: string) => {
+    setSetup(null)
+    setPassword('')
+    setCode('')
+    pushToast({ tone: 'ok', title })
+    await Promise.all([refreshSession(), onChanged?.()])
+  }
+  const start = async () => {
+    setSetup(await apiPost<TotpSetup>('/api/auth/2fa/setup', { password }, { silentAuth: true }))
+    setPassword('')
+  }
+  const enable = async () => {
+    await apiPost('/api/auth/2fa/enable', { code: code.trim() })
+    await changed(text('Two-factor enabled', 'تم تفعيل المصادقة الثنائية'))
+  }
+  const disable = async () => {
+    const entered = code.trim()
+    await apiPost(
+      '/api/auth/2fa/disable',
+      { password, ...(/^\d{6}$/.test(entered) ? { code: entered } : { recoveryCode: entered }) },
+      { silentAuth: true },
+    )
+    await changed(text('Two-factor disabled', 'تم إيقاف المصادقة الثنائية'))
+  }
+
+  const passwordField = (
+    <Field label={t('auth.currentPasswordLabel')} required>
+      {({ id }) => (
+        <Input id={id} type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} allowPasswordToggle required />
+      )}
+    </Field>
+  )
+  const codeField = (
+    <Field
+      label={t('auth.totpLabel')}
+      hint={enabled ? text('A saved recovery code also works.', 'يمكن أيضًا إدخال رمز استرداد محفوظ.') : undefined}
+      required
+    >
+      {({ id }) => (
+        <Input id={id} autoComplete="one-time-code" value={code} onChange={e => setCode(e.target.value)} placeholder="000000" technicalLtr required />
+      )}
+    </Field>
+  )
+  return (
+    <Card>
+      <CardHeader
+        title={text('Authenticator app (TOTP)', 'تطبيق المصادقة (TOTP)')}
+        actions={
+          <StatusBadge
+            tone={enabled ? 'ok' : 'neutral'}
+            label={enabled ? t('common.active') : unavailable ? t('common.disabled') : text('Optional', 'اختيارية')}
+          />
+        }
+      />
+      <CardBody className="space-y-4">
+        {unavailable ? (
+          <EmptyState
+            title={text('Two-factor enrollment disabled in development mode', 'تفعيل المصادقة الثنائية معطل في وضع التطوير')}
+            description={text(
+              'Enable optional MFA in production configuration to enroll authenticator apps.',
+              'فعّل وضع المصادقة الاختياري في إعدادات الإنتاج لتسجيل تطبيقات المصادقة.',
+            )}
+          />
+        ) : enabled ? (
+          <form className="ds-form max-w-md" onSubmit={e => void send(e, disable)}>
+            {passwordField}
+            {codeField}
+            <div>
+              <Button type="submit" variant="danger" loading={busy}>{text('Disable two-factor', 'إيقاف المصادقة الثنائية')}</Button>
+            </div>
+          </form>
+        ) : setup ? (
+          <div className="flex flex-wrap items-start gap-6">
+            {setup.qrCodeSvg && (
+              <img
+                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(setup.qrCodeSvg)}`}
+                alt={text('Authenticator QR code', 'رمز الاستجابة السريعة للمصادقة')}
+                className="size-44 rounded-control border border-line"
+              />
+            )}
+            <div className="min-w-0 flex-1 basis-60 space-y-4">
+              <CodeBlock title={text('Manual key', 'المفتاح اليدوي')} language="text" code={setup.secret} />
+              <CodeBlock
+                title={text('Recovery codes (save securely)', 'رموز الاسترداد (احفظها بأمان)')}
+                language="text"
+                code={setup.recoveryCodes.join('\n')}
+              />
+              <form className="ds-form max-w-sm" onSubmit={e => void send(e, enable)}>
+                {codeField}
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" variant="primary" loading={busy}>{text('Verify & enable', 'تحقق وتفعيل')}</Button>
+                  <Button variant="secondary" onClick={() => setSetup(null)}>{t('common.cancel')}</Button>
+                </div>
+              </form>
+            </div>
+          </div>
+        ) : (
+          <form className="ds-form max-w-md" onSubmit={e => void send(e, start)}>
+            {passwordField}
+            <div>
+              <Button type="submit" variant="primary" loading={busy}>{text('Set up two-factor', 'إعداد المصادقة الثنائية')}</Button>
+            </div>
+          </form>
+        )}
+      </CardBody>
+    </Card>
+  )
 }
 
 /** The signed-in user's own security questions and the addresses that are not asked them. */
@@ -489,7 +628,7 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
         open={unlink !== null}
         onOpenChange={(open) => { if (!open) setUnlink(null) }}
         title={text('Unlink identity', 'فك ارتباط الهوية')}
-        description={text('This identity can no longer sign you in. Your password keeps working.', 'لن تتمكن من الدخول بهذه الهوية، وتبقى كلمة مرورك صالحة.')}
+        description={text('This identity can no longer sign you in. Your password keeps working, and you can link the identity again.', 'لن تتمكن من الدخول بهذه الهوية. تبقى كلمة مرورك صالحة ويمكنك ربط الهوية من جديد.')}
         targetLabel={unlink ? name(unlink) : undefined}
         destructive
         confirmLabel={text('Unlink', 'فك الارتباط')}

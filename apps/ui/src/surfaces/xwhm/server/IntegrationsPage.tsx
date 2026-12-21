@@ -631,10 +631,11 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
               <Input
                 id={id}
                 type="password"
-                allowPasswordToggle
                 technicalLtr
+                autoComplete="new-password"
                 value={epSecret}
                 onChange={(e) => setEpSecret(e.target.value)}
+                onGenerate={setEpSecret}
               />
             )}
           </Field>
@@ -673,9 +674,10 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete webhook endpoint', 'حذف نقطة Webhook')}
         description={bi(
           locale,
-          'Stop delivering events to this webhook endpoint?',
-          'هل تريد إيقاف إرسال الأحداث إلى نقطة Webhook هذه؟',
+          'Events are no longer sent to this address. This cannot be undone, but you can add it again.',
+          'لن تُرسل الأحداث إلى هذا العنوان. لا يمكن التراجع، لكن يمكنك إضافته من جديد.',
         )}
+        targetLabel={deleteTargetIndex === null ? undefined : intData?.endpoints[deleteTargetIndex]?.url}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteEndpoint}

@@ -1460,6 +1460,67 @@ impl StateStore {
         Ok(())
     }
 
+    /// Whether the reseller may own one more account of `plan`: not suspended, the plan its own or
+    /// the server's, and its account, disk and bandwidth caps not passed. Account creation and its
+    /// preflight both ask here; the usage before the new account is returned.
+    pub fn reseller_room(&self, owner_id: &str, plan: &Plan) -> Result<ResellerUsage> {
+        let reseller = self
+            .get_reseller(owner_id)?
+            .ok_or_else(|| not_found("referenced reseller not found"))?;
+        if reseller.suspended == Some(true) {
+            return Err(XpanelError::new(
+                ErrorCode::Forbidden,
+                "suspended reseller cannot create accounts",
+            ));
+        }
+        if let Some(plan_owner) = &plan.owner_id
+            && plan_owner != owner_id
+        {
+            return Err(XpanelError::new(
+                ErrorCode::Forbidden,
+                "reseller cannot assign another reseller's plan",
+            ));
+        }
+        let usage = self.reseller_usage(owner_id)?;
+        assert_cap_available(
+            reseller.max_accounts,
+            usage.accounts as u64,
+            1,
+            "reseller accounts",
+        )?;
+        if !reseller.oversell.disk {
+            let needed_disk = match plan.resources.disk_mb {
+                Limit::Unlimited => 1,
+                Limit::Bounded(v) => v,
+            };
+            assert_cap_available(
+                reseller.total_disk_mb,
+                match usage.disk_mb {
+                    Limit::Unlimited => u64::MAX,
+                    Limit::Bounded(v) => v,
+                },
+                needed_disk,
+                "reseller disk",
+            )?;
+        }
+        if !reseller.oversell.bandwidth {
+            let needed_bw = match plan.resources.bandwidth_mb_month {
+                Limit::Unlimited => 1,
+                Limit::Bounded(v) => v,
+            };
+            assert_cap_available(
+                reseller.total_bandwidth_mb,
+                match usage.bandwidth_mb {
+                    Limit::Unlimited => u64::MAX,
+                    Limit::Bounded(v) => v,
+                },
+                needed_bw,
+                "reseller bandwidth",
+            )?;
+        }
+        Ok(usage)
+    }
+
     pub fn reseller_usage(&self, reseller_id: &str) -> Result<ResellerUsage> {
         let valid_id = assert_id(reseller_id, "resellerId")?;
         let accounts = self.list_stored_accounts(Some(&AccountFilter {
@@ -1679,60 +1740,7 @@ impl StateStore {
         }
 
         if let Some(owner_id) = &input.owner_id {
-            let reseller = self
-                .get_reseller(owner_id)?
-                .ok_or_else(|| not_found("referenced reseller not found"))?;
-            if reseller.suspended == Some(true) {
-                return Err(XpanelError::new(
-                    ErrorCode::Forbidden,
-                    "suspended reseller cannot create accounts",
-                ));
-            }
-            if let Some(plan_owner) = &plan.owner_id
-                && plan_owner != owner_id
-            {
-                return Err(XpanelError::new(
-                    ErrorCode::Forbidden,
-                    "reseller cannot assign another reseller's plan",
-                ));
-            }
-            let usage = self.reseller_usage(owner_id)?;
-            assert_cap_available(
-                reseller.max_accounts,
-                usage.accounts as u64,
-                1,
-                "reseller accounts",
-            )?;
-            if !reseller.oversell.disk {
-                let needed_disk = match plan.resources.disk_mb {
-                    Limit::Unlimited => 1,
-                    Limit::Bounded(v) => v,
-                };
-                assert_cap_available(
-                    reseller.total_disk_mb,
-                    match usage.disk_mb {
-                        Limit::Unlimited => u64::MAX,
-                        Limit::Bounded(v) => v,
-                    },
-                    needed_disk,
-                    "reseller disk",
-                )?;
-            }
-            if !reseller.oversell.bandwidth {
-                let needed_bw = match plan.resources.bandwidth_mb_month {
-                    Limit::Unlimited => 1,
-                    Limit::Bounded(v) => v,
-                };
-                assert_cap_available(
-                    reseller.total_bandwidth_mb,
-                    match usage.bandwidth_mb {
-                        Limit::Unlimited => u64::MAX,
-                        Limit::Bounded(v) => v,
-                    },
-                    needed_bw,
-                    "reseller bandwidth",
-                )?;
-            }
+            self.reseller_room(owner_id, &plan)?;
         }
 
         let server = self.get_server_settings()?;

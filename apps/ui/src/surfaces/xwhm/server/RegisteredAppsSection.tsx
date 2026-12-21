@@ -161,7 +161,7 @@ export function RegisteredAppsSection() {
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={bi(locale, 'Remove application', 'إزالة التطبيق')}
-        description={bi(locale, 'Its link disappears from the xWHM home.', 'يختفي رابطه من الصفحة الرئيسية لـ xWHM.')}
+        description={bi(locale, 'Its link disappears from the xWHM home. You can add the application again.', 'يختفي رابطه من الصفحة الرئيسية لـ xWHM. يمكنك إضافة التطبيق من جديد.')}
         targetLabel={removing?.displayName}
         destructive
         onConfirm={async () => {

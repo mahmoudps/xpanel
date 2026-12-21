@@ -1496,11 +1496,7 @@ async fn server_overview(
                     Some(json!({
                         "name": label,
                         "unit": row.get("unit").and_then(Value::as_str).unwrap_or(""),
-                        "version": "",
                         "active": svc_state == "active",
-                        "enabled": Value::Null,
-                        "rssMb": Value::Null,
-                        "role": "",
                         "installed": installed,
                         "checked": checked,
                     }))
@@ -1519,16 +1515,10 @@ async fn server_overview(
         .map(|_| json!(crate::session::now_iso_utc()))
         .unwrap_or(Value::Null);
 
-    let server_settings = snap_val
-        .get("serverSettings")
-        .cloned()
-        .unwrap_or(Value::Null);
     let hostname = host_sample
         .as_ref()
         .and_then(|h| h.get("hostname"))
-        .filter(|v| !v.is_null())
         .cloned()
-        .or_else(|| server_settings.get("hostname").cloned())
         .unwrap_or(Value::Null);
     let panel_hostname = host_sample
         .as_ref()
@@ -1547,14 +1537,12 @@ async fn server_overview(
         "driftCount": drift_count,
         "driftCheckedAt": drift_checked_at,
         "autoSsl": auto_ssl.ok().unwrap_or(Value::Null),
-        "certificates": snap_val.get("certificates").cloned().unwrap_or_else(|| json!([])),
-        "nearLimits": snap_val.get("nearLimits").cloned().unwrap_or_else(|| json!([])),
+        "certificates": snap_val.get("certificates").cloned().unwrap_or(Value::Null),
         "generationId": active_val.as_ref().and_then(|g| g.get("id")).cloned().unwrap_or(Value::Null),
         "generationActivatedAt": active_val.as_ref().and_then(|g| g.get("activatedAt")).cloned().unwrap_or(Value::Null),
         "rollbackGenerationId": rollback_val.as_ref().and_then(|g| g.get("id")).cloned().unwrap_or(Value::Null),
         "performanceHistory": perf_res.as_ref().ok().map(crate::workspace_views::performance::overview),
         "recentAudit": audit_res.ok().and_then(|v| v.get("entries").cloned()).unwrap_or_else(|| json!([])),
-        "serverSettings": server_settings,
     })))
 }
 
@@ -2815,12 +2803,13 @@ async fn accounts_preflight(
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    let res = state
+    let mut res = state
         .store_read(
             "accounts.preflight",
             json!({ "caller": caller, "query": q.unwrap_or_default() }),
         )
         .await?;
+    translate_texts(&mut res, &["reason"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -4593,7 +4582,7 @@ async fn ips_usage_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -4602,7 +4591,14 @@ async fn ips_usage_get(
         "ips.read",
     )
     .await?;
-    let res = state.store_read("ips.usage", json!({})).await?;
+    // Without the host's reading every address stays unverified, never assumed bound.
+    let interfaces = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/addresses", None)
+        .await
+        .map_or(Value::Null, |host| host["interfaces"].clone());
+    let res = state
+        .store_read("ips.usage", json!({ "interfaces": interfaces }))
+        .await?;
     Ok(json_response(res))
 }
 
@@ -11494,7 +11490,7 @@ async fn server_sec_get(
         .map(|s| format!("?{s}"))
         .unwrap_or_default();
     if is_store_sec_path(&rest) {
-        let res = state
+        let mut res = state
             .store_read(
                 "server.sec.dispatch",
                 json!({
@@ -11506,6 +11502,20 @@ async fn server_sec_get(
                 }),
             )
             .await?;
+        if rest == "waf" {
+            // The saved policy stays readable while the host cannot say what nginx runs.
+            let mut live = state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::GET,
+                    "/host/security-tools/waf-status",
+                    None,
+                )
+                .await
+                .unwrap_or(Value::Null);
+            translate_texts(&mut live, &["message"], reader_locale(&headers));
+            res["observation"] = live;
+        }
         return Ok(json_response(res));
     }
     if rest == "ssh" || rest == "ssh/keys" {
@@ -12405,7 +12415,7 @@ async fn server_software_center_sub_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::POST,
@@ -12413,6 +12423,7 @@ async fn server_software_center_sub_post(
             Some(Value::Object(parsed)),
         )
         .await?;
+    translate_texts(&mut res, &["message"], reader_locale(&headers));
     Ok(json_response(res))
 }
 

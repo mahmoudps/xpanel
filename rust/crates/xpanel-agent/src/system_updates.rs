@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage};
@@ -162,6 +163,75 @@ async fn read_dnf(executor: &LinuxHostExecutor, exclude_kernel: bool) -> Option<
     Some(parse_dnf(&read[0], &read[1], &read[2], exclude_kernel))
 }
 
+/// The files whose change can change the update list: the installed packages, the package lists
+/// and the sources. A directory counts with every entry directly in it.
+fn package_paths(family: OsFamily) -> &'static [&'static str] {
+    match family {
+        OsFamily::Debian => &[
+            "/var/lib/dpkg/status",
+            "/var/lib/apt/lists",
+            "/etc/apt/sources.list",
+            "/etc/apt/sources.list.d",
+            "/etc/apt/preferences.d",
+        ],
+        OsFamily::Rhel => &[
+            "/var/lib/rpm",
+            "/var/cache/dnf",
+            "/etc/yum.repos.d",
+            "/etc/dnf",
+        ],
+    }
+}
+
+/// The modification times of [`package_paths`]: equal while no package, list or source changed.
+fn package_state(paths: &[&str]) -> String {
+    let stamp = |p: &Path| {
+        p.metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos())
+    };
+    let mut out = String::new();
+    for path in paths {
+        let path = Path::new(path);
+        out.push_str(&format!("{}={};", path.display(), stamp(path)));
+        if let Ok(dir) = std::fs::read_dir(path) {
+            let mut entries: Vec<_> = dir.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for e in entries {
+                out.push_str(&format!("{}={};", e.display(), stamp(&e)));
+            }
+        }
+    }
+    sha256_hex(out.as_bytes())
+}
+
+/// The last update list read, with the package state it was read under. A listing takes seconds
+/// (`apt-get -s upgrade`, three `dnf` queries) and the page reads it on every visit and refresh.
+static LISTED: Mutex<Option<(String, Vec<Value>)>> = Mutex::new(None);
+
+async fn list_updates(
+    executor: &LinuxHostExecutor,
+    family: OsFamily,
+    exclude_kernel: bool,
+) -> Option<Vec<Value>> {
+    let key = format!("{exclude_kernel}:{}", package_state(package_paths(family)));
+    if let Some((k, packages)) = LISTED.lock().ok()?.as_ref()
+        && *k == key
+    {
+        return Some(packages.clone());
+    }
+    let packages = match family {
+        OsFamily::Debian => read_apt(executor, exclude_kernel).await,
+        OsFamily::Rhel => read_dnf(executor, exclude_kernel).await,
+    }?;
+    if let Ok(mut listed) = LISTED.lock() {
+        *listed = Some((key, packages.clone()));
+    }
+    Some(packages)
+}
+
 async fn read_apt(executor: &LinuxHostExecutor, exclude_kernel: bool) -> Option<Vec<Value>> {
     let argv = [APT_GET, "-s", "-o", "Debug::NoLocking=true", "upgrade"].map(str::to_owned);
     let r = executor.run_command(&argv).await.ok().filter(|r| r.ok)?;
@@ -246,11 +316,7 @@ pub async fn read_plan(
         Some(required) => json!(required),
         None => json!("not-read"),
     };
-    let packages = match family {
-        OsFamily::Debian => read_apt(executor, exclude_kernel).await,
-        OsFamily::Rhel => read_dnf(executor, exclude_kernel).await,
-    };
-    let Some(packages) = packages else {
+    let Some(packages) = list_updates(executor, family, exclude_kernel).await else {
         return json!({
             "state": "unavailable", "source": null, "observedAt": observed_at, "revision": null,
             "packages": [], "holds": null, "excludeKernel": exclude_kernel,
@@ -476,6 +542,38 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_package_state_moves_with_a_file_in_a_watched_folder() {
+        let lists = std::env::temp_dir().join(format!("xpanel-lists-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&lists).unwrap();
+        let file = lists.join("repo_Packages");
+        std::fs::write(&file, "a").unwrap();
+        let at = |secs| UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        let touch = |secs| {
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(at(secs))
+                .unwrap();
+            std::fs::File::open(&lists)
+                .unwrap()
+                .set_modified(at(1))
+                .unwrap();
+        };
+        let watched = [lists.to_str().unwrap()];
+        touch(100);
+        let before = package_state(&watched);
+        assert_eq!(package_state(&watched), before);
+        touch(200);
+        assert_ne!(
+            package_state(&watched),
+            before,
+            "a refreshed list is read again"
+        );
+        std::fs::remove_dir_all(&lists).unwrap();
+    }
 
     const SIM: &str = "Reading package lists...\n\
 Inst tzdata [2024a-1] (2024b-1 Debian:12.7/stable-security [all])\n\

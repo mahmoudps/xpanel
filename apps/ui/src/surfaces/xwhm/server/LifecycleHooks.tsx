@@ -291,7 +291,7 @@ export function LifecycleHooks() {
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={bi(locale, 'Remove this hook?', 'إزالة هذا الخطاف؟')}
-        description={bi(locale, 'The program file stays on the server.', 'يبقى ملف البرنامج على الخادم.')}
+        description={bi(locale, 'The program no longer runs at this event. Its file stays on the server, and you can add the hook again.', 'لن يعمل البرنامج عند هذا الحدث. يبقى ملفه على الخادم ويمكنك إضافة الخطاف من جديد.')}
         targetLabel={removing ? nameOf(removing) : ''}
         confirmLabel={t('common.delete')}
         destructive
@@ -305,7 +305,7 @@ export function LifecycleHooks() {
         open={clearing}
         onOpenChange={setClearing}
         title={bi(locale, 'Delete the saved hooks?', 'حذف الخطافات المحفوظة؟')}
-        description={bi(locale, 'The unreadable list is replaced by an empty one. The program files stay on the server.', 'تحل قائمة فارغة محل القائمة غير المقروءة. تبقى ملفات البرامج على الخادم.')}
+        description={bi(locale, 'The unreadable list is replaced by an empty one. The program files stay on the server. This cannot be undone.', 'تحل قائمة فارغة محل القائمة غير المقروءة. تبقى ملفات البرامج على الخادم. لا يمكن التراجع.')}
         targetLabel="hooks.json"
         confirmLabel={t('common.delete')}
         destructive

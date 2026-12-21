@@ -82,6 +82,10 @@ export function Select({
           position="popper"
           sideOffset={4}
           collisionPadding={8}
+          onKeyDown={event => {
+            // Enter chose the option. It must not also press the first button of a dialog the choice opens.
+            if (event.key === 'Enter') event.preventDefault()
+          }}
           className="z-[110] min-w-[min(var(--radix-select-trigger-width),var(--radix-select-content-available-width))] max-w-(--radix-select-content-available-width) max-h-[min(20rem,var(--radix-select-content-available-height))] overflow-hidden rounded-card border border-line bg-surface p-1 shadow-[var(--shadow)]"
         >
           <RadixSelect.Viewport className="overscroll-contain">

@@ -55,4 +55,5 @@ zip.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+xpanel-host-programs.workspace = true
 xpanel-os = { workspace = true, features = ["test-support"] }

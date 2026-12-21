@@ -4409,7 +4409,7 @@ fn parse_reseller_id_or_none(caller: Option<&CallerContext>) -> Option<String> {
 }
 
 fn personal_preferences_view(store: &StateStore, raw: Option<Value>) -> xpanel_core::Result<Value> {
-    let (offered, _) = panel_languages::offered(store)?;
+    let (offered, server_locale) = panel_languages::offered(store)?;
     let locales: Vec<&Value> = offered.iter().map(|l| &l["tag"]).collect();
     let rev = sha256_hex_bytes(
         serde_json::to_string(&json!({ "exists": raw.is_some(), "raw": raw }))
@@ -4432,7 +4432,8 @@ fn personal_preferences_view(store: &StateStore, raw: Option<Value>) -> xpanel_c
         "notifications": prefs.get("notifications").cloned().unwrap_or_else(|| json!({ "disk": true, "bandwidth": true, "announcements": true })),
         "onboardingDismissed": prefs.get("onboardingDismissed").and_then(Value::as_bool).unwrap_or(false),
         "timeZone": prefs.get("timeZone").cloned().unwrap_or(Value::Null),
-        "inheritedLocale": Value::Null,
+        // Without a saved choice the panels speak the server's default language.
+        "inheritedLocale": server_locale,
         "choices": {
             "locales": locales,
             "positions": ["top-right", "top-left", "bottom-right", "bottom-left", "center"],
@@ -4788,9 +4789,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({
                 "context": { "accountId": acc.id },
                 "preferences": { "contactEmail": acc.contact_email },
-                "accountId": acc.id,
-                "username": acc.username,
-                "contactEmail": acc.contact_email,
                 "revision": rev,
             })
         }
@@ -5178,6 +5176,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let accounts: Vec<Value> = store
                 .list_stored_accounts(None)?
                 .into_iter()
+                // The agent refuses an account in the trash, which would fail the whole list.
+                .filter(|a| a.trash.is_none())
                 .filter(|a| match caller.as_ref().map(|c| &c.principal) {
                     Some(Principal::Root { .. }) => aid_param.is_none_or(|id| id == a.id),
                     Some(Principal::Reseller { id: rid, .. }) => {
@@ -5253,7 +5253,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             req_str_param(params, "planId", "planId is required")?,
             params.get("ownerId").and_then(Value::as_str),
         )?,
-        "ips.usage" => workspace_views::build_ips_usage(store)?,
+        "ips.usage" => workspace_views::build_ips_usage(store, params)?,
         "server.ips.overview" => workspace_views::build_server_ips_overview(store)?,
         "ips.ranges.get" => json!({ "ranges": store.get_ipv6_ranges()? }),
         "mail.ips.get" => serde_json::to_value(store.get_mail_ip_config()?).unwrap_or(Value::Null),
@@ -6500,8 +6500,8 @@ fn dispatch_store_mutate(
                 &json!({ "accountId": acc.id, "contactEmail": acc.contact_email }),
             );
             Ok(json!({
-                "accountId": acc.id,
-                "contactEmail": acc.contact_email,
+                "context": { "accountId": acc.id },
+                "preferences": { "contactEmail": acc.contact_email },
                 "revision": next_rev,
             }))
         }
@@ -6612,11 +6612,28 @@ fn dispatch_store_mutate(
                     existing.limits.as_ref(),
                 )?;
             }
+            // Shell access is part of the plan: an account follows its plan's shell when the plan
+            // changes, and asks for a jailed shell only on a plan that has one.
+            let plan = store
+                .get_plan(next_plan_id.as_deref().unwrap_or(&existing.plan_id))?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "plan not found"))?;
+            let asked: Option<ShellAccess> = body
+                .get("shell")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            if asked == Some(ShellAccess::Jailed) && plan.shell != ShellAccess::Jailed {
+                return Err(XpanelError::new(
+                    ErrorCode::Validation,
+                    format!("the plan {} has no shell access", plan.name),
+                ));
+            }
             let patch = AccountPatch {
                 contact_email: opt_str_param(body, "contactEmail"),
-                shell: body
-                    .get("shell")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                shell: asked.or_else(|| {
+                    next_plan_id
+                        .as_ref()
+                        .filter(|id| **id != existing.plan_id)
+                        .map(|_| plan.shell)
+                }),
             };
             let mut updated = store.update_account(aid, &patch, &opts)?;
             if let Some(plan_id) = next_plan_id {
@@ -7926,7 +7943,7 @@ fn dispatch_store_mutate(
             if body.get("confirmation").and_then(Value::as_str) != Some(db.name.as_str()) {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
-                    "type the database name to confirm",
+                    "this request does not name the database it changes",
                 ));
             }
             if let Some(expected) = body.get("expectedTrashedAt")
@@ -8283,7 +8300,7 @@ fn dispatch_store_mutate(
             if body.get("confirmation").and_then(Value::as_str) != Some(db.name.as_str()) {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
-                    "type the database name to confirm",
+                    "this request does not name the database it changes",
                 ));
             }
             if let Some(expected) = body.get("expectedTrashedAt")
@@ -11012,7 +11029,10 @@ fn dispatch_db_op(
                 ));
             }
             let existing = issuer_tokens(db, c)?;
-            if existing.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
+            // A revoked or expired token stays in the list as history and does not hold its name.
+            if existing.iter().any(|t| {
+                t.name.eq_ignore_ascii_case(name) && token_state(t, &now_rfc3339) == "active"
+            }) {
                 return Err(XpanelError::new(
                     ErrorCode::Conflict,
                     "this token name is already in use",

@@ -75,7 +75,6 @@ interface PanelAccessResponse {
   readonly gate: PanelGateView | null
   readonly revision: string
   readonly temporaryLogins: readonly TemporaryLoginRow[]
-  readonly publicOrigin: string | null
   readonly host: PanelBindingView | null
 }
 
@@ -672,6 +671,8 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                               value={basicPassword}
                               onChange={(e) => setBasicPassword(e.target.value)}
                               disabled={!basicAuthEnabled}
+                              autoComplete="new-password"
+                              onGenerate={setBasicPassword}
                             />
                           )}
                         </Field>

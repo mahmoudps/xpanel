@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Locale, Result, translator};
 
 use crate::error::xpanel_err;
 use xpanel_state::monitoring_alerts::{
@@ -351,7 +351,28 @@ fn stamp(at: &str) -> String {
     format!("{} UTC", at.get(..16).unwrap_or(at).replace('T', " "))
 }
 
-/// Plain-text English system mail; the subject names the state, rule and server.
+/// The default language of the panel, which its own messages use.
+fn panel_locale(server_dir: &Path) -> Locale {
+    let saved = read_json_if_exists::<Value>(&server_dir.join("panel/languages.json"));
+    match saved {
+        Ok(Some(v)) if v["defaultLocale"] == Locale::Ar.as_str() => Locale::Ar,
+        _ => Locale::En,
+    }
+}
+
+/// A message xPanel wrote itself, line by line; a line without a translation stays as it is.
+fn in_language(locale: Locale, subject: &str, text: &str) -> (String, String) {
+    let t = translator(locale);
+    let line = |l: &str| t.translation(l).unwrap_or_else(|| l.to_owned());
+    let lines: Vec<String> = text.split('\n').map(line).collect();
+    (line(subject), lines.join("\n"))
+}
+
+pub(crate) fn in_panel_language(server_dir: &Path, subject: &str, text: &str) -> (String, String) {
+    in_language(panel_locale(server_dir), subject, text)
+}
+
+/// Plain-text system mail; the subject names the state, rule and server.
 pub fn alert_message(n: &Notice, server: &str) -> (String, String) {
     if let [user, address, port, method] = n.matches.as_slice()
         && n.kind == "login"
@@ -456,7 +477,10 @@ pub fn read_channels(server_dir: &Path) -> Option<Channels> {
     let key: Option<Value> = read_json_if_exists(&server_dir.join(NOTIFICATION_SIGNING_KEY_FILE))
         .ok()
         .flatten();
-    Some(channels_of(&raw, key.as_ref()))
+    Some(Channels {
+        locale: panel_locale(server_dir),
+        ..channels_of(&raw, key.as_ref())
+    })
 }
 
 /// A stable delivery error code and the HTTP status when one was received.
@@ -520,9 +544,13 @@ async fn send_notice<T: AlertTransport>(
             Err(("rejected_status", Some(status)))
         }
     };
+    let message = || {
+        let (subject, text) = alert_message(n, server);
+        in_language(ch.locale, &subject, &text)
+    };
     match channel {
         "email" => {
-            let (subject, text) = alert_message(n, server);
+            let (subject, text) = message();
             t.email(&ch.recipients, &subject, &text)
                 .await
                 .map(|()| None)
@@ -531,7 +559,7 @@ async fn send_notice<T: AlertTransport>(
             let (Some(token), chat) = ch.telegram.clone().ok_or(("no_token", None))? else {
                 return Err(("no_token", None));
             };
-            let (subject, text) = alert_message(n, server);
+            let (subject, text) = message();
             let body = json!({ "chat_id": chat, "text": format!("{subject}\n{text}") }).to_string();
             let url = format!("https://api.telegram.org/bot{token}/sendMessage");
             ok(t.post(
@@ -1241,6 +1269,36 @@ mod tests {
             None,
         );
         crate::server_health::report(datetime!(2026-12-16 10:00 UTC), vec![l, disk, inode])
+    }
+
+    #[test]
+    fn system_mail_follows_the_default_language_of_the_panel() {
+        let dir = crate::test_dir::TestDir::new("mail-language");
+        let notice: Notice = serde_json::from_value(json!({
+            "id": "t", "kind": "test", "evaluatedAt": "2026-12-16T10:00:00Z", "matches": [], "evidence": "",
+        }))
+        .unwrap();
+        let (subject, text) = alert_message(&notice, "h.example.test");
+        let say = || in_panel_language(&dir, &subject, &text);
+        assert_eq!(say(), (subject.clone(), text.clone()));
+        std::fs::create_dir_all(dir.join("panel")).unwrap();
+        std::fs::write(
+            dir.join("panel/languages.json"),
+            r#"{"defaultLocale":"ar"}"#,
+        )
+        .unwrap();
+        let (subject, text) = say();
+        assert_eq!(subject, "[xPanel] إشعار تجريبي من h.example.test");
+        assert!(text.contains("2026-12-16 10:00 UTC"), "{text}");
+        assert!(
+            text.lines()
+                .all(|l| !l.starts_with("This") && !l.starts_with("Alert"))
+        );
+        // What is not one of the panel's own messages stays as it was written.
+        assert_eq!(
+            in_panel_language(&dir, "Mine", "a\nb\n"),
+            ("Mine".into(), "a\nb\n".into())
+        );
     }
 
     #[test]

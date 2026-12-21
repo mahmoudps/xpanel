@@ -812,8 +812,8 @@ export function FirewallPage(props: WorkspacePageProps) {
         }}
         title={text('Delete firewall rule', 'حذف قاعدة جدار الحماية')}
         description={text(
-          'Removing this rule updates the live nftables generation. Confirm within the safety window.',
-          'ستؤدي إزالة هذه القاعدة إلى تحديث جيل nftables الحي. يلزم التأكيد خلال نافذة الأمان.',
+          'The firewall changes at once. The rule comes back by itself unless you confirm the connection in time.',
+          'يتغير جدار الحماية فورًا. تعود القاعدة تلقائيًا ما لم تؤكّد الاتصال في الوقت المحدد.',
         )}
         targetLabel={deleteTarget ? `${deleteTarget.action} ${deleteTarget.port ?? deleteTarget.source ?? deleteTarget.id}` : undefined}
         destructive

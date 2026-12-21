@@ -727,9 +727,8 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
           if (!open) setDeleteTarget(null)
         }}
         title={bi(locale, 'Delete backup destination', 'حذف وجهة النسخ الاحتياطي')}
-        description={bi(locale, 'Type the destination name to confirm removal.', 'اكتب اسم الوجهة لتأكيد الحذف.')}
+        description={bi(locale, 'New backups are no longer sent there. Copies already stored there stay. This cannot be undone, but you can add the destination again.', 'لن تُرسل النسخ الجديدة إليها، وتبقى النسخ المخزنة فيها. لا يمكن التراجع، لكن يمكنك إضافة الوجهة من جديد.')}
         targetLabel={deleteTarget?.name}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -748,9 +747,8 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
           if (!open) setProfileDeleteTarget(null)
         }}
         title={bi(locale, 'Delete credential profile', 'حذف ملف الاعتماد')}
-        description={bi(locale, 'The profile and its secret are removed from this server; an SSH key pair is deleted. A profile a destination still uses is refused. Type the profile name to confirm.', 'يُحذف الملف وسرّه من هذا الخادم، ويُحذف زوج مفاتيح SSH معه. يُرفض حذف ملف ما زالت وجهة تستخدمه. اكتب اسم الملف للتأكيد.')}
+        description={bi(locale, 'The profile and its secret are removed from this server; an SSH key pair is deleted. A profile a destination still uses is refused. This cannot be undone.', 'يُحذف الملف وسرّه من هذا الخادم، ويُحذف زوج مفاتيح SSH معه. يُرفض حذف ملف ما زالت وجهة تستخدمه. لا يمكن التراجع.')}
         targetLabel={profileDeleteTarget?.ref}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

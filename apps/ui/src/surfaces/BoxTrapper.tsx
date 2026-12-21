@@ -526,9 +526,9 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
         onOpenChange={(open) => { if (!open) setPending(null) }}
         title={heldActions.find(item => item.id === pending?.action)?.label ?? ''}
         description={pending?.action === 'delete'
-          ? tx(`${pending.rows.length} held messages are deleted for good.`, `ستُحذف ${pending.rows.length} رسالة محتجزة نهائيًا.`)
-          : tx('Every held message from these senders is deleted for good, and a rule is added for each sender.', 'ستُحذف نهائيًا كل الرسائل المحتجزة من هؤلاء المرسلين وتُضاف قاعدة لكل مرسل.')}
-        targetLabel={pending?.rows.length === 1 ? pending.rows[0]?.from : undefined}
+          ? tx(`Held messages to delete: ${pending.rows.length}. They are never delivered. This cannot be undone.`, `الرسائل المحتجزة التي ستُحذف: ${pending.rows.length}. لن تُسلَّم أبدًا، ولا يمكن التراجع.`)
+          : tx('Every held message from these senders is deleted, and a rule is added for each sender. You can remove the rules later, but the messages do not come back.', 'تُحذف كل الرسائل المحتجزة من هؤلاء المرسلين وتُضاف قاعدة لكل مرسل. يمكنك إزالة القواعد لاحقًا، لكن الرسائل لا تعود.')}
+        targetLabel={pending ? [...new Set(pending.rows.map(row => row.from))].join(', ') : undefined}
         destructive
         onConfirm={async () => {
           if (pending) await act(pending.action, pending.rows)

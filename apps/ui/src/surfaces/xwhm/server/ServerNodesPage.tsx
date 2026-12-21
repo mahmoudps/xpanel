@@ -657,9 +657,10 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         title={bi(locale, 'Unlink server node', 'إلغاء ربط عقدة الخادم')}
         description={bi(
           locale,
-          `Remove "${unlinkTarget?.label ?? ''}" from this server and revoke its token? The peer is told to remove this server too.`,
-          `هل تريد إزالة "${unlinkTarget?.label ?? ''}" من هذا الخادم وإلغاء رمزه؟ سيُطلب من الخادم الآخر إزالة هذا الخادم أيضاً.`,
+          'The two servers stop working together and the token is revoked. The peer is told to remove this server too. This cannot be undone, but you can link them again.',
+          'يتوقف عمل الخادمين معًا ويُلغى الرمز، ويُطلب من الخادم الآخر إزالة هذا الخادم أيضًا. لا يمكن التراجع، لكن يمكنك ربطهما من جديد.',
         )}
+        targetLabel={unlinkTarget?.label}
         confirmLabel={bi(locale, 'Unlink node', 'إلغاء الربط')}
         destructive
         onConfirm={async () => {
@@ -674,9 +675,10 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         title={bi(locale, 'The peer could not be told', 'تعذر إبلاغ الخادم الآخر')}
         description={bi(
           locale,
-          `"${forceTarget?.label ?? ''}" did not answer. Unlink it here only and revoke its token? Then remove this server on the peer too.`,
-          `لم تُجب "${forceTarget?.label ?? ''}". هل تريد إلغاء ربطها هنا فقط وإلغاء رمزها؟ ثم أزل هذا الخادم منها أيضاً.`,
+          'The peer did not answer. It is unlinked here only and its token is revoked, so remove this server on the peer too. This cannot be undone, but you can link them again.',
+          'لم يُجب الخادم الآخر. يُلغى ربطه هنا فقط ويُلغى رمزه، لذا أزل هذا الخادم منه أيضًا. لا يمكن التراجع، لكن يمكنك ربطهما من جديد.',
         )}
+        targetLabel={forceTarget?.label}
         confirmLabel={bi(locale, 'Unlink here only', 'إلغاء الربط هنا فقط')}
         destructive
         onConfirm={async () => {

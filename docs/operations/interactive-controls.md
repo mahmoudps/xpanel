@@ -11,7 +11,7 @@ xPanel, xWHM and xMail use the same controls. These behaviors apply in English a
 
 ## Confirming a change
 
-Type the displayed target exactly when prompted, including any spaces. The action stays disabled if the required target is missing. Changing the target clears the entry. When typing is unnecessary, Cancel receives initial focus.
+Only a risky action asks first: a deletion, weaker protection or lost access, an interruption of a working service, or a change that overwrites data. The dialog names the item, says what happens and whether it can be undone, and one click confirms it. Nothing is typed. Cancel receives initial focus. Other actions run at once, and the message that follows offers **Undo** where the page can reverse them.
 
 Wait while a confirmation is pending. The dialog blocks a second submission and dismissal during that request. If the server reports an unverified outcome, a changed state or a need for verification, close the dialog and check the current server state before starting another operation. The dialog does not issue a retry. Closing a dialog or drawer restores focus to its opener when available.
 
@@ -23,7 +23,7 @@ The wizard moves focus to the heading after a step change. Checks wait 300 ms af
 
 Running jobs show an indeterminate indicator unless the caller supplies a finite percentage from 0 to 100. Check the job status for completion or failure. Account creation uses the returned account identity or the same operation ID throughout polling. Unrelated job events cannot update its progress. If polling ends without confirmation, check Jobs and the account list before retrying. The account capacity indicator reports when no post-creation count was measured.
 
-The application installer checks the selected domain, path and catalog revision. The addon conversion wizard requires the current plan, a conflict-free preview and an exact confirmation before applying. Server role changes require a review of the current saved revision. Service Manager handles roles whose settings were saved without switching their services.
+The application installer checks the selected domain, path and catalog revision. The addon conversion wizard requires the current plan and a conflict-free preview before applying. Server role changes require a review of the current saved revision. Service Manager handles roles whose settings were saved without switching their services.
 
 ## Reviewing restores
 

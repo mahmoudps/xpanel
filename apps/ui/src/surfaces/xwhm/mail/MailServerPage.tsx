@@ -814,18 +814,18 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
           confirmAction?.kind === 'restore'
             ? bi(
                 locale,
-                `Restore configuration snapshot from ${formatTimestamp(confirmAction.backup.createdAt, locale)}? A safety backup will be recorded first.`,
-                `استعادة لقطة الإعدادات من ${formatTimestamp(confirmAction.backup.createdAt, locale)}؟ سيتم تسجيل نسخة أمان أولاً.`,
+                `The mail settings saved at ${formatTimestamp(confirmAction.backup.createdAt, locale)} replace the current ones. The current settings are backed up first, and you can restore them to go back.`,
+                `تحل إعدادات البريد المحفوظة في ${formatTimestamp(confirmAction.backup.createdAt, locale)} محل الإعدادات الحالية. تُحفظ الإعدادات الحالية أولًا، ويمكنك استعادتها للرجوع.`,
               )
             : confirmAction?.kind === 'reset'
               ? bi(
                   locale,
-                  `Reset ${confirmAction.resetType} mail configuration to defaults? A safety backup will be saved first.`,
-                  `إعادة ضبط إعدادات البريد (${confirmAction.resetType}) إلى القيم الافتراضية؟ سيتم حفظ نسخة أمان أولاً.`,
+                  `${confirmAction.resetType === 'full' ? 'All mail settings' : 'The advanced mail settings'} return to the defaults. The current settings are backed up first, and you can restore them to go back.`,
+                  `تعود ${confirmAction.resetType === 'full' ? 'جميع إعدادات البريد' : 'إعدادات البريد المتقدمة'} إلى القيم الافتراضية. تُحفظ الإعدادات الحالية أولًا، ويمكنك استعادتها للرجوع.`,
                 )
               : ''
         }
-        confirmLabel={t('common.confirm')}
+        confirmLabel={confirmAction?.kind === 'restore' ? bi(locale, 'Restore', 'استعادة') : bi(locale, 'Reset', 'إعادة الضبط')}
       />
     </div>
   );

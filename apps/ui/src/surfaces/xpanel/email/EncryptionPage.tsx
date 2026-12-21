@@ -18,7 +18,6 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyButton,
   EmailPageShell,
-  generateStrongPassword,
   getErrorDetail,
   LtrCode,
   useEmailTx,
@@ -422,22 +421,17 @@ export function EncryptionPage(props: WorkspacePageProps) {
             hint={tx('At least 12 characters.', '12 حرفاً على الأقل.')}
           >
             {({ id }) => (
-              <div className="space-y-2">
-                <Input
-                  id={id}
-                  type="password"
-                  allowPasswordToggle
-                  technicalLtr
-                  minLength={12}
-                  value={genPassphrase}
-                  onChange={e => setGenPassphrase(e.target.value)}
-                  autoComplete="new-password"
-                  required
-                />
-                <Button variant="ghost" size="sm" onClick={() => setGenPassphrase(generateStrongPassword(20))}>
-                  {tx('Generate strong passphrase', 'توليد عبارة مرور قوية')}
-                </Button>
-              </div>
+              <Input
+                id={id}
+                type="password"
+                technicalLtr
+                minLength={12}
+                value={genPassphrase}
+                onChange={e => setGenPassphrase(e.target.value)}
+                autoComplete="new-password"
+                required
+                onGenerate={setGenPassphrase}
+              />
             )}
           </Field>
           {genError && <ErrorState message={genError} />}
@@ -542,11 +536,10 @@ export function EncryptionPage(props: WorkspacePageProps) {
         }}
         title={tx('Delete OpenPGP key', 'حذف مفتاح OpenPGP')}
         description={tx(
-          'Type the full fingerprint to permanently remove this key (including private material if present) from the keyring.',
-          'اكتب البصمة الكاملة لحذف هذا المفتاح (بما في ذلك المفتاح الخاص إن وجد) نهائياً من حلقة المفاتيح.',
+          'The key is deleted, with its private part if it has one. Without another copy, messages encrypted to it can no longer be read. This cannot be undone.',
+          'يُحذف المفتاح مع جزئه الخاص إن وُجد. إن لم تكن لديك نسخة أخرى فلن يمكن قراءة الرسائل المشفّرة به. لا يمكن التراجع.',
         )}
         targetLabel={deleteTarget?.fingerprint}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

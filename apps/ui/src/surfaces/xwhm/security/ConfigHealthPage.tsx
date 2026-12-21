@@ -1,9 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { RefreshCw, Wrench } from 'lucide-react'
 import {
   Bdi,
   Button,
-  ConfirmDialog,
   DataTable,
   StatusBadge,
   Tabs,
@@ -36,10 +35,9 @@ interface ConfigurationHealthView {
   readonly observedAt: string
   readonly revision: string | null
   readonly generation: { readonly id: number; readonly checksum: string } | null
-  readonly desired: { readonly revision: number; readonly checksum: string } | null
+  readonly desired: { readonly revision: number } | null
   readonly drift: 'clean' | 'drift' | 'unavailable'
   readonly manifest: 'linked' | 'missing' | 'unavailable'
-  readonly pending: boolean | null
   readonly managedFiles: number | null
   readonly targets: readonly ConfigHealthTarget[]
   readonly tests: readonly ConfigHealthTest[]
@@ -55,25 +53,37 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
   const { data: health, loading, error, reload: loadData } = useLiveResource((signal) =>
     apiGet<ConfigurationHealthView>('/api/server/configuration-health', { signal }),
   )
-  const [repairTarget, setRepairTarget] = useState<ConfigHealthTarget | null>(null)
+  const [repairingToken, setRepairingToken] = useState<string | null>(null)
 
-  const handleRepair = async () => {
-    if (!repairTarget || !health?.generation) return
-    await apiPost<{ outcome: string; view: ConfigurationHealthView }>(
-      '/api/server/configuration-health/repair',
-      {
-        target: repairTarget.token,
-        expectedGenerationId: health.generation.id,
-        expectedGenerationChecksum: health.generation.checksum,
-      },
-    )
-    await loadData()
-    pushToast({
-      tone: 'ok',
-      title: text('Configuration file repaired', 'تم إصلاح ملف الإعدادات'),
-      description: repairTarget.path,
-    })
-  }
+  const handleRepair = useCallback(async (target: ConfigHealthTarget) => {
+    if (!health?.generation) return
+    setRepairingToken(target.token)
+    try {
+      await apiPost<{ outcome: string; view: ConfigurationHealthView }>(
+        '/api/server/configuration-health/repair',
+        {
+          target: target.token,
+          expectedGenerationId: health.generation.id,
+          expectedGenerationChecksum: health.generation.checksum,
+        },
+      )
+      await loadData()
+      pushToast({
+        tone: 'ok',
+        title: text('Configuration file repaired', 'تم إصلاح ملف الإعدادات'),
+        description: target.path,
+      })
+    } catch (err) {
+      const info = describeApiError(err, locale)
+      pushToast({
+        tone: info.unknownOutcome ? 'warn' : 'bad',
+        title: text('Could not repair the file', 'تعذر إصلاح الملف'),
+        description: info.message,
+      })
+    } finally {
+      setRepairingToken(null)
+    }
+  }, [health, loadData, locale, pushToast, text])
 
   const testColumns = useMemo<DataTableColumn<ConfigHealthTest>[]>(
     () => [
@@ -168,9 +178,10 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
             <Button
               variant="secondary"
               size="sm"
-              disabled={!health?.canRepair}
+              loading={repairingToken === row.token}
+              disabled={!health?.canRepair || repairingToken !== null}
               leadingIcon={<Wrench className="size-3.5" aria-hidden="true" />}
-              onClick={() => setRepairTarget(row)}
+              onClick={() => void handleRepair(row)}
             >
               {text('Repair file', 'إصلاح الملف')}
             </Button>
@@ -178,7 +189,7 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
         ),
       },
     ],
-    [text, health?.canRepair],
+    [text, handleRepair, health?.canRepair, repairingToken],
   )
 
   const statusPill = useMemo(() => {
@@ -302,21 +313,6 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
           onRefresh={() => void loadData()}
         />
       ) : null}
-
-      <ConfirmDialog
-        open={Boolean(repairTarget)}
-        onOpenChange={(open) => {
-          if (!open) setRepairTarget(null)
-        }}
-        title={text('Repair managed configuration file', 'إصلاح ملف الإعدادات المُدار')}
-        description={text(
-          'Re-render this file from the active generation and verify all daemon syntax checks pass.',
-          'إعادة توليد هذا الملف من الجيل النشط والتحقق من نجاح جميع اختبارات صياغة الخدمات.',
-        )}
-        targetLabel={repairTarget?.path}
-        confirmLabel={text('Repair & verify', 'إصلاح وتحقق')}
-        onConfirm={handleRepair}
-      />
     </SecurityPageShell>
   )
 }

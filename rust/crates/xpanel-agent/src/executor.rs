@@ -37,7 +37,7 @@ pub struct CommandResult {
     pub stderr: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSliceMetrics {
     pub uid: u32,
@@ -45,6 +45,8 @@ pub struct AccountSliceMetrics {
     pub memory_current_bytes: u64,
     pub io_read_bytes: u64,
     pub io_write_bytes: u64,
+    pub io_read_ops: u64,
+    pub io_write_ops: u64,
     pub pids_current: u64,
     pub io_max: Option<String>,
     pub memory_max: Option<String>,
@@ -116,14 +118,6 @@ pub enum HostAction {
         argv: Vec<String>,
         #[serde(rename = "runAsUser", default)]
         run_as_user: Option<String>,
-    },
-    SetQuota {
-        user: String,
-        filesystem: String,
-        #[serde(rename = "blockSoftKb")]
-        block_soft_kb: u64,
-        #[serde(rename = "blockHardKb")]
-        block_hard_kb: u64,
     },
     Sql {
         engine: String,
@@ -974,6 +968,7 @@ impl LinuxHostExecutor {
                         | "try-restart"
                         | "reload-or-restart"
                         | "try-reload-or-restart"
+                        | "reset-failed"
                 ) {
                     return Err(xpanel_err(
                         ErrorCode::Validation,
@@ -1180,32 +1175,6 @@ impl LinuxHostExecutor {
                 }
                 Ok(())
             }
-            HostAction::SetQuota {
-                user,
-                filesystem,
-                block_soft_kb,
-                block_hard_kb,
-            } => {
-                let res = self
-                    .run_command(&[
-                        "/usr/sbin/setquota".to_string(),
-                        "-u".to_string(),
-                        user.clone(),
-                        block_soft_kb.to_string(),
-                        block_hard_kb.to_string(),
-                        "0".to_string(),
-                        "0".to_string(),
-                        filesystem.clone(),
-                    ])
-                    .await?;
-                if !res.ok {
-                    return Err(xpanel_err(
-                        ErrorCode::ServiceUnavailable,
-                        format!("setquota failed: {}", res.stderr.trim()),
-                    ));
-                }
-                Ok(())
-            }
             HostAction::Sql { engine, statements } => {
                 if statements.is_empty() {
                     return Ok(());
@@ -1280,24 +1249,17 @@ impl LinuxHostExecutor {
             return Ok(None);
         };
 
-        let mut io_read_bytes = 0u64;
-        let mut io_write_bytes = 0u64;
-        for line in io_stat.lines() {
-            for token in line.split_whitespace() {
-                if let Some(v) = token
-                    .strip_prefix("rbytes=")
-                    .and_then(|s| s.parse::<u64>().ok())
-                {
-                    io_read_bytes = io_read_bytes.saturating_add(v);
-                }
-                if let Some(v) = token
-                    .strip_prefix("wbytes=")
-                    .and_then(|s| s.parse::<u64>().ok())
-                {
-                    io_write_bytes = io_write_bytes.saturating_add(v);
-                }
-            }
-        }
+        let io_total = |field: &str| -> u64 {
+            io_stat
+                .split_whitespace()
+                .filter_map(|t| {
+                    t.strip_prefix(field)?
+                        .strip_prefix('=')?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .sum()
+        };
 
         let io_max = self
             .read_file(&format!("{base}/io.max"))
@@ -1320,8 +1282,10 @@ impl LinuxHostExecutor {
             uid,
             cpu_usage_usec,
             memory_current_bytes,
-            io_read_bytes,
-            io_write_bytes,
+            io_read_bytes: io_total("rbytes"),
+            io_write_bytes: io_total("wbytes"),
+            io_read_ops: io_total("rios"),
+            io_write_ops: io_total("wios"),
             pids_current,
             io_max,
             memory_max,

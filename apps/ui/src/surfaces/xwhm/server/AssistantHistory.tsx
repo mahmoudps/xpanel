@@ -87,7 +87,6 @@ export function PendingChanges({ snapshot, decide }: { snapshot: AssistantSnapsh
           title={choice.decision.approve ? t('serverAssistant.approve') : t('serverAssistant.reject')}
           description={choice.decision.approve ? t('serverAssistant.confirmApply') : t('serverAssistant.confirmReject')}
           targetLabel={choice.proposal.operation}
-          requireTypedTarget={choice.decision.approve && ['sensitive', 'destructive'].includes(choice.proposal.risk)}
           destructive={choice.decision.approve && choice.proposal.risk === 'destructive'}
           onConfirm={() => decide(choice.decision)}
         />

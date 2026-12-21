@@ -141,7 +141,7 @@ async fn generate_key(executor: &LinuxHostExecutor) -> Result<String> {
     }
 }
 
-fn parse_signing(raw: Option<&str>) -> BTreeMap<String, Value> {
+pub(crate) fn parse_signing(raw: Option<&str>) -> BTreeMap<String, Value> {
     raw.and_then(|r| serde_json::from_str::<Value>(r).ok())
         .and_then(|v| v["domains"].as_object().cloned())
         .map(|m| m.into_iter().collect())

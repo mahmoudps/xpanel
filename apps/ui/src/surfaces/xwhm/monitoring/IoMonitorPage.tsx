@@ -275,7 +275,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
                       ) : undefined
                     }
                     emptyTitle={pick(locale, 'No cgroup I/O samples yet', 'لا توجد عينات I/O بعد')}
-                    emptyDescription={view?.reason ?? pick(locale, 'Account cgroup v2 slices appear once the resource sampler completes a cycle.', 'تظهر قياسات cgroup v2 للحسابات بعد اكتمال دورة الرصد.')}
+                    emptyDescription={pick(locale, 'Account cgroup v2 slices appear once the resource sampler completes a cycle.', 'تظهر قياسات cgroup v2 للحسابات بعد اكتمال دورة الرصد.')}
                     pageSize={25}
                   />
                 ),

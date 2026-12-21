@@ -257,12 +257,13 @@ export function ContainersPage(props: WorkspacePageProps) {
 
   const [pendingHostOp, setPendingHostOp] = useState<{
     readonly row: HostFlatRow
-    readonly action: 'start' | 'stop' | 'restart'
+    readonly action: 'stop' | 'restart'
   } | null>(null)
 
+  const [startingHost, setStartingHost] = useState<string | null>(null)
   const [pendingStackOp, setPendingStackOp] = useState<{
     readonly name: string
-    readonly op: 'stack.start' | 'stack.stop' | 'stack.restart' | 'stack.update' | 'stack.remove'
+    readonly op: 'stack.restart' | 'stack.update' | 'stack.remove'
   } | null>(null)
 
   const [dialogRevision, setDialogRevision] = useState('')
@@ -338,16 +339,13 @@ export function ContainersPage(props: WorkspacePageProps) {
     [hostRows],
   )
 
-  const handleHostAction = async () => {
-    if (!pendingHostOp) return
-    const { row, action } = pendingHostOp
+  const runHostAction = async (row: HostFlatRow, action: 'start' | 'stop' | 'restart') => {
     if (!row.revision) {
       pushToast({
         tone: 'bad',
         title: bi(locale, 'Missing engine revision', 'مراجعة المحرك غير متوفرة'),
         description: bi(locale, 'Refresh the page before running container actions.', 'حدث الصفحة قبل تنفيذ إجراءات الحاوية.'),
       })
-      setPendingHostOp(null)
       return
     }
     const res = await apiPost<JobResult>('/api/server/software/containers/action', {
@@ -369,8 +367,19 @@ export function ContainersPage(props: WorkspacePageProps) {
       tone: 'ok',
       title: bi(locale, 'Container action queued', 'تمت جدولة إجراء الحاوية'),
     })
-    setPendingHostOp(null)
     await loadAll()
+  }
+
+  const startHostContainer = async (row: HostFlatRow) => {
+    setStartingHost(row.id)
+    try {
+      await runHostAction(row, 'start')
+    } catch (err) {
+      const parsed = parseApiFailure(err, locale)
+      pushToast({ tone: 'bad', title: bi(locale, 'Operation refused', 'تم رفض العملية'), description: parsed.message })
+    } finally {
+      setStartingHost(null)
+    }
   }
 
   // Dialogs pass the revision they opened with, so a concurrent change is refused instead of overwritten.
@@ -574,8 +583,9 @@ export function ContainersPage(props: WorkspacePageProps) {
             <Button
               size="sm"
               variant="secondary"
-              disabled={!hostData?.actions.lifecycle || !r.revision}
-              onClick={() => setPendingHostOp({ row: r, action: 'start' })}
+              loading={startingHost === r.id}
+              disabled={!hostData?.actions.lifecycle || !r.revision || startingHost !== null}
+              onClick={() => void startHostContainer(r)}
               leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
             >
               {bi(locale, 'Start', 'تشغيل')}
@@ -905,20 +915,22 @@ export function ContainersPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setPendingHostOp(null)
         }}
-        title={bi(locale, 'Confirm host container action', 'تأكيد إجراء حاوية الخادم')}
-        description={
-          pendingHostOp
-            ? biTpl(
-                locale,
-                'Run {action} on {engine} container {name}?',
-                'تنفيذ {action} على حاوية {engine} باسم {name}؟',
-                { action: pendingHostOp.action, engine: pendingHostOp.row.engine, name: pendingHostOp.row.name },
-              )
-            : ''
+        title={
+          pendingHostOp?.action === 'stop'
+            ? bi(locale, 'Stop this container?', 'إيقاف هذه الحاوية؟')
+            : bi(locale, 'Restart this container?', 'إعادة تشغيل هذه الحاوية؟')
         }
+        description={
+          pendingHostOp?.action === 'stop'
+            ? bi(locale, 'What it serves goes offline until you start it again.', 'يتوقف ما تقدمه حتى تشغّلها من جديد.')
+            : bi(locale, 'What it serves is offline for a moment while it restarts.', 'يتوقف ما تقدمه للحظات أثناء إعادة التشغيل.')
+        }
+        confirmLabel={pendingHostOp?.action === 'stop' ? bi(locale, 'Stop', 'إيقاف') : bi(locale, 'Restart', 'إعادة تشغيل')}
         targetLabel={pendingHostOp?.row.name}
         destructive={pendingHostOp?.action === 'stop'}
-        onConfirm={handleHostAction}
+        onConfirm={async () => {
+          if (pendingHostOp) await runHostAction(pendingHostOp.row, pendingHostOp.action)
+        }}
       />
 
       <ConfirmDialog
@@ -926,18 +938,29 @@ export function ContainersPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setPendingStackOp(null)
         }}
-        title={bi(locale, 'Confirm stack operation', 'تأكيد عملية المكدس')}
+        title={
+          pendingStackOp?.op === 'stack.remove'
+            ? bi(locale, 'Remove this stack?', 'إزالة هذا المكدس؟')
+            : pendingStackOp?.op === 'stack.update'
+              ? bi(locale, 'Update this stack?', 'تحديث هذا المكدس؟')
+              : bi(locale, 'Restart this stack?', 'إعادة تشغيل هذا المكدس؟')
+        }
         description={
-          pendingStackOp
-            ? biTpl(locale, 'Run {op} on stack {name}?', 'تنفيذ {op} على المكدس {name}؟', {
-                op: pendingStackOp.op,
-                name: pendingStackOp.name,
-              })
-            : ''
+          pendingStackOp?.op === 'stack.remove'
+            ? bi(locale, 'Its containers stop and its definition is deleted. This cannot be undone.', 'تتوقف حاوياته ويُحذف تعريفه. لا يمكن التراجع.')
+            : pendingStackOp?.op === 'stack.update'
+              ? bi(locale, 'The newest images are downloaded and the stack restarts, so what it serves is offline for a moment. This cannot be undone.', 'تُنزَّل أحدث الصور ويُعاد تشغيل المكدس، فيتوقف ما يقدمه للحظات. لا يمكن التراجع.')
+              : bi(locale, 'What it serves is offline for a moment while it restarts.', 'يتوقف ما يقدمه للحظات أثناء إعادة التشغيل.')
+        }
+        confirmLabel={
+          pendingStackOp?.op === 'stack.remove'
+            ? bi(locale, 'Remove', 'إزالة')
+            : pendingStackOp?.op === 'stack.update'
+              ? bi(locale, 'Update', 'تحديث')
+              : bi(locale, 'Restart', 'إعادة تشغيل')
         }
         targetLabel={pendingStackOp?.name}
         destructive={pendingStackOp?.op === 'stack.remove'}
-        requireTypedTarget={pendingStackOp?.op === 'stack.remove'}
         onConfirm={handleConfirmStackOp}
       />
 

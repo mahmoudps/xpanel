@@ -227,7 +227,13 @@ pub fn exception_grant(
     if store.get_account(account)?.is_none() {
         return Err(err(ErrorCode::NotFound, "account not found"));
     }
-    let reason = str_field(obj, "reason")?;
+    let reason = match obj.get("reason") {
+        None | Some(Value::Null) => "",
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| err(ErrorCode::Validation, "reason must be text"))?
+            .trim(),
+    };
     if reason.chars().count() > 500 || reason.chars().any(char::is_control) {
         return Err(err(
             ErrorCode::Validation,

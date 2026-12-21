@@ -510,257 +510,254 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             </section>
           )}
 
+          {/* Rows of paired cards, then full-width cards, so the columns of the grid end together. */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
-            <div className="lg:col-span-8 space-y-4 lg:space-y-6 min-w-0">
-              {domainsVisible && <DataTable
-                rows={data.domains}
-                columns={domainColumns}
-                getRowId={row => row.id}
-                getRowLabel={row => row.name}
-                searchable={data.domains.length > 1}
-                scrollRegionLabel={bi(locale, 'Sites & domains', 'المواقع والنطاقات')}
-                searchPlaceholder={bi(locale, 'Filter domains...', 'تصفية النطاقات...')}
-                searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.docRoot.toLowerCase().includes(q)}
-                pageSize={10}
-                toolbarExtra={
-                  <Link to="/domains" className="ds-btn ds-btn--secondary ds-btn--sm">
-                    {bi(locale, 'All domains', 'كل النطاقات')}
-                  </Link>
-                }
-                emptyTitle={bi(locale, 'No domains configured', 'لا توجد نطاقات مضافة')}
-                emptyDescription={bi(locale, 'Add a domain to start hosting files and mail.', 'أضف نطاقاً لبدء استضافة الملفات والبريد.')}
-              />}
+            {domainsVisible && <div className={quickLinks.length > 0 ? 'lg:col-span-8 min-w-0' : 'lg:col-span-12 min-w-0'}><DataTable
+              rows={data.domains}
+              columns={domainColumns}
+              getRowId={row => row.id}
+              getRowLabel={row => row.name}
+              searchable={data.domains.length > 1}
+              scrollRegionLabel={bi(locale, 'Sites & domains', 'المواقع والنطاقات')}
+              searchPlaceholder={bi(locale, 'Filter domains...', 'تصفية النطاقات...')}
+              searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.docRoot.toLowerCase().includes(q)}
+              pageSize={10}
+              toolbarExtra={
+                <Link to="/domains" className="ds-btn ds-btn--secondary ds-btn--sm">
+                  {bi(locale, 'All domains', 'كل النطاقات')}
+                </Link>
+              }
+              emptyTitle={bi(locale, 'No domains configured', 'لا توجد نطاقات مضافة')}
+              emptyDescription={bi(locale, 'Add a domain to start hosting files and mail.', 'أضف نطاقاً لبدء استضافة الملفات والبريد.')}
+            /></div>}
 
-              <Card>
-                <CardHeader
-                  title={bi(locale, 'Recent activity', 'النشاط الأخير')}
-                  subtitle={
-                    data.lastSignInAt
-                      ? (
-                        <span>
-                          {bi(locale, 'Previous sign-in', 'آخر تسجيل دخول')}: <Bdi>{formatDateTime(data.lastSignInAt, locale)}</Bdi>
-                        </span>
-                      )
-                      : undefined
-                  }
-                />
-                <CardBody>
-                  {data.recentAudit.length === 0 ? (
-                    <EmptyState
-                      title={bi(locale, 'No recent events', 'لا توجد أحداث حديثة')}
-                      description={bi(locale, 'Account changes and sign-in events will appear here.', 'ستظهر تغييرات الحساب وأحداث الدخول هنا.')}
-                    />
-                  ) : (
-                    <ul className="divide-y divide-line p-0 list-none">
-                      {data.recentAudit.map((entry, index) => (
-                        <li key={`${entry.at}-${entry.action}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 first:pt-0 last:pb-0">
-                          <div className="min-w-0 space-y-1 wrap-anywhere">
-                            <p className="text-[14px] leading-[22px] font-medium text-text">
-                              <Bdi>{entry.action}</Bdi>
-                            </p>
-                            <p className="text-[12px] leading-(--ds-lh-12) text-text-2">
-                              <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi>
-                            </p>
-                            <time dateTime={entry.at} className="block text-[12px] leading-(--ds-lh-12) text-muted tabular-nums">
-                              <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
-                            </time>
-                          </div>
-                          <div>
-                            <StatusBadge
-                              tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
-                              label={stateLabel(locale, entry.outcome)}
-                            />
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </CardBody>
-              </Card>
-            </div>
-
-            <div className="lg:col-span-4 space-y-4 lg:space-y-6 min-w-0">
-              <Card>
-                <CardHeader
-                  title={bi(locale, 'Resource quotas', 'حصص الموارد')}
-                  subtitle={data.plan.name}
-                  actions={resourcesVisible && (
-                    <Link to="/resources" className="ds-btn ds-btn--ghost ds-btn--sm">
-                      {bi(locale, 'Details', 'التفاصيل')}
+            {quickLinks.length > 0 && <Card className={domainsVisible ? 'lg:col-span-4 min-w-0' : 'lg:col-span-12 min-w-0'}>
+              <CardHeader title={bi(locale, 'Quick actions', 'إجراءات سريعة')} />
+              <CardBody>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {quickLinks.map(item => (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      className="flex items-center gap-2 min-h-[44px] rounded-control border border-line bg-subtle px-3 py-2 text-[13px] leading-[20px] font-medium text-text hover:border-line-strong hover:bg-surface no-underline transition-colors"
+                    >
+                      {item.icon}
+                      <span className="min-w-0 wrap-anywhere">{item.label}</span>
                     </Link>
-                  )}
-                />
-                <CardBody className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-4">
-                  <QuotaMeter
-                    label={bi(locale, 'Disk space', 'مساحة القرص')}
-                    usedLabel={typeof data.usage?.diskBytes === 'number' ? formatBytes(data.usage.diskBytes, locale) : t('common.unavailable')}
-                    limitLabel={formatMibLimit(data.plan.resources.diskMb, locale)}
-                    percent={computeQuotaPercent(data.usage?.diskBytes, diskLimitBytes)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Memory', 'الذاكرة')}
-                    usedLabel={typeof data.usage?.memoryBytes === 'number' ? formatBytes(data.usage.memoryBytes, locale) : t('common.unavailable')}
-                    limitLabel={formatMibLimit(data.plan.resources.memoryMb, locale)}
-                    percent={computeQuotaPercent(data.usage?.memoryBytes, memoryLimitBytes)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
-                    usedLabel={typeof data.usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(data.usage.bandwidthMonth.totalBytes, locale) : bi(locale, 'Unmeasured', 'غير مقاس')}
-                    limitLabel={formatMibLimit(data.plan.resources.bandwidthMbMonth, locale)}
-                    percent={computeQuotaPercent(data.usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
-                    usedLabel={formatNumber(addonDomainCount, locale)}
-                    limitLabel={formatLimitValue(data.plan.caps.addonDomains, locale)}
-                    percent={computeQuotaPercent(addonDomainCount, data.plan.caps.addonDomains)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Mailboxes', 'صناديق البريد')}
-                    usedLabel={formatNumber(mailboxes.length, locale)}
-                    limitLabel={formatLimitValue(data.plan.caps.mailboxes, locale)}
-                    percent={computeQuotaPercent(mailboxes.length, data.plan.caps.mailboxes)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Databases', 'قواعد البيانات')}
-                    usedLabel={formatNumber(activeDatabases.length, locale)}
-                    limitLabel={formatLimitValue(data.plan.caps.databases, locale)}
-                    percent={computeQuotaPercent(activeDatabases.length, data.plan.caps.databases)}
-                    locale={locale}
-                  />
-                </CardBody>
-              </Card>
+                  ))}
+                </div>
+              </CardBody>
+            </Card>}
 
-              {quickLinks.length > 0 && <Card>
-                <CardHeader title={bi(locale, 'Quick actions', 'إجراءات سريعة')} />
-                <CardBody>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {quickLinks.map(item => (
-                      <Link
-                        key={item.to}
-                        to={item.to}
-                        className="flex items-center gap-2 min-h-[44px] rounded-control border border-line bg-subtle px-3 py-2 text-[13px] leading-[20px] font-medium text-text hover:border-line-strong hover:bg-surface no-underline transition-colors"
-                      >
-                        {item.icon}
-                        <span className="min-w-0 wrap-anywhere">{item.label}</span>
+            <Card className={mailVisible ? 'lg:col-span-8 min-w-0' : 'lg:col-span-12 min-w-0'}>
+              <CardHeader
+                title={bi(locale, 'Resource quotas', 'حصص الموارد')}
+                subtitle={data.plan.name}
+                actions={resourcesVisible && (
+                  <Link to="/resources" className="ds-btn ds-btn--ghost ds-btn--sm">
+                    {bi(locale, 'Details', 'التفاصيل')}
+                  </Link>
+                )}
+              />
+              <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <QuotaMeter
+                  label={bi(locale, 'Disk space', 'مساحة القرص')}
+                  usedLabel={typeof data.usage?.diskBytes === 'number' ? formatBytes(data.usage.diskBytes, locale) : t('common.unavailable')}
+                  limitLabel={formatMibLimit(data.plan.resources.diskMb, locale)}
+                  percent={computeQuotaPercent(data.usage?.diskBytes, diskLimitBytes)}
+                  locale={locale}
+                />
+                <QuotaMeter
+                  label={bi(locale, 'Memory', 'الذاكرة')}
+                  usedLabel={typeof data.usage?.memoryBytes === 'number' ? formatBytes(data.usage.memoryBytes, locale) : t('common.unavailable')}
+                  limitLabel={formatMibLimit(data.plan.resources.memoryMb, locale)}
+                  percent={computeQuotaPercent(data.usage?.memoryBytes, memoryLimitBytes)}
+                  locale={locale}
+                />
+                <QuotaMeter
+                  label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
+                  usedLabel={typeof data.usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(data.usage.bandwidthMonth.totalBytes, locale) : bi(locale, 'Unmeasured', 'غير مقاس')}
+                  limitLabel={formatMibLimit(data.plan.resources.bandwidthMbMonth, locale)}
+                  percent={computeQuotaPercent(data.usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
+                  locale={locale}
+                />
+                <QuotaMeter
+                  label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
+                  usedLabel={formatNumber(addonDomainCount, locale)}
+                  limitLabel={formatLimitValue(data.plan.caps.addonDomains, locale)}
+                  percent={computeQuotaPercent(addonDomainCount, data.plan.caps.addonDomains)}
+                  locale={locale}
+                />
+                <QuotaMeter
+                  label={bi(locale, 'Mailboxes', 'صناديق البريد')}
+                  usedLabel={formatNumber(mailboxes.length, locale)}
+                  limitLabel={formatLimitValue(data.plan.caps.mailboxes, locale)}
+                  percent={computeQuotaPercent(mailboxes.length, data.plan.caps.mailboxes)}
+                  locale={locale}
+                />
+                <QuotaMeter
+                  label={bi(locale, 'Databases', 'قواعد البيانات')}
+                  usedLabel={formatNumber(activeDatabases.length, locale)}
+                  limitLabel={formatLimitValue(data.plan.caps.databases, locale)}
+                  percent={computeQuotaPercent(activeDatabases.length, data.plan.caps.databases)}
+                  locale={locale}
+                />
+              </CardBody>
+            </Card>
+
+            {mailVisible && <Card className="lg:col-span-4 min-w-0">
+              <CardHeader
+                title={bi(locale, 'Webmail handoff', 'فتح البريد الإلكتروني (xMail)')}
+                subtitle={bi(locale, 'Open a mailbox directly in xMail without re-entering credentials.', 'افتح صندوق البريد مباشرة في xMail دون إعادة إدخال كلمة المرور.')}
+              />
+              <CardBody className="space-y-4">
+                {mailboxes.length === 0 ? (
+                  <EmptyState
+                    title={bi(locale, 'No mailboxes yet', 'لا توجد صناديق بريد')}
+                    description={bi(locale, 'Create an email account first to open xMail.', 'أنشئ حساب بريد إلكتروني أولاً لفتح xMail.')}
+                    action={
+                      <Link to="/email/accounts" className="ds-btn ds-btn--secondary ds-btn--sm">
+                        {bi(locale, 'Email accounts', 'حسابات البريد')}
                       </Link>
-                    ))}
+                    }
+                  />
+                ) : (
+                  <>
+                    <Field label={bi(locale, 'Mailbox', 'صندوق البريد')}>
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={selectedMailbox}
+                          onValueChange={setSelectedMailbox}
+                          disabled={handoffPending}
+                          options={mailboxes.map(user => ({ value: user.login, label: user.login, technical: true }))}
+                        />
+                      )}
+                    </Field>
+                    <Field label={bi(locale, 'Destination', 'الوجهة')}>
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={handoffLanding}
+                          disabled={handoffPending}
+                          onValueChange={val => setHandoffLanding(val as 'home' | 'calendar' | 'contacts')}
+                          options={[
+                            { value: 'home', label: bi(locale, 'Inbox', 'البريد الوارد') },
+                            { value: 'calendar', label: bi(locale, 'Calendar', 'التقويم') },
+                            { value: 'contacts', label: bi(locale, 'Contacts', 'جهات الاتصال') },
+                          ]}
+                        />
+                      )}
+                    </Field>
+                    <Button
+                      variant="primary"
+                      className="w-full"
+                      loading={handoffPending}
+                      disabled={!selectedMailbox || handoffPending}
+                      trailingIcon={<ArrowUpRight className="size-4" aria-hidden="true" />}
+                      onClick={() => { void handleOpenWebmail() }}
+                    >
+                      {bi(locale, 'Open in xMail', 'فتح في xMail')}
+                    </Button>
+                  </>
+                )}
+              </CardBody>
+            </Card>}
+
+            <Card className="lg:col-span-12 min-w-0">
+              <CardHeader
+                title="AutoSSL"
+                actions={
+                  <StatusBadge
+                    tone={
+                      data.autoSsl?.state === 'active'
+                        ? 'ok'
+                        : data.autoSsl?.state === 'disabled'
+                          ? 'warn'
+                          : 'neutral'
+                    }
+                    label={
+                      data.autoSsl?.state === 'active'
+                        ? t('common.active')
+                        : data.autoSsl?.state === 'disabled'
+                          ? t('common.disabled')
+                          : t('common.unavailable')
+                    }
+                  />
+                }
+              />
+              <CardBody>
+                <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div>
+                    <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Last run', 'آخر تشغيل')}</dt>
+                    <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
+                      {data.autoSsl?.lastRunAt ? <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi> : '—'}
+                    </dd>
                   </div>
-                </CardBody>
-              </Card>}
-
-              {mailVisible && <Card>
-                <CardHeader
-                  title={bi(locale, 'Webmail handoff', 'فتح البريد الإلكتروني (xMail)')}
-                  subtitle={bi(locale, 'Open a mailbox directly in xMail without re-entering credentials.', 'افتح صندوق البريد مباشرة في xMail دون إعادة إدخال كلمة المرور.')}
-                />
-                <CardBody className="space-y-4">
-                  {mailboxes.length === 0 ? (
-                    <EmptyState
-                      title={bi(locale, 'No mailboxes yet', 'لا توجد صناديق بريد')}
-                      description={bi(locale, 'Create an email account first to open xMail.', 'أنشئ حساب بريد إلكتروني أولاً لفتح xMail.')}
-                      action={
-                        <Link to="/email/accounts" className="ds-btn ds-btn--secondary ds-btn--sm">
-                          {bi(locale, 'Email accounts', 'حسابات البريد')}
-                        </Link>
-                      }
-                    />
-                  ) : (
-                    <>
-                      <Field label={bi(locale, 'Mailbox', 'صندوق البريد')}>
-                        {({ id }) => (
-                          <Select
-                            id={id}
-                            value={selectedMailbox}
-                            onValueChange={setSelectedMailbox}
-                            disabled={handoffPending}
-                            options={mailboxes.map(user => ({ value: user.login, label: user.login, technical: true }))}
-                          />
-                        )}
-                      </Field>
-                      <Field label={bi(locale, 'Destination', 'الوجهة')}>
-                        {({ id }) => (
-                          <Select
-                            id={id}
-                            value={handoffLanding}
-                            disabled={handoffPending}
-                            onValueChange={val => setHandoffLanding(val as 'home' | 'calendar' | 'contacts')}
-                            options={[
-                              { value: 'home', label: bi(locale, 'Inbox', 'البريد الوارد') },
-                              { value: 'calendar', label: bi(locale, 'Calendar', 'التقويم') },
-                              { value: 'contacts', label: bi(locale, 'Contacts', 'جهات الاتصال') },
-                            ]}
-                          />
-                        )}
-                      </Field>
-                      <Button
-                        variant="primary"
-                        className="w-full"
-                        loading={handoffPending}
-                        disabled={!selectedMailbox || handoffPending}
-                        trailingIcon={<ArrowUpRight className="size-4" aria-hidden="true" />}
-                        onClick={() => { void handleOpenWebmail() }}
-                      >
-                        {bi(locale, 'Open in xMail', 'فتح في xMail')}
-                      </Button>
-                    </>
+                  <div>
+                    <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Next scheduled run', 'التشغيل المجدول التالي')}</dt>
+                    <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
+                      {data.autoSsl?.nextRunAt ? <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi> : '—'}
+                    </dd>
+                  </div>
+                  {data.autoSsl?.renewDays !== null && data.autoSsl?.renewDays !== undefined && (
+                    <div className="col-span-2 sm:col-span-1">
+                      <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Renewal window', 'نافذة التجديد')}</dt>
+                      <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
+                        {formatNumber(data.autoSsl.renewDays, locale)} {bi(locale, 'days before expiry', 'يوم قبل الانتهاء')}
+                      </dd>
+                    </div>
                   )}
-                </CardBody>
-              </Card>}
+                </dl>
+              </CardBody>
+            </Card>
 
-              <Card>
-                <CardHeader
-                  title="AutoSSL"
-                  actions={
-                    <StatusBadge
-                      tone={
-                        data.autoSsl?.state === 'active'
-                          ? 'ok'
-                          : data.autoSsl?.state === 'disabled'
-                            ? 'warn'
-                            : 'neutral'
-                      }
-                      label={
-                        data.autoSsl?.state === 'active'
-                          ? t('common.active')
-                          : data.autoSsl?.state === 'disabled'
-                            ? t('common.disabled')
-                            : t('common.unavailable')
-                      }
-                    />
-                  }
-                />
-                <CardBody>
-                  <dl className="grid grid-cols-2 gap-3 ">
-                    <div>
-                      <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Last run', 'آخر تشغيل')}</dt>
-                      <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
-                        {data.autoSsl?.lastRunAt ? <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi> : '—'}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Next scheduled run', 'التشغيل المجدول التالي')}</dt>
-                      <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
-                        {data.autoSsl?.nextRunAt ? <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi> : '—'}
-                      </dd>
-                    </div>
-                    {data.autoSsl?.renewDays !== null && data.autoSsl?.renewDays !== undefined && (
-                      <div className="col-span-2">
-                        <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Renewal window', 'نافذة التجديد')}</dt>
-                        <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
-                          {formatNumber(data.autoSsl.renewDays, locale)} {bi(locale, 'days before expiry', 'يوم قبل الانتهاء')}
-                        </dd>
-                      </div>
-                    )}
-                  </dl>
-                </CardBody>
-              </Card>
-            </div>
+            <Card className="lg:col-span-12 min-w-0">
+              <CardHeader
+                title={bi(locale, 'Recent activity', 'النشاط الأخير')}
+                subtitle={
+                  data.lastSignInAt
+                    ? (
+                      <span>
+                        {bi(locale, 'Previous sign-in', 'آخر تسجيل دخول')}: <Bdi>{formatDateTime(data.lastSignInAt, locale)}</Bdi>
+                      </span>
+                    )
+                    : undefined
+                }
+              />
+              <CardBody>
+                {data.recentAudit.length === 0 ? (
+                  <EmptyState
+                    title={bi(locale, 'No recent events', 'لا توجد أحداث حديثة')}
+                    description={bi(locale, 'Account changes and sign-in events will appear here.', 'ستظهر تغييرات الحساب وأحداث الدخول هنا.')}
+                  />
+                ) : (
+                  <ul className="divide-y divide-line p-0 list-none">
+                    {data.recentAudit.map((entry, index) => (
+                      <li key={`${entry.at}-${entry.action}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 first:pt-0 last:pb-0">
+                        <div className="min-w-0 space-y-1 wrap-anywhere md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center md:gap-4 md:space-y-0">
+                          <p className="text-[14px] leading-[22px] font-medium text-text">
+                            <Bdi>{entry.action}</Bdi>
+                          </p>
+                          <p className="text-[12px] leading-(--ds-lh-12) text-text-2">
+                            <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi>
+                          </p>
+                          <time dateTime={entry.at} className="block text-[12px] leading-(--ds-lh-12) text-muted tabular-nums">
+                            <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
+                          </time>
+                        </div>
+                        <div>
+                          <StatusBadge
+                            tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
+                            label={stateLabel(locale, entry.outcome)}
+                          />
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardBody>
+            </Card>
           </div>
         </>
       ) : null}

@@ -44,6 +44,7 @@ pub const SCHEDULERS: &[(&str, u64)] = &[
     ("mail-marketing", crate::mail_marketing::INTERVAL_SECS),
     ("process-log", crate::process_log::INTERVAL_SECS),
     ("nightly", crate::nightly::INTERVAL_SECS),
+    ("release-packages", crate::release_packages::INTERVAL_SECS),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

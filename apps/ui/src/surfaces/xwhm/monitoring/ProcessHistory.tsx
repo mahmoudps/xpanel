@@ -155,7 +155,7 @@ export function ProcessKiller() {
         open={reloadView !== null}
         onOpenChange={(open) => { if (!open) setReloadView(null) }}
         title={pick(locale, 'Stop the listed programs now?', 'إيقاف البرامج المذكورة الآن؟')}
-        description={pick(locale, 'Matching processes of hosting accounts end at once and may lose unsaved work.', 'تنتهي العمليات المطابقة لحسابات الاستضافة فورًا وقد تفقد عملًا غير محفوظ.')}
+        description={pick(locale, 'Matching processes of hosting accounts end at once and may lose unsaved work. This cannot be undone.', 'تنتهي العمليات المطابقة لحسابات الاستضافة فورًا وقد تفقد عملًا غير محفوظ. لا يمكن التراجع.')}
         confirmLabel={pick(locale, 'Stop them', 'إيقافها')}
         destructive
         onConfirm={run}

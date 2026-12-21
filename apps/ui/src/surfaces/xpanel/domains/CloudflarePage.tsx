@@ -6,7 +6,6 @@ import {
   Card,
   CardBody,
   CardHeader,
-  ConfirmDialog,
   DataTable,
   ErrorState,
   LiveReadState,
@@ -52,7 +51,7 @@ export function CloudflarePage(props: WorkspacePageProps) {
   const [zoneDetail, setZoneDetail] = useState<CloudflareZoneDetail | null>(null)
   const [zoneLoading, setZoneLoading] = useState(false)
   const [zoneError, setZoneError] = useState<string | null>(null)
-  const [purgeTarget, setPurgeTarget] = useState<string | null>(null)
+  const [purging, setPurging] = useState<string | null>(null)
 
   const inspectZone = useCallback(async (domain: string) => {
     setZoneLoading(true)
@@ -70,11 +69,18 @@ export function CloudflarePage(props: WorkspacePageProps) {
     }
   }, [t])
 
-  const handlePurge = async () => {
-    if (!purgeTarget) return
-    await apiPost('/api/account/sec/cloudflare/purge', { domain: purgeTarget })
-    pushToast({ title: copy.cloudflare.purgeSuccess, description: purgeTarget, tone: 'ok' })
-  }
+  const handlePurge = useCallback(async (domain: string) => {
+    setPurging(domain)
+    try {
+      await apiPost('/api/account/sec/cloudflare/purge', { domain })
+      pushToast({ title: copy.cloudflare.purgeSuccess, description: domain, tone: 'ok' })
+    } catch (err) {
+      const parsed = parseApiError(err, copy.common.saveFailed)
+      pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      setPurging(null)
+    }
+  }, [copy, pushToast])
 
   const firstLinked = useMemo(() => domains.find(d => d.linked) ?? null, [domains])
 
@@ -130,15 +136,18 @@ export function CloudflarePage(props: WorkspacePageProps) {
             variant="secondary"
             size="sm"
             leadingIcon={<Flame className="size-3.5" />}
-            disabled={!d.linked}
-            onClick={() => setPurgeTarget(d.domain)}
+            loading={purging === d.domain}
+            disabled={!d.linked || purging !== null}
+            onClick={() => {
+              void handlePurge(d.domain)
+            }}
           >
             {copy.cloudflare.purgeCache}
           </Button>
         </div>
       ),
     },
-  ], [copy, inspectZone])
+  ], [copy, handlePurge, inspectZone, purging])
 
   const recordColumns = useMemo<DataTableColumn<CloudflareComparedRecord>[]>(() => [
     {
@@ -269,7 +278,11 @@ export function CloudflarePage(props: WorkspacePageProps) {
                     variant="secondary"
                     size="sm"
                     leadingIcon={<Flame className="size-3.5" />}
-                    onClick={() => setPurgeTarget(zoneDetail.domain)}
+                    loading={purging === zoneDetail.domain}
+                    disabled={purging !== null}
+                    onClick={() => {
+                      void handlePurge(zoneDetail.domain)
+                    }}
                   >
                     {copy.cloudflare.purgeCache}
                   </Button>
@@ -322,18 +335,6 @@ export function CloudflarePage(props: WorkspacePageProps) {
           ) : null}
         </>
       )}
-
-      <ConfirmDialog
-        open={Boolean(purgeTarget)}
-        onOpenChange={(open) => {
-          if (!open) setPurgeTarget(null)
-        }}
-        title={copy.cloudflare.purgeTitle}
-        description={copy.cloudflare.purgeDesc}
-        targetLabel={purgeTarget ?? undefined}
-        confirmLabel={copy.cloudflare.purgeCache}
-        onConfirm={handlePurge}
-      />
     </div>
   )
 }

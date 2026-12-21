@@ -31,6 +31,7 @@ xpanel-core = { path = "rust/crates/xpanel-core" }
 xpanel-state = { path = "rust/crates/xpanel-state" }
 xpanel-db = { path = "rust/crates/xpanel-db" }
 xpanel-os = { path = "rust/crates/xpanel-os" }
+xpanel-host-programs = { path = "rust/crates/xpanel-host-programs" }
 xpanel-agent = { path = "rust/crates/xpanel-agent" }
 xpanel-peer-identity = { path = "rust/crates/xpanel-peer-identity" }
 xpanel-cli = { path = "rust/crates/xpanel-cli" }

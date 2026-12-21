@@ -201,7 +201,7 @@ export function HostsFileList() {
       addLabel={bi(locale, 'Add name', 'إضافة اسم')}
       emptyTitle={bi(locale, 'No names in the hosts file', 'لا توجد أسماء في ملف hosts')}
       emptyDescription={bi(locale, 'This server answers these names with your address before it asks DNS. Lines written by hand stay as they are.', 'يجيب هذا الخادم عن هذه الأسماء بعنوانك قبل أن يسأل DNS. وتبقى الأسطر المكتوبة يدويًا كما هي.')}
-      removeDescription={bi(locale, 'The server asks DNS for this name again.', 'يعود الخادم إلى سؤال DNS عن هذا الاسم.')}
+      removeDescription={bi(locale, 'The server asks DNS for this name again. You can add the entry again.', 'يعود الخادم إلى سؤال DNS عن هذا الاسم. يمكنك إضافة المدخل من جديد.')}
     />
   )
 }
@@ -253,7 +253,7 @@ export function RamDiskList() {
       addLabel={bi(locale, 'Add RAM disk', 'إضافة قرص ذاكرة')}
       emptyTitle={bi(locale, 'No RAM disks', 'لا توجد أقراص ذاكرة')}
       emptyDescription={bi(locale, 'A RAM disk is a fast folder in memory. Its files are lost when the server restarts.', 'قرص الذاكرة مجلد سريع في الذاكرة، وتُفقد ملفاته عند إعادة تشغيل الخادم.')}
-      removeDescription={bi(locale, 'All files on this RAM disk are lost.', 'تُفقد كل الملفات على قرص الذاكرة هذا.')}
+      removeDescription={bi(locale, 'All files on this RAM disk are lost. This cannot be undone.', 'تُفقد كل الملفات على قرص الذاكرة هذا، ولا يمكن التراجع.')}
     />
   )
 }
@@ -297,7 +297,7 @@ export function SavedCommandList({ onInsert }: { readonly onInsert?: (command: s
       addLabel={bi(locale, 'Save a command', 'حفظ أمر')}
       emptyTitle={bi(locale, 'No saved commands', 'لا توجد أوامر محفوظة')}
       emptyDescription={bi(locale, 'Keep the commands you use often, then insert them into the open terminal.', 'احفظ الأوامر التي تستخدمها كثيرًا، ثم أدرجها في الطرفية المفتوحة.')}
-      removeDescription={bi(locale, 'Only the saved text is removed.', 'يُزال النص المحفوظ فقط.')}
+      removeDescription={bi(locale, 'Only the saved text is removed. This cannot be undone.', 'يُزال النص المحفوظ فقط، ولا يمكن التراجع.')}
     />
   )
 }

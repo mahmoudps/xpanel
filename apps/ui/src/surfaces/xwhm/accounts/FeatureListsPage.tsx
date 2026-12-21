@@ -403,7 +403,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={bi(locale, 'Delete feature list', 'حذف قائمة المزايا')}
-        description={bi(locale, 'A feature list used by a plan cannot be deleted until the plan switches to another list.', 'لا يمكن حذف قائمة مرتبطة بخطة حتى يتم تغيير قائمة الخطة.')}
+        description={bi(locale, 'The list is deleted and this cannot be undone. A list used by a plan is refused until the plan uses another one.', 'تُحذف القائمة ولا يمكن التراجع. يُرفض حذف قائمة تستخدمها خطة حتى تُسند إلى الخطة قائمة أخرى.')}
         targetLabel={deleteTarget?.name}
         destructive
         confirmLabel={t('common.delete')}

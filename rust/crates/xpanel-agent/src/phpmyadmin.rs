@@ -940,7 +940,6 @@ pub async fn root_view(state: &crate::routes::AgentAppState) -> Result<Value> {
         "client": "phpmyadmin",
         "installed": installed,
         "signon": status.public(),
-        "databases": Value::Null,
         "ticketSeconds": TICKET_SECONDS,
         "sessionSeconds": SESSION_SECONDS,
         "phppgadmin": crate::phppgadmin::installed(state.os.family),

@@ -35,20 +35,24 @@ function renderSecurity(handoff: boolean) {
   )
 }
 
-it('keeps credentials first and shows the mailbox token table without a duplicated heading', () => {
+it('opens on the password and keeps two-factor and tokens in their own tabs', () => {
   const html = renderSecurity(false)
   expect(html).toMatch(/<bdi dir="ltr"[^>]*>inbox@example\.invalid<\/bdi>/)
   expect(html).toContain('Direct sign-in')
-  expect(html).toContain('Set up authenticator')
-  expect(html).toContain('Create API token')
-  expect(html.match(/<h2[^>]*>API &amp; integrations<\/h2>/g)).toHaveLength(1)
-  expect(html).toMatch(/<form[^>]*aria-label="Change password".*<\/form>.*<thead>/s)
-  for (const protocol of ['IMAP', 'SMTP', 'TOTP']) expect(html).toContain(`<bdi dir="ltr">${protocol}</bdi>`)
+  expect(html).toMatch(/role="tab"[^>]*aria-selected="true"[^>]*>Password</)
+  expect(html).toMatch(/role="tab"[^>]*aria-selected="false"[^>]*>Two-factor authentication</)
+  expect(html).toMatch(/role="tab"[^>]*aria-selected="false"[^>]*>API &amp; integrations</)
+  expect(html).not.toContain('Set up authenticator')
+  expect(html).not.toContain('Create API token')
+  for (const protocol of ['IMAP', 'SMTP']) expect(html).toContain(`<bdi dir="ltr">${protocol}</bdi>`)
 })
 
 it('keeps all password inputs disabled and omits token management during a handoff', () => {
   const html = renderSecurity(true)
   expect(html).toContain('Handoff session')
+  expect(html).toContain('Set up authenticator')
+  expect(html).not.toContain('role="tab"')
+  expect(html).toContain('<bdi dir="ltr">TOTP</bdi>')
   const inputs = html.match(/<input[^>]*type="password"[^>]*>/g) ?? []
   expect(inputs).toHaveLength(3)
   for (const input of inputs) expect(input).toContain('disabled=')

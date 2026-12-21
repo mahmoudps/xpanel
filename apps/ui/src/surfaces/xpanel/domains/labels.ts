@@ -31,7 +31,6 @@ export interface DomainCopy {
     readonly path: string
     readonly target: string
     readonly optional: string
-    readonly confirmTypeName: string
     readonly hostAgentUnavailable: string
   }
   readonly domains: {
@@ -147,6 +146,7 @@ export interface DomainCopy {
     readonly directivesSecurityNote: string
     readonly saveDirectives: string
     readonly resetDirectives: string
+    readonly resetDirectivesDesc: string
     readonly trafficLimitTitle: string
     readonly siteConnectionsLabel: string
     readonly ipConnectionsLabel: string
@@ -172,8 +172,6 @@ export interface DomainCopy {
     readonly discard: string
     readonly discardTitle: string
     readonly discardDesc: string
-    readonly copyTitle: string
-    readonly copyDesc: string
     readonly reviewTitle: string
     readonly reviewDesc: string
     readonly liveFolder: string
@@ -184,7 +182,7 @@ export interface DomainCopy {
     readonly changeAdd: string
     readonly changeUpdate: string
     readonly changeRemove: string
-    readonly confirmPromoteLabel: string
+    readonly promoteNote: string
     readonly promoteAction: string
     readonly noDiffChanges: string
     readonly copyStarted: string
@@ -318,8 +316,6 @@ export interface DomainCopy {
     readonly notLinked: string
     readonly zoneId: string
     readonly purgeCache: string
-    readonly purgeTitle: string
-    readonly purgeDesc: string
     readonly purgeSuccess: string
     readonly inspectZone: string
     readonly zoneDetailsTitle: string
@@ -416,7 +412,6 @@ const EN_COPY: DomainCopy = {
     path: 'Path',
     target: 'Target',
     optional: 'Optional',
-    confirmTypeName: 'Type the exact name to confirm',
     hostAgentUnavailable: 'The host service is currently disconnected.',
   },
   domains: {
@@ -447,7 +442,7 @@ const EN_COPY: DomainCopy = {
     inspectTlsAction: 'Inspect TLS coverage',
     editRootAction: 'Edit document root',
     deleteTitle: 'Delete domain',
-    deleteDesc: 'Remove this domain configuration from your account. Files on disk are left untouched.',
+    deleteDesc: 'The site stops working and its settings are removed from your account. The files stay on disk. This cannot be undone.',
     cannotRemoveDeps: 'Remove dependent subdomains, aliases, or service users first.',
     cannotRemovePrimary: 'Primary domains cannot be deleted.',
     wizardTitle: 'Add domain',
@@ -536,6 +531,7 @@ const EN_COPY: DomainCopy = {
     directivesSecurityNote: 'Privileged directives (user, pid, root, alias, LoadModule, SuexecUserGroup) are blocked and automatically validated before reload.',
     saveDirectives: 'Test & apply directives',
     resetDirectives: 'Clear custom directives',
+    resetDirectivesDesc: 'Your custom directives are deleted and the site uses the standard configuration. This cannot be undone.',
     trafficLimitTitle: 'Connection & bandwidth limits',
     siteConnectionsLabel: 'Max concurrent site connections',
     ipConnectionsLabel: 'Max connections per IP',
@@ -560,9 +556,7 @@ const EN_COPY: DomainCopy = {
     reviewAndPromote: 'Review & promote',
     discard: 'Discard staging',
     discardTitle: 'Discard staging copy',
-    discardDesc: 'Move the staging folder for this domain to the account trash.',
-    copyTitle: 'Create staging copy',
-    copyDesc: 'Copy this domain\'s live directory to ~/staging/<domain>. The copy counts toward the account\'s disk space; databases are not copied.',
+    discardDesc: 'The staging folder of this domain moves to the account trash, where you can restore it.',
     reviewTitle: 'Review staging changes',
     reviewDesc: 'Compare modified files between staging and live before promoting.',
     liveFolder: 'Live directory',
@@ -573,7 +567,7 @@ const EN_COPY: DomainCopy = {
     changeAdd: 'Added',
     changeUpdate: 'Modified',
     changeRemove: 'Removed',
-    confirmPromoteLabel: 'I reviewed these file differences and understand replaced live files move to trash.',
+    promoteNote: 'The live site changes at once. Replaced live files go to the trash, where you can restore them.',
     promoteAction: 'Promote to live',
     noDiffChanges: 'No file differences detected between staging and live.',
     copyStarted: 'Staging copy created',
@@ -597,7 +591,7 @@ const EN_COPY: DomainCopy = {
     toUrlHint: 'Full http:// or https:// destination URL.',
     searchPlaceholder: 'Search redirect paths or URLs...',
     deleteTitle: 'Remove redirect rule',
-    deleteDesc: 'Remove this redirect block from the domain configuration.',
+    deleteDesc: 'Visitors are no longer redirected from this path. This cannot be undone, but you can add the rule again.',
     unmanagedLinesLabel: 'Preserved custom lines',
     engineBlocked: 'Path redirects require the Apache web engine.',
     domainTargetLabel: 'Whole-domain destination URL',
@@ -641,9 +635,9 @@ const EN_COPY: DomainCopy = {
     rulesCount: 'Rules',
     manageRules: 'Manage rules',
     deleteProjectTitle: 'Delete proxy project',
-    deleteProjectDesc: 'Remove this standalone proxy project and its routing configuration.',
+    deleteProjectDesc: 'The addresses of this project stop reaching its service, and its routing is deleted. This cannot be undone.',
     deleteRuleTitle: 'Delete proxy rule',
-    deleteRuleDesc: 'Remove this proxy routing rule.',
+    deleteRuleDesc: 'This address stops reaching its service. This cannot be undone, but you can add the rule again.',
     hasAliasesBlocked: 'Domains with aliases cannot switch serving mode directly.',
     hasRedirectBlocked: 'Clear the active domain redirect before enabling reverse proxy.',
   },
@@ -654,9 +648,9 @@ const EN_COPY: DomainCopy = {
     createZone: 'Initialize zone',
     deleteZone: 'Delete zone',
     deleteZoneTitle: 'Delete DNS zone',
-    deleteZoneDesc: 'Delete all DNS records for this zone from desired state.',
+    deleteZoneDesc: 'All DNS records of this zone are deleted, and its site and mail stop being found. This cannot be undone.',
     deleteRecordTitle: 'Delete DNS record',
-    deleteRecordDesc: 'Remove this DNS record and save the updated zone.',
+    deleteRecordDesc: 'The record is removed from the zone at once. You can undo this right after.',
     recordName: 'Record name',
     recordNameHint: 'Use @ for zone apex, * for wildcard, or a relative host label (e.g. www, _dmarc).',
     recordType: 'Record type',
@@ -690,9 +684,9 @@ const EN_COPY: DomainCopy = {
     updateUrl: 'Update URL',
     rotateSecret: 'Rotate token',
     rotateTitle: 'Rotate dynamic DNS token',
-    rotateDesc: 'Generate a new secret immediately. Existing router or ddclient configurations using the old secret will stop working.',
+    rotateDesc: 'Generate a new secret immediately. Existing router or ddclient configurations using the old secret stop working. The old secret cannot be brought back.',
     deleteTitle: 'Delete dynamic DNS hostname',
-    deleteDesc: 'Revoke this credential. Existing DNS records remain untouched.',
+    deleteDesc: 'The router can no longer update this hostname. The DNS record stays as it is. This cannot be undone.',
     issuedTitle: 'Dynamic DNS credential ready',
     issuedWarning: 'Store this secret now. It is displayed once and cannot be retrieved again.',
     credentialId: 'Update username / ID',
@@ -707,8 +701,6 @@ const EN_COPY: DomainCopy = {
     notLinked: 'Not linked',
     zoneId: 'Zone ID',
     purgeCache: 'Purge cache',
-    purgeTitle: 'Purge Cloudflare cache',
-    purgeDesc: 'Purge all cached assets on Cloudflare for this zone.',
     purgeSuccess: 'Cloudflare cache purge accepted',
     inspectZone: 'Inspect zone',
     zoneDetailsTitle: 'Zone comparison',
@@ -744,7 +736,7 @@ const EN_COPY: DomainCopy = {
     fileMissing: 'Absent',
     restoreBackup: 'Restore backup',
     restoreTitle: 'Restore previous index files',
-    restoreDesc: 'Restore the index files backed up before the last publication.',
+    restoreDesc: 'The published page moves to the trash and the index files it replaced return.',
     templateLabel: 'Template',
     tplComingSoon: 'Coming Soon',
     tplComingSoonDesc: 'Clean launch announcement page with contact details.',
@@ -805,7 +797,6 @@ const AR_COPY: DomainCopy = {
     path: 'المسار',
     target: 'الوجهة',
     optional: 'اختياري',
-    confirmTypeName: 'اكتب الاسم المطابق للتأكيد',
     hostAgentUnavailable: 'خدمة المضيف غير متصلة حاليًا.',
   },
   domains: {
@@ -836,7 +827,7 @@ const AR_COPY: DomainCopy = {
     inspectTlsAction: 'فحص تغطية TLS',
     editRootAction: 'تعديل مجلد الجذر',
     deleteTitle: 'حذف النطاق',
-    deleteDesc: 'إزالة إعداد هذا النطاق من حسابك. تبقى الملفات على القرص كما هي.',
+    deleteDesc: 'يتوقف الموقع وتُزال إعداداته من حسابك، وتبقى الملفات على القرص. لا يمكن التراجع.',
     cannotRemoveDeps: 'أزل النطاقات الفرعية أو الأسماء المستعارة أو مستخدمي الخدمة التابعين أولًا.',
     cannotRemovePrimary: 'لا يمكن حذف النطاق الرئيسي.',
     wizardTitle: 'إضافة نطاق',
@@ -925,6 +916,7 @@ const AR_COPY: DomainCopy = {
     directivesSecurityNote: 'التوجيهات الحساسة (user وpid وroot وalias وLoadModule وSuexecUserGroup) محظورة وتُفحص تلقائيًا قبل إعادة التحميل.',
     saveDirectives: 'فحص وتطبيق التوجيهات',
     resetDirectives: 'مسح التوجيهات المخصصة',
+    resetDirectivesDesc: 'تُحذف توجيهاتك المخصصة ويعمل الموقع بالإعداد القياسي، ولا يمكن التراجع.',
     trafficLimitTitle: 'حدود الاتصالات والسرعة',
     siteConnectionsLabel: 'أقصى اتصالات متزامنة للموقع',
     ipConnectionsLabel: 'أقصى اتصالات لكل عنوان IP',
@@ -949,9 +941,7 @@ const AR_COPY: DomainCopy = {
     reviewAndPromote: 'مراجعة وترقية',
     discard: 'حذف النسخة التجريبية',
     discardTitle: 'حذف النسخة التجريبية',
-    discardDesc: 'نقل مجلد النسخة التجريبية لهذا النطاق إلى سلة المهملات.',
-    copyTitle: 'إنشاء نسخة تجريبية',
-    copyDesc: 'نسخ مجلد الموقع الحي لهذا النطاق إلى ~/staging/<domain>. تُحسب النسخة من مساحة القرص للحساب، ولا تُنسخ قواعد البيانات.',
+    discardDesc: 'ينتقل مجلد النسخة التجريبية لهذا النطاق إلى سلة المهملات حيث يمكنك استعادته.',
     reviewTitle: 'مراجعة تغييرات النسخة التجريبية',
     reviewDesc: 'قارن الملفات المعدلة بين النسخة التجريبية والموقع المباشر قبل الترقية.',
     liveFolder: 'المجلد المباشر',
@@ -962,7 +952,7 @@ const AR_COPY: DomainCopy = {
     changeAdd: 'مضاف',
     changeUpdate: 'معدّل',
     changeRemove: 'محذوف',
-    confirmPromoteLabel: 'راجعت هذه الفروقات وأفهم أن الملفات المباشرة المستبدلة تُنقل إلى سلة المهملات.',
+    promoteNote: 'يتغير الموقع المباشر فورًا، وتذهب الملفات المستبدلة إلى سلة المهملات حيث يمكنك استعادتها.',
     promoteAction: 'ترقية إلى المباشر',
     noDiffChanges: 'لا توجد فروقات في الملفات بين النسخة التجريبية والمباشر.',
     copyStarted: 'تم إنشاء النسخة التجريبية',
@@ -986,7 +976,7 @@ const AR_COPY: DomainCopy = {
     toUrlHint: 'رابط كامل يبدأ بـ http:// أو https://.',
     searchPlaceholder: 'ابحث في المسارات أو الروابط...',
     deleteTitle: 'حذف قاعدة إعادة التوجيه',
-    deleteDesc: 'إزالة قاعدة إعادة التوجيه هذه من إعدادات النطاق.',
+    deleteDesc: 'يتوقف تحويل الزوار من هذا المسار. لا يمكن التراجع، لكن يمكنك إضافة القاعدة من جديد.',
     unmanagedLinesLabel: 'الأسطر المخصصة المحفوظة',
     engineBlocked: 'تتطلب إعادة توجيه المسارات محرك الويب Apache.',
     domainTargetLabel: 'وجهة إعادة توجيه النطاق بالكامل',
@@ -1030,9 +1020,9 @@ const AR_COPY: DomainCopy = {
     rulesCount: 'القواعد',
     manageRules: 'إدارة القواعد',
     deleteProjectTitle: 'حذف مشروع الوكيل',
-    deleteProjectDesc: 'إزالة مشروع الوكيل المستقل وقواعد توجيهه.',
+    deleteProjectDesc: 'تتوقف عناوين هذا المشروع عن الوصول إلى خدمته، ويُحذف توجيهه. لا يمكن التراجع.',
     deleteRuleTitle: 'حذف قاعدة الوكيل',
-    deleteRuleDesc: 'إزالة قاعدة التوجيه هذه.',
+    deleteRuleDesc: 'يتوقف هذا العنوان عن الوصول إلى خدمته. لا يمكن التراجع، لكن يمكنك إضافة القاعدة من جديد.',
     hasAliasesBlocked: 'لا يمكن تغيير وضع التشغيل مباشرة للنطاقات التي تملك أسماء مستعارة.',
     hasRedirectBlocked: 'أزل إعادة توجيه النطاق أولًا قبل تفعيل الوكيل العكسي.',
   },
@@ -1043,9 +1033,9 @@ const AR_COPY: DomainCopy = {
     createZone: 'تهيئة المنطقة',
     deleteZone: 'حذف المنطقة',
     deleteZoneTitle: 'حذف منطقة DNS',
-    deleteZoneDesc: 'حذف جميع سجلات DNS لهذه المنطقة من الحالة المحفوظة.',
+    deleteZoneDesc: 'تُحذف جميع سجلات DNS لهذه المنطقة، ويتعذر الوصول إلى موقعها وبريدها. لا يمكن التراجع.',
     deleteRecordTitle: 'حذف سجل DNS',
-    deleteRecordDesc: 'إزالة سجل DNS هذا وحفظ المنطقة المحدثة.',
+    deleteRecordDesc: 'يُزال السجل من المنطقة فورًا، ويمكنك التراجع بعد الحذف مباشرة.',
     recordName: 'اسم السجل',
     recordNameHint: 'استخدم @ لجذر المنطقة، أو * للشامل، أو اسمًا نسبيًا مثل www أو _dmarc.',
     recordType: 'نوع السجل',
@@ -1079,9 +1069,9 @@ const AR_COPY: DomainCopy = {
     updateUrl: 'رابط التحديث',
     rotateSecret: 'تدوير الرمز',
     rotateTitle: 'تدوير رمز DNS الديناميكي',
-    rotateDesc: 'إصدار رمز سري جديد فورًا. ستتوقف إعدادات الموجه أو ddclient القديمة عن العمل.',
+    rotateDesc: 'إصدار رمز سري جديد فورًا. تتوقف إعدادات الموجه أو ddclient القديمة عن العمل، ولا يمكن إعادة الرمز القديم.',
     deleteTitle: 'حذف اسم مضيف DNS الديناميكي',
-    deleteDesc: 'إلغاء بيانات الاعتماد هذه مع الإبقاء على سجل DNS الحالي.',
+    deleteDesc: 'لن يتمكن الموجه من تحديث اسم المضيف هذا، ويبقى سجل DNS كما هو. لا يمكن التراجع.',
     issuedTitle: 'بيانات DNS الديناميكي جاهزة',
     issuedWarning: 'احفظ هذا الرمز الآن؛ يُعرض مرة واحدة ولا يمكن استرجاعه لاحقًا.',
     credentialId: 'معرف التحديث',
@@ -1096,8 +1086,6 @@ const AR_COPY: DomainCopy = {
     notLinked: 'غير مرتبط',
     zoneId: 'معرف المنطقة',
     purgeCache: 'مسح التخزين المؤقت',
-    purgeTitle: 'مسح تخزين Cloudflare المؤقت',
-    purgeDesc: 'مسح جميع الملفات المخزنة مؤقتًا على Cloudflare لهذه المنطقة.',
     purgeSuccess: 'تم قبول طلب مسح التخزين المؤقت على Cloudflare',
     inspectZone: 'فحص المنطقة',
     zoneDetailsTitle: 'مقارنة المنطقة',
@@ -1133,7 +1121,7 @@ const AR_COPY: DomainCopy = {
     fileMissing: 'غير موجود',
     restoreBackup: 'استعادة النسخة الاحتياطية',
     restoreTitle: 'استعادة ملفات الفهرس السابقة',
-    restoreDesc: 'استعادة ملفات الفهرس المحفوظة قبل آخر عملية نشر.',
+    restoreDesc: 'تنتقل الصفحة المنشورة إلى سلة المهملات وتعود ملفات الفهرس التي حلّت محلها.',
     templateLabel: 'القالب',
     tplComingSoon: 'قريبًا',
     tplComingSoonDesc: 'صفحة إعلان إطلاق أنيقة مع بيانات التواصل.',

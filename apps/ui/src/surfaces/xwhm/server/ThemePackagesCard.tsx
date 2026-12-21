@@ -17,11 +17,12 @@ import {
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { bi, extractErrorInfo, formatTimestamp } from './shared.tsx'
+import { bi, builtInThemeLabel, extractErrorInfo, formatTimestamp } from './shared.tsx'
 
 interface ThemeRow {
   readonly id: string
-  readonly name: string
+  /** None for a built-in theme and for a package that cannot be read. */
+  readonly name: string | null
   readonly version: string | null
   readonly base: string | null
   readonly builtIn: boolean
@@ -162,7 +163,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
               <li key={theme.id} className="flex flex-wrap items-center gap-4 py-4 first:pt-0 last:pb-0">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{theme.name}</span>
+                    <span className="font-medium">{theme.name ?? (theme.builtIn ? builtInThemeLabel(theme.id, locale) : theme.id)}</span>
                     <StatusBadge
                       tone={theme.builtIn ? 'neutral' : theme.state === 'installed' ? 'ok' : 'bad'}
                       label={
@@ -274,9 +275,10 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
         title={bi(locale, 'Remove theme package', 'إزالة حزمة السمة')}
         description={bi(
           locale,
-          `Remove ${removing?.name ?? ''}? People who chose it return to the built-in theme.`,
-          `إزالة ${removing?.name ?? ''}؟ من اختارها سيعود إلى السمة المدمجة.`,
+          'People who chose it return to the built-in theme. This cannot be undone, but you can install it again.',
+          'يعود من اختارها إلى السمة المدمجة. لا يمكن التراجع، لكن يمكنك تثبيتها من جديد.',
         )}
+        targetLabel={removing ? removing.name ?? removing.id : undefined}
         confirmLabel={bi(locale, 'Remove', 'إزالة')}
         destructive
         onConfirm={remove}

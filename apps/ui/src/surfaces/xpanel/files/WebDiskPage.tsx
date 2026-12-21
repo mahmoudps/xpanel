@@ -612,8 +612,8 @@ export function WebDiskPage(props: WorkspacePageProps) {
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 aria-describedby={describedBy}
-                allowPasswordToggle
                 technicalLtr
+                onGenerate={setPassword}
               />
             )}
           </Field>
@@ -713,13 +713,13 @@ export function WebDiskPage(props: WorkspacePageProps) {
           deleteTarget?.otherServices.length
             ? bi(
                 locale,
-                'Removes Web Disk access from this login while keeping its Email and FTP services.',
-                'يزيل صلاحية Web Disk من هذا الحساب مع الإبقاء على خدمات البريد وFTP.',
+                'This login can no longer use Web Disk. Its email and FTP keep working and the files stay in place. This cannot be undone.',
+                'لن يتمكن هذا الحساب من استخدام Web Disk، ويستمر بريده وFTP وتبقى الملفات في مكانها. لا يمكن التراجع.',
               )
             : bi(
                 locale,
-                'Deletes this Web Disk login. Files in its directory stay in place.',
-                'يحذف حساب Web Disk هذا مع بقاء الملفات في مجلدها.',
+                'The Web Disk account is deleted and its login stops working. The files stay in place. This cannot be undone.',
+                'يُحذف حساب Web Disk ويتوقف الدخول به، وتبقى الملفات في مكانها. لا يمكن التراجع.',
               )
         }
         targetLabel={deleteTarget?.login}

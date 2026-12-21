@@ -247,7 +247,7 @@ export function LogCleanup() {
         open={confirming}
         onOpenChange={setConfirming}
         title={pick(locale, 'Clean these logs?', 'تنظيف هذه السجلات؟')}
-        description={pick(locale, 'What they hold is lost. Download a file first when you still need it.', 'يُفقد محتواها. نزّل الملف أولًا إن كنت لا تزال تحتاجه.')}
+        description={pick(locale, 'What they hold is lost and cannot be brought back. Download a file first when you still need it.', 'يُفقد محتواها ولا يمكن استرجاعه. نزّل الملف أولًا إن كنت لا تزال تحتاجه.')}
         targetLabel={chosen.map(label).join(pick(locale, ', ', '، '))}
         confirmLabel={pick(locale, 'Clean', 'تنظيف')}
         destructive

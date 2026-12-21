@@ -1,9 +1,10 @@
 //! OpenAPI 3.1 description of one surface, generated from [`crate::operations`].
 //!
-//! Request bodies and replies are JSON objects whose fields each handler validates; the document
-//! names the method, path, parameters, scope, roles and effect of every operation, and the
-//! RFC 9457 problem every error answers with. It does not claim field-level schemas the
-//! handlers do not publish.
+//! The document names the method, path, parameters, scope, roles and effect of every operation,
+//! and the RFC 9457 problem every error answers with. The fields of a request are those the
+//! interface itself sends ([`Operation::body`]); the handler validates them, so the document
+//! states none as required. A reply describes the fields of the type the interface reads it as
+//! ([`Operation::reply`]); the API tests check every reply they receive against it.
 
 use std::collections::BTreeMap;
 
@@ -78,7 +79,7 @@ fn operation_object(op: &Operation, names: &[&str]) -> Value {
         "tags": [op.module],
         "parameters": parameters,
         "responses": {
-            "200": { "description": "The result.", "content": { "application/json": { "schema": {} } } },
+            "200": { "description": "The result.", "content": { "application/json": { "schema": op.reply() } } },
             "default": { "$ref": "#/components/responses/Problem" },
         },
         "security": [{ "bearerToken": if op.needs_no_scope() { vec![] } else { vec![op.scope.as_str()] } }],
@@ -91,7 +92,7 @@ fn operation_object(op: &Operation, names: &[&str]) -> Value {
     if op.method != "GET" {
         object["requestBody"] = json!({
             "required": false,
-            "content": { "application/json": { "schema": { "type": "object" } } },
+            "content": { "application/json": { "schema": op.body() } },
         });
     }
     if let Some(acl) = op.reseller_acl {

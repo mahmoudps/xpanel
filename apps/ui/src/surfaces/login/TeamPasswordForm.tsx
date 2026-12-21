@@ -83,6 +83,10 @@ export function TeamPasswordForm() {
             autoComplete="new-password"
             value={password}
             onChange={event => setPassword(event.target.value)}
+            onGenerate={generated => {
+              setPassword(generated)
+              setConfirmPassword(generated)
+            }}
             disabled={submitting}
             autoFocus
           />

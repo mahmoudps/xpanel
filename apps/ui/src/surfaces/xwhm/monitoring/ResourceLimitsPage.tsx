@@ -1,5 +1,5 @@
 import { Eye, RefreshCw } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -16,15 +16,13 @@ import { BarMeter } from './BarMeter.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
-import type { AccountLimits, LimitResource, ServerLimitsReport, WorkspacePageProps } from './types.ts'
+import type { AccountLimits, AccountLimitRow, LimitResource, ServerLimitsReport, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 export default function ResourceLimitsPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
   const { locale, t } = useI18n()
 
-  const [extraAccounts, setExtraAccounts] = useState<readonly AccountLimits[]>([])
-  const [loadingMore, setLoadingMore] = useState(false)
   const [selectedAccount, setSelectedAccount] = useState<AccountLimits | null>(null)
 
   const limitsResource = useLiveResource<ServerLimitsReport>(
@@ -33,43 +31,16 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
   )
 
   const report = limitsResource.data
-  const allAccounts = useMemo(() => {
-    const base = report?.accounts ?? []
-    if (extraAccounts.length === 0) return base
-    const seen = new Set(base.map(a => a.username))
-    return [...base, ...extraAccounts.filter(a => !seen.has(a.username))]
-  }, [extraAccounts, report?.accounts])
-
-  const remainingPending = useMemo(() => {
-    const loaded = new Set(allAccounts.map(a => a.username))
-    return (report?.pending ?? []).filter(name => !loaded.has(name))
-  }, [allAccounts, report?.pending])
-
-  const handleLoadNextBatch = useCallback(async () => {
-    if (loadingMore || remainingPending.length === 0) return
-    setLoadingMore(true)
-    try {
-      const batch = remainingPending.slice(0, 50)
-      const params = new URLSearchParams()
-      for (const name of batch) params.append('username', name)
-      const next = await apiGet<ServerLimitsReport>(`/api/server/server-limits?${params.toString()}`)
-      setExtraAccounts(prev => [...prev, ...next.accounts])
-    } finally {
-      setLoadingMore(false)
-    }
-  }, [loadingMore, remainingPending])
+  const accounts = report?.accounts ?? []
 
   const stats = useMemo<StatItem[]>(() => {
-    const totalHigh = allAccounts.reduce((s, a) => s + a.high, 0)
-    const totalDrift = allAccounts.reduce((s, a) => s + a.drift, 0)
+    const totalHigh = accounts.reduce((s, a) => s + a.high, 0)
+    const totalDrift = accounts.reduce((s, a) => s + a.drift, 0)
     return [
       {
         id: 'accounts',
         label: pick(locale, 'Observed accounts', 'الحسابات المرصودة'),
-        value: report ? formatNumber(allAccounts.length, locale) : '—',
-        helper: remainingPending.length > 0
-          ? pick(locale, '{n} pending', '{n} في الانتظار').replace('{n}', formatNumber(remainingPending.length, locale))
-          : undefined,
+        value: report ? formatNumber(accounts.length, locale) : '—',
       },
       {
         id: 'high',
@@ -83,18 +54,8 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
         value: report ? formatNumber(totalDrift, locale) : '—',
         badge: report ? { tone: totalDrift > 0 ? 'bad' : 'ok', label: totalDrift > 0 ? pick(locale, 'Drift', 'انحراف') : pick(locale, 'Matched', 'متطابق') } : undefined,
       },
-      {
-        id: 'sample',
-        label: pick(locale, 'Resource sampler', 'راصد الموارد'),
-        value: report ? stateLabel(locale, report.sample.state) : '—',
-        helper: report?.observedAt ? (
-          <span data-ds-ts="true">
-            <Bdi>{formatDateTime(report.observedAt, locale)}</Bdi>
-          </span>
-        ) : undefined,
-      },
     ]
-  }, [allAccounts, locale, remainingPending.length, report])
+  }, [accounts, locale, report])
 
   const resourceLabel = (id: LimitResource): string => {
     const map: Record<LimitResource, readonly [string, string]> = {
@@ -111,12 +72,13 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
     return pick(locale, pair[0], pair[1])
   }
 
-  const formatLimitValue = (id: LimitResource, value: number | 'unlimited' | null): string => {
+  const formatLimitValue = (id: LimitResource, value: AccountLimitRow['limit']): string => {
     if (value === null) return '—'
     if (value === 'unlimited') return pick(locale, 'Unlimited', 'غير محدود')
-    if (id === 'memory' || id === 'disk') return formatBytes(value, locale)
+    if (id === 'memory' || id === 'disk') return formatBytes(value * 1024 * 1024, locale)
     if (id === 'io-read-bps' || id === 'io-write-bps') return formatRate(value, locale)
-    if (id === 'cpu') return formatPercent(value, locale, 0)
+    if (id === 'io-read-iops' || id === 'io-write-iops') return formatNumber(value, locale, { maximumFractionDigits: 1 })
+    if (id === 'cpu') return formatPercent(value, locale, 1)
     return formatNumber(value, locale)
   }
 
@@ -193,23 +155,12 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
       <PageHeader
         title={title}
         breadcrumbs={breadcrumbs}
-        statusPill={
-          report ? (
-            <StatusBadge
-              tone={report.host === 'read' ? 'ok' : 'neutral'}
-              label={report.host === 'read' ? t('states.verified') : t('states.unavailable')}
-            />
-          ) : undefined
-        }
         secondaryActions={[
           {
             id: 'refresh',
             label: t('common.refresh'),
             icon: <RefreshCw className="size-4" />,
-            onSelect: () => {
-              setExtraAccounts([])
-              limitsResource.reload()
-            },
+            onSelect: limitsResource.reload,
           },
         ]}
       />
@@ -235,24 +186,10 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
       ) : (
         <>
           <DataTable
-            rows={allAccounts}
+            rows={accounts}
             columns={columns}
             getRowId={(r) => r.username}
             getRowLabel={(r) => `${r.username} ${r.plan ?? ''}`}
-            toolbarExtra={
-              remainingPending.length > 0 ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  loading={loadingMore}
-                  onClick={() => {
-                    void handleLoadNextBatch()
-                  }}
-                >
-                  {pick(locale, 'Load next 50 ({n} left)', 'تحميل 50 تالية (متبقي {n})').replace('{n}', formatNumber(remainingPending.length, locale))}
-                </Button>
-              ) : undefined
-            }
             emptyTitle={pick(locale, 'No accounts to inspect', 'لا توجد حسابات للفحص')}
             pageSize={25}
           />
@@ -297,9 +234,10 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
                 {row.percent !== null && (
                   <BarMeter value={row.percent} label={resourceLabel(row.id)} warnAt={report?.highPercent ?? 90} />
                 )}
-                {row.enforced && (
-                  <div className="text-[11px] font-mono text-muted break-all">
-                    <Bdi>{row.enforced}</Bdi>
+                {row.enforcement === 'drift' && (
+                  <div className="text-[12px] leading-[18px]">
+                    <span className="text-muted">{pick(locale, 'Applied on the server', 'المطبّق على الخادم')}: </span>
+                    <span className="text-text tabular-nums">{formatLimitValue(row.id, row.enforced)}</span>
                   </div>
                 )}
               </div>

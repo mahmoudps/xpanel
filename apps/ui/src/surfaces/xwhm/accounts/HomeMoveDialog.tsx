@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Bdi, Button, Dialog, ErrorState, Field, Input, Select, Skeleton, useToast } from '../../../components/index.ts'
+import { Bdi, Button, Dialog, ErrorState, Field, Select, Skeleton, useToast } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
@@ -26,7 +26,6 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
   const route = `/api/accounts/${account.id}/rearrange`
   const { data, error: loadError, reload } = useLiveResource(signal => apiGet<HomeMoveView>(route, { signal }), { topics: ['state', 'job'], deps: [route] })
   const [root, setRoot] = useState('')
-  const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const others = data?.roots.filter(item => !item.current) ?? []
@@ -37,7 +36,6 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
     setError(null)
     try {
       pushToast({ tone: 'ok', title: await change() })
-      setTyped('')
       await Promise.all([reload(), onChanged()])
     } catch (err) {
       setError(extractErrorMessage(err, locale))
@@ -74,7 +72,7 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
           {interrupted ? (
             <Button variant="primary" loading={busy} onClick={() => void settle()}>{bi(locale, 'Settle the move', 'إنهاء النقل')}</Button>
           ) : !data?.movingTo && others.length > 0 && (
-            <Button variant="primary" loading={busy} disabled={!root || typed !== account.username} onClick={() => void move()}>
+            <Button variant="primary" loading={busy} disabled={!root} onClick={() => void move()}>
               {bi(locale, 'Move', 'نقل')}
             </Button>
           )}
@@ -118,14 +116,6 @@ export function HomeMoveDialog({ account, onClose, onChanged }: HomeMoveDialogPr
                     })),
                   ]}
                 />
-              )}
-            </Field>
-            <Field
-              label={<>{bi(locale, 'Type the username to confirm', 'اكتب اسم المستخدم للتأكيد')}: <Bdi className="font-mono">{account.username}</Bdi></>}
-              required
-            >
-              {({ id }) => (
-                <Input id={id} value={typed} technicalLtr autoComplete="off" required onChange={event => setTyped(event.target.value)} />
               )}
             </Field>
           </>

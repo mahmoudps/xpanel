@@ -123,7 +123,7 @@ export function PerlModules() {
   return (
     <div className="space-y-6">
       {!data.engine && (
-        <ErrorState tone="warn" title={t('common.unavailable')} message={tr(locale, 'The CPAN client (cpanminus) is not installed on this server.', 'عميل CPAN ‏(cpanminus) غير مثبّت على هذا الخادم.')} />
+        <ErrorState tone="warn" title={t('common.unavailable')} message={tr(locale, 'The CPAN client (cpanminus) or make is not installed on this server.', 'عميل CPAN ‏(cpanminus) أو make غير مثبّت على هذا الخادم.')} />
       )}
       <Card>
         <CardHeader
@@ -176,7 +176,7 @@ export function PerlModules() {
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={tr(locale, 'Remove module', 'إزالة الوحدة')}
-        description={tr(locale, 'Scripts that use this module stop working.', 'ستتوقف السكربتات التي تستخدم هذه الوحدة.')}
+        description={tr(locale, 'Scripts that use this module stop working. You can install it again.', 'ستتوقف السكربتات التي تستخدم هذه الوحدة. يمكنك تثبيتها من جديد.')}
         targetLabel={removing ?? undefined}
         destructive
         onConfirm={async () => { if (removing) await run('uninstall', removing) }}

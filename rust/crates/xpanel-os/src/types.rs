@@ -157,6 +157,8 @@ pub enum SystemdVerb {
     Reload,
     Enable,
     Disable,
+    #[serde(rename = "reset-failed")]
+    ResetFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -191,13 +193,6 @@ pub enum HostAction {
     },
     RemovePath {
         path: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    SetQuota {
-        user: String,
-        block_soft_kb: u64,
-        block_hard_kb: u64,
-        filesystem: String,
     },
     #[serde(rename_all = "camelCase")]
     SiteQuota {
@@ -698,6 +693,8 @@ pub enum ModsecurityRuleEngine {
 #[serde(rename_all = "camelCase")]
 pub struct VendorRuleFile {
     pub vendor: String,
+    /// The archive the file came from.
+    pub archive_sha256: String,
     pub file: String,
 }
 
@@ -706,8 +703,9 @@ pub struct VendorRuleFile {
 pub struct ModsecuritySettings {
     pub engine_conf: String,
     pub crs_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rule_engine: Option<ModsecurityRuleEngine>,
+    /// The setup file of the rule set in `crs_dir`; its package keeps it under `/etc`.
+    pub crs_setup: Option<String>,
+    pub rule_engine: ModsecurityRuleEngine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crs_files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -60,7 +60,7 @@ interface ServiceManagerResponse {
 
 type PendingAction =
   | { readonly kind: 'core-restart'; readonly id: string; readonly label: string }
-  | { readonly kind: 'unit'; readonly action: 'restart' | 'enable' | 'disable'; readonly unit: string }
+  | { readonly kind: 'unit'; readonly action: 'restart' | 'disable'; readonly unit: string }
   | { readonly kind: 'reboot' }
 
 export function ServicesPage(props: WorkspacePageProps) {
@@ -129,6 +129,32 @@ export function ServicesPage(props: WorkspacePageProps) {
     return 'neutral'
   }
 
+  const runUnitAction = useCallback(async (action: 'restart' | 'enable' | 'disable', unit: string) => {
+    if (!manager?.revision) {
+      throw new Error(text('Service inventory revision is unavailable.', 'مراجعة قائمة الخدمات غير متوفرة.'))
+    }
+    await apiPost('/api/server/service-manager/action', { action, unit, expectedRevision: manager.revision })
+    pushToast({
+      tone: 'ok',
+      title: text('Service action submitted', 'تم إرسال إجراء الخدمة'),
+      description: unit,
+    })
+    await loadData()
+  }, [loadData, manager?.revision, pushToast, text])
+
+  const enableOnBoot = useCallback(async (unit: string) => {
+    try {
+      await runUnitAction('enable', unit)
+    } catch (err) {
+      const info = describeApiError(err, locale)
+      pushToast({
+        tone: info.unknownOutcome ? 'warn' : 'bad',
+        title: text('Could not enable the service', 'تعذر تفعيل الخدمة'),
+        description: info.message,
+      })
+    }
+  }, [locale, pushToast, runUnitAction, text])
+
   const executePending = async () => {
     if (!pendingAction) return
     if (pendingAction.kind === 'core-restart') {
@@ -141,10 +167,10 @@ export function ServicesPage(props: WorkspacePageProps) {
       await loadData()
       return
     }
-    if (!manager?.revision) {
-      throw new Error(text('Service inventory revision is unavailable.', 'مراجعة قائمة الخدمات غير متوفرة.'))
-    }
     if (pendingAction.kind === 'reboot') {
+      if (!manager?.revision) {
+        throw new Error(text('Service inventory revision is unavailable.', 'مراجعة قائمة الخدمات غير متوفرة.'))
+      }
       await apiPost('/api/server/service-manager/action', {
         action: 'reboot',
         confirmation: 'REBOOT SERVER',
@@ -157,17 +183,7 @@ export function ServicesPage(props: WorkspacePageProps) {
       })
       return
     }
-    await apiPost('/api/server/service-manager/action', {
-      action: pendingAction.action,
-      unit: pendingAction.unit,
-      expectedRevision: manager.revision,
-    })
-    pushToast({
-      tone: 'ok',
-      title: text('Service action submitted', 'تم إرسال إجراء الخدمة'),
-      description: pendingAction.unit,
-    })
-    await loadData()
+    await runUnitAction(pendingAction.action, pendingAction.unit)
   }
 
   const coreColumns = useMemo<DataTableColumn<HostServiceRow>[]>(
@@ -299,7 +315,7 @@ export function ServicesPage(props: WorkspacePageProps) {
                     id: 'enable',
                     label: text('Enable on boot', 'تفعيل عند الإقلاع'),
                     disabled: !canManage,
-                    onSelect: () => setPendingAction({ kind: 'unit', action: 'enable', unit: row.unit }),
+                    onSelect: () => void enableOnBoot(row.unit),
                   },
                 ]
               : []),
@@ -325,7 +341,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         },
       },
     ],
-    [text, manager?.manage],
+    [enableOnBoot, text, manager?.manage],
   )
 
   const confirmCopy = useMemo(() => {
@@ -334,11 +350,10 @@ export function ServicesPage(props: WorkspacePageProps) {
       return {
         title: text('Restart {label}', 'إعادة تشغيل {label}', { label: pendingAction.label }),
         description: text(
-          'Configuration tests run before restarting the service so invalid configs never interrupt active daemons.',
-          'تُجرى اختبارات الإعدادات قبل إعادة التشغيل لضمان عدم انقطاع الخدمات النشطة.',
+          'Whoever uses the service is disconnected for a few seconds. Its settings are tested first, and a service with wrong settings is not restarted.',
+          'ينقطع من يستخدم الخدمة ثواني قليلة. تُفحص إعداداتها أولًا، ولا يُعاد تشغيل خدمة إعداداتها خاطئة.',
         ),
         target: pendingAction.label,
-        typed: false,
         destructive: false,
         confirmLabel: text('Restart', 'إعادة تشغيل'),
       }
@@ -347,29 +362,26 @@ export function ServicesPage(props: WorkspacePageProps) {
       return {
         title: text('Reboot server', 'إعادة تشغيل الخادم'),
         description: text(
-          'This immediately schedules a full system reboot. All active connections will drop temporarily.',
-          'سيؤدي هذا إلى جدولة إعادة تشغيل كاملة للخادم فورًا وستنقطع الاتصالات مؤقتًا.',
+          'Every site, mailbox and connection stops until the server is back. A reboot that has started cannot be stopped.',
+          'تتوقف كل المواقع والبريد والاتصالات حتى يعود الخادم. لا يمكن إيقاف إعادة التشغيل بعد بدئها.',
         ),
-        target: 'REBOOT SERVER',
-        typed: true,
+        target: undefined,
         destructive: true,
         confirmLabel: text('Reboot server', 'إعادة تشغيل الخادم'),
       }
     }
-    const actionName =
-      pendingAction.action === 'restart'
-        ? text('Restart', 'إعادة تشغيل')
-        : pendingAction.action === 'enable'
-          ? text('Enable', 'تفعيل')
-          : text('Disable', 'تعطيل')
+    const actionName = pendingAction.action === 'restart'
+      ? text('Restart', 'إعادة تشغيل')
+      : text('Disable on boot', 'تعطيل عند الإقلاع')
     return {
       title: `${actionName}: ${pendingAction.unit}`,
-      description: text(
-        'Submit this systemd service operation through the host job runner.',
-        'إرسال إجراء خدمة النظام عبر مشغّل مهام المضيف.',
-      ),
+      description: pendingAction.action === 'restart'
+        ? text('Whoever uses the service is disconnected until it starts again.', 'ينقطع من يستخدم الخدمة حتى تعمل من جديد.')
+        : text(
+            'The service keeps running now but does not start after the next reboot. You can enable it again.',
+            'تستمر الخدمة في العمل الآن لكنها لا تبدأ بعد إعادة التشغيل القادمة. يمكنك تفعيلها من جديد.',
+          ),
       target: pendingAction.unit,
-      typed: false,
       destructive: pendingAction.action === 'disable',
       confirmLabel: actionName,
     }
@@ -495,7 +507,6 @@ export function ServicesPage(props: WorkspacePageProps) {
           title={confirmCopy.title}
           description={confirmCopy.description}
           targetLabel={confirmCopy.target}
-          requireTypedTarget={confirmCopy.typed}
           destructive={confirmCopy.destructive}
           confirmLabel={confirmCopy.confirmLabel}
           onConfirm={executePending}

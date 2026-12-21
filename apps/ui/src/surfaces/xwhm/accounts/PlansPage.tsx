@@ -510,7 +510,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={bi(locale, 'Delete plan', 'حذف الخطة')}
-        description={bi(locale, 'A plan assigned to existing accounts cannot be deleted until accounts move to another plan.', 'لا يمكن حذف خطة مرتبطة بحسابات حالية قبل نقل الحسابات لخطة أخرى.')}
+        description={bi(locale, 'The plan is deleted and this cannot be undone. A plan that accounts use is refused until they move to another plan.', 'تُحذف الخطة ولا يمكن التراجع. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى.')}
         targetLabel={deleteTarget?.name}
         destructive
         confirmLabel={t('common.delete')}

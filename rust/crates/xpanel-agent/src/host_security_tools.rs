@@ -1255,13 +1255,9 @@ fn waf_status(state: &AgentAppState) -> Value {
     let main = xpanel_os::profiles::profile_for_supported_os(&state.os)
         .ok()
         .and_then(|p| fs::read_to_string(format!("{}/nginx.conf", p.paths.nginx_root)).ok());
-    let crs_dir = paths
-        .crs_dirs
-        .iter()
-        .find(|d| crate::waf::Probe::dir(&probe, d))
-        .copied();
+    let crs_dir = Some(paths.crs_dir).filter(|d| crate::waf::Probe::dir(&probe, d));
     let crs_version = crs_dir
-        .and_then(|d| fs::read_to_string(format!("{d}/crs-setup.conf")).ok())
+        .and_then(|_| fs::read_to_string(paths.crs_setup).ok())
         .and_then(|t| {
             t.lines().take(12).find_map(|l| {
                 let at = l.find(" ver.")? + 5;
@@ -1275,11 +1271,13 @@ fn waf_status(state: &AgentAppState) -> Value {
     json!({
         "observedAt": now_iso_utc(),
         "modsecurity": modsecurity_state(state).unwrap_or(Value::Null),
-        "connector": { "nginx": crate::waf::Probe::file(&probe, paths.nginx_module) },
         "crs": { "dir": crs_dir, "version": crs_version },
         "active": {
             "lists": main.as_ref().map(|m| m.contains("# xPanel WAF: server-wide lists")),
-            "modsecurity": main.as_ref().map(|m| m.lines().any(|l| l.trim() == "modsecurity on;")),
+            "modsecurity": main.as_deref().map(crate::waf::nginx_uses_rules),
+            "engine": fs::read_to_string(xpanel_os::web::MODSEC_MAIN_PATH)
+                .ok()
+                .and_then(|t| crate::waf::running_mode(&t).map(str::to_owned)),
         },
     })
 }

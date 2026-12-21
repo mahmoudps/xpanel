@@ -359,17 +359,6 @@ fn convert_host_action(a: OsHostAction) -> Option<HostAction> {
             group,
         }),
         OsHostAction::RemovePath { path } => Some(HostAction::RemovePath { path }),
-        OsHostAction::SetQuota {
-            user,
-            block_soft_kb,
-            block_hard_kb,
-            filesystem,
-        } => Some(HostAction::SetQuota {
-            user,
-            filesystem,
-            block_soft_kb,
-            block_hard_kb,
-        }),
         OsHostAction::SystemdDaemonReload => Some(HostAction::SystemdDaemonReload),
         OsHostAction::Systemd { verb, unit } => {
             let v = match verb {
@@ -379,6 +368,7 @@ fn convert_host_action(a: OsHostAction) -> Option<HostAction> {
                 xpanel_os::SystemdVerb::Reload => "reload",
                 xpanel_os::SystemdVerb::Enable => "enable",
                 xpanel_os::SystemdVerb::Disable => "disable",
+                xpanel_os::SystemdVerb::ResetFailed => "reset-failed",
             };
             Some(HostAction::Systemd {
                 verb: v.to_string(),
@@ -1958,16 +1948,6 @@ WantedBy=multi-user.target\n",
     ))
 }
 
-fn webdisk_instance_id(subject: &str, dir: &str, read_only: bool) -> String {
-    let mut payload = Vec::with_capacity(subject.len() + dir.len() + 4);
-    payload.extend_from_slice(subject.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(dir.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(if read_only { b"ro" } else { b"rw" });
-    crate::crypto_util::sha256_hex(&payload)[..12].to_string()
-}
-
 /// The guard of the running release: it ships with the agent that writes units naming it, so an
 /// upgrade driven by an older installer cannot leave units pointing at a file not yet installed.
 pub(crate) const BIND_GUARD: &str = "/opt/xpanel/current/rust/bin/xpanel-bind-guard";
@@ -2332,7 +2312,7 @@ WantedBy=sockets.target\n"
         }
         for (subject, rel_dir, read_only) in logins {
             let clean_rel = rel_dir.trim_matches('/');
-            let instance = webdisk_instance_id(&subject, clean_rel, read_only);
+            let instance = xpanel_state::webdisk_instance_id(&subject, clean_rel, read_only);
             let root_dir = if clean_rel.is_empty() {
                 home.clone()
             } else {
@@ -4194,7 +4174,6 @@ fn unit_installed(unit: &str) -> bool {
 pub fn compile_full_generation(
     snapshot: &StateSnapshot,
     os: &SupportedOs,
-    quota_filesystem: Option<&str>,
     state_root: Option<&Path>,
     bin_dir: Option<&Path>,
 ) -> Result<CompiledGeneration> {
@@ -4840,18 +4819,6 @@ server {{\n\
                     run_as_user: Some(acc.account.username.clone()),
                 });
             }
-        }
-
-        if let Some(fs_mount) = quota_filesystem
-            && let Limit::Bounded(disk_mb) = res.disk_mb
-        {
-            let kb = disk_mb.saturating_mul(1024);
-            pre_actions.push(HostAction::SetQuota {
-                user: acc.account.username.clone(),
-                filesystem: fs_mount.to_string(),
-                block_soft_kb: kb,
-                block_hard_kb: kb,
-            });
         }
 
         // Systemd account slice + user login slice drop-in

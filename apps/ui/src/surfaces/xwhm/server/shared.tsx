@@ -15,6 +15,13 @@ export function bi(locale: LocaleCode, en: string, ar: string): string {
   return toAsciiDigits(locale === 'ar' ? ar : en)
 }
 
+/** A built-in theme has no package name; installed packages carry their own. */
+export function builtInThemeLabel(id: string, locale: LocaleCode): string {
+  if (id === 'standard') return bi(locale, 'Standard interface', 'الواجهة القياسية')
+  if (id === 'tools-grid') return bi(locale, 'Tools interface', 'واجهة الأدوات')
+  return id
+}
+
 export function buildBreadcrumbs(
   surface: Surface,
   sectionTitle: string,

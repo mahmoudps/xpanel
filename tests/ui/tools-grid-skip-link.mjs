@@ -58,7 +58,7 @@ async function checkNavigation(browser, surface, language, theme) {
     const errors = []
     page.on('pageerror', error => errors.push(error.name))
     page.on('console', message => {
-      if (message.type() === 'error') errors.push('console')
+      if (message.type() === 'error') errors.push(message.text())
     })
     await page.goto(origin + home)
     await page.locator('.tg-home__head').waitFor({ state: 'attached', timeout: 5000 })

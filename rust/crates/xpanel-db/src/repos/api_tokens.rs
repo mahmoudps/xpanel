@@ -204,12 +204,13 @@ pub fn rename_api_token(
                      AND NOT EXISTS (
                        SELECT 1 FROM api_tokens AS other
                        WHERE other.principal_id = ?2 AND other.id <> ?1 AND lower(other.name) = lower(?3)
+                         AND other.revoked_at IS NULL AND other.expires_at > ?4
                          AND json_extract(other.subject, '$.member_id') IS json_extract(api_tokens.subject, '$.member_id')
                          AND json_extract(other.subject, '$.service_user_id') IS json_extract(api_tokens.subject, '$.service_user_id')
                      )
                      RETURNING {TOKEN_COLS}"
                 ),
-                params![tid, pid, clean_name],
+                params![tid, pid, clean_name, now_iso()],
                 from_row,
             )
             .optional()
