@@ -34,7 +34,6 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/etc/exim.strings.conf",
         "/etc/system_filter.exim",
         "/var/spool/virtual",
-        "/var/www/html/roundcube",
         "/var/www/html/phpMyAdmin",
         "/etc/cron.d/directadmin_cron",
         "/etc/systemd/system/directadmin.service",
@@ -47,7 +46,12 @@ pub const FACTS: PanelFacts = PanelFacts {
     // Mail is in the homes (`~/imap/<d>/<l>/Maildir`, the login's own `~/Maildir`).
     mail_roots: &[],
     backups: &["/home/admin/admin_backups"],
-    logs: &["/var/log/httpd/domains"],
+    logs: &[
+        "/var/log/httpd/domains/{domain}.log",
+        "/var/log/httpd/domains/{domain}.error.log",
+        "/var/log/httpd/domains/{domain}.bytes",
+    ],
+    webmail: &["/var/www/html/roundcube"],
     unmount: None,
     settings: &[
         "/usr/local/directadmin/conf/directadmin.conf",
@@ -59,7 +63,7 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/etc/proftpd.conf",
         "/etc/pure-ftpd.conf",
     ],
-    cron_mark: Some("/usr/local/directadmin/"),
+    cron_marks: &["/usr/local/directadmin/"],
     measured: None,
 };
 

@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -483,8 +483,18 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
         ("bob", "certificate", "example.test", S),
         ("bob", "certificate", "blog.example.test", C),
         ("bob", "certificate", "gone.test", N),
-        ("bob", "webmail", "info@example.test", S),
-        ("bob", "webmail", "sales@example.test", N),
+        (
+            "bob",
+            "webmail",
+            "info@example.test in roundcube.contacts",
+            S,
+        ),
+        (
+            "bob",
+            "webmail",
+            "sales@example.test in roundcube.contacts",
+            N,
+        ),
         ("bob", "backup", "/backup/bob.2026-12-01.tar", C),
         (
             "bob",
@@ -524,10 +534,11 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
         plugin.xpanel.as_deref(),
         Some("bob_ro@localhost mysql_native_password")
     );
-    let contacts = row("bob", "webmail", "sales@example.test");
+    let contacts = row("bob", "webmail", "sales@example.test in roundcube.contacts");
     assert_eq!(
         (contacts.source.as_deref(), contacts.xpanel.as_deref()),
-        (Some("2 contacts"), Some("1 contacts"))
+        (Some("roundcube.contacts: 2 contacts"), Some("1 contacts")),
+        "the source names the table, which the cleanup reads"
     );
     assert_eq!(
         contacts.note.as_deref(),
@@ -541,7 +552,7 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
     assert!(
         !rows
             .iter()
-            .any(|r| r.kind == "webmail" && r.subject == "lost@example.test"),
+            .any(|r| r.kind == "webmail" && r.subject.starts_with("lost@example.test")),
         "no webmail user, no row"
     );
     let shop = row("bob", "domain", "shop.test");
@@ -803,6 +814,11 @@ fn after_the_cutover_xpanel_answers_for_what_it_serves_and_compare_names_each_di
         .file("/home/bob/mail/example.test/info/cur/1", "")
         .file("/home/bob/backups/cpanel/bob.2026-12-01.tar", "");
     address_book(&fx, INFO_ID, 3);
+    fx.file(
+        "/home/bob/etc/book/.Radicale.props",
+        "{\"tag\": \"VADDRESSBOOK\"}",
+    )
+    .file("/home/bob/etc/book/1.vcf", "");
     fx.answer(
         &["xwhmapi", "GET", "/api/accounts/bob"],
         &data(json!({"account": {"id": "a1"}})),
@@ -835,10 +851,11 @@ fn after_the_cutover_xpanel_answers_for_what_it_serves_and_compare_names_each_di
         Some("3 contacts"),
         "the vCards of its address book"
     );
+    let none = find(&after, "webmail", "none@example.test");
     assert_eq!(
-        find(&after, "webmail", "none@example.test").state,
-        CheckState::Failed,
-        "a principal that is not an id is never made a path"
+        (none.state, none.after.as_deref()),
+        (CheckState::Passed, Some("0 contacts")),
+        "a principal that is not an id is never made a path: the book there is not counted"
     );
     let backups = find(&after, "backup", "bob");
     assert_eq!(
@@ -1024,5 +1041,279 @@ fn certificate_names_and_dates_are_read_as_openssl_prints_them() {
     assert_eq!(
         privileges(&["select".to_owned(), "ALL".to_owned(), "SELECT".to_owned()]),
         "ALL PRIVILEGES, SELECT"
+    );
+}
+
+/// A cPanel mailbox's own Roundcube file, with deleted contacts that do not count.
+fn rcube_file(fx: &Fixture, path: &str, live: usize, deleted: usize) {
+    let real = fx.root_path().join(path.trim_start_matches('/'));
+    std::fs::create_dir_all(real.parent().expect("folder")).expect("folders");
+    let db = rusqlite::Connection::open(&real).expect("open");
+    db.execute_batch(
+        "CREATE TABLE contacts (contact_id INTEGER PRIMARY KEY, del INTEGER NOT NULL DEFAULT 0);",
+    )
+    .expect("table");
+    for n in 0..live + deleted {
+        db.execute(
+            "INSERT INTO contacts (del) VALUES (?1)",
+            [i64::from(n >= live)],
+        )
+        .expect("row");
+    }
+}
+
+/// CyberPanel's webmail table: a count, its text columns and each column's values.
+fn wm_contacts(statement: &str, rows: u64, columns: &[(&str, &[(&str, u64)])]) -> Option<Output> {
+    if statement == "SELECT COUNT(*) FROM cyberpanel.wm_contacts" {
+        return Some(ok(format!("{rows}\n")));
+    }
+    if statement.contains("information_schema.COLUMNS") {
+        let names: String = columns.iter().map(|(c, _)| format!("{c}\n")).collect();
+        return Some(ok(names));
+    }
+    let (_, values) = columns.iter().find(|(c, _)| {
+        statement
+            == format!("SELECT HEX(`{c}`), COUNT(*) FROM cyberpanel.wm_contacts GROUP BY `{c}`")
+    })?;
+    Some(ok(values
+        .iter()
+        .map(|(v, n)| format!("{}\t{n}\n", hex::encode_upper(v)))
+        .collect::<String>()))
+}
+
+fn webmail_account() -> Account {
+    let mut bob = account("bob");
+    bob.mailboxes = vec![
+        mailbox(
+            "info@example.test",
+            "/home/bob/mail/example.test/info",
+            None,
+            None,
+            false,
+        ),
+        mailbox(
+            "sales@example.test",
+            "/home/bob/mail/example.test/sales",
+            None,
+            None,
+            false,
+        ),
+    ];
+    bob
+}
+
+/// Before the cutover a mailbox's contacts are those of every store the old panel keeps them
+/// in, and the account's calendars and contacts those of its `~/.caldav` and its webmail.
+#[test]
+fn before_the_cutover_webmail_and_dav_count_every_store_the_old_panel_keeps() {
+    let mut fx = Fixture::new();
+    fx.file("/usr/bin/mariadb", "")
+        .file("/home/bob/.caldav/info@example.test/addressbook/a.vcf", "")
+        .file("/home/bob/.caldav/info@example.test/calendar/e.ics", "")
+        .file("/home/bob/.caldav/bob/calendar/f.ics", "")
+        .file("/home/other/1.vcf", "")
+        .file("/home/other/2.vcf", "");
+    std::os::unix::fs::symlink(
+        fx.root_path().join("home/other"),
+        fx.root_path().join("home/bob/.caldav/link"),
+    )
+    .expect("link");
+    rcube_file(&fx, "/home/bob/etc/example.test/info.rcube.db", 3, 1);
+    fx.answer(&["hostname", "-I"], "192.0.2.10\n")
+        .answer_with(&["mariadb"], |args, _| {
+            let statement = arg_after(args, "-e").unwrap_or("");
+            roundcube(statement, &[("info@example.test", 2)])
+                .or_else(|| {
+                    wm_contacts(
+                        statement,
+                        3,
+                        &[
+                            (
+                                "owner",
+                                &[("info@example.test", 1), ("SALES@example.test", 2)],
+                            ),
+                            ("name", &[("Ann", 3)]),
+                            ("bad-name", &[]),
+                        ],
+                    )
+                })
+                .unwrap_or_else(failed)
+        });
+    let plan = plan_of(vec![webmail_account()], Vec::new());
+    let before = probe(&fx, &plan, Pass::Before).expect("probe");
+    let answer = |kind, subject| find(&before, kind, subject).before.as_deref();
+    assert_eq!(
+        answer("webmail", "info@example.test"),
+        Some("7 contacts"),
+        "2 in Roundcube, 1 in CyberPanel's table, 3 in its file and 1 in its address book"
+    );
+    assert_eq!(answer("webmail", "sales@example.test"), Some("2 contacts"));
+    assert_eq!(
+        answer("dav", "bob"),
+        Some("2 events, 9 cards"),
+        "a link in ~/.caldav is not followed"
+    );
+    assert!(
+        !before
+            .iter()
+            .any(|c| c.state == CheckState::NotProbed && c.kind == "webmail"),
+        "{before:?}"
+    );
+    let unsafe_statement = fx
+        .calls()
+        .into_iter()
+        .any(|c| arg_after(&c, "-e").is_some_and(|s| s.contains("bad-name")));
+    assert!(
+        !unsafe_statement,
+        "a column name that is not a plain name is never queried"
+    );
+}
+
+#[test]
+fn cyberpanel_contacts_are_counted_only_by_the_one_column_that_names_their_mailbox() {
+    let addresses: BTreeSet<String> = ["info@example.test", "sales@example.test"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let read = |columns: &'static [(&'static str, &'static [(&'static str, u64)])], rows| {
+        let mut fx = Fixture::new();
+        fx.answer_with(&["mariadb"], move |args, _| {
+            wm_contacts(arg_after(args, "-e").unwrap_or(""), rows, columns).unwrap_or_else(failed)
+        });
+        cyberpanel_contacts(&fx, &["mariadb".to_owned()], &addresses)
+    };
+    assert_eq!(
+        read(&[], 0),
+        Ok(BTreeMap::new()),
+        "no rows, nothing to carry"
+    );
+    assert_eq!(
+        read(
+            &[("email", &[("info@example.test", 2), ("x@other.test", 1)])],
+            3
+        ),
+        Err("3 contacts, but no column of the table names their mailbox".to_owned())
+    );
+    assert_eq!(
+        read(
+            &[
+                ("owner", &[("info@example.test", 2)]),
+                ("email", &[("sales@example.test", 2)])
+            ],
+            2
+        ),
+        Err("2 contacts, and more than one column names a mailbox".to_owned())
+    );
+
+    let mut fx = Fixture::new();
+    fx.answer_with(&["mariadb"], |args, _| {
+        wm_contacts(
+            arg_after(args, "-e").unwrap_or(""),
+            1,
+            &[("email", &[("x@other.test", 1)])],
+        )
+        .unwrap_or_else(failed)
+    });
+    let plan = plan_of(vec![webmail_account()], Vec::new());
+    let contacts = Contacts::read(&fx, &plan, &["mariadb".to_owned()], Pass::Before);
+    assert_eq!(
+        contacts.unread,
+        [(
+            "cyberpanel.wm_contacts".to_owned(),
+            "1 contacts, but no column of the table names their mailbox".to_owned()
+        )],
+        "named as not probed, never guessed"
+    );
+}
+
+/// After the cutover the account's calendars and contacts are what Radicale holds, and the
+/// mapping has one webmail row per store, its source naming the store as the cleanup reads it.
+#[test]
+fn after_the_cutover_dav_counts_radicale_and_the_mapping_names_each_store() {
+    let fx = Fixture::new();
+    address_book(&fx, INFO_ID, 3);
+    let bob = webmail_account();
+    assert_eq!(
+        dav_items(&fx, &xpanel_home(&bob).join(".caldav/collection-root")),
+        Some((1, 3))
+    );
+    assert_eq!(dav_items(&fx, Path::new("/home/carol/.caldav")), None);
+
+    let mut zero = bob.clone();
+    zero.mailboxes.push(mailbox(
+        "zero@example.test",
+        "/home/bob/mail/example.test/zero",
+        None,
+        None,
+        false,
+    ));
+    let store = |s: &str, n| (s.to_owned(), n);
+    let contacts = Contacts {
+        stores: BTreeMap::from([
+            (
+                "info@example.test".to_owned(),
+                vec![
+                    store("roundcube.contacts", 2),
+                    store("/home/bob/etc/example.test/info.rcube.db", 1),
+                ],
+            ),
+            (
+                "sales@example.test".to_owned(),
+                vec![store("cyberpanel.wm_contacts", 2)],
+            ),
+            (
+                "zero@example.test".to_owned(),
+                vec![store("roundcube.contacts", 0)],
+            ),
+        ]),
+        unread: Vec::new(),
+    };
+    let held = Held {
+        service_users: vec![
+            json!({"id": INFO_ID, "login": "info@example.test", "services": {"email": true}}),
+        ],
+        ..Held::default()
+    };
+    let rows = map_files(&fx, &zero, &held, "cpanel", &contacts, &[]);
+    let got: Vec<(&str, Option<&str>, Option<&str>, MappingState)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.subject.as_str(),
+                r.source.as_deref(),
+                r.xpanel.as_deref(),
+                r.state,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "info@example.test in roundcube.contacts",
+                Some("roundcube.contacts: 2 contacts"),
+                Some("3 contacts"),
+                MappingState::Same
+            ),
+            (
+                "info@example.test in /home/bob/etc/example.test/info.rcube.db",
+                Some("/home/bob/etc/example.test/info.rcube.db: 1 contacts"),
+                Some("3 contacts"),
+                MappingState::Same
+            ),
+            (
+                "sales@example.test in cyberpanel.wm_contacts",
+                Some("cyberpanel.wm_contacts: 2 contacts"),
+                None,
+                MappingState::NotCarried
+            ),
+            (
+                "zero@example.test in roundcube.contacts",
+                Some("roundcube.contacts: 0 contacts"),
+                Some("0 contacts"),
+                MappingState::Same
+            ),
+        ],
+        "no address book loses nothing when there were no contacts"
     );
 }

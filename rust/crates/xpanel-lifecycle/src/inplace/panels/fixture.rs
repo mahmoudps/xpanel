@@ -30,6 +30,7 @@ pub(crate) fn account(user: &str) -> Account {
         cron_jobs: Vec::new(),
         ftp_users: Vec::new(),
         backups: Vec::new(),
+        logs: Vec::new(),
         password: None,
         disk_bytes: 0,
     }

@@ -70,7 +70,13 @@ pub trait Parts {
     fn detect(&self, host: &dyn Host) -> Result<Detection>;
 
     /// The whole plan, changing nothing; a refusal in it ends the run before the snapshot.
-    fn plan(&self, host: &dyn Host, detection: &Detection) -> Result<Plan>;
+    /// `installer_args` are the options the run gives xPanel's installer (`--engine=`).
+    fn plan(
+        &self,
+        host: &dyn Host,
+        detection: &Detection,
+        installer_args: &[String],
+    ) -> Result<Plan>;
 
     fn facts(&self, panel: Panel) -> Result<&'static PanelFacts>;
 
@@ -137,7 +143,7 @@ impl Parts for NotBuilt {
     fn detect(&self, _: &dyn Host) -> Result<Detection> {
         Err(not_built())
     }
-    fn plan(&self, _: &dyn Host, _: &Detection) -> Result<Plan> {
+    fn plan(&self, _: &dyn Host, _: &Detection, _: &[String]) -> Result<Plan> {
         Err(not_built())
     }
     fn facts(&self, _: Panel) -> Result<&'static PanelFacts> {

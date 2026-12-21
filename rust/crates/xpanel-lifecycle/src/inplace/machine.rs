@@ -1054,7 +1054,7 @@ fn start(
         ));
     }
     let detection = parts.detect(host)?;
-    let plan = parts.plan(host, &detection)?;
+    let plan = parts.plan(host, &detection, &req.installer_args)?;
     let (_, digest) = plan_json(&plan)?;
     let id = uuid::Uuid::new_v4().to_string();
     let at = now();
@@ -1131,7 +1131,7 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
         ));
     }
     let detection = parts.detect(host)?;
-    let plan = parts.plan(host, &detection)?;
+    let plan = parts.plan(host, &detection, &req.installer_args)?;
     if !plan.refusals.is_empty() {
         return Ok(json!({ "plan": plan, "refused": true, "actions": [] }));
     }

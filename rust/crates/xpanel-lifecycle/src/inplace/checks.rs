@@ -12,15 +12,16 @@ use crate::error::Result;
 use crate::inplace::model::{
     Account, Check, CheckState, Host, Mapping, MappingState, Notice, Pass, Plan,
 };
+use crate::inplace::panels::stack;
 use crate::inplace::panels::{
     db_client, list, mysql_program, panel_name, run_quiet, sql, text, unhex, xpanel_home,
 };
 
 /// Kinds probed before the cutover and compared after it.
-const COMPARED: [&str; 5] = ["site", "mailbox", "database", "webmail", "backup"];
+const COMPARED: [&str; 6] = ["site", "mailbox", "database", "webmail", "dav", "backup"];
 
-/// Roundcube's databases: HestiaCP's, Plesk's and DirectAdmin's.
-const ROUNDCUBE: [&str; 3] = ["roundcube", "roundcubemail", "da_roundcube"];
+/// The largest Roundcube file of a mailbox that is opened.
+const RCUBE_MAX_BYTES: u64 = 256 << 20;
 
 /// xPanel's own sign-in to its database server, as its installer writes it.
 const XPANEL_DB_SIGN_IN: &str = "--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf";
@@ -40,9 +41,23 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
         Pass::Before => db_client(host, plan.detection.panel),
         Pass::After | Pass::Final => vec![mysql_program(host), XPANEL_DB_SIGN_IN.to_owned()],
     };
-    let contacts = webmail_contacts(host, &client);
+    let contacts = Contacts::read(host, plan, &client, pass);
     let panel = panel_name(plan.detection.panel);
-    let mut out = Vec::new();
+    let mut out: Vec<Check> = contacts
+        .unread
+        .iter()
+        .map(|(store, why)| {
+            check(
+                "webmail",
+                store,
+                CheckState::NotProbed,
+                true,
+                None,
+                None,
+                Some(why.clone()),
+            )
+        })
+        .collect();
     for a in &plan.inventory.accounts {
         let principals = match pass {
             Pass::Before => BTreeMap::new(),
@@ -64,21 +79,37 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
             };
             let count = count_messages(&host.path(&dir)).map(|n| format!("{n} messages"));
             out.push(answered(pass, "mailbox", &m.address, true, count));
-            if let Some(was) = contacts.get(&m.address) {
-                let n = match pass {
-                    Pass::Before => Some(*was),
-                    Pass::After | Pass::Final => {
-                        principals.get(&m.address).and_then(|p| vcards(host, a, p))
-                    }
-                };
-                out.push(answered(
-                    pass,
-                    "webmail",
-                    &m.address,
-                    true,
-                    n.map(|n| format!("{n} contacts")),
-                ));
+            let was = contacts.total(&m.address);
+            let n = match pass {
+                Pass::Before => was,
+                // No address book holds none of its contacts, which is all of them when it had none.
+                Pass::After | Pass::Final => principals
+                    .get(&m.address)
+                    .and_then(|p| vcards(host, a, p))
+                    .or(was.filter(|w| *w == 0)),
+            };
+            // A mailbox with no webmail contacts and no address book has nothing to compare.
+            if was.is_some() || n.is_some_and(|n| n > 0) {
+                let n = n.map(|n| format!("{n} contacts"));
+                out.push(answered(pass, "webmail", &m.address, true, n));
             }
+        }
+        let carried: u64 = a
+            .mailboxes
+            .iter()
+            .filter_map(|m| contacts.carried(&m.address))
+            .sum();
+        let dav = match pass {
+            Pass::Before => dav_items(host, &a.home.join(".caldav"))
+                .map(|(events, cards)| (events, cards + carried))
+                .or((carried > 0).then_some((0, carried))),
+            Pass::After | Pass::Final => {
+                dav_items(host, &xpanel_home(a).join(".caldav/collection-root"))
+            }
+        };
+        if let Some((events, cards)) = dav {
+            let n = Some(format!("{events} events, {cards} cards"));
+            out.push(answered(pass, "dav", &a.user, true, n));
         }
         if !a.backups.is_empty() {
             let found = a.backups.iter().filter(|b| match pass {
@@ -414,23 +445,210 @@ fn present(host: &dyn Host, path: &Path) -> bool {
     std::fs::symlink_metadata(host.path(path)).is_ok()
 }
 
-/// Contacts of each webmail user in Roundcube's databases, by address; none where no Roundcube
-/// database is. Roundcube stays until `cleanup`, so after the cutover this is the source count.
-fn webmail_contacts(host: &dyn Host, client: &[String]) -> BTreeMap<String, u64> {
-    let mut out = BTreeMap::new();
-    for db in ROUNDCUBE {
-        let statement = format!(
-            "SELECT HEX(u.username), COUNT(c.contact_id) FROM `{db}`.users u LEFT JOIN `{db}`.contacts c ON c.user_id = u.user_id AND c.del = 0 GROUP BY u.user_id, u.username"
-        );
-        for r in sql(host, client, &statement).unwrap_or_default() {
-            let user = r.first().and_then(|h| unhex(h));
-            let n = r.get(1).and_then(|n| n.parse::<u64>().ok());
-            if let (Some(user), Some(n)) = (user, n) {
-                *out.entry(user.to_ascii_lowercase()).or_default() += n;
+/// The contacts each mailbox holds at the source, store by store: Roundcube's databases
+/// (`<database>.contacts`), CyberPanel's `cyberpanel.wm_contacts`, a cPanel mailbox's own
+/// `~/etc/<d>/<l>.rcube.db` and, before the cutover, its cPanel address book in `~/.caldav`.
+/// The panel's databases stay until `cleanup`, so after the cutover these are still the source.
+#[derive(Debug, Default)]
+struct Contacts {
+    stores: BTreeMap<String, Vec<(String, u64)>>,
+    /// Stores that hold contacts this run cannot count per mailbox, with the reason.
+    unread: Vec<(String, String)>,
+}
+
+impl Contacts {
+    fn read(host: &dyn Host, plan: &Plan, client: &[String], pass: Pass) -> Self {
+        let mut c = Self::default();
+        let mut add = |address: String, store: String, n: u64| {
+            c.stores
+                .entry(address.to_ascii_lowercase())
+                .or_default()
+                .push((store, n));
+        };
+        for db in stack::WEBMAIL_DATABASES {
+            let statement = format!(
+                "SELECT HEX(u.username), COUNT(c.contact_id) FROM `{db}`.users u LEFT JOIN `{db}`.contacts c ON c.user_id = u.user_id AND c.del = 0 GROUP BY u.user_id, u.username"
+            );
+            for r in sql(host, client, &statement).unwrap_or_default() {
+                let user = r.first().and_then(|h| unhex(h));
+                let n = r.get(1).and_then(|n| n.parse::<u64>().ok());
+                if let (Some(user), Some(n)) = (user, n) {
+                    add(user, format!("{db}.contacts"), n);
+                }
+            }
+        }
+        let addresses: BTreeSet<String> = plan
+            .inventory
+            .accounts
+            .iter()
+            .flat_map(|a| a.mailboxes.iter().map(|m| m.address.to_ascii_lowercase()))
+            .collect();
+        match cyberpanel_contacts(host, client, &addresses) {
+            Ok(found) => {
+                for (address, n) in found {
+                    add(address, "cyberpanel.wm_contacts".to_owned(), n);
+                }
+            }
+            Err(why) => c.unread.push(("cyberpanel.wm_contacts".to_owned(), why)),
+        }
+        for a in &plan.inventory.accounts {
+            let home = match pass {
+                Pass::Before => a.home.clone(),
+                Pass::After | Pass::Final => xpanel_home(a),
+            };
+            for m in &a.mailboxes {
+                let Some((local, domain)) = m.address.rsplit_once('@') else {
+                    continue;
+                };
+                let file = home
+                    .join("etc")
+                    .join(domain)
+                    .join(format!("{local}.rcube.db"));
+                if let Some(n) = rcube_contacts(host, &file) {
+                    add(m.address.clone(), file.display().to_string(), n);
+                }
+                let book = a.home.join(".caldav").join(&m.address);
+                if pass == Pass::Before
+                    && let Some((_, n)) = dav_items(host, &book)
+                {
+                    add(m.address.clone(), book.display().to_string(), n);
+                }
+            }
+        }
+        c
+    }
+
+    /// Every contact of the mailbox at the source; None when no store names it.
+    fn total(&self, address: &str) -> Option<u64> {
+        self.stores
+            .get(&address.to_ascii_lowercase())
+            .map(|s| s.iter().map(|(_, n)| n).sum())
+    }
+
+    /// The contacts the cutover carries into the mailbox's address book from its webmail, which
+    /// an address book of `~/.caldav` does not need.
+    fn carried(&self, address: &str) -> Option<u64> {
+        let stores = self.stores.get(&address.to_ascii_lowercase())?;
+        Some(
+            stores
+                .iter()
+                .filter(|(s, _)| !s.contains("/.caldav/"))
+                .map(|(_, n)| n)
+                .sum(),
+        )
+    }
+}
+
+/// Contacts in CyberPanel's webmail table by mailbox. Its mailbox column is the one text column
+/// whose every value is a mailbox of the plan; an error says why the rows cannot be counted.
+fn cyberpanel_contacts(
+    host: &dyn Host,
+    client: &[String],
+    addresses: &BTreeSet<String>,
+) -> std::result::Result<BTreeMap<String, u64>, String> {
+    let rows = sql(host, client, "SELECT COUNT(*) FROM cyberpanel.wm_contacts")
+        .and_then(|r| r.first()?.first()?.parse::<u64>().ok())
+        .unwrap_or(0);
+    if rows == 0 {
+        return Ok(BTreeMap::new());
+    }
+    let columns = sql(
+        host,
+        client,
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'cyberpanel' AND TABLE_NAME = 'wm_contacts' AND DATA_TYPE IN ('char', 'varchar', 'tinytext', 'text')",
+    )
+    .unwrap_or_default();
+    let mut owners = Vec::new();
+    for name in columns.iter().filter_map(|r| r.first()) {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let statement =
+            format!("SELECT HEX(`{name}`), COUNT(*) FROM cyberpanel.wm_contacts GROUP BY `{name}`");
+        let Some(found) = sql(host, client, &statement) else {
+            continue;
+        };
+        let counts: Vec<(Option<String>, u64)> = found
+            .iter()
+            .map(|r| {
+                let value = r
+                    .first()
+                    .and_then(|h| unhex(h))
+                    .map(|v| v.to_ascii_lowercase());
+                (value, r.get(1).and_then(|n| n.parse().ok()).unwrap_or(0))
+            })
+            .collect();
+        if !counts.is_empty()
+            && counts
+                .iter()
+                .all(|(v, _)| v.as_ref().is_some_and(|v| addresses.contains(v)))
+        {
+            owners.push(counts);
+        }
+    }
+    match owners.as_slice() {
+        [counts] => Ok(counts
+            .iter()
+            .filter_map(|(v, n)| Some((v.clone()?, *n)))
+            .collect()),
+        [] => Err(format!(
+            "{rows} contacts, but no column of the table names their mailbox"
+        )),
+        _ => Err(format!(
+            "{rows} contacts, and more than one column names a mailbox"
+        )),
+    }
+}
+
+/// The contacts in a cPanel mailbox's Roundcube file, opened read-only with SQLite's defensive
+/// mode; None when there is no such plain file.
+fn rcube_contacts(host: &dyn Host, file: &Path) -> Option<u64> {
+    let real = host.path(file);
+    let meta = std::fs::symlink_metadata(&real).ok()?;
+    if !meta.is_file() || meta.len() > RCUBE_MAX_BYTES {
+        return None;
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        &real,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .ok()?;
+    conn.query_row("SELECT COUNT(*) FROM contacts WHERE del = 0", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .ok()
+    .and_then(|n| u64::try_from(n).ok())
+}
+
+/// Events (`.ics`) and cards (`.vcf`) in a calendar and contact store, links not followed; None
+/// when the folder is not there.
+fn dav_items(host: &dyn Host, dir: &Path) -> Option<(u64, u64)> {
+    fn walk(dir: &Path, depth: usize, n: &mut (u64, u64)) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if t.is_dir() && depth > 0 {
+                walk(&e.path(), depth - 1, n);
+            } else if t.is_file() && name.ends_with(".ics") {
+                n.0 += 1;
+            } else if t.is_file() && name.ends_with(".vcf") {
+                n.1 += 1;
             }
         }
     }
-    out
+    let real = host.path(dir);
+    if !std::fs::symlink_metadata(&real).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let mut n = (0, 0);
+    walk(&real, 4, &mut n);
+    Some(n)
 }
 
 /// The account's service users as xPanel holds them.
@@ -855,7 +1073,7 @@ pub fn is_critical(row: &Mapping) -> bool {
 /// the database and mail servers, never from the plan alone.
 pub fn mapping(host: &dyn Host, plan: &Plan) -> Result<Vec<Mapping>> {
     let server = Server::read(host);
-    let contacts = webmail_contacts(host, &server.client);
+    let contacts = Contacts::read(host, plan, &server.client, Pass::After);
     let panel = panel_name(plan.detection.panel);
     let mut out = Vec::new();
     for a in &plan.inventory.accounts {
@@ -1577,14 +1795,15 @@ fn map_items(
     }
 }
 
-/// Each backup archive and each mailbox's webmail contacts: the archive where it is now, and the
-/// contacts in Roundcube (kept until `cleanup`) against the vCards xPanel holds.
+/// Each backup archive and each mailbox's webmail contacts: the archive where it is now, and each
+/// store's contacts (its `source` names the store, `<database>.<table>` for a database, which
+/// the cleanup reads) against the vCards xPanel holds for the mailbox.
 fn map_files(
     host: &dyn Host,
     a: &Account,
     here: &Held,
     panel: &str,
-    contacts: &BTreeMap<String, u64>,
+    contacts: &Contacts,
     notices: &[Notice],
 ) -> Vec<Mapping> {
     let mut rows = Rows {
@@ -1614,44 +1833,55 @@ fn map_files(
     }
     let principals = principals_of(&here.service_users);
     for m in &a.mailboxes {
-        let Some(&was) = contacts.get(&m.address) else {
+        let Some(was) = contacts.total(&m.address) else {
             continue;
         };
-        let source = Some(format!("{was} contacts"));
-        match principals.get(&m.address).and_then(|p| vcards(host, a, p)) {
-            None => rows.missing(
-                "webmail",
-                &m.address,
-                source,
-                "xPanel holds no address book for it",
-            ),
-            Some(is) => {
-                let (state, note) = match is.cmp(&was) {
-                    std::cmp::Ordering::Equal => (MappingState::Same, None),
-                    std::cmp::Ordering::Less => (
-                        MappingState::NotCarried,
-                        Some(format!(
-                            "{} of {was} contacts are not in its address book",
-                            was - is
-                        )),
-                    ),
-                    std::cmp::Ordering::Greater => (
-                        MappingState::Converted,
-                        Some(format!(
-                            "{is} contacts here: its address book held {} before",
-                            is - was
-                        )),
-                    ),
-                };
-                rows.push(
+        let is = principals.get(&m.address).and_then(|p| vcards(host, a, p));
+        let stores = contacts
+            .stores
+            .get(&m.address.to_ascii_lowercase())
+            .into_iter()
+            .flatten();
+        if is.is_none() && was > 0 {
+            for (store, n) in stores {
+                let subject = format!("{} in {store}", m.address);
+                let source = Some(format!("{store}: {n} contacts"));
+                rows.missing(
                     "webmail",
-                    &m.address,
+                    &subject,
                     source,
-                    Some(format!("{is} contacts")),
-                    state,
-                    note,
+                    "xPanel holds no address book for it",
                 );
             }
+            continue;
+        }
+        let is = is.unwrap_or(0);
+        let (state, note) = match is {
+            is if is == was => (MappingState::Same, None),
+            is if is < was => (
+                MappingState::NotCarried,
+                Some(format!(
+                    "{} of {was} contacts are not in its address book",
+                    was - is
+                )),
+            ),
+            is => (
+                MappingState::Converted,
+                Some(format!(
+                    "{is} contacts here: its address book held {} more",
+                    is - was
+                )),
+            ),
+        };
+        for (store, n) in stores {
+            rows.push(
+                "webmail",
+                &format!("{} in {store}", m.address),
+                Some(format!("{store}: {n} contacts")),
+                Some(format!("{is} contacts")),
+                state,
+                note.clone(),
+            );
         }
     }
     rows.out

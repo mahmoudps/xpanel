@@ -96,6 +96,20 @@ pub const XPANEL_UNITS: &[&str] = &[
     "crond",
 ];
 
+/// What runs OpenLiteSpeed, kept when xPanel is installed with `--engine=openlitespeed`: its
+/// units, packages, admin user, folders and package sources.
+pub const OPENLITESPEED_UNITS: &[&str] = &["lshttpd", "lsws", "openlitespeed"];
+pub const OPENLITESPEED_PACKAGES: &[&str] = &["openlitespeed", "lsphp*", "ols-*"];
+pub const OPENLITESPEED_USERS: &[&str] = &["lsadm"];
+pub const OPENLITESPEED_PATHS: &[&str] = &[
+    "/usr/local/lsws",
+    "/etc/systemd/system/lshttpd.service",
+    "/etc/systemd/system/lsws.service",
+    "/etc/systemd/system/openlitespeed.service",
+    "/etc/apt/sources.list.d/lst_debian_repo.list",
+    "/etc/yum.repos.d/litespeed.repo",
+];
+
 /// Plesk's mail servers stay with their settings replaced.
 const PLESK_KEPT: &[&str] = &["*postfix*", "*dovecot*"];
 
@@ -221,8 +235,12 @@ pub const WEBMAIL_DATABASES: &[&str] = &[
     "cpanelroundcube",
 ];
 
-/// The stack as its installed packages and running units name it.
-pub(super) fn read(installed: &[Installed], active: &[String], php: Option<String>) -> Stack {
+/// CyberPanel's own database, which also holds its webmail's contacts (`wm_contacts`).
+pub const CYBERPANEL_DATABASE: &str = "cyberpanel";
+
+/// The stack as its installed packages and running units name it; `php` adds the versions read
+/// elsewhere (the command line's, Plesk's folders).
+pub(super) fn read(installed: &[Installed], active: &[String], php: &[String]) -> Stack {
     let has = |patterns: &[&str]| {
         installed
             .iter()
@@ -311,10 +329,10 @@ pub(super) fn read(installed: &[Installed], active: &[String], php: Option<Strin
             stack.php.push(v);
         }
     }
-    if let Some(v) = php
-        && !stack.php.contains(&v)
-    {
-        stack.php.push(v);
+    for v in php {
+        if !stack.php.contains(v) {
+            stack.php.push(v.clone());
+        }
     }
     stack.php.sort();
     stack
@@ -416,7 +434,7 @@ mod tests {
             pkg("ufw", "0.36"),
         ];
         let active = ["nginx".to_owned(), "ufw".to_owned(), "lfd".to_owned()];
-        let stack = read(&installed, &active, Some("8.2".to_owned()));
+        let stack = read(&installed, &active, &["8.2".to_owned(), "8.3".to_owned()]);
         assert_eq!(stack.web, ["nginx"]);
         assert_eq!(stack.php, ["8.1", "8.2", "8.3"]);
         assert_eq!(stack.mail, ["exim", "dovecot"]);

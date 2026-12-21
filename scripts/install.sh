@@ -181,7 +181,7 @@ if [[ "$MIGRATE_IN_PLACE" -eq 1 ]]; then
   [[ -x "$CTL_BIN" ]] || { echo "ERROR: --migrate-in-place runs from an extracted release: $CTL_BIN is missing." >&2; exit 1; }
   apply_args=(inplace apply "${INPLACE_ARGS[@]}")
   [[ "$DRY_RUN" -eq 0 ]] || apply_args+=(--dry-run)
-  "$CTL_BIN" inplace plan
+  "$CTL_BIN" inplace plan -- "${INSTALLER_ARGS[@]}"
   exec "$CTL_BIN" "${apply_args[@]}" -- "${INSTALLER_ARGS[@]}"
 fi
 if ((${#INPLACE_ARGS[@]})); then

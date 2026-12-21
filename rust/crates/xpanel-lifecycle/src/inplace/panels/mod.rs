@@ -20,9 +20,9 @@ use serde_json::Value;
 use crate::error::{LifecycleError, Result};
 use crate::inplace::checks;
 use crate::inplace::model::{
-    Account, Certificate, Database, DatabaseServer, DatabaseUser, Detection, Domain, Feature,
-    Forwarder, FreeSpace, FtpUser, Grant, HashScheme, Host, Inventory, Limit, Mailbox, Notice,
-    OsFacts, Output, Panel, PanelFacts, Plan, PlanItem, PortUse, Retired,
+    Account, Certificate, Database, DatabaseServer, DatabaseUser, Deferred, Detection, Domain,
+    Feature, Forwarder, FreeSpace, FtpUser, Grant, HashScheme, Host, Inventory, Limit, Mailbox,
+    Notice, OsFacts, Output, Panel, PanelFacts, Plan, PlanItem, PortUse, Retired,
 };
 
 /// The ports xPanel takes, and what listens on them is named in the plan.
@@ -141,9 +141,12 @@ pub fn detect(host: &dyn Host) -> Result<Detection> {
     let debian = debian_family(host);
     let installed = installed(host, debian)?;
     let active = active_units(host, STACK_UNITS)?;
-    let php = run_quiet(host, &["php", "-v"])
+    let mut php: Vec<String> = run_quiet(host, &["php", "-v"])
         .filter(Output::ok)
-        .and_then(|o| stack::php_cli_version(&String::from_utf8_lossy(&o.stdout)));
+        .and_then(|o| stack::php_cli_version(&String::from_utf8_lossy(&o.stdout)))
+        .into_iter()
+        .collect();
+    php.extend(plesk::php_versions(host));
     let database = stack::database_server(&installed).map(|(engine, p)| DatabaseServer {
         engine: engine.to_owned(),
         version: stack::upstream_version(&p.version),
@@ -155,7 +158,7 @@ pub fn detect(host: &dyn Host) -> Result<Detection> {
         panel_version,
         also_present: found.into_iter().skip(1).collect(),
         os,
-        stack: stack::read(&installed, &active, php),
+        stack: stack::read(&installed, &active, &php),
         free_bytes: free_space(host)?,
         ports: ports(host)?,
         database,
@@ -189,9 +192,10 @@ fn database_source(host: &dyn Host, debian: bool, engine: &str) -> Option<PathBu
 }
 
 /// The whole plan: every account as the live reader gives it, what is adopted, converted and
-/// retired, each notice and each refusal. Reads only; the reader writes its answer into a
-/// private folder below the journal's own, removed before this returns.
-pub fn plan(host: &dyn Host, detection: &Detection) -> Result<Plan> {
+/// retired, each notice and each refusal. `installer` holds the options the run gives xPanel's
+/// installer (`--engine=openlitespeed` keeps OpenLiteSpeed). Reads only; the reader writes its
+/// answer into a private folder below the journal's own, removed before this returns.
+pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Result<Plan> {
     let panel = detection.panel;
     let f = facts(panel);
     let mut notices = Vec::new();
@@ -215,6 +219,7 @@ pub fn plan(host: &dyn Host, detection: &Detection) -> Result<Plan> {
             Ok((mut account, mut found)) => {
                 account.home_base = home_base(&mounts, &account.home);
                 account.backups = backups_of(host, f, &account);
+                account.logs = logs_of(host, f, &account);
                 notices.append(&mut found);
                 accounts.push(account);
             }
@@ -234,24 +239,48 @@ pub fn plan(host: &dyn Host, detection: &Detection) -> Result<Plan> {
         Panel::Generic => Vec::new(),
     };
 
+    // A log on another filesystem than xPanel's logs stays where it lies.
+    let logs_target = mount_of(&mounts, Path::new(XPANEL_LOGS));
+    let mut logs_kept = Vec::new();
+    for a in &mut accounts {
+        let (here, elsewhere): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut a.logs)
+            .into_iter()
+            .partition(|l| mount_of(&mounts, l) == logs_target);
+        a.logs = here;
+        logs_kept.extend(elsewhere.into_iter().map(|l| (a.user.clone(), l)));
+    }
+    let webmail = existing(host, f.webmail.iter());
+    let openlitespeed = engine(installer) == "openlitespeed";
+
     let debian = debian_family(host);
     let installed = installed(host, debian)?;
-    let kept = kept_paths(f, &accounts, &database);
-    let source = detection
-        .database
-        .as_ref()
-        .and_then(|d| d.source.as_deref());
-    let retired = retired(
+    let mut kept = kept_paths(f, &accounts, &database);
+    kept.extend(logs_kept.iter().map(|(_, l)| l.clone()));
+    kept.extend(webmail.iter().cloned());
+    let keep = Keep {
+        paths: kept,
+        logs: accounts
+            .iter()
+            .flat_map(|a| a.logs.iter().cloned())
+            .collect(),
+        webmail,
+        database_source: detection
+            .database
+            .as_ref()
+            .and_then(|d| d.source.as_deref()),
+        openlitespeed,
+    };
+    let retired = retired(host, f, debian, &installed, &database, &keep, &mut refusals)?;
+    let adopted = adopted(
         host,
+        &mounts,
         f,
-        debian,
-        &installed,
+        &accounts,
+        &logs_kept,
+        &keep.webmail,
         &database,
-        &kept,
-        source,
-        &mut refusals,
+        &mut notices,
     )?;
-    let adopted = adopted(host, f, &accounts, &database)?;
     let mail_roots: Vec<PathBuf> = f
         .mail_roots
         .iter()
@@ -273,7 +302,7 @@ pub fn plan(host: &dyn Host, detection: &Detection) -> Result<Plan> {
         );
     }
     let converted = converted(&accounts);
-    pair_refusals(host, &mounts, f, &accounts, &retired, &mut refusals);
+    pair_refusals(&mounts, f, &accounts, &retired, &mut refusals);
     account_notices_of_plan(host, panel, &accounts, &mut notices);
     database_notices(detection, &database, &accounts, &mut notices, &mut refusals);
     if f.measured.is_none() && panel != Panel::Generic {
@@ -466,6 +495,40 @@ fn backups_of(host: &dyn Host, f: &PanelFacts, a: &Account) -> Vec<PathBuf> {
     out
 }
 
+/// Where xPanel keeps the accounts' web logs.
+const XPANEL_LOGS: &str = "/var/log/xpanel/accounts";
+
+/// The web server xPanel's installer is given (`--engine=`, `apache` when none).
+fn engine(installer: &[String]) -> &str {
+    installer
+        .iter()
+        .rev()
+        .find_map(|a| a.strip_prefix("--engine="))
+        .unwrap_or("apache")
+}
+
+/// The web logs of the account's sites that the panel keeps outside the home, by its
+/// `{domain}` patterns. Links are never taken.
+fn logs_of(host: &dyn Host, f: &PanelFacts, a: &Account) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = a
+        .domains
+        .iter()
+        .filter(|d| !d.name.starts_with("*."))
+        .flat_map(|d| {
+            f.logs
+                .iter()
+                .map(|t| PathBuf::from(t.replace("{domain}", &d.name)))
+        })
+        .filter(|p| !p.starts_with(&a.home))
+        .filter(|p| {
+            std::fs::symlink_metadata(host.path(p)).is_ok_and(|m| m.is_dir() || m.is_file())
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// What stays where it is whatever a panel's lists say: homes, mail, backups and the
 /// database server's data.
 fn kept_paths(f: &PanelFacts, accounts: &[Account], database: &LiveDatabase) -> Vec<PathBuf> {
@@ -503,87 +566,151 @@ fn without_kept(host: &dyn Host, path: &Path, kept: &[PathBuf]) -> Vec<PathBuf> 
         .collect()
 }
 
-/// What stays and is taken over as it lies: homes, mail outside them, the panel's mail roots,
-/// the backups and the database server's data folder, each with its size.
+/// What stays and is taken over as it lies, each with its size: homes, mail outside them, the
+/// panel's mail roots, the backups and the web logs (renamed into the account on the same
+/// filesystem, kept where they lie on another, each of those named), the panel's webmail until
+/// its data is carried, and the database server's data folder.
+#[allow(clippy::too_many_arguments)]
 fn adopted(
     host: &dyn Host,
+    mounts: &[PathBuf],
     f: &PanelFacts,
     accounts: &[Account],
+    logs_kept: &[(String, PathBuf)],
+    webmail: &[PathBuf],
     database: &LiveDatabase,
+    notices: &mut Vec<Notice>,
 ) -> Result<Vec<PlanItem>> {
     let mut out = Vec::new();
+    let item = |what: String, path: Option<&Path>, bytes| PlanItem {
+        what,
+        path: path.map(Path::to_path_buf),
+        bytes,
+    };
     for a in accounts {
-        out.push(PlanItem {
-            what: format!("home of {}", a.user),
-            path: Some(a.home.clone()),
-            bytes: Some(a.disk_bytes),
-        });
+        out.push(item(
+            format!("home of {}", a.user),
+            Some(&a.home),
+            Some(a.disk_bytes),
+        ));
         for m in a
             .mailboxes
             .iter()
             .filter(|m| !m.maildir.starts_with(&a.home))
         {
-            out.push(PlanItem {
-                what: format!("mail of {}", m.address),
-                path: Some(m.maildir.clone()),
-                bytes: du(host, &[m.maildir.as_path()])?,
-            });
+            let bytes = du(host, &[m.maildir.as_path()])?;
+            out.push(item(
+                format!("mail of {}", m.address),
+                Some(&m.maildir),
+                bytes,
+            ));
         }
-        let outside: Vec<&Path> = a
+        let home = mount_of(mounts, &xpanel_home(a));
+        let (renamed, stay): (Vec<&Path>, Vec<&Path>) = a
             .backups
             .iter()
             .filter(|b| !b.starts_with(&a.home))
             .map(PathBuf::as_path)
-            .collect();
-        if !outside.is_empty() {
-            out.push(PlanItem {
-                what: format!(
-                    "backup archives of {} outside its home: {}",
+            .partition(|b| mount_of(mounts, b) == home);
+        if !renamed.is_empty() {
+            let what = format!(
+                "backup archives of {}, renamed into its home: {}",
+                a.user,
+                renamed.len()
+            );
+            out.push(item(what, None, du(host, &renamed)?));
+        }
+        let mut folders: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
+        for b in stay {
+            folders.entry(b.parent().unwrap_or(b)).or_default().push(b);
+        }
+        for (folder, archives) in folders {
+            let what = format!(
+                "backup archives of {}, kept where they are: {}",
+                a.user,
+                archives.len()
+            );
+            out.push(item(what, Some(folder), du(host, &archives)?));
+            notices.push(notice(
+                "backup-kept-in-place",
+                format!(
+                    "the backups of {} in {} are on another filesystem than its home, so they stay where they are",
                     a.user,
-                    outside.len()
+                    folder.display()
                 ),
-                path: None,
-                bytes: du(host, &outside)?,
-            });
+                Some(&folder.to_string_lossy()),
+            ));
+        }
+        for log in &a.logs {
+            let what = format!(
+                "web logs of {}, renamed into its logs before their folder is retired",
+                a.user
+            );
+            out.push(item(what, Some(log), du(host, &[log.as_path()])?));
         }
     }
+    for (user, log) in logs_kept {
+        out.push(item(
+            format!("web logs of {user}, kept where they are"),
+            Some(log),
+            du(host, &[log.as_path()])?,
+        ));
+        notices.push(notice(
+            "log-kept-in-place",
+            format!(
+                "the web logs {} of {user} are on another filesystem than {XPANEL_LOGS}, so they stay where they are",
+                log.display()
+            ),
+            Some(&log.to_string_lossy()),
+        ));
+    }
     for root in f.mail_roots.iter().filter(|r| exists(host, r)) {
-        out.push(PlanItem {
-            what: "mail root, renamed into the homes mailbox by mailbox".to_owned(),
-            path: Some(PathBuf::from(root)),
-            bytes: du(host, &[Path::new(root)])?,
-        });
+        let what = "mail root, renamed into the homes mailbox by mailbox".to_owned();
+        out.push(item(
+            what,
+            Some(Path::new(root)),
+            du(host, &[Path::new(root)])?,
+        ));
     }
     for dir in f.backups.iter().filter(|r| exists(host, r)) {
-        out.push(PlanItem {
-            what: "backup folder, kept where it is".to_owned(),
-            path: Some(PathBuf::from(dir)),
-            bytes: du(host, &[Path::new(dir)])?,
-        });
+        let what = "backup folder, kept where it is".to_owned();
+        out.push(item(
+            what,
+            Some(Path::new(dir)),
+            du(host, &[Path::new(dir)])?,
+        ));
+    }
+    for w in webmail {
+        let what = "webmail of the old panel, kept until its data is carried".to_owned();
+        out.push(item(what, Some(w), du(host, &[w.as_path()])?));
     }
     if let Some(dir) = &database.datadir {
-        out.push(PlanItem {
-            what: "database data folder".to_owned(),
-            path: Some(dir.clone()),
-            bytes: du(host, &[dir.as_path()])?,
-        });
+        out.push(item(
+            "database data folder".to_owned(),
+            Some(dir),
+            du(host, &[dir.as_path()])?,
+        ));
     }
     Ok(out)
 }
 
-/// Every pair a rename joins must lie on one filesystem, since a rename across filesystems is a
-/// copy: a home and its place here, mail outside a home and that home, a backup archive and
-/// its account's home, the panel's web logs and xPanel's. A mount point among the folders that
-/// move is refused too.
+/// A home and its place here, and mail outside a home and that home, must lie on one
+/// filesystem, since a rename across filesystems is a copy. Backups and logs on another
+/// filesystem stay where they lie instead (`adopted`). A mount point among the folders that move
+/// is refused too.
 fn pair_refusals(
-    host: &dyn Host,
     mounts: &[PathBuf],
     f: &PanelFacts,
     accounts: &[Account],
     retired: &Retired,
     out: &mut Vec<Notice>,
 ) {
-    let mut moving: Vec<&Path> = retired.paths.iter().map(PathBuf::as_path).collect();
+    let mut moving: Vec<&Path> = retired
+        .paths
+        .iter()
+        .chain(retired.deferred.iter().map(|d| &d.path))
+        .map(PathBuf::as_path)
+        .collect();
     let mut named = BTreeSet::new();
     for a in accounts {
         let here = xpanel_home(a);
@@ -620,30 +747,6 @@ fn pair_refusals(
                     Some(&m.address),
                 ));
             }
-        }
-        for b in a.backups.iter().filter(|b| !b.starts_with(&a.home)) {
-            let folder = b.parent().unwrap_or(b);
-            if mount_of(mounts, b) != target && named.insert(folder.to_path_buf()) {
-                out.push(notice(
-                    "backup-other-filesystem",
-                    format!(
-                        "the backups of {} in {} are on another filesystem than its home: a backup is renamed into the home, never copied",
-                        a.user,
-                        folder.display()
-                    ),
-                    Some(&folder.to_string_lossy()),
-                ));
-            }
-        }
-    }
-    let logs_here = mount_of(mounts, Path::new("/var/log/xpanel"));
-    for log in f.logs.iter().filter(|l| exists(host, l)) {
-        if mount_of(mounts, Path::new(log)) != logs_here {
-            out.push(notice(
-                "log-other-filesystem",
-                format!("the web logs in {log} are on another filesystem than /var/log: logs are renamed into xPanel's, never copied"),
-                Some(log),
-            ));
         }
     }
     let excused = f.unmount.map(Path::new);
@@ -827,21 +930,42 @@ fn converted(accounts: &[Account]) -> Vec<PlanItem> {
     out
 }
 
+/// What `retired` leaves in place.
+struct Keep<'a> {
+    /// Homes, mail, backups, the logs that stay where they lie, the webmail and the database
+    /// server's data.
+    paths: Vec<PathBuf>,
+    /// The web logs renamed into the accounts: a folder that holds one is retired after that.
+    logs: Vec<PathBuf>,
+    /// The panel's webmail, retired once its data is carried.
+    webmail: Vec<PathBuf>,
+    database_source: Option<&'a Path>,
+    /// xPanel runs OpenLiteSpeed (`--engine=openlitespeed`): its packages, units, user and
+    /// folders stay.
+    openlitespeed: bool,
+}
+
 /// What the cutover stops and quarantines and `cleanup` removes: the panel's own units,
 /// packages, sources, folders, users and databases, and the servers xPanel replaces (Exim,
 /// BIND, vsftpd, ProFTPD, qmail). Never the database server's packages or source, a home, mail,
-/// a backup or the database server's data.
-#[allow(clippy::too_many_arguments)]
+/// a backup or the database server's data. A folder that holds web logs waits until they are
+/// renamed, and the webmail until its data is carried (`deferred`).
 fn retired(
     host: &dyn Host,
     f: &PanelFacts,
     debian: bool,
     installed: &[Installed],
     database: &LiveDatabase,
-    kept: &[PathBuf],
-    database_source: Option<&Path>,
+    keep: &Keep,
     refusals: &mut Vec<Notice>,
 ) -> Result<Retired> {
+    let ols = |patterns: &[&str], name: &str| {
+        keep.openlitespeed && patterns.iter().any(|g| glob_match(g, name))
+    };
+    let mut kept = keep.paths.clone();
+    if keep.openlitespeed {
+        kept.extend(stack::OPENLITESPEED_PATHS.iter().map(PathBuf::from));
+    }
     let unit_patterns: Vec<&str> = f
         .monitor_units
         .iter()
@@ -849,7 +973,10 @@ fn retired(
         .chain(stack::REPLACED_UNITS)
         .copied()
         .collect();
-    let units = unit_files(host, &unit_patterns)?;
+    let units = unit_files(host, &unit_patterns)?
+        .into_iter()
+        .filter(|u| !ols(stack::OPENLITESPEED_UNITS, u.trim_end_matches(".service")))
+        .collect();
     let replaced = if debian {
         stack::REPLACED_PACKAGES_DEBIAN
     } else {
@@ -859,6 +986,7 @@ fn retired(
         .iter()
         .filter(|p| {
             !stack::kept(f.panel, &p.name)
+                && !ols(stack::OPENLITESPEED_PACKAGES, &p.name)
                 && f.packages
                     .iter()
                     .chain(replaced)
@@ -869,6 +997,7 @@ fn retired(
     packages.sort();
     packages.dedup();
     let mut paths = Vec::new();
+    let mut deferred: Vec<Deferred> = Vec::new();
     for p in existing(
         host,
         f.paths
@@ -887,17 +1016,29 @@ fn retired(
             ));
             continue;
         }
-        for p in without_kept(host, &p, kept) {
-            if !paths.contains(&p) {
+        for p in without_kept(host, &p, &kept) {
+            if keep.logs.iter().any(|l| l.starts_with(&p)) {
+                if !deferred.iter().any(|d| d.path == p) {
+                    deferred.push(Deferred {
+                        path: p,
+                        after: "log".to_owned(),
+                    });
+                }
+            } else if !paths.contains(&p) {
                 paths.push(p);
             }
         }
     }
+    deferred.extend(keep.webmail.iter().map(|w| Deferred {
+        path: w.clone(),
+        after: "webmail".to_owned(),
+    }));
     let users = passwd(host);
     let system_users = f
         .system_users
         .iter()
         .filter(|u| users.get(**u).is_some_and(|e| e.uid != 0))
+        .filter(|u| !ols(stack::OPENLITESPEED_USERS, u))
         .map(|u| (*u).to_owned())
         .collect();
     let databases: Vec<String> = f
@@ -913,7 +1054,8 @@ fn retired(
         .collect();
     let package_sources = existing(host, f.package_sources.iter())
         .into_iter()
-        .filter(|p| Some(p.as_path()) != database_source)
+        .filter(|p| Some(p.as_path()) != keep.database_source)
+        .filter(|p| !kept.contains(p))
         .collect();
     Ok(Retired {
         units,
@@ -923,11 +1065,15 @@ fn retired(
         system_users,
         customer_databases: databases
             .iter()
-            .filter(|d| stack::WEBMAIL_DATABASES.contains(&d.as_str()))
+            .filter(|d| {
+                stack::WEBMAIL_DATABASES.contains(&d.as_str())
+                    || d.as_str() == stack::CYBERPANEL_DATABASE
+            })
             .cloned()
             .collect(),
         databases,
-        cron_mark: f.cron_mark.map(str::to_owned),
+        cron_marks: f.cron_marks.iter().map(|m| (*m).to_owned()).collect(),
+        deferred,
     })
 }
 
@@ -1378,6 +1524,7 @@ fn account_of(
         password: scheme(acc),
         disk_bytes: 0,
         backups: Vec::new(),
+        logs: Vec::new(),
         home_base: None,
         user,
         home,
@@ -1806,7 +1953,9 @@ pub(crate) fn parse_ports(text: &str) -> Vec<PortUse> {
             .split("(\"")
             .skip(1)
             .filter_map(|s| s.split('"').next())
-            .filter(|p| !p.is_empty())
+            // ss cuts a name at its first `)` (`cpsrvd (SSL) - ` prints as `cpsrvd (SSL`): the
+            // program is the name's first word.
+            .filter_map(|s| s.split_whitespace().next())
             .map(str::to_owned)
             .collect();
         programs.sort();

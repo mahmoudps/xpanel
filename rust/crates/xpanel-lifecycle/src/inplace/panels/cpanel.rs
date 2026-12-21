@@ -154,7 +154,13 @@ pub const FACTS: PanelFacts = PanelFacts {
     // Mail is in the homes already (`~/mail/<d>/<l>`).
     mail_roots: &[],
     backups: &["/backup"],
-    logs: &["/etc/apache2/logs/domlogs"],
+    logs: &[
+        "/etc/apache2/logs/domlogs/{domain}",
+        "/etc/apache2/logs/domlogs/{domain}-ssl_log",
+        "/etc/apache2/logs/domlogs/{domain}-bytes_log",
+    ],
+    // Roundcube is part of `/usr/local/cpanel`; its data is in the homes (`~/etc/<d>/<l>.rcube.db`).
+    webmail: &[],
     unmount: Some("/home/virtfs"),
     settings: &[
         "/var/cpanel/cpanel.config",
@@ -170,7 +176,7 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/etc/nameserverips",
     ],
     // Every job cPanel adds to root's schedule runs a program below its own folder.
-    cron_mark: Some("/usr/local/cpanel/"),
+    cron_marks: &["/usr/local/cpanel/", "/scripts/", "/var/cpanel/"],
     measured: Some("cPanel 11.138.0.46 on AlmaLinux 9.9"),
 };
 

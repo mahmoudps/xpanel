@@ -49,7 +49,14 @@ pub const FACTS: PanelFacts = PanelFacts {
     // Mail is in the homes already (`~/mail/<d>/<l>`).
     mail_roots: &[],
     backups: &["/backup"],
-    logs: &["/var/log/apache2/domains", "/var/log/nginx/domains"],
+    logs: &[
+        "/var/log/apache2/domains/{domain}.log",
+        "/var/log/apache2/domains/{domain}.error.log",
+        "/var/log/apache2/domains/{domain}.bytes",
+        "/var/log/nginx/domains/{domain}.log",
+        "/var/log/nginx/domains/{domain}.error.log",
+    ],
+    webmail: &["/etc/roundcube"],
     unmount: None,
     settings: &[
         "/usr/local/hestia/conf/hestia.conf",
@@ -65,7 +72,7 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/etc/exim4/smarthost.conf",
     ],
     // Both run their jobs as /usr/local/<panel>/bin/v-<command>.
-    cron_mark: Some("/bin/v-"),
+    cron_marks: &["/usr/local/hestia/", "/usr/local/vesta/"],
     measured: Some("HestiaCP 1.10.11 on Ubuntu 22.04"),
 };
 

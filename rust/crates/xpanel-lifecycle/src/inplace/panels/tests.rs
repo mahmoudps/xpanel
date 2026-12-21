@@ -83,6 +83,8 @@ fn cpanel_server() -> Fixture {
         .file("/usr/bin/mariadb", "")
         .file("/root/.my.cnf", "[client]\n")
         .file("/home/bob/public_html/index.html", "hello")
+        .file("/etc/apache2/logs/domlogs/example.test", "GET /\n")
+        .file("/etc/apache2/logs/domlogs/shop.test-ssl_log", "GET /\n")
         .file("/home/bob/backup-12.1.2026_10-00-00_bob.tar.gz", "")
         .file("/backup/2026-12-01/accounts/bob.tar.gz", "")
         .file("/backup/2026-12-01/accounts/carol.tar.gz", "")
@@ -200,7 +202,7 @@ fn a_cpanel_server_is_detected_from_its_files_and_tools_alone() {
 fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
     let fx = cpanel_server();
     let d = detect(&fx).expect("detect");
-    let plan = plan(&fx, &d).expect("plan");
+    let plan = plan(&fx, &d, &[]).expect("plan");
     assert_reads(&fx.calls());
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
     let [a] = plan.inventory.accounts.as_slice() else {
@@ -454,7 +456,15 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
         adopted,
         [
             ("home of bob", Some(Path::new("/home/bob"))),
-            ("backup archives of bob outside its home: 1", None),
+            ("backup archives of bob, renamed into its home: 1", None),
+            (
+                "web logs of bob, renamed into its logs before their folder is retired",
+                Some(Path::new("/etc/apache2/logs/domlogs/example.test"))
+            ),
+            (
+                "web logs of bob, renamed into its logs before their folder is retired",
+                Some(Path::new("/etc/apache2/logs/domlogs/shop.test-ssl_log"))
+            ),
             (
                 "backup folder, kept where it is",
                 Some(Path::new("/backup"))
@@ -518,7 +528,22 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
         ]
     );
     assert!(plan.mail_roots.is_empty());
-    assert_eq!(r.cron_mark.as_deref(), Some("/usr/local/cpanel/"));
+    assert_eq!(
+        r.cron_marks,
+        ["/usr/local/cpanel/", "/scripts/", "/var/cpanel/"]
+    );
+    assert_eq!(
+        a.logs,
+        [
+            PathBuf::from("/etc/apache2/logs/domlogs/example.test"),
+            PathBuf::from("/etc/apache2/logs/domlogs/shop.test-ssl_log")
+        ],
+        "each site's log by the panel's patterns, none of a domain without one"
+    );
+    assert!(
+        r.deferred.is_empty(),
+        "cPanel's log folder is not one it retires"
+    );
     assert_eq!(plan.inventory.packages.len(), 1);
     assert_eq!(
         plan.inventory.packages[0].limits,
@@ -594,6 +619,7 @@ fn every_refusal_is_named_before_anything_changes() {
     .answer(&["du", "-s", "-b", "-c", "--"], "5000\ttotal\n");
     let answer = serde_json::json!({
         "plan": {"sourceUsername": "bob", "account": {"username": "bob2"},
+                 "domains": [{"name": "bob.test", "kind": "primary"}],
                  "mailboxes": [{"address": "a@bob.test", "maildir": "mail/bob.test/a"}]},
         "unmapped": [],
         "adopt": {"home": "/srv/homes/bob", "maildirs": [{"address": "a@bob.test", "path": "/var/mail/bob"}]}
@@ -606,7 +632,7 @@ fn every_refusal_is_named_before_anything_changes() {
     );
     assert_eq!(d.os.container.as_deref(), Some("lxc"));
     assert!(!d.os.supported);
-    let plan = plan(&fx, &d).expect("plan");
+    let plan = plan(&fx, &d, &[]).expect("plan");
     assert_reads(&fx.calls());
     let codes: Vec<(&str, Option<&str>)> = plan
         .refusals
@@ -623,8 +649,6 @@ fn every_refusal_is_named_before_anything_changes() {
         ("account-unreadable", Some("gone")),
         ("home-other-filesystem", Some("bob")),
         ("mount-point-moves", Some("/srv/homes/bob")),
-        ("backup-other-filesystem", Some("/backup")),
-        ("log-other-filesystem", Some("/etc/apache2/logs/domlogs")),
         ("mount-point-moves", Some("/usr/local/cpanel/3rdparty")),
         ("database-mysql8", Some("8.0.36-0ubuntu0.20.04.1")),
         ("space-short", Some("/var")),
@@ -636,6 +660,35 @@ fn every_refusal_is_named_before_anything_changes() {
             .iter()
             .any(|(_, s)| s.is_some_and(|s| s.starts_with("/home/virtfs"))),
         "cPanel's own jail mounts are unmounted, not refused"
+    );
+    for code in ["backup-other-filesystem", "log-other-filesystem"] {
+        assert!(
+            !codes.iter().any(|(c, _)| *c == code),
+            "{code} is not a refusal"
+        );
+    }
+    let notices: Vec<(&str, Option<&str>)> = plan
+        .notices
+        .iter()
+        .map(|n| (n.code.as_str(), n.subject.as_deref()))
+        .collect();
+    assert!(notices.contains(&("backup-kept-in-place", Some("/backup"))));
+    assert!(notices.contains(&(
+        "log-kept-in-place",
+        Some("/etc/apache2/logs/domlogs/bob.test")
+    )));
+    assert!(plan.adopted.iter().any(|i| i.what
+        == "backup archives of bob, kept where they are: 1"
+        && i.path.as_deref() == Some(Path::new("/backup"))));
+    assert!(
+        plan.adopted
+            .iter()
+            .any(|i| i.what == "web logs of bob, kept where they are"
+                && i.path.as_deref() == Some(Path::new("/etc/apache2/logs/domlogs/bob.test")))
+    );
+    assert!(
+        plan.inventory.accounts[0].logs.is_empty(),
+        "a log on another filesystem is not renamed"
     );
     assert!(
         !codes.iter().any(|(c, _)| *c == "mail-other-filesystem"),
@@ -851,6 +904,17 @@ fn every_panel_has_its_facts_and_only_directadmin_is_documented_only() {
             !f.databases.iter().any(|db| db.contains("roundcube")),
             "webmail data stays"
         );
+        for w in f.webmail {
+            assert!(!f.paths.contains(w), "{w} waits until its data is carried");
+        }
+        for l in f.logs {
+            assert!(l.contains("{domain}"), "{l} names one site's logs");
+        }
+        assert_eq!(
+            f.cron_marks.is_empty(),
+            panel == Panel::Generic,
+            "{panel:?}"
+        );
         for p in f.packages.iter().chain(f.package_sources) {
             assert!(
                 !p.to_ascii_lowercase().contains("mariadb"),
@@ -882,7 +946,7 @@ fn a_directadmin_plan_says_its_lists_come_from_the_documented_layout() {
         (d.panel, d.panel_version.as_deref()),
         (Panel::Directadmin, None)
     );
-    let plan = plan(&fx, &d).expect("plan");
+    let plan = plan(&fx, &d, &[]).expect("plan");
     assert!(
         plan.notices
             .iter()
@@ -930,10 +994,14 @@ fn untrusted_names_and_paths_are_checked() {
 #[test]
 fn listening_programs_are_read_from_ss() {
     let found = parse_ports(
-        "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 4096 *:443 *:* users:((\"nginx\",pid=1,fd=6),(\"nginx\",pid=2,fd=6))\nLISTEN 0 10 [::1]:53 [::]:*\nLISTEN 0 10 0.0.0.0:8080 0.0.0.0:* users:((\"x\",pid=3,fd=1))\n",
+        "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 4096 *:443 *:* users:((\"nginx\",pid=1,fd=6),(\"nginx\",pid=2,fd=6))\nLISTEN 0 10 [::1]:53 [::]:*\nLISTEN 0 10 0.0.0.0:8080 0.0.0.0:* users:((\"x\",pid=3,fd=1))\nLISTEN 0      45       0.0.0.0:2083  0.0.0.0:* users:((\"cpsrvd (SSL\",pid=1196,fd=5))\n",
     );
     let found: Vec<(u16, &str)> = found.iter().map(|p| (p.port, p.program.as_str())).collect();
-    assert_eq!(found, [(53, "unknown"), (443, "nginx")]);
+    assert_eq!(
+        found,
+        [(53, "unknown"), (443, "nginx"), (2083, "cpsrvd")],
+        "cPanel's daemon names itself `cpsrvd (SSL) - `, which ss prints as `cpsrvd (SSL`"
+    );
 }
 
 /// A panel whose lists name everything still loses no mail, backup, database server or source.
@@ -953,9 +1021,10 @@ fn what_is_retired_never_holds_mail_backups_or_the_database_server() {
         mail_roots: &["/var/qmail/mailnames"],
         backups: &["/var/lib/psa/dumps"],
         logs: &[],
+        webmail: &[],
         unmount: None,
         settings: &[],
-        cron_mark: None,
+        cron_marks: &[],
         measured: None,
     };
     let fx = Fixture::new();
@@ -994,20 +1063,15 @@ fn what_is_retired_never_holds_mail_backups_or_the_database_server() {
         datadir: None,
         plugins: BTreeMap::new(),
     };
-    let kept = kept_paths(&ALL, &[], &database);
-    let source = Path::new("/etc/apt/sources.list.d/mariadb.sources");
+    let keep = Keep {
+        paths: kept_paths(&ALL, &[], &database),
+        logs: Vec::new(),
+        webmail: Vec::new(),
+        database_source: Some(Path::new("/etc/apt/sources.list.d/mariadb.sources")),
+        openlitespeed: false,
+    };
     let mut refusals = Vec::new();
-    let r = retired(
-        &fx,
-        &ALL,
-        true,
-        &installed,
-        &database,
-        &kept,
-        Some(source),
-        &mut refusals,
-    )
-    .expect("retired");
+    let r = retired(&fx, &ALL, true, &installed, &database, &keep, &mut refusals).expect("retired");
     assert!(refusals.is_empty(), "{refusals:?}");
     assert_eq!(
         r.packages,
@@ -1087,5 +1151,284 @@ fn a_home_stays_on_its_own_filesystem_and_backups_are_named_by_their_account() {
             PathBuf::from("/home/bob/backups/site.tar.gz")
         ],
         "a link in the home is never followed nor taken for an archive"
+    );
+}
+
+/// Plesk's web logs lie in `system/<domain>/logs` outside the home: they are renamed into the
+/// account first, and only then is the folder retired, as the webmail is once its data is carried.
+#[test]
+fn a_folder_that_holds_web_logs_or_webmail_is_retired_after_them() {
+    let f = facts(Panel::Plesk);
+    let fx = Fixture::new();
+    fx.file(
+        "/var/www/vhosts/system/shop.test/logs/access_ssl_log",
+        "GET /\n",
+    )
+    .file("/var/www/vhosts/system/shop.test/conf/nginx.conf", "")
+    .file("/srv/elsewhere/logs/access_log", "")
+    .dir("/var/www/vhosts/system/evil.test")
+    .file("/usr/share/psa-roundcube/config/config.inc.php", "")
+    .file("/usr/local/psa/version", "18.0.83\n")
+    .file("/opt/psa/admin/x", "");
+    std::os::unix::fs::symlink(
+        fx.root_path().join("srv/elsewhere/logs"),
+        fx.root_path().join("var/www/vhosts/system/evil.test/logs"),
+    )
+    .expect("link");
+    let mut a = account("shop");
+    a.home = PathBuf::from("/var/www/vhosts/shop.test");
+    for name in ["shop.test", "evil.test", "none.test"] {
+        a.domains.push(Domain {
+            name: name.to_owned(),
+            kind: "addon".to_owned(),
+            parent: None,
+            doc_root: None,
+            wildcard: false,
+            php: None,
+            dkim_selector: None,
+        });
+    }
+    let logs = logs_of(&fx, f, &a);
+    assert_eq!(
+        logs,
+        [PathBuf::from("/var/www/vhosts/system/shop.test/logs")],
+        "a link is never taken, and a site without logs has none"
+    );
+    let database = LiveDatabase {
+        version: None,
+        datadir: None,
+        plugins: BTreeMap::new(),
+    };
+    let webmail = existing(&fx, f.webmail.iter());
+    let keep = Keep {
+        paths: webmail.clone(),
+        logs,
+        webmail,
+        database_source: None,
+        openlitespeed: false,
+    };
+    let mut refusals = Vec::new();
+    let r = retired(&fx, f, true, &[], &database, &keep, &mut refusals).expect("retired");
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let deferred: Vec<(&Path, &str)> = r
+        .deferred
+        .iter()
+        .map(|d| (d.path.as_path(), d.after.as_str()))
+        .collect();
+    assert_eq!(
+        deferred,
+        [
+            (Path::new("/var/www/vhosts/system"), "log"),
+            (Path::new("/usr/share/psa-roundcube"), "webmail")
+        ]
+    );
+    for p in ["/usr/local/psa", "/opt/psa"] {
+        assert!(
+            r.paths.contains(&PathBuf::from(p)),
+            "{p} is retired at once"
+        );
+    }
+    assert!(
+        !r.paths
+            .iter()
+            .any(|p| p.starts_with("/var/www/vhosts/system")
+                || p.starts_with("/usr/share/psa-roundcube")),
+        "{:?}",
+        r.paths
+    );
+
+    let mut notices = Vec::new();
+    let mounts = [PathBuf::from("/")];
+    a.logs = keep.logs.clone();
+    let adopted = adopted(
+        &fx,
+        &mounts,
+        f,
+        &[a],
+        &[],
+        &keep.webmail,
+        &database,
+        &mut notices,
+    )
+    .expect("adopted");
+    let named: Vec<(&str, Option<&Path>)> = adopted
+        .iter()
+        .map(|i| (i.what.as_str(), i.path.as_deref()))
+        .collect();
+    for want in [
+        (
+            "web logs of shop, renamed into its logs before their folder is retired",
+            Some(Path::new("/var/www/vhosts/system/shop.test/logs")),
+        ),
+        (
+            "webmail of the old panel, kept until its data is carried",
+            Some(Path::new("/usr/share/psa-roundcube")),
+        ),
+    ] {
+        assert!(named.contains(&want), "{want:?} in {named:?}");
+    }
+    assert!(notices.is_empty(), "nothing stays where it is: {notices:?}");
+}
+
+/// With `--engine=openlitespeed` xPanel runs CyberPanel's web server, so it stays; the rest of
+/// CyberPanel goes.
+#[test]
+fn openlitespeed_stays_when_xpanel_is_installed_to_run_it() {
+    let installer = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+    assert_eq!(engine(&installer(&[])), "apache");
+    assert_eq!(
+        engine(&installer(&[
+            "--with-mail",
+            "--engine=nginx",
+            "--engine=openlitespeed"
+        ])),
+        "openlitespeed",
+        "the last one counts, as the installer reads it"
+    );
+    let f = facts(Panel::Cyberpanel);
+    let fx = Fixture::new();
+    fx.file("/usr/local/lsws/conf/httpd_config.conf", "")
+        .file("/usr/local/CyberCP/version.txt", "")
+        .file("/etc/systemd/system/lsws.service", "")
+        .file("/etc/systemd/system/lscpd.service", "")
+        .file("/etc/yum.repos.d/litespeed.repo", "")
+        .file(
+            "/etc/passwd",
+            "lsadm:x:998:998::/:/sbin/nologin\ncyberpanel:x:997:997::/home/cyberpanel:/bin/bash\n",
+        );
+    let installed: Vec<Installed> = ["openlitespeed", "lsphp81", "lsphp81-common", "firewalld"]
+        .into_iter()
+        .map(|n| Installed {
+            name: n.to_owned(),
+            version: "1".to_owned(),
+            bytes: 0,
+        })
+        .collect();
+    fx.dir("/var/lib/mysql/cyberpanel");
+    let database = LiveDatabase {
+        version: None,
+        datadir: Some(PathBuf::from("/var/lib/mysql")),
+        plugins: BTreeMap::new(),
+    };
+    let run = |openlitespeed| {
+        let keep = Keep {
+            paths: Vec::new(),
+            logs: Vec::new(),
+            webmail: Vec::new(),
+            database_source: None,
+            openlitespeed,
+        };
+        let mut refusals = Vec::new();
+        let r =
+            retired(&fx, f, false, &installed, &database, &keep, &mut refusals).expect("retired");
+        assert!(refusals.is_empty(), "{refusals:?}");
+        r
+    };
+    let all = run(false);
+    assert_eq!(
+        all.packages,
+        ["firewalld", "lsphp81", "lsphp81-common", "openlitespeed"]
+    );
+    assert_eq!(all.units, ["lscpd.service", "lsws.service"]);
+    assert_eq!(
+        (all.databases.as_slice(), all.customer_databases.as_slice()),
+        (
+            &["cyberpanel".to_owned()][..],
+            &["cyberpanel".to_owned()][..]
+        ),
+        "its webmail's contacts are in it, so it waits for them to be carried"
+    );
+    assert!(all.paths.contains(&PathBuf::from("/usr/local/lsws")));
+    assert_eq!(all.system_users, ["cyberpanel", "lsadm"]);
+    assert_eq!(
+        all.package_sources,
+        [PathBuf::from("/etc/yum.repos.d/litespeed.repo")]
+    );
+
+    let kept = run(true);
+    assert_eq!(kept.packages, ["firewalld"]);
+    assert_eq!(
+        kept.units,
+        ["lscpd.service"],
+        "CyberPanel's own daemon goes"
+    );
+    for p in ["/usr/local/lsws", "/etc/systemd/system/lsws.service"] {
+        assert!(!kept.paths.contains(&PathBuf::from(p)), "{p} stays");
+    }
+    assert!(kept.paths.contains(&PathBuf::from("/usr/local/CyberCP")));
+    assert!(
+        kept.paths
+            .contains(&PathBuf::from("/etc/systemd/system/lscpd.service"))
+    );
+    assert_eq!(kept.system_users, ["cyberpanel"]);
+    assert!(kept.package_sources.is_empty());
+}
+
+/// The marks match as the converter's patterns did: `/scripts/` only as a whole path, never as
+/// the end of one in a home.
+#[test]
+fn a_line_of_roots_schedule_is_the_panels_when_it_calls_the_panel() {
+    let marks = |p| Retired {
+        cron_marks: facts(p)
+            .cron_marks
+            .iter()
+            .map(|m| (*m).to_owned())
+            .collect(),
+        ..Retired::default()
+    };
+    let cpanel = marks(Panel::Cpanel);
+    for line in [
+        "0 6 * * * /usr/local/cpanel/scripts/upcp --cron",
+        "30 2 * * * /scripts/fix-cartdata",
+        "0 1 * * * (/scripts/backup) >/dev/null 2>&1",
+        "*/5 * * * * test -x /var/cpanel/x && /var/cpanel/x",
+    ] {
+        assert!(cpanel.panel_cron(line), "{line}");
+    }
+    for line in [
+        "5 * * * * /home/bob/scripts/run.sh",
+        "5 * * * * php ./scripts/x.php",
+        "5 * * * * my_scripts/x",
+    ] {
+        assert!(!cpanel.panel_cron(line), "{line}");
+    }
+    let cyberpanel = marks(Panel::Cyberpanel);
+    assert!(cyberpanel.panel_cron(
+        "7 0 * * * \"/root/.acme.sh\"/acme.sh --cron --home \"/root/.acme.sh\" > /dev/null"
+    ));
+    assert!(cyberpanel.panel_cron(
+        "0 * * * * /usr/local/CyberCP/bin/python /usr/local/CyberCP/plogical/upgrade.py"
+    ));
+    assert!(marks(Panel::Plesk).panel_cron("10 * * * * /usr/bin/imunify360-agent update"));
+    assert!(!marks(Panel::Generic).panel_cron("* * * * * /usr/local/cpanel/x"));
+}
+
+/// Plesk installs PHP below `/opt/plesk/php/<version>/`, with no `php` on the path and packages
+/// named `plesk-php83`.
+#[test]
+fn plesk_php_versions_are_read_from_its_own_folders() {
+    let mut fx = Fixture::new();
+    fx.file("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"24.04\"\n")
+        .file(
+            "/usr/local/psa/version",
+            "18.0.83 Ubuntu 24.04 1804251021.07\n",
+        )
+        .file("/root/.ssh/authorized_keys", "ssh-ed25519 placeholder\n")
+        .file("/opt/plesk/php/8.3/bin/php", "")
+        .file("/opt/plesk/php/8.4/bin/php", "")
+        .file("/opt/plesk/php/8.4/sbin/php-fpm", "")
+        .file("/opt/plesk/php/x.y/bin/php", "")
+        .file("/opt/plesk/php/8.5", "")
+        .dir("/opt/plesk/php/8.2/etc");
+    fx.answer(
+        &["dpkg-query", "-W"],
+        "ii \tplesk-php83-fpm\t8.3.30-v.ubuntu.24.04+p18.0.83.0+t260109.1046\t100\nii \tplesk-php70-release\t1\t1\n",
+    );
+    let d = detect(&fx).expect("detect");
+    assert_eq!(d.panel, Panel::Plesk);
+    assert_eq!(
+        d.stack.php,
+        ["8.3", "8.4"],
+        "a folder with its php program, never a removed version, a file or another name"
     );
 }

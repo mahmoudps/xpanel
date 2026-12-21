@@ -48,6 +48,9 @@ pub const FACTS: PanelFacts = PanelFacts {
     backups: &[],
     // A site's logs are in its home (`/home/<domain>/logs`).
     logs: &[],
+    // Its webmail keeps its data in the `cyberpanel` database (`wm_*`), dropped by the cleanup
+    // once the mapping shows the contacts carried.
+    webmail: &[],
     unmount: None,
     settings: &[
         "/etc/cyberpanel",
@@ -57,7 +60,7 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/etc/postfix/master.cf",
         "/etc/firewalld",
     ],
-    cron_mark: Some("/usr/local/CyberCP/"),
+    cron_marks: &["/usr/local/CyberCP/", "acme.sh"],
     measured: Some("CyberPanel 3.0 build 22 on Ubuntu 22.04"),
 };
 

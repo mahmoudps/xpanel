@@ -164,10 +164,16 @@ pub struct Account {
     pub certificates: Vec<Certificate>,
     pub cron_jobs: Vec<String>,
     pub ftp_users: Vec<FtpUser>,
-    /// The account's backup archives, in its home or in the panel's backup folders: renamed
-    /// into `~/backups/<panel>/` on the same filesystem, never removed.
+    /// The account's backup archives, in its home or in the panel's backup folders, never
+    /// removed. One outside the home is renamed into `~/backups/<panel>/` when it lies on the
+    /// home's filesystem and stays where it lies otherwise; the plan names which.
     #[serde(default)]
     pub backups: Vec<PathBuf>,
+    /// The sites' web logs outside the home, on the filesystem of `/var/log/xpanel`: renamed
+    /// into the account's logs before the folder that holds them is retired. Logs on another
+    /// filesystem stay where they lie and are not listed here.
+    #[serde(default)]
+    pub logs: Vec<PathBuf>,
     /// The account's own password: SSH, FTP and the panel sign-in.
     pub password: Option<HashScheme>,
     /// Bytes below the home, as `du` counts them.
@@ -381,8 +387,35 @@ pub struct Retired {
     /// none of them `not-carried`.
     #[serde(default)]
     pub customer_databases: Vec<String>,
-    /// Lines of root's schedule that call the panel.
-    pub cron_mark: Option<String>,
+    /// A line of root's schedule that holds one of these is the panel's (`panel_cron`).
+    pub cron_marks: Vec<String>,
+    /// Retired only once what they hold is carried, and kept where they are until then.
+    pub deferred: Vec<Deferred>,
+}
+
+impl Retired {
+    /// Whether a line of root's schedule calls the panel. A mark that is a path matches only as a
+    /// whole path, never as the end of a longer one (`/scripts/`, not `/home/bob/scripts/`).
+    pub fn panel_cron(&self, line: &str) -> bool {
+        self.cron_marks.iter().any(|mark| {
+            line.match_indices(mark.as_str()).any(|(at, _)| {
+                !mark.starts_with('/')
+                    || line[..at]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !(c.is_alphanumeric() || "_./-".contains(c)))
+            })
+        })
+    }
+}
+
+/// A folder retired after a step of the run: `log` once the web logs it holds are renamed into
+/// the accounts, `webmail` once every webmail row of the mapping is carried.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deferred {
+    pub path: PathBuf,
+    pub after: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,15 +595,18 @@ pub struct PanelFacts {
     pub mail_roots: &'static [&'static str],
     /// Where the panel keeps backup archives outside the homes: kept, never removed.
     pub backups: &'static [&'static str],
-    /// Where the panel keeps the sites' web logs outside the homes: renamed into xPanel's.
+    /// Where the panel keeps each site's web logs outside the homes, `{domain}` standing for
+    /// the site: renamed into the account's logs, or kept where they lie on another filesystem.
     pub logs: &'static [&'static str],
+    /// The panel's webmail program and settings: retired only once the webmail data is carried.
+    pub webmail: &'static [&'static str],
     /// Mounts the panel keeps below one of its own folders (cPanel's jailed shells below
     /// `/home/virtfs`): unmounted at the cutover before the folder moves, never a refusal.
     pub unmount: Option<&'static str>,
     /// Server settings kept in the snapshot for review.
     pub settings: &'static [&'static str],
-    /// A line of root's schedule that holds this text is the panel's.
-    pub cron_mark: Option<&'static str>,
+    /// A line of root's schedule that holds one of these is the panel's.
+    pub cron_marks: &'static [&'static str],
     /// The lab server the lists were read on; None when they are not read on one yet.
     pub measured: Option<&'static str>,
 }

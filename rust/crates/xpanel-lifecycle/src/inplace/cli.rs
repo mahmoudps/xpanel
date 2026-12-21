@@ -22,7 +22,8 @@ Turns this server, running another control panel or none, into an xPanel server 
 
 Commands:
   detect [--json]                      What the server runs (changes nothing)
-  plan [--json]                        The read-only preflight and the whole plan
+  plan [--json] [-- <installer options>]
+                                       The read-only preflight and the whole plan
   apply [--run-id ID] [--dry-run] [--cleanup-after-verify] [--no-auto-rollback] [-- <installer options>]
                                        Snapshot, stage, cut over and verify; --run-id goes on with a run
   status [ID] [--json]                 Every run, or one run with its steps and checks
@@ -85,7 +86,8 @@ fn parse(args: &[String]) -> Result<Args> {
         return Err(usage("too many arguments"));
     }
     let allowed: &[&str] = match a.command.as_str() {
-        "help" | "detect" | "plan" | "status" | "verify" | "rollback" => &["json"],
+        "help" | "detect" | "status" | "verify" | "rollback" => &["json"],
+        "plan" => &["json", "installer"],
         "apply" => &[
             "json",
             "run-id",
@@ -379,7 +381,7 @@ pub fn run(
         }
         "plan" => {
             let detection = parts.detect(host)?;
-            let p = json!(parts.plan(host, &detection)?);
+            let p = json!(parts.plan(host, &detection, &a.installer_args)?);
             let text = pretty(&p);
             Ok((
                 outcome(
