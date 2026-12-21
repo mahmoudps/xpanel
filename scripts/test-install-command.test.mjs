@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import {
   BOOTSTRAP_OFFERED, LEFT_OUT, OFFERED, PAGE_PATH, SUPPLIED,
@@ -79,20 +80,24 @@ test('a value the shell would read as more than one word is refused, never quote
   assert.deepEqual(buildCommand(model, { ...defaultChoices(model), php: '9.0' }).errors, ['php'])
 })
 
-test('install.sh installs each PHP version the page offers on the systems the page names', linux, (t) => {
+test('install.sh installs each PHP version the page offers on the systems the page names', linux, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'install-command-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(join(dir, 'ubuntu'), 'ID=ubuntu\nVERSION_ID="24.04"\n')
   writeFileSync(join(dir, 'debian'), 'ID=debian\nVERSION_ID="12"\n')
   writeFileSync(join(dir, 'resolute'), 'ID=ubuntu\nVERSION_ID="26.04"\n')
   writeFileSync(join(dir, 'rocky'), 'ID=rocky\nVERSION_ID="9.5"\n')
-  const status = (system, php) => spawnSync('bash', [installer, '--dry-run', `--os-release=${join(dir, system)}`, `--php=${php}`]).status
-  for (const { version, aptOnly } of model.phpVersions) {
-    assert.equal(status('ubuntu', version), 0, `ubuntu ${version}`)
-    assert.equal(status('debian', version), 0, `debian ${version}`)
-    assert.equal(status('rocky', version), aptOnly ? 1 : 0, `rocky ${version}`)
-    assert.equal(status('resolute', version), version === model.ownPhp ? 0 : 1, `ubuntu 26.04 ${version}`)
+  const dryRun = async (system, php, expected) => {
+    const run = spawn('bash', [installer, '--dry-run', `--os-release=${join(dir, system)}`, `--php=${php}`], { stdio: 'ignore' })
+    const [status] = await once(run, 'close')
+    assert.equal(status, expected, `${system} ${php}`)
   }
+  await Promise.all(model.phpVersions.flatMap(({ version, aptOnly }) => [
+    dryRun('ubuntu', version, 0),
+    dryRun('debian', version, 0),
+    dryRun('rocky', version, aptOnly ? 1 : 0),
+    dryRun('resolute', version, version === model.ownPhp ? 0 : 1),
+  ]))
 })
 
 test('install.sh takes mail on every system the page offers', linux, (t) => {
