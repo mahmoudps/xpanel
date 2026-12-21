@@ -1870,6 +1870,8 @@ mod tests {
             Item::Dir("info/@attachments"),
             Item::File("info/Maildir/cur/1", b"Subject: one\n"),
             Item::File("info/Maildir/.Sent/cur/2", b"Subject: two\n"),
+            // Plesk's Dovecot keeps folder names in UTF-8.
+            Item::File("info/Maildir/.أرشيف/cur/4", b"Subject: four\n"),
             Item::File("sales/Maildir/new/3", b"Subject: three\n"),
         ]));
         let pd = zst(&tar_of(&[
@@ -1900,6 +1902,10 @@ mod tests {
         let text = |path: &str| String::from_utf8(home[path].clone()).unwrap();
         assert_eq!(text("mail/shop.example/info/cur/1"), "Subject: one\n");
         assert_eq!(text("mail/shop.example/info/.Sent/cur/2"), "Subject: two\n");
+        assert_eq!(
+            text("mail/shop.example/info/.&BiMGMQY0BkoGQQ-/cur/4"),
+            "Subject: four\n"
+        );
         assert!(
             !home
                 .keys()
