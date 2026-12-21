@@ -380,7 +380,8 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
 
     let u = &h.user;
-    // The system user's hash: yescrypt on a current Debian or Ubuntu, which nothing here checks.
+    // The system user's hash, which HestiaCP's own sign-in checks: yescrypt on a current Debian or
+    // Ubuntu.
     s.account_shadow = u.get("MD5").and_then(|m| kept_hash(s, Login::Account, m));
     let account = account_json(
         s,
@@ -969,21 +970,22 @@ mod tests {
         assert!(streamed.contains_key("web/bob.example/public_html/same.php"));
     }
 
-    /// What HestiaCP writes that the first lab round lost: a name this server gives nobody, the
+    /// What HestiaCP writes that the first lab rounds lost: a name this server gives nobody, the
     /// PHP version behind a pool template, a redirect, a suspended account, site and mailbox,
-    /// and yescrypt hashes.
+    /// and yescrypt hashes, kept within a sign-in's bounds.
     #[test]
     fn a_hestia_account_keeps_its_php_redirect_suspension_and_a_name_this_server_gives() {
         let yes = "$y$j9T$abcdefgh$0123456789012345678901234567890123456789012";
+        let slow = yes.replace("$j9T$", "$jFT$");
         let sha = format!("$6$salt${}", "c".repeat(86));
         let user_conf = format!(
-            "NAME='Edge'\nPACKAGE='default'\nCONTACT='e@edge.example'\nMD5='{sha}'\nSUSPENDED='yes'\n"
+            "NAME='Edge'\nPACKAGE='default'\nCONTACT='e@edge.example'\nMD5='{yes}'\nSUSPENDED='yes'\n"
         );
         let accounts = format!(
             "ACCOUNT='info' ALIAS='' AUTOREPLY='yes' FWD='' MD5='{{SHA512-CRYPT}}{sha}' QUOTA='10' SUSPENDED='yes'\nACCOUNT='desk' ALIAS='' AUTOREPLY='no' FWD='' MD5='{yes}' QUOTA='10' SUSPENDED='no'\n"
         );
         let shop = format!(
-            "DOMAIN='shop.example' IP='192.0.2.7' ALIAS='www.shop.example' FTP_USER='hEdge-Long_Login-0123456789-Zz_up' FTP_MD5='{yes}' FTP_PATH='' BACKEND='default' REDIRECT='edge.example/new' REDIRECT_CODE='302' SUSPENDED='no'\n"
+            "DOMAIN='shop.example' IP='192.0.2.7' ALIAS='www.shop.example' FTP_USER='hEdge-Long_Login-0123456789-Zz_up' FTP_MD5='{slow}' FTP_PATH='' BACKEND='default' REDIRECT='edge.example/new' REDIRECT_CODE='302' SUSPENDED='no'\n"
         );
         let archive = tar_of(&[
             Item::File(
@@ -1026,10 +1028,7 @@ mod tests {
         // The whole account is off, so no site is marked on its own.
         assert_eq!(plan["account"]["suspended"], true);
         assert_eq!(plan["account"]["passwordResetRequired"], false);
-        assert_eq!(
-            plan["account"]["authString"],
-            format!("{{SHA512-CRYPT}}{sha}")
-        );
+        assert_eq!(plan["account"]["authString"], format!("{{CRYPT}}{yes}"));
         let domain = |name: &str| {
             plan["domains"]
                 .as_array()
@@ -1047,7 +1046,7 @@ mod tests {
             serde_json::json!({ "to": "http://edge.example/new", "code": 302, "keepPath": true })
         );
         assert_eq!(domain("off.example")["suspended"], false);
-        // A suspended mailbox arrives without its password; yescrypt is named, not kept.
+        // A suspended mailbox arrives without its password; a yescrypt one keeps it.
         let reset = |address: &str| {
             plan["mailboxes"]
                 .as_array()
@@ -1059,7 +1058,7 @@ mod tests {
         };
         assert_eq!(
             (reset("info@edge.example"), reset("desk@edge.example")),
-            (true.into(), true.into())
+            (true.into(), false.into())
         );
         // The FTP login loses the account's name whatever its capitals.
         assert_eq!(plan["ftpAccounts"][0]["login"], "up@shop.example");
@@ -1086,10 +1085,8 @@ mod tests {
             "autoresponder-not-imported",
             "info@edge.example has no message"
         ));
-        assert!(said(
-            "password-not-kept",
-            "mailboxes whose password hash (yescrypt)"
-        ));
+        assert!(!said("password-not-kept", "mailboxes whose"), "{notes:?}");
+        // A yescrypt hash that would take a sign-in 1 GiB of memory is named, not kept.
         assert!(said(
             "password-not-kept",
             "FTP accounts whose password hash (yescrypt)"

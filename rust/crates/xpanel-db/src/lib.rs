@@ -44,6 +44,7 @@ pub const OPERATIONAL_MIGRATION_NAMES: &[&str] = &[
     "0010_api_token_accounts.sql",
     "0011_api_token_subject.sql",
     "0012_idempotency_keys.sql",
+    "0013_moved_password_schemes_contract.sql",
 ];
 
 pub const OPERATIONAL_TABLES: &[&str] = &[

@@ -438,6 +438,76 @@ fn all_migrations_apply_cleanly_and_idempotently_on_fresh_db() {
 }
 
 #[test]
+fn a_moved_password_survives_the_rebuild_that_lets_it_be_bcrypt_or_yescrypt() {
+    let all = xpanel_db::embedded_migrations().expect("embedded migrations");
+    let at = all
+        .iter()
+        .position(|m| m.name == "0013_moved_password_schemes_contract.sql")
+        .expect("0013 is embedded");
+    let mut conn = Connection::open_in_memory().expect("open in-memory SQLite");
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .expect("enable PRAGMA foreign_keys = ON");
+    xpanel_db::migrate_conn(&mut conn, &all[..at]).expect("migrate up to 0012");
+
+    let argon = "$argon2id$v=19$m=65536,t=3,p=4$QkJCQkJCQkJCQkJCQkJCQg$02+8XtfLLaSCZqlfA84rmzJ5VytASY+ko8Y0KCBMjk8";
+    let principal = |conn: &Connection, name: &str| {
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO principals (id, kind, username, password_hash, account_id) VALUES (?1, 'user', ?2, ?3, ?4)",
+            params![id, name, argon, Uuid::new_v4().to_string()],
+        )
+        .expect("insert principal");
+        id
+    };
+    let keep = |conn: &Connection, id: &str, hash: &str| {
+        conn.execute(
+            "INSERT INTO moved_password_hashes (principal_id, password_hash, created_at) VALUES (?1, ?2, '2026-12-21T12:00:00.000Z')",
+            params![id, hash],
+        )
+    };
+    let sha = format!("{{SHA512-CRYPT}}$6$saltsalt${}", "a".repeat(86));
+    let bcrypt = format!("{{BLF-CRYPT}}$2b$12${}", "b".repeat(53));
+    let alice = principal(&conn, "alice");
+    let bob = principal(&conn, "bob");
+    keep(&conn, &alice, &sha).expect("a SHA-512-crypt hash before 0013");
+    assert!(keep(&conn, &bob, &bcrypt).is_err(), "0009 takes no bcrypt");
+
+    let done = xpanel_db::migrate_conn(&mut conn, &all).expect("migrate through 0013");
+    assert_eq!(done.applied, ["0013_moved_password_schemes_contract.sql"]);
+    let kept: String = conn
+        .query_row(
+            "SELECT password_hash FROM moved_password_hashes WHERE principal_id = ?1",
+            params![alice],
+            |r| r.get(0),
+        )
+        .expect("the SHA-512-crypt row is kept");
+    assert_eq!(kept, sha);
+    keep(&conn, &bob, &bcrypt).expect("a bcrypt hash after 0013");
+    let dave = principal(&conn, "dave");
+    let yescrypt = format!("{{CRYPT}}$y$j9T$F5Jx5fExrKuPp53xLKQ..1${}", "c".repeat(43));
+    keep(&conn, &dave, &yescrypt).expect("a yescrypt hash after 0013");
+    let refused = [
+        format!("{{BLF-CRYPT}}$2b$12${}", "b".repeat(52)),
+        format!("{{BLF-CRYPT}}$2x$12${}", "b".repeat(53)),
+        format!("{{MD5-CRYPT}}$1$saltsalt${}", "c".repeat(60)),
+        format!("{{CRYPT}}$6$saltsalt${}", "a".repeat(86)),
+        format!("{{CRYPT}}$y${}", "c".repeat(170)),
+    ];
+    for (i, hash) in refused.iter().enumerate() {
+        let carol = principal(&conn, &format!("carol{i}"));
+        assert!(keep(&conn, &carol, hash).is_err(), "{hash}");
+    }
+    conn.execute("DELETE FROM principals WHERE id = ?1", params![bob])
+        .expect("delete principal");
+    let rows: i64 = conn
+        .query_row("SELECT count(*) FROM moved_password_hashes", [], |r| {
+            r.get(0)
+        })
+        .expect("count");
+    assert_eq!(rows, 2, "a principal's moved hash goes with it");
+}
+
+#[test]
 fn foreign_key_enforcement_cascade_deletes_and_immutability_triggers() {
     let mut conn = Connection::open_in_memory().expect("open in-memory SQLite");
     apply_all_canonical_migrations(&mut conn);

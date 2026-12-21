@@ -68,6 +68,9 @@ pub struct CreatePrincipalInput {
     pub force_password_change: Option<bool>,
     pub account_id: Option<Id>,
     pub disabled: bool,
+    /// The password hash an account kept from the panel it moved from, saved with the principal
+    /// or not at all.
+    pub moved_password_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,10 +203,15 @@ pub fn create_principal(db: &Db, input: &CreatePrincipalInput) -> Result<Princip
             input.kind.as_str()
         )));
     }
+    let moved = input
+        .moved_password_hash
+        .as_deref()
+        .map(assert_moved_password_hash)
+        .transpose()?;
     let now = now_iso();
 
     db.transaction(|tx| {
-        tx.query_row(
+        let principal = tx.query_row(
             &format!(
                 "INSERT INTO principals (
                    id, kind, username, password_hash, force_password_change,
@@ -225,7 +233,15 @@ pub fn create_principal(db: &Db, input: &CreatePrincipalInput) -> Result<Princip
             ],
             from_row,
         )
-        .map_db()
+        .map_db()?;
+        if let Some(hash) = &moved {
+            tx.execute(
+                "INSERT INTO moved_password_hashes (principal_id, password_hash, created_at) VALUES (?1, ?2, ?3)",
+                params![principal.id, hash, now],
+            )
+            .map_db()?;
+        }
+        Ok(principal)
     })
 }
 
@@ -246,6 +262,7 @@ pub fn create_root_principal(
             force_password_change: Some(force_password_change.unwrap_or(true)),
             account_id: None,
             disabled: false,
+            moved_password_hash: None,
         },
     )
 }
@@ -268,6 +285,7 @@ pub fn create_reseller_principal(
             force_password_change: Some(force_password_change.unwrap_or(false)),
             account_id: None,
             disabled,
+            moved_password_hash: None,
         },
     )
 }
@@ -291,6 +309,7 @@ pub fn create_user_principal(
             force_password_change: Some(force_password_change.unwrap_or(false)),
             account_id: Some(account_id.to_string()),
             disabled,
+            moved_password_hash: None,
         },
     )
 }
@@ -484,21 +503,6 @@ pub fn set_password_hash(
         if let Some(entry) = audit {
             append_audit_tx(tx, entry)?;
         }
-        Ok(())
-    })
-}
-
-/// Keeps the SHA-512-crypt password hash an account brought from the panel it moved from.
-pub fn set_moved_password_hash(db: &Db, id: &str, password_hash: &str) -> Result<()> {
-    let pid = assert_id(id, "id")?;
-    let hash = assert_moved_password_hash(password_hash)?;
-    db.with_conn(|conn| {
-        conn.execute(
-            "INSERT INTO moved_password_hashes (principal_id, password_hash, created_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (principal_id) DO UPDATE SET password_hash = excluded.password_hash, created_at = excluded.created_at",
-            params![pid, hash, now_iso()],
-        )
-        .map_db()?;
         Ok(())
     })
 }
@@ -1039,9 +1043,10 @@ mod tests {
     const ARGON_A: &str = "$argon2id$v=19$m=65536,t=3,p=4$QkJCQkJCQkJCQkJCQkJCQg$02+8XtfLLaSCZqlfA84rmzJ5VytASY+ko8Y0KCBMjk8";
     const ARGON_B: &str = "$argon2id$v=19$m=65536,t=3,p=4$Q0NDQ0NDQ0NDQ0NDQ0NDQw$02+8XtfLLaSCZqlfA84rmzJ5VytASY+ko8Y0KCBMjk8";
 
-    fn moved_principal(db: &Db) -> (String, String) {
-        let kept = format!("{{SHA512-CRYPT}}$6$saltsalt${}", "a".repeat(86));
-        let p = create_principal(
+    const SHA_KEPT: &str = "{SHA512-CRYPT}$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn moved_principal(db: &Db, kept: &str) -> Result<PrincipalRecord> {
+        create_principal(
             db,
             &CreatePrincipalInput {
                 id: None,
@@ -1051,37 +1056,78 @@ mod tests {
                 force_password_change: Some(false),
                 account_id: Some("11111111-1111-4111-8111-111111111111".to_owned()),
                 disabled: false,
+                moved_password_hash: Some(kept.to_owned()),
             },
         )
-        .unwrap();
-        set_moved_password_hash(db, &p.id, &kept).unwrap();
-        (p.id, kept)
     }
 
     #[test]
     fn a_moved_password_is_adopted_once_and_only_while_unchanged() {
         let db = Db::open_test().unwrap();
-        let (id, kept) = moved_principal(&db);
+        let (id, kept) = (moved_principal(&db, SHA_KEPT).unwrap().id, SHA_KEPT);
         assert_eq!(
             moved_password_hash(&db, &id).unwrap().as_deref(),
-            Some(kept.as_str())
+            Some(kept)
         );
-        assert!(!adopt_moved_password(&db, &id, ARGON_B, &kept, ARGON_B).unwrap());
+        assert!(!adopt_moved_password(&db, &id, ARGON_B, kept, ARGON_B).unwrap());
         assert!(moved_password_hash(&db, &id).unwrap().is_some());
-        assert!(adopt_moved_password(&db, &id, ARGON_A, &kept, ARGON_B).unwrap());
+        assert!(adopt_moved_password(&db, &id, ARGON_A, kept, ARGON_B).unwrap());
         assert_eq!(
             get_principal(&db, &id).unwrap().unwrap().password_hash,
             ARGON_B
         );
         assert!(moved_password_hash(&db, &id).unwrap().is_none());
-        assert!(!adopt_moved_password(&db, &id, ARGON_B, &kept, ARGON_A).unwrap());
-        assert!(set_moved_password_hash(&db, &id, ARGON_A).is_err());
+        assert!(!adopt_moved_password(&db, &id, ARGON_B, kept, ARGON_A).unwrap());
+    }
+
+    #[test]
+    fn a_moved_bcrypt_or_yescrypt_password_is_kept_and_adopted_like_sha512_crypt() {
+        // CyberPanel's form of a panel user's password, and HestiaCP's on a current Ubuntu.
+        for kept in [
+            format!("{{BLF-CRYPT}}$2b$12${}", "b".repeat(53)),
+            format!("{{CRYPT}}$y$j9T$F5Jx5fExrKuPp53xLKQ..1${}", "c".repeat(43)),
+        ] {
+            let db = Db::open_test().unwrap();
+            let id = moved_principal(&db, &kept).unwrap().id;
+            assert_eq!(
+                moved_password_hash(&db, &id).unwrap().as_deref(),
+                Some(kept.as_str())
+            );
+            assert!(adopt_moved_password(&db, &id, ARGON_A, &kept, ARGON_B).unwrap());
+            assert!(moved_password_hash(&db, &id).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn a_login_whose_moved_password_is_refused_is_not_made() {
+        let db = Db::open_test().unwrap();
+        for refused in [
+            ARGON_A.to_owned(),
+            format!("{{BLF-CRYPT}}$2b$12${}", "b".repeat(52)),
+            format!("{{BLF-CRYPT}}$2x$12${}", "b".repeat(53)),
+            format!("$2b$12${}", "b".repeat(53)),
+            format!("{{CRYPT}}$y$j9T$salt${}", "c".repeat(42)),
+            format!("$y$j9T$salt${}", "c".repeat(43)),
+        ] {
+            assert!(moved_principal(&db, &refused).is_err(), "{refused}");
+            assert!(find_principal_by_username(&db, "moved").unwrap().is_none());
+        }
+        // A write the table refuses takes the principal with it: nobody gets a login whose
+        // password nobody knows and nothing asks to reset.
+        db.with_conn(|c| {
+            c.execute_batch("DROP TABLE moved_password_hashes")
+                .map_db()?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(moved_principal(&db, SHA_KEPT).is_err());
+        assert!(find_principal_by_username(&db, "moved").unwrap().is_none());
     }
 
     #[test]
     fn a_password_set_here_forgets_the_moved_one() {
         let db = Db::open_test().unwrap();
-        let (id, _) = moved_principal(&db);
+        let id = moved_principal(&db, SHA_KEPT).unwrap().id;
         set_password_hash(&db, &id, ARGON_B, false, false, None).unwrap();
         assert!(moved_password_hash(&db, &id).unwrap().is_none());
     }

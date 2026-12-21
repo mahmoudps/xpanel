@@ -293,8 +293,9 @@ fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// When the argon2id hash did not match, checks the SHA-512-crypt password an account kept from the
-/// panel it moved from; on a match it stores that password as argon2id and forgets the moved hash.
+/// When the argon2id hash did not match, checks the SHA-512-crypt, bcrypt or yescrypt password an
+/// account kept from the panel it moved from; on a match it stores that password as argon2id and
+/// forgets the moved hash.
 async fn adopt_moved_password(
     state: &AppState,
     principal: &mut PrincipalRecord,
@@ -344,6 +345,14 @@ pub async fn verify_service_password(password: &str, stored_hash: &str) -> Resul
         let (password, hash) = (password.to_owned(), rest.to_owned());
         return tokio::task::spawn_blocking(move || {
             bcrypt::verify(password, &hash).unwrap_or(false)
+        })
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "password check failed"));
+    }
+    if let Some(rest) = stored_hash.strip_prefix("{CRYPT}") {
+        let (password, hash) = (password.to_owned(), rest.to_owned());
+        return tokio::task::spawn_blocking(move || {
+            service_password::yescrypt_matches(&password, &hash)
         })
         .await
         .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "password check failed"));
@@ -2930,7 +2939,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_moved_bcrypt_hash_verifies_within_the_accepted_cost() {
+    async fn a_moved_bcrypt_or_yescrypt_hash_verifies_within_the_accepted_cost() {
         // `doveadm pw -s BLF-CRYPT -r 5 -p Mail-pass-1`, the form HestiaCP stores.
         let hash = format!(
             "{{BLF-CRYPT}}{}",
@@ -2957,6 +2966,22 @@ mod tests {
                 .unwrap()
         );
         assert!(!service_password::movable("{BLF-CRYPT}$2y$05$short"));
+        // libxcrypt's yescrypt of "Mail-pass-1", as HestiaCP keeps it on a current Ubuntu.
+        let yes =
+            "{CRYPT}$y$j9T$F5Jx5fExrKuPp53xLKQ..1$7DWmJtjfBG58zn9OC2M9B8fPcd4sY5rStvrU4gwfvgB";
+        assert!(service_password::movable(yes));
+        for (password, good) in [("Mail-pass-1", true), ("Mail-pass-2", false)] {
+            assert_eq!(
+                super::verify_service_password(password, yes).await.unwrap(),
+                good
+            );
+        }
+        let slow = yes.replace("$j9T$", "$jFT$");
+        assert!(
+            !super::verify_service_password("Mail-pass-1", &slow)
+                .await
+                .unwrap()
+        );
         assert!(!service_password::movable("{MD5-CRYPT}$1$salt$hash"));
         assert!(service_password::movable(&service_password::hash("x")));
     }

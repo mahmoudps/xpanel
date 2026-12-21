@@ -18540,6 +18540,108 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert!(store.get_account("bobimp").unwrap().is_some());
 }
 
+#[tokio::test]
+async fn an_import_whose_kept_password_is_not_saved_fails_and_removes_the_account() {
+    use base64::Engine as _;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let archive = cpanel_archive();
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (rc.unwrap(), rx);
+    let call = |method: Method, path: String, body: Option<Value>| {
+        let (whm, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
+        async move {
+            authed_request(
+                &whm,
+                EntryPoint::Xwhm,
+                method,
+                &path,
+                &cookie,
+                csrf.as_deref(),
+                body,
+            )
+            .await
+        }
+    };
+    let create = json!({ "filename": "cpmove-bob.tar.gz", "bytes": archive.len(), "targetUsername": "bobkept" });
+    let (st, init) = call(
+        Method::POST,
+        "/api/transfers/cpanel-imports".into(),
+        Some(create),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{init}");
+    let item = format!(
+        "/api/transfers/cpanel-imports/{}",
+        init["cpanelImport"]["id"].as_str().unwrap()
+    );
+    let data = base64::engine::general_purpose::STANDARD.encode(&archive);
+    let (st, put) = call(
+        Method::PUT,
+        item.clone(),
+        Some(json!({ "offset": 0, "data": data })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{put}");
+    let record = || async {
+        let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
+        ws["cpanelImports"][0].clone()
+    };
+    let mut review = Value::Null;
+    for _ in 0..200 {
+        review = record().await;
+        if review["state"] != "uploading" && review["state"] != "inspecting" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(review["state"], json!("review"), "{review}");
+    assert_eq!(review["plan"]["account"]["passwordResetRequired"], false);
+
+    // The store refuses the kept password once the account is saved.
+    let db = fix.base_state.db.as_ref().expect("db present");
+    db.with_conn(|c| {
+        c.execute_batch("DROP TABLE moved_password_hashes")
+            .map_err(|e| {
+                xpanel_core::XpanelError::new(
+                    xpanel_core::ErrorCode::ServiceUnavailable,
+                    e.to_string(),
+                )
+            })
+    })
+    .unwrap();
+    let (st, failed) = call(
+        Method::PATCH,
+        item,
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{failed}");
+    assert_eq!(failed["details"]["stateChanged"], json!(true), "{failed}");
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap()
+            .contains("the account's panel login was not saved"),
+        "{failed}"
+    );
+    // Nobody is left with a login whose password nobody knows and nothing asks to reset.
+    assert!(
+        xpanel_db::repos::principals::find_principal_by_username(db, "bobkept")
+            .unwrap()
+            .is_none()
+    );
+    let rec = record().await;
+    assert_eq!(rec["state"], json!("failed"), "{rec}");
+    assert!(
+        rec["error"]
+            .as_str()
+            .unwrap()
+            .contains("the partial account was removed"),
+        "{rec}"
+    );
+}
+
 /// A HestiaCP account backup: a plain tar whose site and mail are archives of their own.
 fn hestia_archive() -> Vec<u8> {
     fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
