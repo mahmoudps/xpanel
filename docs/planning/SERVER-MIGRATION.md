@@ -214,8 +214,9 @@ sections of section 7 came on 2026-12-20.
   domain, plan, disk and suspension through `whmapi1 listaccts`. An xPanel source uses the server transfer tab.
 - A DirectAdmin, Plesk, HestiaCP or CyberPanel source lists its own accounts (a subscription on Plesk, a website on
   CyberPanel). Each is exported with that panel's own backup tool (`directadmin admin-backup`, `pleskbackup`,
-  `v-backup-user`, `cyberpanel createBackup`), moved out of the panel's backup folder, copied, and read by the same
-  archive reader as an uploaded backup (section 13). `user` is the name the account gets here, made from its login or
+  `v-backup-user`), moved out of the panel's backup folder, copied, and read by the same archive reader as an
+  uploaded backup (section 13); a CyberPanel website is sent as a stream instead, because its own backup leaves much
+  of a site behind (14.5). `user` is the name the account gets here, made from its login or
   its domain. `sourceAccount` is its name on the source. HestiaCP deletes its oldest backup at the package's limit, and
   may send backups to another host, so an account at the limit, suspended, or on a server with remote backups blocks
   the review (`panelBackup`). These panels only make whole backups, so there is no **Sync changes** for them.
@@ -392,7 +393,7 @@ a grant to a remote host is listed. Cron jobs arrive paused, as from cPanel.
 | DirectAdmin (`user.<reseller>.<user>.tar.gz` or `.tar.zst`) | account, package name, limits and contact from `backup/user.conf`; domains, subdomains and alias pointers; the home (`backup/home.tar.gz` and `domains/`); databases, their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of the account's first PHP slot (the `PATH` DirectAdmin writes into `crontab.conf`); forwarders and the catch-all; zones; certificates; cron | the second PHP slot's version, which only the source server's settings name (those domains run on the default version and the review names them); pointers that redirect (listed as redirects to add); autoresponders and vacation messages; DKIM keys, which the backup does not hold (new ones are made) |
 | HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); cron; the rest of the home (`user_dir/`) | PostgreSQL databases; bcrypt mail passwords (the usual HestiaCP scheme); suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
 | Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail and quotas; forwarders; zones; certificates | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; FTP and web users; scheduled tasks; plan limits; mailing lists; symmetric or plain passwords |
-| CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the whole site folder; databases with users and hashes; mailboxes with mail; domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs and DKIM keys, which the backup does not hold; mailbox quotas; bcrypt mail passwords |
+| CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the owner's panel password when it is a bcrypt hash this server checks (`userPassword`, kept as `{BLF-CRYPT}`); the whole site folder; databases with users and hashes; the main domain's mailboxes with mail; domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs, the site's suspension, the mailboxes of child domains and DKIM keys, which the backup does not hold; what each database user is granted (every user it names gets all privileges on its databases, and the review names them: `grants-not-in-backup`); routines and events, which its dumps leave out; Sieve scripts (`filters-not-imported` names the mailboxes); mailbox quotas; bcrypt mail passwords; the owner's key to the old panel's API (`token`), which is never read. One notice (`not-in-backup`) names what this backup could have held and does not; a transfer over SSH carries all of it but the DKIM keys and quotas (14.5) |
 
 Each reader also lists the old panel's leftovers in the plan's `cleanup` (`kind` `file` or `dns-record`, `target`
 a home path or `<name> <type>`, an English `reason`, `selected: true`), for the review to offer removing after the
@@ -477,7 +478,8 @@ into an xPanel server in place (section 15).
 |---|---|---|---|---|---|
 | xPanel (linked node) | its own package | not needed: HTTPS with a grant | live transfer streams, nothing is staged on the source | live transfer | a grant is the access |
 | cPanel | `cpmove-<user>` or `backup-<date>_<user>` | `pkgacct` | `pkgacct --skiphomedir`, home by rsync or tar stream | home delta and fresh dumps | account sign-in (14.3) |
-| HestiaCP, Plesk, CyberPanel | the panel's own account backup | the panel's own backup tool | stream: settings and dumps by the panel's own records and tools, content straight from the disk (14.5) | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
+| HestiaCP, Plesk | the panel's own account backup | the panel's own backup tool | stream: settings and dumps by the panel's own records and tools, content straight from the disk (14.5) | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
+| CyberPanel | its own website backup | the stream, always: its own backup leaves much of a site behind (14.5) | the same stream | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
 | DirectAdmin | its own account backup | its own backup tool | none: upload a backup made elsewhere | none: a new import of a new backup | upload of a backup the user made |
 | No panel | none | site files and chosen databases | stream | home delta and fresh dumps | none |
 
@@ -545,7 +547,7 @@ home once, not the tar that carries them. A file of that name inside the home is
 ### 14.5 Low space and Sync changes for the other panels
 
 The panels' own tools write a whole backup beside the account, which needs as much free space as the account uses and
-has no "changed since". For HestiaCP, Plesk and CyberPanel the fetch over SSH therefore has two methods:
+has no "changed since". For HestiaCP and Plesk the fetch over SSH therefore has two methods:
 
 - **Backup** (`panel`, the default while the source has room and the panel can pack the account): the panel's tool.
 - **Stream** (`panelStream`): the plan chooses it when twice the account does not fit beside the reserve on the
@@ -553,11 +555,17 @@ has no "changed since". For HestiaCP, Plesk and CyberPanel the fetch over SSH th
   `v-backup-user` refuses (`Error: user <user> is suspended`, measured on 1.10.11). Every sync uses it, whichever
   way the account first came: the import keeps the source clock of its fetch for these panels.
 
-A backup the panel's tool then fails to make does not end the fetch for these panels: the same fetch reads the
-account as a stream, and names both failures when the stream fails too. CyberPanel packs as the site's user and
-leaves no archive when that user may not read a file (measured on 3.0 with a file of mode `0000`); its command ends
-without an error, so the reason the fetch reports is the panel's own `backup/status` of that run, read only as a
-file of the site's user. The stream runs as root and carries such a file with its mode.
+A backup the panel's tool then fails to make does not end the fetch for these two panels: the same fetch reads the
+account as a stream, and names both failures when the stream fails too.
+
+A CyberPanel website is always streamed (`panelStream`), with any amount of room on the source. Its own backup has
+no place for the site's forwarders and catch-all, FTP accounts, cron jobs and suspension, for the mailboxes and mail
+of its child domains or for what each database user is granted, and its dumps leave routines and events out
+(`mysqlUtilities.buildMysqldumpCommand` passes neither `--routines` nor `--events`; measured on 3.0 build 22, where
+the backup of a database with a function, a procedure and an event held none of them). The agent therefore does not
+run CyberPanel's backup tool, and a job that still names the backup method for a CyberPanel site is read as the
+stream. A backup the operator made in CyberPanel is read when it is uploaded (section 13 and 14.6), and its review
+names what it lacks.
 
 One bash script (`PANEL_STREAM` in `cpanel_fetch/export.rs`) runs on the pinned connection. It writes the account's
 settings into `settings/` of the private export folder in the layout of that panel's own backup, stages a gzip dump
@@ -566,12 +574,13 @@ places, then the content folders read straight from the source disk. The export 
 after every fetch. `changedSince` adds `tar --newer-mtime` for the content; settings and dumps are always fresh.
 tar's exit 1 (a file changed while it was read) is accepted, as for cPanel. The stream has no digest to compare
 on the source: the script's exit tells that the tar is whole, and its last words are the error when it is not.
+Every dump of a stream holds the database's routines and events.
 
 | Panel | Settings | Dumps | Content in the stream |
 |---|---|---|---|
-| HestiaCP | the account's records below `/usr/local/hestia/data/users/<user>/`, copied the way `v-backup-user` copies them: `hestia/user.conf`, `pam/`, `web`, `mail` and `dns/<domain>/hestia/`, `db/<db>/hestia/db.conf`, `cron/cron.conf` | `mariadb-dump` with the login HestiaCP keeps in `conf/mysql.conf`, in a private options file of the export folder: `db/<db>/<db>.mysql.sql.gz` | `/home/<user>` as `home/` without `conf`, `tmp` and `web/*/logs/*` |
-| Plesk | `pleskbackup --domains-name <subscription> -c`, unpacked: the description, the keys, the directory passwords | `plesk db dump` of each MySQL database of the subscription: `databases/<db>.sql.gz` | what the subscription's system user owns in its folder below the virtual hosts root, except `logs`, as `home/`; the mail folder of each of its domains as `mail/<domain>/` (both roots are read from `psa.conf`) |
-| CyberPanel | `meta.xml` by the panel's own `backupUtilities.prepareBackupMeta` (called so that it writes no status file and no backup record), the vhost files and certificates as its backup copies them | the panel's own `mysqlUtilities.createDatabaseBackup`, then gzip: `<db>.sql.gz` | `/home/<domain>` as `public_html/` without the top folders the panel's backup leaves out (the names come from its `backupExcludes`), `/home/vmail/<domain>` as `vmail/` |
+| HestiaCP | the account's records below `/usr/local/hestia/data/users/<user>/`, copied the way `v-backup-user` copies them: `hestia/user.conf`, `pam/`, `web`, `mail` and `dns/<domain>/hestia/`, `db/<db>/hestia/db.conf`, `cron/cron.conf`; beside them `hestia/grants.sql` and `hestia/grants-auth.json` (below) | `mariadb-dump --routines --events` with the login HestiaCP keeps in `conf/mysql.conf`, in a private options file of the export folder: `db/<db>/<db>.mysql.sql.gz` | `/home/<user>` as `home/` without `conf`, `tmp` and `web/*/logs/*` |
+| Plesk | `pleskbackup --domains-name <subscription> -c`, unpacked: the description, the keys, the directory passwords | `plesk db dump --routines --events` of each MySQL database of the subscription (without the two options the dump of a database with a function, a procedure and an event held none of them, measured on 18.0.83): `databases/<db>.sql.gz` | what the subscription's system user owns in its folder below the virtual hosts root, except `logs`, as `home/`; the mail folder of each of its domains as `mail/<domain>/` (both roots are read from `psa.conf`) |
+| CyberPanel | `meta.xml` by the panel's own `backupUtilities.prepareBackupMeta` (called so that it writes no status file and no backup record) and written without its `token`, the owner's key to the old panel's API; the vhost files and certificates as its backup copies them; `stream.json` (below) | the panel's own `mysqlUtilities.createDatabaseBackup`, whose dump command is given `--routines --events`, then gzip: `<db>.sql.gz` | `/home/<domain>` as `public_html/` without the top folders the panel's backup leaves out (the names come from its `backupExcludes`), `/home/vmail/<domain>` as `vmail/`, and `/home/vmail/<child domain>` of each child domain that has mail as `child-vmail/<child domain>/` |
 
 What a panel's own tool writes outside the export folder: `pleskbackup` keeps its working files in Plesk's dump
 folders while it runs; CyberPanel's description is written to `/tmp` and moved into the export folder at once, and
@@ -581,15 +590,54 @@ Nothing else is written on the source.
 The readers stay the single place that knows each panel's layout. The HestiaCP reader puts `home/` where it puts
 the entries of its nested archives. The Plesk reader takes `home/`, `mail/<domain>/<mailbox>/Maildir` and
 `databases/<db>.sql.gz` with the code of its content archives, and a sync leaves the `.htaccess` of a protected
-folder alone when the source did not change it. The CyberPanel stream is the folder layout of its backup and needs
-no reader change. HestiaCP's own backup exclusions (`backup-excludes.conf`) do not apply: a transfer takes the whole
-account.
+folder alone when the source did not change it. The CyberPanel stream is the folder layout of its backup with the
+two additions below. HestiaCP's own backup exclusions (`backup-excludes.conf`) do not apply: a transfer takes the
+whole account.
+
+**What a stream adds to the panel's backup.** A stream reads the server, so it carries what the panel's backup has
+no place for.
+
+| Kind | HestiaCP backup | HestiaCP stream | Plesk backup | Plesk stream | CyberPanel backup | CyberPanel stream |
+|---|---|---|---|---|---|---|
+| Routines and events in the dumps | yes (`--routines --events` in `func/db.sh`) | yes | not measured | yes | no | yes |
+| What each database user is granted, and from where | no: one user per database | yes (`hestia/grants.sql`, `hestia/grants-auth.json`); not read yet | yes, in the description (`role`, `privilege`, `allowed-host`); not read yet | the same description | the accounts and their hosts, without privileges | yes (`grants` of `stream.json`) |
+| A database user made beside the panel | no | yes; not read yet | not measured | not measured | yes, without its privileges | yes |
+| Forwarders | yes | yes | yes | yes | no | yes, with the catch-all |
+| FTP accounts | yes | yes | yes (`ftpuser`); not read yet | the same | no | yes |
+| Cron jobs | yes | yes | yes (`scheduled-task`); not read yet | the same | no | yes |
+| Mail of every domain of the account | yes | yes | yes | yes | the main domain only | yes (`child-vmail/`) |
+| Suspension | a suspended user is not packed | yes; not applied | yes; not applied | the same | no (`state` is the panel user's, not the website's) | yes; a notice (`site-suspended`) |
+| Sieve scripts | not measured | not measured | not measured | not measured | as files; not translated | as files; not translated |
+
+"Not read yet" names what the archive holds and the reader of that panel does not take: the HestiaCP reader gives
+each database user all privileges from `localhost`, and the Plesk reader takes a database user's name and password
+only and leaves FTP users and scheduled tasks to the operator.
+
+`stream.json` of a CyberPanel stream holds, from the panel's own records and the servers behind it: `suspended`
+(the website's own state), `routines` (whether the dump command took the two options; an older panel builds it
+elsewhere, and the review then says the dumps lack them), `cron` (the crontab of the site's system user), `ftp`
+(user, folder, stored password and whether the account is active), `forwardings` (one row per destination;
+`@<domain>` is the catch-all, which the panel keeps in the same table), `pipes` and `patterns` (named in the
+review, never run), `emails` (the mailboxes of the child domains with their stored passwords) and `grants`. The
+reader maps them as follows:
+
+- An FTP account `<owner>_<name>` signs in here as `<name>@<main domain>` (`ftp-account-renamed`), with its folder
+  below the new home and its SHA-512 password; one with a folder outside the site, or switched off, is named and
+  left out.
+- A forwarding from a mailbox to itself is the copy that mailbox keeps, which every forwarded mailbox keeps here; a
+  mailbox that forwarded without a copy is named (`forwarder-keeps-copy`). The first valid catch-all destination
+  becomes the domain's default address.
+- A cron job's paths below `/home/<domain>` name the new home; jobs arrive paused, as from every source.
+- The grants go through the reader of cPanel's `mysql.sql`: a user keeps exactly the privileges and hosts the
+  server grants it on the account's databases; global, wildcard and table grants are dropped with a notice.
+- The website's suspension is a notice: the import does not suspend the new account.
+- Sieve scripts lie beside each Maildir (`<mailbox>/sieve/`). This server writes its own from the filters and
+  autoresponders saved here, so they are not applied: one notice names the mailboxes that have any.
 
 A suspended account is streamed with its state as the panel keeps it: HestiaCP's `SUSPENDED='yes'` in
-`hestia/user.conf` and in each object's record, CyberPanel's vhost file from its `-suspended` folder (its own backup
-reads the same folder and packs a suspended website), Plesk's status in the description. The import does not
-suspend the new account, from a stream or from any backup: the plan warns that the selection holds suspended
-accounts.
+`hestia/user.conf` and in each object's record, CyberPanel's vhost file from its `-suspended` folder and
+`suspended` in `stream.json`, Plesk's status in the description. The import does not suspend the new account, from
+a stream or from any backup: the plan warns that the selection holds suspended accounts.
 
 DirectAdmin has no stream and no sync: there is no licensed DirectAdmin server to measure one against. Its accounts
 come from its own backup; the plan blocks on `panelBackup` or `sourceSpace` as before, and a sync of such an import
