@@ -921,6 +921,57 @@ pub fn create(store: &StateStore, caller: &CallerContext, body: &Value) -> Resul
     })
 }
 
+/// Saves the rules an import read for account `account_id`: each with the mailbox it runs for
+/// (None for every mailbox of the account) and its content in the form `create` takes, after
+/// the rules its scope holds. Returns for each rule whether it was saved, or why not.
+pub(crate) fn import(
+    store: &StateStore,
+    account_id: &str,
+    rules: &[(Option<String>, Map<String, Value>)],
+) -> Result<Vec<std::result::Result<(), String>>> {
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    let plan = context(store)?;
+    store.update_mail_routing(&MutationOptions::default(), |routing| {
+        let mut out = Vec::with_capacity(rules.len());
+        for (mailbox, body) in rules {
+            let ctx = Context {
+                account_id: account_id.to_owned(),
+                mailbox: mailbox.as_ref().map(|m| m.to_ascii_lowercase()),
+            };
+            let before = routing.clone();
+            let saved = (|| {
+                if let Some(m) = &ctx.mailbox
+                    && plan.mailbox_owner.get(m).map(String::as_str) != Some(account_id)
+                {
+                    return Err(invalid(format!("{m} is not a mailbox of the account")));
+                }
+                check_limit(&routing.filters, &ctx)?;
+                let next = selected(&routing.filters, &ctx)
+                    .iter()
+                    .filter_map(|r| r["priority"].as_i64())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let mut rule = draft(body, next)?;
+                rule["id"] = json!(uuid::Uuid::new_v4().to_string());
+                rule["accountId"] = json!(ctx.account_id);
+                rule["scope"] = json!(ctx.scope());
+                rule["mailbox"] = json!(ctx.mailbox);
+                rule["createdAt"] = json!(now_iso_utc());
+                routing.filters.push(rule);
+                check_change(&plan, &records(&before), &records(routing))
+            })();
+            if saved.is_err() {
+                *routing = before;
+            }
+            out.push(saved.map_err(|e| e.message));
+        }
+        Ok(out)
+    })
+}
+
 pub fn reorder(store: &StateStore, caller: &CallerContext, body: &Value) -> Result<Value> {
     let body = as_map(body)?;
     known_keys(

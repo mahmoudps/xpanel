@@ -1,0 +1,1324 @@
+//! What an import carries beside sites, mailboxes and databases, and the mapping of every item of
+//! the account: as the source had it and as it is here. The account's mapping report reads the
+//! rows from the import's result (`result.mapping`); a row's note starts with the review code.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value, json};
+use xpanel_core::{Limit, PlanCaps, ResourceLimits, ShellAccess};
+use xpanel_lifecycle::inplace::model::{Mapping, MappingState};
+use xpanel_os::mail_routing::check_change;
+use xpanel_os::mail_spam::{account_defaults, account_settings};
+use xpanel_state::{
+    AccountLimits, DatabaseRemoteAccessEntry, MutationOptions, NewReseller, PhpSettings, Plan,
+    ResellerOversell, StateStore,
+};
+
+use crate::mail_routing::{context, records};
+
+/// The rows of one account's mapping, in the order the import met the items.
+pub(super) struct Report {
+    account: String,
+    rows: Vec<Mapping>,
+}
+
+impl Report {
+    pub(super) fn new(account: &str) -> Self {
+        Self {
+            account: account.to_owned(),
+            rows: Vec::new(),
+        }
+    }
+
+    fn row(
+        &mut self,
+        kind: &str,
+        subject: &str,
+        source: Option<&str>,
+        xpanel: Option<&str>,
+        state: MappingState,
+        note: Option<&str>,
+    ) {
+        self.rows.push(Mapping {
+            account: self.account.clone(),
+            kind: kind.to_owned(),
+            subject: subject.to_owned(),
+            source: source.map(str::to_owned),
+            xpanel: xpanel.map(str::to_owned),
+            state,
+            note: note.map(str::to_owned),
+        });
+    }
+
+    /// Carried with the same value.
+    pub(super) fn same(&mut self, kind: &str, subject: &str, source: Option<&str>, xpanel: &str) {
+        self.row(
+            kind,
+            subject,
+            source,
+            Some(xpanel),
+            MappingState::Same,
+            None,
+        );
+    }
+
+    /// Carried in this server's form; `note` says how.
+    pub(super) fn converted(
+        &mut self,
+        kind: &str,
+        subject: &str,
+        source: Option<&str>,
+        xpanel: &str,
+        note: &str,
+    ) {
+        self.row(
+            kind,
+            subject,
+            source,
+            Some(xpanel),
+            MappingState::Converted,
+            Some(note),
+        );
+    }
+
+    /// Not here; `note` says why.
+    pub(super) fn not_carried(
+        &mut self,
+        kind: &str,
+        subject: &str,
+        source: Option<&str>,
+        note: &str,
+    ) {
+        self.row(
+            kind,
+            subject,
+            source,
+            None,
+            MappingState::NotCarried,
+            Some(note),
+        );
+    }
+
+    /// Adds the rows to the mapping a result already holds.
+    pub(super) fn append_to(self, result: &mut Value) {
+        let mut rows = match result.get_mut("mapping").map(Value::take) {
+            Some(Value::Array(rows)) => rows,
+            _ => Vec::new(),
+        };
+        rows.extend(
+            self.rows
+                .into_iter()
+                .filter_map(|m| serde_json::to_value(m).ok()),
+        );
+        result["mapping"] = Value::Array(rows);
+    }
+}
+
+fn limit_text(l: Limit) -> String {
+    match l {
+        Limit::Unlimited => "unlimited".to_owned(),
+        Limit::Bounded(n) => n.to_string(),
+    }
+}
+
+fn read_limit(v: Option<&Value>) -> Option<Limit> {
+    v.and_then(|v| serde_json::from_value(v.clone()).ok())
+}
+
+// ---- owner --------------------------------------------------------------------------------------
+
+/// The reseller an import put the account under, and whether the import made it.
+pub(super) struct Owner {
+    pub(super) id: Option<String>,
+    pub(super) created: bool,
+}
+
+/// The reseller that owns the account here: the reseller of that name, or a new one with no
+/// privileges and no sign-in until root grants them. A customer some panels keep above their
+/// accounts has nothing like it here and is named.
+pub(super) fn owner(
+    store: &StateStore,
+    acc: &Value,
+    report: &mut Report,
+    opts: &MutationOptions,
+) -> xpanel_core::Result<Owner> {
+    if let Some(customer) = acc["customer"].as_str().filter(|c| !c.is_empty()) {
+        report.not_carried(
+            "owner",
+            customer,
+            Some(customer),
+            "customer-not-carried: a customer above several accounts has no counterpart here; each account stands alone",
+        );
+    }
+    let root = Owner {
+        id: None,
+        created: false,
+    };
+    let Some(login) = acc["owner"]
+        .as_str()
+        .filter(|o| !o.is_empty() && *o != "root")
+    else {
+        report.same("owner", "root", Some("root"), "root");
+        return Ok(root);
+    };
+    let Ok(name) = xpanel_core::validation::validate_username(login) else {
+        report.not_carried(
+            "owner",
+            login,
+            Some(login),
+            "reseller-name-unusable: this server gives no reseller that name; the account belongs to root",
+        );
+        return Ok(root);
+    };
+    if let Some(r) = store.get_reseller_by_username(&name)? {
+        report.same("owner", login, Some(login), &r.username);
+        return Ok(Owner {
+            id: Some(r.id),
+            created: false,
+        });
+    }
+    let made = store.create_reseller(
+        &NewReseller {
+            id: None,
+            username: name,
+            acl: Vec::new(),
+            max_accounts: Limit::Unlimited,
+            total_disk_mb: Limit::Unlimited,
+            total_bandwidth_mb: Limit::Unlimited,
+            oversell: ResellerOversell {
+                disk: false,
+                bandwidth: false,
+            },
+            nameservers: Vec::new(),
+            delegated_ips: Vec::new(),
+            package_limits: None,
+            shared_ip: None,
+            contact_email: None,
+            suspended: None,
+        },
+        opts,
+    );
+    match made {
+        Ok(r) => {
+            report.converted(
+                "owner",
+                login,
+                Some(login),
+                &r.username,
+                "reseller-created: the reseller has no privileges and no sign-in until root grants them in Resellers",
+            );
+            Ok(Owner {
+                id: Some(r.id),
+                created: true,
+            })
+        }
+        Err(e) => {
+            report.not_carried(
+                "owner",
+                login,
+                Some(login),
+                &format!(
+                    "reseller-not-created: {}; the account belongs to root",
+                    e.message
+                ),
+            );
+            Ok(root)
+        }
+    }
+}
+
+// ---- shell --------------------------------------------------------------------------------------
+
+/// The shell access a source grants, as this server grants it: a login shell runs jailed here
+/// and a shell that refuses logins is none. None for a value not read here.
+pub(super) fn shell_of(raw: &str) -> Option<ShellAccess> {
+    match raw {
+        "none" => Some(ShellAccess::None),
+        "jailed" | "full" => Some(ShellAccess::Jailed),
+        path if path.starts_with('/') && !path.ends_with('/') => {
+            let program = path.rsplit('/').next().unwrap_or_default();
+            Some(if matches!(program, "nologin" | "false" | "noshell") {
+                ShellAccess::None
+            } else {
+                ShellAccess::Jailed
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The account's shell access under a plan that grants `plan_shell`, with its row.
+pub(super) fn shell(
+    acc: &Value,
+    subject: &str,
+    plan_shell: ShellAccess,
+    report: &mut Report,
+) -> ShellAccess {
+    let raw = acc["shell"].as_str().unwrap_or("none");
+    let Some(wanted) = shell_of(raw) else {
+        report.not_carried(
+            "shell",
+            subject,
+            Some(raw),
+            "shell-unknown: the shell is not one this server reads; the account has no shell access",
+        );
+        return ShellAccess::None;
+    };
+    match (wanted, plan_shell) {
+        (ShellAccess::None, _) if raw == "none" => report.same("shell", subject, Some(raw), "none"),
+        (ShellAccess::None, _) => report.converted(
+            "shell",
+            subject,
+            Some(raw),
+            "none",
+            "shell-none: a shell that refuses logins is no shell access here",
+        ),
+        (ShellAccess::Jailed, ShellAccess::Jailed) if raw == "jailed" => {
+            report.same("shell", subject, Some(raw), "jailed");
+        }
+        (ShellAccess::Jailed, ShellAccess::Jailed) => report.converted(
+            "shell",
+            subject,
+            Some(raw),
+            "jailed",
+            "shell-jailed: a login shell runs in the account's jail here",
+        ),
+        (ShellAccess::Jailed, ShellAccess::None) => {
+            report.not_carried(
+                "shell",
+                subject,
+                Some(raw),
+                "shell-not-in-plan: the account's plan grants no shell access",
+            );
+            return ShellAccess::None;
+        }
+    }
+    wanted
+}
+
+// ---- limits and features ------------------------------------------------------------------------
+
+const RESOURCE_KEYS: [&str; 9] = [
+    "diskMb",
+    "bandwidthMbMonth",
+    "ioReadBps",
+    "ioWriteBps",
+    "ioReadIops",
+    "ioWriteIops",
+    "memoryMb",
+    "maxProcesses",
+    "cpuPercent",
+];
+const CAP_KEYS: [&str; 9] = [
+    "addonDomains",
+    "aliasDomains",
+    "subdomains",
+    "mailboxes",
+    "forwarders",
+    "mailingLists",
+    "ftpAccounts",
+    "databases",
+    "phpWorkers",
+];
+const MAILBOX_QUOTA: &str = "defaultMailboxQuotaMb";
+
+/// The account's own value of each plan limit the source states, by its name here: disk and
+/// bandwidth as `diskQuotaMb` and `bandwidthMbMonth`, the other resources in `resources`, the
+/// counts in `caps`, and `defaultMailboxQuotaMb`. A value in a form not read here is left out.
+pub(super) fn source_limits(acc: &Value) -> BTreeMap<&'static str, Limit> {
+    let mut out = BTreeMap::new();
+    for key in RESOURCE_KEYS {
+        let v = match key {
+            "diskMb" => acc.get("diskQuotaMb"),
+            "bandwidthMbMonth" => acc.get("bandwidthMbMonth"),
+            k => acc["resources"].get(k),
+        };
+        if let Some(l) = read_limit(v) {
+            out.insert(key, l);
+        }
+    }
+    for key in CAP_KEYS {
+        if let Some(l) = read_limit(acc["caps"].get(key)) {
+            out.insert(key, l);
+        }
+    }
+    if let Some(l) = read_limit(acc.get(MAILBOX_QUOTA)) {
+        out.insert(MAILBOX_QUOTA, l);
+    }
+    out
+}
+
+fn resource_slot<'a>(r: &'a mut ResourceLimits, key: &str) -> Option<&'a mut Limit> {
+    Some(match key {
+        "diskMb" => &mut r.disk_mb,
+        "bandwidthMbMonth" => &mut r.bandwidth_mb_month,
+        "ioReadBps" => &mut r.io_read_bps,
+        "ioWriteBps" => &mut r.io_write_bps,
+        "ioReadIops" => &mut r.io_read_iops,
+        "ioWriteIops" => &mut r.io_write_iops,
+        "memoryMb" => &mut r.memory_mb,
+        "maxProcesses" => &mut r.max_processes,
+        "cpuPercent" => &mut r.cpu_percent,
+        _ => return None,
+    })
+}
+
+fn cap_slot<'a>(c: &'a mut PlanCaps, key: &str) -> Option<&'a mut Limit> {
+    Some(match key {
+        "addonDomains" => &mut c.addon_domains,
+        "aliasDomains" => &mut c.alias_domains,
+        "subdomains" => &mut c.subdomains,
+        "mailboxes" => &mut c.mailboxes,
+        "forwarders" => &mut c.forwarders,
+        "mailingLists" => &mut c.mailing_lists,
+        "ftpAccounts" => &mut c.ftp_accounts,
+        "databases" => &mut c.databases,
+        "phpWorkers" => &mut c.php_workers,
+        _ => return None,
+    })
+}
+
+/// Sets the source's limits on a new plan's values. The default mailbox quota never passes the
+/// disk quota, which the plan check requires.
+pub(super) fn set_limits(
+    resources: &mut ResourceLimits,
+    caps: &mut PlanCaps,
+    mailbox_quota: &mut Limit,
+    source: &BTreeMap<&'static str, Limit>,
+) {
+    for (key, value) in source {
+        if let Some(slot) = resource_slot(resources, key).or_else(|| cap_slot(caps, key)) {
+            *slot = *value;
+        } else if *key == MAILBOX_QUOTA {
+            *mailbox_quota = *value;
+        }
+    }
+    if let (Limit::Bounded(disk), Limit::Bounded(quota)) = (resources.disk_mb, *mailbox_quota)
+        && quota > disk
+    {
+        *mailbox_quota = Limit::Bounded(disk);
+    }
+}
+
+/// A plan's value of limit `key`; None for a name no plan limit has.
+pub(super) fn plan_value(plan: &Plan, key: &str) -> Option<Limit> {
+    let mut resources = plan.resources.clone();
+    let mut caps = plan.caps.clone();
+    if key == MAILBOX_QUOTA {
+        return Some(plan.default_mailbox_quota_mb);
+    }
+    resource_slot(&mut resources, key)
+        .or_else(|| cap_slot(&mut caps, key))
+        .map(|l| *l)
+}
+
+/// The source's limits that differ from those of `plan`, as the account's own limits; None
+/// when none differs. The default mailbox quota is the plan's alone.
+pub(super) fn overrides(
+    plan: &Plan,
+    source: &BTreeMap<&'static str, Limit>,
+) -> Option<AccountLimits> {
+    let mut resources = BTreeMap::new();
+    let mut caps = BTreeMap::new();
+    for (key, value) in source {
+        if plan_value(plan, key) == Some(*value) || *key == MAILBOX_QUOTA {
+            continue;
+        }
+        if RESOURCE_KEYS.contains(key) {
+            resources.insert((*key).to_owned(), Some(*value));
+        } else {
+            caps.insert((*key).to_owned(), Some(*value));
+        }
+    }
+    (!resources.is_empty() || !caps.is_empty()).then(|| AccountLimits {
+        resources: (!resources.is_empty()).then_some(resources),
+        caps: (!caps.is_empty()).then_some(caps),
+    })
+}
+
+/// A row for each limit the source names (`account.limits`), against the account's effective
+/// plan here.
+pub(super) fn limit_rows(acc: &Value, effective: &Plan, report: &mut Report) {
+    for l in acc["limits"].as_array().into_iter().flatten() {
+        let name = l["sourceName"].as_str().unwrap_or_default();
+        let value = l["sourceValue"].as_str().unwrap_or_default();
+        match l["xpanelName"].as_str() {
+            None => report.not_carried(
+                "limit",
+                name,
+                Some(value),
+                "limit-not-carried: no limit here of that kind",
+            ),
+            Some(key) => match plan_value(effective, key) {
+                None => report.not_carried(
+                    "limit",
+                    name,
+                    Some(value),
+                    &format!("limit-not-carried: no limit here is called {key}"),
+                ),
+                Some(here) if limit_text(here) == value => {
+                    report.same("limit", name, Some(value), &limit_text(here));
+                }
+                Some(here) => {
+                    let here = limit_text(here);
+                    report.converted(
+                        "limit",
+                        name,
+                        Some(value),
+                        &here,
+                        &format!("limit-converted: {key} {here}"),
+                    );
+                }
+            },
+        }
+    }
+}
+
+fn feature_key(f: &Value) -> Option<String> {
+    f["xpanelName"]
+        .as_str()
+        .filter(|k| xpanel_state::validate::validate_feature_keys(&[(*k).to_owned()]).is_ok())
+        .map(str::to_owned)
+}
+
+/// The features here the source switched off (`account.features`), in one sorted list; None
+/// when the source names no features.
+pub(super) fn disabled_features(acc: &Value) -> Option<Vec<String>> {
+    let list = acc["features"].as_array().filter(|f| !f.is_empty())?;
+    let set: BTreeSet<String> = list
+        .iter()
+        .filter(|f| f["enabled"] == false)
+        .filter_map(feature_key)
+        .collect();
+    Some(set.into_iter().collect())
+}
+
+/// The global feature list that switches off exactly `disabled`, or a new one named after
+/// `name`. Returns its id and whether it was made now.
+pub(super) fn feature_list(
+    store: &StateStore,
+    name: &str,
+    disabled: &[String],
+    opts: &MutationOptions,
+) -> xpanel_core::Result<(String, bool)> {
+    let lists = store.list_feature_lists(Some(None))?;
+    if let Some(f) = lists
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case(name) && f.disabled == disabled)
+        .or_else(|| lists.iter().find(|f| f.disabled == disabled))
+    {
+        return Ok((f.id.clone(), false));
+    }
+    let taken = |n: &str| lists.iter().any(|f| f.name.eq_ignore_ascii_case(n));
+    let free = std::iter::once(name.to_owned())
+        .chain((2..100).map(|i| format!("{name}-{i}")))
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let made = store.create_feature_list(
+        &xpanel_state::NewFeatureList {
+            name: free,
+            owner_id: None,
+            disabled: disabled.to_vec(),
+        },
+        opts,
+    )?;
+    Ok((made.id, true))
+}
+
+/// A row for each feature the source names, against the feature list of the account's plan.
+pub(super) fn feature_rows(acc: &Value, disabled_here: &[String], report: &mut Report) {
+    for f in acc["features"].as_array().into_iter().flatten() {
+        let name = f["sourceName"].as_str().unwrap_or_default();
+        let on = f["enabled"] == true;
+        let source = if on { "on" } else { "off" };
+        let Some(key) = feature_key(f) else {
+            let why = match f["xpanelName"].as_str() {
+                None => "feature-not-carried: no feature here of that kind".to_owned(),
+                Some(k) => format!("feature-not-carried: no feature here is called {k}"),
+            };
+            report.not_carried("feature", name, Some(source), &why);
+            continue;
+        };
+        let here_on = !disabled_here.contains(&key);
+        let here = format!("{key} {}", if here_on { "on" } else { "off" });
+        if here_on == on {
+            report.same("feature", name, Some(source), &here);
+        } else {
+            report.converted(
+                "feature",
+                name,
+                Some(source),
+                &here,
+                "feature-plan: the plan chosen here sets it otherwise",
+            );
+        }
+    }
+}
+
+// ---- remote database hosts ----------------------------------------------------------------------
+
+/// The hosts other than this one the source let the account's database users connect from, as
+/// remote access entries here. The source server's own address becomes the account's address
+/// here. Every host (`%`), a host name and a pattern are never granted here and are named.
+pub(super) fn remote_hosts(
+    plan: &Value,
+    here: &str,
+    report: &mut Report,
+) -> Vec<DatabaseRemoteAccessEntry> {
+    let source_ips: BTreeSet<&str> = plan["account"]["sourceIps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut asked: Vec<(String, String)> = plan["remoteDbHosts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|h| (h.to_owned(), h.to_owned()))
+        .collect();
+    for user in plan["dbUsers"].as_array().into_iter().flatten() {
+        let name = user["name"].as_str().unwrap_or_default();
+        let hosts = user["hosts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(std::iter::once(&user["host"]))
+            .filter_map(Value::as_str);
+        asked.extend(hosts.map(|h| (format!("{name}@{h}"), h.to_owned())));
+    }
+    let now = crate::session::now_iso_utc();
+    let mut out: Vec<DatabaseRemoteAccessEntry> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (subject, raw) in asked {
+        let host = raw.trim().to_ascii_lowercase();
+        if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
+            || !seen.insert(subject.clone())
+        {
+            continue;
+        }
+        let entry = if host == "%" {
+            report.not_carried(
+                "database-user",
+                &subject,
+                Some(&raw),
+                "remote-mysql-any-host: this server never lets a database user connect from every host; add the hosts it needs in Remote Database Access",
+            );
+            continue;
+        } else if source_ips.contains(host.as_str()) {
+            report.converted(
+                "database-user",
+                &subject,
+                Some(&raw),
+                here,
+                "remote-mysql-own-address: the old server's own address is the account's address here",
+            );
+            here.to_owned()
+        } else {
+            match xpanel_os::db::assert_db_host(&host) {
+                Ok(h) => {
+                    report.same("database-user", &subject, Some(&raw), &h);
+                    h
+                }
+                Err(e) => {
+                    report.not_carried(
+                        "database-user",
+                        &subject,
+                        Some(&raw),
+                        &format!("remote-mysql-host-unusable: {}", e.message),
+                    );
+                    continue;
+                }
+            }
+        };
+        if out.iter().any(|e| e.host == entry) {
+            continue;
+        }
+        if out.len() >= 100 {
+            report.not_carried(
+                "database-user",
+                &subject,
+                Some(&raw),
+                "remote-mysql-too-many: an account here lets at most 100 hosts connect",
+            );
+            continue;
+        }
+        out.push(DatabaseRemoteAccessEntry {
+            host: entry,
+            comment: "Imported from the old server".to_owned(),
+            created_at: now.clone(),
+        });
+    }
+    out
+}
+
+// ---- site settings ------------------------------------------------------------------------------
+
+/// The PHP settings a site set at the source (`domains[].phpIni`) that a site may set here,
+/// added to its PHP settings, each checked on its own; every other one is named.
+pub(super) fn php_ini(php: &mut PhpSettings, domain: &Value, report: &mut Report) {
+    let name = domain["name"].as_str().unwrap_or_default();
+    for (key, raw) in domain["phpIni"].as_object().into_iter().flatten() {
+        let subject = format!("{name} {key}");
+        let value = raw.as_str().unwrap_or_default();
+        if php.ini.len() >= xpanel_os::validate::MAX_INI_ENTRIES && !php.ini.contains_key(key) {
+            report.not_carried(
+                "php-setting",
+                &subject,
+                Some(value),
+                "php-setting-not-carried: a site sets at most 64 PHP settings here",
+            );
+            continue;
+        }
+        let one = BTreeMap::from([(key.clone(), value.to_owned())]);
+        match xpanel_os::validate::sanitize_php_ini(&one, None) {
+            Ok(clean) => {
+                let here = clean.get(key).cloned().unwrap_or_default();
+                if here == value {
+                    report.same("php-setting", &subject, Some(value), &here);
+                } else {
+                    report.converted(
+                        "php-setting",
+                        &subject,
+                        Some(value),
+                        &here,
+                        "php-setting-converted: written in this server's form",
+                    );
+                }
+                php.ini.extend(clean);
+            }
+            Err(e) => report.not_carried(
+                "php-setting",
+                &subject,
+                Some(value),
+                &format!("php-setting-not-carried: {}", e.message),
+            ),
+        }
+    }
+}
+
+/// Custom web server settings of each site (`domains[].nginxInclude`, `apacheInclude`): this
+/// server applies no site's own web server text, so each is named and kept in the result for
+/// review.
+pub(super) fn web_config(plan: &Value, report: &mut Report) -> Vec<Value> {
+    let mut out = Vec::new();
+    for d in plan["domains"].as_array().into_iter().flatten() {
+        let name = d["name"].as_str().unwrap_or_default();
+        for (key, server) in [("nginxInclude", "nginx"), ("apacheInclude", "apache")] {
+            let Some(text) = d[key].as_str().filter(|t| !t.trim().is_empty()) else {
+                continue;
+            };
+            report.not_carried(
+                "web-config",
+                &format!("{name} {server}"),
+                None,
+                "web-config-not-imported: a site's own web server settings are not applied here; the text is kept in the import for review",
+            );
+            out.push(json!({ "domain": name, "server": server, "text": text }));
+        }
+    }
+    out
+}
+
+// ---- mail settings ------------------------------------------------------------------------------
+
+/// The account's spam settings (`spam`, in the fields Spam Filters saves) as its spam policy.
+pub(super) fn spam(
+    store: &StateStore,
+    account_id: &str,
+    plan: &Value,
+    report: &mut Report,
+    opts: &MutationOptions,
+) -> xpanel_core::Result<()> {
+    let Some(change) = plan["spam"].as_object() else {
+        return Ok(());
+    };
+    let mut rec = match account_settings(&account_defaults(), change) {
+        Ok(rec) => rec,
+        Err(why) => {
+            report.not_carried(
+                "spam",
+                "spam settings",
+                None,
+                &format!("spam-not-carried: {why}"),
+            );
+            return Ok(());
+        }
+    };
+    rec["scope"] = json!("account");
+    rec["accountId"] = json!(account_id);
+    rec["updatedAt"] = json!(crate::session::now_iso_utc());
+    let ctx = context(store)?;
+    let saved = store.update_mail_routing(opts, |routing| {
+        let before = routing.clone();
+        let list = routing.spam_policies.get_or_insert_with(Vec::new);
+        list.retain(|r| !(r["scope"] == "account" && r["accountId"] == account_id));
+        list.push(rec.clone());
+        check_change(&ctx, &records(&before), &records(routing))
+    });
+    match saved {
+        Ok(()) => report.converted(
+            "spam",
+            "spam settings",
+            None,
+            "account spam settings",
+            "spam-carried: saved as the account's Spam Filters settings",
+        ),
+        Err(e) => report.not_carried(
+            "spam",
+            "spam settings",
+            None,
+            &format!("spam-not-carried: {}", e.message),
+        ),
+    }
+    Ok(())
+}
+
+/// Where the account's cron jobs mail their output (`cronMailto`, the crontab's `MAILTO`): an
+/// address mails every run's output, as cron does; an empty one mails nothing.
+pub(super) fn cron_mailto(
+    store: &StateStore,
+    account_id: &str,
+    plan: &Value,
+    report: &mut Report,
+) -> xpanel_core::Result<()> {
+    let Some(raw) = plan["cronMailto"].as_str() else {
+        return Ok(());
+    };
+    let mailto = match crate::cron_mailto_value(Some(&json!(raw))) {
+        Ok(m) => m,
+        Err(e) => {
+            report.not_carried(
+                "cron",
+                "MAILTO",
+                Some(raw),
+                &format!("cron-mailto-not-carried: {}", e.message),
+            );
+            return Ok(());
+        }
+    };
+    let mode = if mailto.is_null() { "never" } else { "always" };
+    store.server_settings().write_json(
+        &format!("cron/mailto/{account_id}.json"),
+        &json!({ "mailto": mailto, "mode": mode, "updatedAt": crate::session::now_iso_utc() }),
+    )?;
+    let here = mailto.as_str().unwrap_or("no mail");
+    report.converted(
+        "cron",
+        "MAILTO",
+        Some(raw),
+        here,
+        &format!("cron-mailto: Cron email {mode}"),
+    );
+    Ok(())
+}
+
+/// One cPanel filter test (`filter.yaml` `rules[]`: `part`, `match`, `val`) as a condition here.
+fn cpanel_condition(r: &Value) -> Result<Value, String> {
+    let part = r["part"].as_str().unwrap_or_default().trim();
+    let value = r["val"].as_str().unwrap_or_default();
+    let header = |name: &str| json!({ "field": "header", "headerName": name });
+    let mut cond = match part {
+        "$header_from:" => json!({ "field": "from" }),
+        "$header_to:" => json!({ "field": "to" }),
+        "$header_subject:" => json!({ "field": "subject" }),
+        "$message_body" => json!({ "field": "body" }),
+        "$message_size" => json!({ "field": "size" }),
+        "$reply_address:" => header("Reply-To"),
+        p if p.starts_with("$header_") && p.ends_with(':') => header(&p[8..p.len() - 1]),
+        p if p.starts_with("$h_") && p.ends_with(':') => header(&p[3..p.len() - 1]),
+        _ => return Err(format!("the test of {part} has no counterpart here")),
+    };
+    // A glob here (`:matches`) needs its own `*`, `?` and `\` quoted.
+    let literal: String = value
+        .chars()
+        .flat_map(|c| {
+            matches!(c, '\\' | '*' | '?')
+                .then_some('\\')
+                .into_iter()
+                .chain([c])
+        })
+        .collect();
+    let size = cond["field"] == "size";
+    let (comparator, text) = match r["match"].as_str().unwrap_or_default() {
+        "contains" if !size => ("contains", value.to_owned()),
+        "is" | "equals" if !size => ("is", value.to_owned()),
+        "begins" if !size => ("matches", format!("{literal}*")),
+        "ends" if !size => ("matches", format!("*{literal}")),
+        "is above" | "above" if size => ("over", value.to_owned()),
+        "is below" | "below" if size => ("under", value.to_owned()),
+        "matches" => return Err("a regular expression test has no counterpart here".to_owned()),
+        m if m.starts_with("does not") || m.starts_with("is not") => {
+            return Err(format!("the test \"{m}\" has no counterpart here"));
+        }
+        m => return Err(format!("the test \"{m}\" is not read here")),
+    };
+    cond["comparator"] = json!(comparator);
+    cond["value"] = json!(text);
+    Ok(cond)
+}
+
+/// One cPanel filter action (`actions[]`: `action`, `dest`) as an action here.
+fn cpanel_action(a: &Value) -> Result<Value, String> {
+    let dest = a["dest"].as_str().unwrap_or_default().trim();
+    Ok(match a["action"].as_str().unwrap_or_default() {
+        "save" if dest == "/dev/null" => json!({ "type": "discard" }),
+        "save" if dest.is_empty() || dest.eq_ignore_ascii_case("inbox") => {
+            json!({ "type": "keep" })
+        }
+        "save" => {
+            // A Maildir++ folder `.Name` (or `.Parent.Child`) below the mailbox.
+            let folder = dest
+                .rsplit('/')
+                .next()
+                .and_then(|f| f.strip_prefix('.'))
+                .filter(|f| !f.is_empty())
+                .ok_or_else(|| format!("the folder {dest} is not one of the mailbox's"))?;
+            json!({ "type": "fileinto", "target": folder })
+        }
+        "deliver" => json!({ "type": "redirect", "target": dest }),
+        "fail" => json!({
+            "type": "reject",
+            "target": if dest.is_empty() { "This address does not accept the message." } else { dest },
+        }),
+        "finish" => json!({ "type": "stop" }),
+        "pipe" => return Err("a filter that runs a program is never imported".to_owned()),
+        other => return Err(format!("the action \"{other}\" is not read here")),
+    })
+}
+
+/// A cPanel filter (`format` `cpanel`: `name`, `enabled`, `rules`, `actions`) as a rule in the
+/// form Email Filters saves. A filter that links its tests with both `and` and `or` has no
+/// counterpart here.
+pub(super) fn cpanel_rule(f: &Value) -> Result<Map<String, Value>, String> {
+    let tests = f["rules"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let links: BTreeSet<&str> = tests
+        .iter()
+        .take(tests.len().saturating_sub(1))
+        .map(|r| r["opt"].as_str().unwrap_or("and"))
+        .collect();
+    if links.len() > 1 {
+        return Err(
+            "a filter that links its tests with both and and or has no counterpart here".to_owned(),
+        );
+    }
+    let conditions = tests
+        .iter()
+        .map(cpanel_condition)
+        .collect::<Result<Vec<_>, _>>()?;
+    let actions = f["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(cpanel_action)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut rule = Map::new();
+    rule.insert("name".to_owned(), f["name"].clone());
+    rule.insert("enabled".to_owned(), json!(f["enabled"] != false));
+    rule.insert("matchAll".to_owned(), json!(!links.contains("or")));
+    rule.insert("conditions".to_owned(), json!(conditions));
+    rule.insert("actions".to_owned(), json!(actions));
+    Ok(rule)
+}
+
+/// The account's mail filters (`mailFilters[]`: `mailbox` or null for every mailbox of the
+/// account, `format`, `name`): a cPanel filter becomes a rule here; a filter in another form,
+/// or one that has no counterpart here, is named and its source text kept in the result.
+pub(super) fn mail_filters(
+    store: &StateStore,
+    account_id: &str,
+    plan: &Value,
+    report: &mut Report,
+) -> xpanel_core::Result<Vec<Value>> {
+    let mut kept = Vec::new();
+    let mut rules = Vec::new();
+    for f in plan["mailFilters"].as_array().into_iter().flatten() {
+        let mailbox = f["mailbox"].as_str().map(str::to_ascii_lowercase);
+        let name = f["name"].as_str().unwrap_or_default();
+        let subject = format!("{} {name}", mailbox.as_deref().unwrap_or("account"));
+        let rule = match f["format"].as_str() {
+            Some("cpanel") => cpanel_rule(f),
+            Some(other) => Err(format!("a {other} filter is not translated here")),
+            None => Err("the filter names no format".to_owned()),
+        };
+        match rule {
+            Ok(rule) => rules.push((subject, mailbox, rule)),
+            Err(why) => {
+                report.not_carried(
+                    "mail-filter",
+                    &subject,
+                    None,
+                    &format!("filter-not-imported: {why}; the source is kept in the import"),
+                );
+                kept.push(json!({ "mailbox": mailbox, "name": name, "source": f }));
+            }
+        }
+    }
+    let planned: Vec<(Option<String>, Map<String, Value>)> = rules
+        .iter()
+        .map(|(_, m, r)| (m.clone(), r.clone()))
+        .collect();
+    let saved = crate::mail_filters::import(store, account_id, &planned)?;
+    for ((subject, _, rule), outcome) in rules.into_iter().zip(saved) {
+        match outcome {
+            Ok(()) => report.converted(
+                "mail-filter",
+                &subject,
+                None,
+                rule["name"].as_str().unwrap_or_default(),
+                "filter-translated: saved as an Email Filters rule",
+            ),
+            Err(why) => {
+                report.not_carried(
+                    "mail-filter",
+                    &subject,
+                    None,
+                    &format!("filter-not-imported: {why}; the source is kept in the import"),
+                );
+                kept.push(json!({ "name": rule["name"], "source": rule }));
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// The account's mailing lists (`mailingLists[]`, in the fields a new list takes).
+pub(super) fn mailing_lists(
+    store: &StateStore,
+    account_id: &str,
+    plan: &Value,
+    report: &mut Report,
+    opts: &MutationOptions,
+) -> xpanel_core::Result<()> {
+    let lists: Vec<Value> = plan["mailingLists"].as_array().cloned().unwrap_or_default();
+    let saved = crate::mail_routing::lists_import(store, account_id, &lists, opts)?;
+    for (list, outcome) in lists.iter().zip(saved) {
+        let subject = list["address"].as_str().unwrap_or_default();
+        let members = list["members"].as_array().map_or(0, Vec::len).to_string();
+        match outcome {
+            Ok(()) => report.same("mailing-list", subject, Some(&members), &members),
+            Err(why) => report.not_carried(
+                "mailing-list",
+                subject,
+                Some(&members),
+                &format!("mailing-list-not-imported: {why}"),
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// The Git repositories of the home the source listed (`gitRepositories[]`: `path` below the
+/// home), listed in Git Version Control here; the files come with the home.
+pub(super) fn git_repositories(
+    store: &StateStore,
+    account_id: &str,
+    plan: &Value,
+    report: &mut Report,
+    opts: &MutationOptions,
+) {
+    for repo in plan["gitRepositories"].as_array().into_iter().flatten() {
+        let path = repo["path"].as_str().unwrap_or_default();
+        let subject = format!("git {path}");
+        match crate::account_git::change(
+            store,
+            account_id,
+            "register",
+            &json!({ "path": path }),
+            opts,
+        ) {
+            Ok(_) => report.same("app", &subject, Some(path), path),
+            Err(e) => report.not_carried(
+                "app",
+                &subject,
+                Some(path),
+                &format!("git-not-listed: {}", e.message),
+            ),
+        }
+    }
+}
+
+/// What the import names and does not carry: signed zones' keys, this month's bandwidth, the
+/// applications the source ran.
+pub(super) fn not_carried(plan: &Value, report: &mut Report) {
+    for z in plan["dnssec"].as_array().into_iter().flatten() {
+        if z["signed"] == true {
+            report.not_carried(
+                "zone",
+                z["zone"].as_str().unwrap_or_default(),
+                Some("signed"),
+                "dnssec-keys-not-imported: the zone is served unsigned here; remove its DS record at the registrar, or sign it here and publish the new DS",
+            );
+        }
+    }
+    if let Some(mb) = plan["account"]["bandwidthUsedMb"].as_u64() {
+        report.not_carried(
+            "bandwidth",
+            "this month",
+            Some(&mb.to_string()),
+            "bandwidth-not-seeded: this month's use is counted from the move",
+        );
+    }
+    for app in plan["applications"].as_array().into_iter().flatten() {
+        report.not_carried(
+            "app",
+            app["name"].as_str().unwrap_or_default(),
+            app["kind"].as_str(),
+            "app-not-carried: its files are in the home; set it up again in Application Manager",
+        );
+    }
+}
+
+/// The source's webmail data (`webmail[]`: `mailbox`, `contacts` as vCard text, `identities`,
+/// `settings`) into each mailbox's address book and identities, through the host.
+pub(super) async fn webmail(state: &crate::AppState, plan: &Value, report: &mut Report) {
+    for w in plan["webmail"].as_array().into_iter().flatten() {
+        let Some(mailbox) = w["mailbox"].as_str() else {
+            continue;
+        };
+        if let Some(vcard) = w["contacts"].as_str().filter(|t| !t.trim().is_empty()) {
+            let count = w["contactCount"].as_u64().map(|n| n.to_string());
+            let subject = format!("{mailbox} contacts");
+            let sent = state
+                .mailbox_op(
+                    None,
+                    "webmail.contacts.import",
+                    json!({ "mailbox": mailbox, "body": { "vcard": vcard } }),
+                )
+                .await;
+            match sent {
+                Ok(v) => report.converted(
+                    "webmail",
+                    &subject,
+                    count.as_deref(),
+                    &v["importedCount"].as_u64().unwrap_or(0).to_string(),
+                    "webmail-contacts: vCards in the mailbox's address book",
+                ),
+                Err(e) => report.not_carried(
+                    "webmail",
+                    &subject,
+                    count.as_deref(),
+                    &format!("webmail-contacts-not-imported: {}", e.message),
+                ),
+            }
+        }
+        for identity in w["identities"].as_array().into_iter().flatten() {
+            let email = identity["email"].as_str().unwrap_or(mailbox);
+            let subject = format!("{mailbox} identity {email}");
+            if !email.eq_ignore_ascii_case(mailbox) {
+                report.not_carried(
+                    "webmail",
+                    &subject,
+                    Some(email),
+                    "webmail-identity-other-address: an identity here sends as its own mailbox only",
+                );
+                continue;
+            }
+            let mut body = json!({ "email": mailbox });
+            for key in [
+                "displayName",
+                "replyTo",
+                "textSignature",
+                "htmlSignature",
+                "isDefault",
+            ] {
+                if let Some(v) = identity.get(key).filter(|v| !v.is_null()) {
+                    body[key] = v.clone();
+                }
+            }
+            let sent = state
+                .mailbox_op(
+                    None,
+                    "webmail.identities.create",
+                    json!({ "mailbox": mailbox, "body": body }),
+                )
+                .await;
+            match sent {
+                Ok(_) => report.same("webmail", &subject, Some(email), email),
+                Err(e) => report.not_carried(
+                    "webmail",
+                    &subject,
+                    Some(email),
+                    &format!("webmail-identity-not-imported: {}", e.message),
+                ),
+            }
+        }
+        if w["settings"].as_object().is_some_and(|s| !s.is_empty()) {
+            report.not_carried(
+                "webmail",
+                &format!("{mailbox} settings"),
+                None,
+                "webmail-settings-not-carried: this webmail keeps its own settings; each user sets them once",
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_shell_runs_jailed_and_a_refusing_shell_is_none() {
+        assert_eq!(shell_of("/bin/bash"), Some(ShellAccess::Jailed));
+        assert_eq!(
+            shell_of("/usr/local/cpanel/bin/jailshell"),
+            Some(ShellAccess::Jailed)
+        );
+        assert_eq!(shell_of("full"), Some(ShellAccess::Jailed));
+        assert_eq!(shell_of("/sbin/nologin"), Some(ShellAccess::None));
+        assert_eq!(shell_of("/bin/false"), Some(ShellAccess::None));
+        assert_eq!(
+            shell_of("/usr/local/cpanel/bin/noshell"),
+            Some(ShellAccess::None)
+        );
+        assert_eq!(shell_of("bash"), None);
+        let mut report = Report::new("bob");
+        let acc = json!({ "shell": "/bin/bash" });
+        assert_eq!(
+            shell(&acc, "bob", ShellAccess::None, &mut report),
+            ShellAccess::None
+        );
+        assert_eq!(
+            shell(&acc, "bob", ShellAccess::Jailed, &mut report),
+            ShellAccess::Jailed
+        );
+        let rows = serde_json::to_value(&report.rows).unwrap();
+        assert_eq!(rows[0]["state"], "not-carried");
+        assert_eq!(rows[1]["state"], "converted");
+        assert_eq!(rows[1]["xpanel"], "jailed");
+    }
+
+    #[test]
+    fn source_limits_set_a_new_plan_and_differences_become_account_limits() {
+        let acc = json!({
+            "diskQuotaMb": 500, "bandwidthMbMonth": "unlimited",
+            "resources": { "memoryMb": 2048, "cpuPercent": "fast" },
+            "caps": { "forwarders": 40, "phpWorkers": 8, "mailboxes": "unlimited" },
+            "defaultMailboxQuotaMb": 1024,
+        });
+        let source = source_limits(&acc);
+        assert!(!source.contains_key("cpuPercent"));
+        let mut resources = crate::default_resource_limits();
+        let mut caps = crate::default_plan_caps();
+        let mut quota = Limit::Bounded(1024);
+        set_limits(&mut resources, &mut caps, &mut quota, &source);
+        assert_eq!(resources.disk_mb, Limit::Bounded(500));
+        assert_eq!(resources.memory_mb, Limit::Bounded(2048));
+        assert_eq!(caps.forwarders, Limit::Bounded(40));
+        assert_eq!(caps.php_workers, Limit::Bounded(8));
+        // the mailbox default never passes the disk
+        assert_eq!(quota, Limit::Bounded(500));
+        let plan = Plan {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "basic".to_owned(),
+            owner_id: None,
+            feature_list_id: uuid::Uuid::new_v4().to_string(),
+            resources: resources.clone(),
+            caps: caps.clone(),
+            dedicated_ip: false,
+            shell: ShellAccess::None,
+            default_mailbox_quota_mb: quota,
+            enforce_bandwidth: None,
+            updated_at: None,
+            updated_by: None,
+        };
+        assert_eq!(overrides(&plan, &source), None);
+        let other = source_limits(&json!({ "diskQuotaMb": 900, "caps": { "forwarders": 40 } }));
+        let own = overrides(&plan, &other).unwrap();
+        assert_eq!(own.resources.unwrap()["diskMb"], Some(Limit::Bounded(900)));
+        assert_eq!(own.caps, None);
+        let mut report = Report::new("bob");
+        limit_rows(
+            &json!({ "limits": [
+                { "sourceName": "QUOTA", "sourceValue": "500", "xpanelName": "diskMb" },
+                { "sourceName": "MAXPOP", "sourceValue": "unlimited", "xpanelName": "mailboxes" },
+                { "sourceName": "MAXLST", "sourceValue": "12", "xpanelName": "mailingLists" },
+                { "sourceName": "MAX_EMAILACCT_QUOTA", "sourceValue": "2048", "xpanelName": null },
+            ] }),
+            &plan,
+            &mut report,
+        );
+        let rows = serde_json::to_value(&report.rows).unwrap();
+        assert_eq!(rows[0]["state"], "same");
+        assert_eq!(rows[1]["state"], "same");
+        assert_eq!(rows[2]["state"], "converted");
+        assert_eq!(rows[3]["state"], "not-carried");
+    }
+
+    #[test]
+    fn remote_hosts_keep_addresses_and_name_every_host_and_names() {
+        let plan = json!({
+            "account": { "sourceIps": ["203.0.113.5"] },
+            "remoteDbHosts": ["198.51.100.7", "%"],
+            "dbUsers": [
+                { "name": "bob_wp", "host": "localhost" },
+                { "name": "bob_app", "hosts": ["203.0.113.5", "10.0.0.0/255.0.0.0", "db.example.net", "10.1.%"] },
+            ],
+        });
+        let mut report = Report::new("bob");
+        let hosts: Vec<String> = remote_hosts(&plan, "192.0.2.10", &mut report)
+            .into_iter()
+            .map(|e| e.host)
+            .collect();
+        assert_eq!(hosts, ["198.51.100.7", "192.0.2.10", "10.0.0.0/255.0.0.0"]);
+        let rows = serde_json::to_value(&report.rows).unwrap();
+        let state_of = |subject: &str| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["subject"] == subject)
+                .map(|r| r["state"].clone())
+                .unwrap()
+        };
+        assert_eq!(state_of("%"), "not-carried");
+        assert_eq!(state_of("bob_app@203.0.113.5"), "converted");
+        assert_eq!(state_of("bob_app@db.example.net"), "not-carried");
+        assert_eq!(state_of("bob_app@10.1.%"), "not-carried");
+    }
+
+    #[test]
+    fn cpanel_filters_become_rules_or_say_why_not() {
+        let spam = json!({
+            "name": "spam", "enabled": 1,
+            "rules": [
+                { "part": "$header_subject:", "match": "begins", "val": "[SPAM*]", "opt": "or" },
+                { "part": "$h_X-Spam-Flag:", "match": "is", "val": "YES", "opt": "or" },
+            ],
+            "actions": [{ "action": "save", "dest": "/home/bob/mail/a.test/info/.Junk" }, { "action": "finish" }],
+        });
+        let rule = cpanel_rule(&spam).unwrap();
+        assert_eq!(rule["matchAll"], false);
+        assert_eq!(rule["conditions"][0]["comparator"], "matches");
+        assert_eq!(rule["conditions"][0]["value"], "[SPAM\\*]*");
+        assert_eq!(rule["conditions"][1]["headerName"], "X-Spam-Flag");
+        assert_eq!(
+            rule["actions"][0],
+            json!({ "type": "fileinto", "target": "Junk" })
+        );
+        assert_eq!(rule["actions"][1], json!({ "type": "stop" }));
+        let pipe = json!({ "name": "p", "rules": [], "actions": [{ "action": "pipe", "dest": "|/bin/sh" }] });
+        assert!(cpanel_rule(&pipe).unwrap_err().contains("runs a program"));
+        let mixed = json!({ "name": "m", "rules": [
+            { "part": "$header_from:", "match": "contains", "val": "a", "opt": "and" },
+            { "part": "$header_from:", "match": "contains", "val": "b", "opt": "or" },
+            { "part": "$header_from:", "match": "contains", "val": "c", "opt": "and" },
+        ], "actions": [{ "action": "save", "dest": "/dev/null" }] });
+        assert!(cpanel_rule(&mixed).is_err());
+        let regex = json!({ "name": "r", "rules": [
+            { "part": "$header_from:", "match": "matches", "val": "^a" },
+        ], "actions": [{ "action": "save", "dest": "/dev/null" }] });
+        assert!(cpanel_rule(&regex).is_err());
+    }
+
+    #[test]
+    fn rows_append_to_the_mapping_a_result_holds() {
+        let mut result = json!({ "mapping": [{ "kind": "account" }] });
+        let mut report = Report::new("bob");
+        report.same("domain", "a.test", Some("primary"), "primary");
+        report.append_to(&mut result);
+        assert_eq!(result["mapping"].as_array().unwrap().len(), 2);
+        assert_eq!(result["mapping"][1]["account"], "bob");
+    }
+}
