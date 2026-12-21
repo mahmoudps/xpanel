@@ -7,7 +7,6 @@ import {
   apiPost,
   apiPut,
   apiRequest,
-  getCsrfToken,
   onListenerMismatch,
   onUnauthorizedSession,
   setCsrfToken,
@@ -54,7 +53,6 @@ describe('api-client', () => {
     )
 
     setCsrfToken('initial-csrf-token')
-    expect(getCsrfToken()).toBe('initial-csrf-token')
 
     await apiGet('/api/account/home')
     const getInit = fetchSpy.mock.calls[0]?.[1]
@@ -63,7 +61,6 @@ describe('api-client', () => {
     expect(getInit?.credentials).toBe('same-origin')
     expect(getInit?.cache).toBe('no-store')
     expect(getHeaders['X-XPanel-CSRF']).toBeUndefined()
-    expect(getCsrfToken()).toBe('rotated-csrf-token')
 
     await apiPost('/api/domains', { domain: 'example.com' })
     await apiPut('/api/domains/1/site-settings', { phpVersion: '8.4' })

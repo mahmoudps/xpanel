@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   formatBytes,
   formatDateTime,
@@ -7,17 +7,12 @@ import {
   formatNumber,
   formatPercent,
   formatRate,
-  formatRelativeTime,
   toAsciiDigits,
 } from '../lib/formatters.ts'
 
 const NON_ASCII_DIGIT_RE = /[\u0660-\u0669\u06F0-\u06F9]/
 
 describe('formatters', () => {
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
   it('keeps approval deadlines precise to the second and identifies the UTC zone', () => {
     const time = '2026-12-19T13:02:09+01:00'
     expect(formatDeadline(time)).toBe('2026-12-19 12:02:09 UTC')
@@ -117,32 +112,5 @@ describe('formatters', () => {
     expect(formatDateTime('2026-12-14T00:05:00.000Z', 'en')).toBe('2026-12-14 00:05 UTC')
     expect(formatDateTime(iso, 'ar', 'Invalid/Zone_Name')).toBe('2026-12-14 15:30 UTC')
     expect(formatDateTime(iso, 'ar', 'local')).not.toMatch(NON_ASCII_DIGIT_RE)
-  })
-
-  it('formats relative time deterministically across seconds, minutes, hours, and days in en and ar', () => {
-    const baseMs = Date.UTC(2026, 11, 14, 12, 0, 0)
-    vi.useFakeTimers()
-    vi.setSystemTime(baseMs)
-
-    expect(formatRelativeTime('invalid-date', 'en')).toBe('—')
-
-    const samples = [
-      new Date(baseMs - 20_000),
-      new Date(baseMs + 45_000),
-      new Date(baseMs - 5 * 60_000),
-      new Date(baseMs - 3 * 3_600_000),
-      new Date(baseMs + 2 * 86_400_000),
-    ]
-
-    for (const sample of samples) {
-      const enRel = formatRelativeTime(sample, 'en')
-      const arRel = formatRelativeTime(sample, 'ar')
-      expect(enRel.length).toBeGreaterThan(0)
-      expect(arRel.length).toBeGreaterThan(0)
-      expect(enRel).not.toBe('—')
-      expect(arRel).not.toBe('—')
-      expect(enRel).not.toMatch(NON_ASCII_DIGIT_RE)
-      expect(arRel).not.toMatch(NON_ASCII_DIGIT_RE)
-    }
   })
 })

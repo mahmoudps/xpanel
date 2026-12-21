@@ -1,7 +1,6 @@
 {
   "common": {
     "discard": "Discard",
-    "appName": "xPanel",
     "save": "Save",
     "cancel": "Cancel",
     "close": "Close",
@@ -160,7 +159,6 @@
     "notFoundMessage": "The requested destination is not registered on this panel.",
     "returnHome": "Return to dashboard",
     "sessionExpired": "Your session expired. Please sign in again.",
-    "listenerMismatch": "This request belongs to a different panel listener.",
     "poweredBy": "Powered by xPanel",
     "questionsTitle": "Answer your security questions",
     "questionsSubtitle": "You have not signed in from this address before.",
@@ -236,15 +234,6 @@
     "liveProgressTitle": "Execution progress"
   },
   "workspace": {
-    "batchReady": "Foundation workspace route mounted cleanly behind canonical catalog authority.",
-    "templateLabel": "Template",
-    "capabilityStateLabel": "Capability posture",
-    "routeLabel": "Canonical route",
-    "sampleItemsTitle": "Registered workspace inventory",
-    "sampleItemColumn": "Resource",
-    "sampleScopeColumn": "Scope",
-    "sampleStatusColumn": "Status",
-    "sampleUpdatedColumn": "Observed",
     "viewMissing": "Registered workspace view \"{view}\" is missing from the surface registry."
   },
   "nav": {
