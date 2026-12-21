@@ -3766,6 +3766,39 @@ pub const PURE_FTPD_CONF_FILE_DIRECTIVES: [&str; 15] = [
     "MaxIdleTime",
 ];
 
+const PURE_FTPD_PUREDB_LINK: &str = "/etc/pure-ftpd/auth/50pure";
+/// FTP serves the host's default certificate: settings refuse plaintext-only FTP, and the store's
+/// certificates go to the mail services only.
+const PURE_FTPD_TLS_KEY: &str = xpanel_os::web::DEFAULT_TLS_KEY;
+const PURE_FTPD_TLS_CERT: &str = xpanel_os::web::DEFAULT_TLS_CERT;
+
+/// pure-ftpd's built-in certificate path, one file with the key and then the chain. Debian's
+/// wrapper has no option to name another.
+fn os_pure_ftpd_tls_pem(os_prof: &XpanelOsProfile) -> &'static str {
+    match os_prof.family {
+        OsFamily::Debian => "/etc/ssl/private/pure-ftpd.pem",
+        OsFamily::Rhel => "/etc/pki/pure-ftpd/pure-ftpd.pem",
+    }
+}
+
+/// Writes the key and the chain into pure-ftpd's certificate file, readable by root only.
+fn pure_ftpd_tls_pem_action(os_prof: &XpanelOsProfile) -> HostAction {
+    HostAction::Exec {
+        argv: [
+            "/bin/sh",
+            "-c",
+            "umask 077 && mkdir -p -- \"${3%/*}\" && cat -- \"$1\" \"$2\" > \"$3.new\" && mv -f -- \"$3.new\" \"$3\"",
+            "sh",
+            PURE_FTPD_TLS_KEY,
+            PURE_FTPD_TLS_CERT,
+            os_pure_ftpd_tls_pem(os_prof),
+        ]
+        .map(str::to_string)
+        .to_vec(),
+        run_as_user: None,
+    }
+}
+
 fn compile_ftp_stack(
     snapshot: &StateSnapshot,
     state_root: Option<&Path>,
@@ -3778,21 +3811,29 @@ fn compile_ftp_stack(
     let ftp = settings.ftp.as_ref();
     let anonymous = compile_ftp_anonymous(snapshot, state_root, ftp)?;
     let ext_auth = anonymous.is_some();
-    // pure-ftpd reads ExtAuth only at start: a change of it restarts the daemon, nothing else does.
-    let ext_auth_changed;
+    // pure-ftpd reads its options, its authentication methods and its certificate only at start, and
+    // the package starts it before xPanel configures it: any change to them restarts the daemon.
+    let mut start_changed = fs::read(PURE_FTPD_TLS_KEY)
+        .and_then(|mut pem| {
+            pem.extend(fs::read(PURE_FTPD_TLS_CERT)?);
+            Ok(pem)
+        })
+        .ok()
+        != fs::read(os_pure_ftpd_tls_pem(os_prof)).ok();
     let enabled = role_enabled && ftp.map(|f| f.enabled).unwrap_or(true);
     let directives = pure_ftpd_directives(ftp);
 
     if os_prof.family == OsFamily::Debian {
         for (k, v) in &directives {
-            files.push(root_file(
-                format!("{PURE_FTPD_CONF_DIR}/{k}"),
-                format!("{v}\n"),
-                0o644,
-            ));
+            let path = format!("{PURE_FTPD_CONF_DIR}/{k}");
+            let content = format!("{v}\n");
+            start_changed |= fs::read_to_string(&path).ok().as_deref() != Some(content.as_str());
+            files.push(root_file(path, content, 0o644));
         }
         let ext_conf = format!("{PURE_FTPD_CONF_DIR}/ExtAuth");
-        ext_auth_changed = fs::read_to_string(&ext_conf).ok().is_some() != ext_auth;
+        start_changed |= fs::read_to_string(&ext_conf).ok().is_some() != ext_auth;
+        start_changed |= fs::read_link(PURE_FTPD_PUREDB_LINK).ok()
+            != Some(std::path::PathBuf::from("../conf/PureDB"));
         if ext_auth {
             files.push(root_file(ext_conf, format!("{FTP_AUTH_SOCKET}\n"), 0o644));
         }
@@ -3801,7 +3842,7 @@ fn compile_ftp_stack(
                 "/usr/bin/ln".to_string(),
                 "-sfn".to_string(),
                 "../conf/PureDB".to_string(),
-                "/etc/pure-ftpd/auth/50pure".to_string(),
+                PURE_FTPD_PUREDB_LINK.to_string(),
             ],
             run_as_user: None,
         });
@@ -3834,9 +3875,8 @@ fn compile_ftp_stack(
         } else {
             conf
         };
-        ext_auth_changed = fs::read_to_string(PURE_FTPD_CONF_FILE)
-            .ok()
-            .is_some_and(|c| c.contains("\nExtAuth ") != ext_auth);
+        start_changed |=
+            fs::read_to_string(PURE_FTPD_CONF_FILE).ok().as_deref() != Some(conf.as_str());
         files.push(root_file(PURE_FTPD_CONF_FILE, conf, 0o644));
     }
 
@@ -3888,6 +3928,7 @@ fn compile_ftp_stack(
         argv: vec!["/usr/bin/pure-pw".to_string(), "mkdb".to_string()],
         run_as_user: None,
     });
+    post_actions.push(pure_ftpd_tls_pem_action(os_prof));
 
     // Sign-in and views are up before the daemon that hands sessions to them.
     if let Some((anon_files, units)) = anonymous {
@@ -3904,7 +3945,7 @@ fn compile_ftp_stack(
     }
     let ftp_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Ftp);
     if !ftp_unit.is_empty() {
-        if enabled && ext_auth_changed {
+        if enabled && start_changed {
             post_actions.push(HostAction::Systemd {
                 verb: "restart".to_string(),
                 unit: ftp_unit.to_string(),

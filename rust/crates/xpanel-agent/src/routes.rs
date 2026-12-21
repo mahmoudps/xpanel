@@ -1425,7 +1425,7 @@ async fn health_handler(
         &state.executor,
         state.db.as_ref(),
         files_ready,
-        state.os.family,
+        &state.os,
     )
     .await;
     let fenced = state.lifecycle.is_fenced();
