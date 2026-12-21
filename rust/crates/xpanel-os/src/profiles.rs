@@ -1378,13 +1378,80 @@ pub fn install_files(
         files.extend(suexec);
         Ok(files)
     } else {
-        let mut files = vec![root_file(
-            &profile.paths.apache_ports_conf,
-            &["# Managed by xPanel.", NO_LISTEN_NOTE[0], NO_LISTEN_NOTE[1]],
-        )?];
+        let mut files = vec![
+            debian_apache_main(profile)?,
+            root_file(
+                &profile.paths.apache_ports_conf,
+                &["# Managed by xPanel.", NO_LISTEN_NOTE[0], NO_LISTEN_NOTE[1]],
+            )?,
+        ];
         files.extend(suexec);
         Ok(files)
     }
+}
+
+/// Debian's Apache main configuration as the apache2 package ships it, without its comments: what
+/// xPanel's sites need is in it whatever the server held before (a panel's own file loads no
+/// `sites-enabled`).
+fn debian_apache_main(profile: &XpanelOsProfile) -> Result<RenderedFile> {
+    let dir = |path: &str| -> Result<String> {
+        Ok(assert_absolute_path(path)?
+            .trim_end_matches('/')
+            .to_string())
+    };
+    let root = dir(&profile.paths.apache_root)?;
+    let modules = dir(&profile.paths.apache_modules_conf)?;
+    let sites = dir(&profile.paths.apache_vhost_dir)?;
+    let ports = assert_absolute_path(&profile.paths.apache_ports_conf)?;
+    let lines = [
+        "# Managed by xPanel: Apache main configuration.".to_string(),
+        NO_LISTEN_NOTE[0].to_string(),
+        NO_LISTEN_NOTE[1].to_string(),
+        "DefaultRuntimeDir ${APACHE_RUN_DIR}".to_string(),
+        "PidFile ${APACHE_PID_FILE}".to_string(),
+        "Timeout 300".to_string(),
+        "KeepAlive On".to_string(),
+        "MaxKeepAliveRequests 100".to_string(),
+        "KeepAliveTimeout 5".to_string(),
+        "User ${APACHE_RUN_USER}".to_string(),
+        "Group ${APACHE_RUN_GROUP}".to_string(),
+        "HostnameLookups Off".to_string(),
+        "ErrorLog ${APACHE_LOG_DIR}/error.log".to_string(),
+        "LogLevel warn".to_string(),
+        format!("IncludeOptional {modules}/*.load"),
+        format!("IncludeOptional {modules}/*.conf"),
+        format!("Include {ports}"),
+        "<Directory />".to_string(),
+        "    Options FollowSymLinks".to_string(),
+        "    AllowOverride None".to_string(),
+        "    Require all denied".to_string(),
+        "</Directory>".to_string(),
+        "<Directory /usr/share>".to_string(),
+        "    AllowOverride None".to_string(),
+        "    Require all granted".to_string(),
+        "</Directory>".to_string(),
+        "<Directory /var/www/>".to_string(),
+        "    Options Indexes FollowSymLinks".to_string(),
+        "    AllowOverride None".to_string(),
+        "    Require all granted".to_string(),
+        "</Directory>".to_string(),
+        "AccessFileName .htaccess".to_string(),
+        "<FilesMatch \"^\\.ht\">".to_string(),
+        "    Require all denied".to_string(),
+        "</FilesMatch>".to_string(),
+        "LogFormat \"%v:%p %h %l %u %t \\\"%r\\\" %>s %O \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\"\" vhost_combined".to_string(),
+        "LogFormat \"%h %l %u %t \\\"%r\\\" %>s %O \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\"\" combined".to_string(),
+        "LogFormat \"%h %l %u %t \\\"%r\\\" %>s %O\" common".to_string(),
+        "LogFormat \"%{Referer}i -> %U\" referer".to_string(),
+        "LogFormat \"%{User-agent}i\" agent".to_string(),
+        format!("IncludeOptional {root}/conf-enabled/*.conf"),
+        format!("IncludeOptional {sites}/*.conf"),
+    ];
+    Ok(RenderedFile {
+        path: assert_absolute_path(&profile.paths.apache_main_conf)?.to_string(),
+        content: format!("{}\n", lines.join("\n")),
+        mode: 0o644,
+    })
 }
 
 pub fn install_warnings(

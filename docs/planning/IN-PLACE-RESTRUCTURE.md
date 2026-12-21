@@ -181,10 +181,13 @@ MariaDB 12.3.4, bind9, vsftpd, Roundcube, AWStats.
 | HC-70 | History | `history.log`, `stats.log` | account | none | drop: to the quarantine | - | - | hestiacp |
 
 Retired at cleanup: `/usr/local/hestia`; units `hestia`, `hestia-iptables`, `exim4` (and `exim4-base.timer`), `named`,
-`vsftpd`, `php8.5-fpm` pools of the sites; `/etc/exim4/domains`, `/etc/nginx/conf.d/domains`,
-`/etc/apache2/conf.d/domains`, `/etc/php/*/fpm/pool.d/<d>.conf`, `/etc/roundcube` (after HC-58); package sources
+`vsftpd`, `php8.5-fpm` pools of the sites; `/etc/exim4/domains`, everything in `/etc/nginx/conf.d` (the sites, the
+server IP's own site with its certificate in `/usr/local/hestia/ssl`, `main/`, the `.inc` files: xPanel's nginx reads
+every `conf.d/*.conf`), `/etc/apache2/conf.d` and the `hestia-*` Apache modules, `/etc/php/*/fpm/pool.d/<d>.conf`,
+`/etc/roundcube` (after HC-58); package sources
 `hestia.list`, `nginx.list`, `apache2.list`. Kept: `mariadb.list` (F7) and `php.list` (the same `ppa:ondrej/php`
-xPanel uses, `install.sh:246`).
+xPanel uses, `install.sh:246`). HestiaCP's own `apache2.conf` reads `conf.d` and no `sites-enabled`; xPanel writes
+the Debian one (`debian_apache_main`), as it writes `httpd.conf` on Enterprise Linux.
 
 ## 5. CyberPanel (3.0 build 22, Ubuntu 22.04)
 

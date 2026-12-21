@@ -351,6 +351,42 @@ mod tests {
     }
 
     #[test]
+    fn apache_on_every_apt_system_reads_xpanel_s_sites_whatever_main_file_was_there() {
+        let opts = InstallOptions {
+            engine: Engine::Apache,
+            php_versions: vec!["8.3".to_string()],
+            with_mail: false,
+            with_dns: false,
+            with_ftp: false,
+            apache_mpm: None,
+            with_mod_security: None,
+        };
+        for raw in [
+            "ID=ubuntu\nVERSION_ID=\"22.04\"\n",
+            "ID=ubuntu\nVERSION_ID=\"26.04\"\n",
+            "ID=debian\nVERSION_ID=\"13\"\n",
+        ] {
+            let p = release_profile(raw);
+            let files = install_files(&p, &opts, None).unwrap();
+            let main = files
+                .iter()
+                .find(|f| f.path == "/etc/apache2/apache2.conf")
+                .unwrap_or_else(|| panic!("{raw}"));
+            for line in [
+                "IncludeOptional /etc/apache2/mods-enabled/*.load\n",
+                "Include /etc/apache2/ports.conf\n",
+                "IncludeOptional /etc/apache2/conf-enabled/*.conf\n",
+                "IncludeOptional /etc/apache2/sites-enabled/*.conf\n",
+                "User ${APACHE_RUN_USER}\n",
+            ] {
+                assert!(main.content.contains(line), "{raw}: {line}");
+            }
+            assert!(!main.content.contains("conf.d"), "{raw}");
+            assert!(!main.content.contains("\nListen"), "{raw}");
+        }
+    }
+
+    #[test]
     fn mail_installs_on_every_apt_system_in_the_dovecot_syntax_it_ships() {
         let opts = InstallOptions {
             engine: Engine::Apache,

@@ -1143,7 +1143,8 @@ apply_os_configuration() {
   rm -rf -- "$handover"
   local apachectl=apache2ctl modules
   [[ "$OS_FAMILY" == "rhel" ]] && apachectl=httpd
-  "$apachectl" -t > /dev/null 2>&1 || die "Apache rejected its managed base configuration."
+  local checked
+  checked="$("$apachectl" -t 2>&1)" || die "Apache rejected its managed base configuration: $(grep -v -m2 '^\s*$' <<< "$checked" | tr '\n' ' ' | cut -c1-400)"
   if [[ "$APACHE_MPM" == "itk" ]]; then
     modules="$("$apachectl" -M 2> /dev/null)" || die "Apache could not list its modules."
     [[ "$modules" == *" mpm_itk_module "* ]] || die "Apache did not load mpm-itk."

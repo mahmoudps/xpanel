@@ -1160,6 +1160,60 @@ fn a_home_stays_on_its_own_filesystem_and_backups_are_named_by_their_account() {
 /// Plesk's web logs lie in `system/<domain>/logs` outside the home: they are renamed into the
 /// account first, and only then is the folder retired, as the webmail is once its data is carried.
 #[test]
+fn hestia_s_own_web_server_files_are_retired_and_the_web_servers_folders_stay() {
+    let f = facts(Panel::Hestia);
+    let fx = Fixture::new();
+    fx.file("/usr/local/hestia/conf/hestia.conf", "VERSION='1.10.11'\n")
+        .file(
+            "/etc/nginx/conf.d/192.0.2.11.conf",
+            "ssl_certificate /usr/local/hestia/ssl/certificate.crt;\n",
+        )
+        .file("/etc/nginx/conf.d/domains/a.test.conf", "")
+        .file("/etc/nginx/conf.d/main/status.conf", "")
+        .file("/etc/nginx/nginx.conf", "")
+        .file("/etc/apache2/conf.d/hestia-event.conf", "")
+        .file("/etc/apache2/mods-available/hestia-status.load", "")
+        .file("/etc/apache2/mods-enabled/hestia-status.load", "")
+        .file("/etc/apache2/mods-available/ssl.load", "")
+        .file("/etc/apache2/apache2.conf", "");
+    let database = LiveDatabase {
+        version: None,
+        datadir: None,
+        plugins: BTreeMap::new(),
+    };
+    let keep = Keep {
+        paths: Vec::new(),
+        logs: Vec::new(),
+        webmail: Vec::new(),
+        database_source: None,
+        openlitespeed: false,
+    };
+    let mut refusals = Vec::new();
+    let r = retired(&fx, f, true, &[], &database, &keep, &mut refusals).expect("retired");
+    assert!(refusals.is_empty(), "{refusals:?}");
+    for p in [
+        "/etc/nginx/conf.d/192.0.2.11.conf",
+        "/etc/nginx/conf.d/domains",
+        "/etc/nginx/conf.d/main",
+        "/etc/apache2/conf.d",
+        "/etc/apache2/mods-available/hestia-status.load",
+        "/etc/apache2/mods-enabled/hestia-status.load",
+    ] {
+        assert!(r.paths.contains(&PathBuf::from(p)), "{p} is retired");
+    }
+    // xPanel writes its own into these, and the web servers' own files stay.
+    for p in [
+        "/etc/nginx",
+        "/etc/nginx/conf.d",
+        "/etc/nginx/nginx.conf",
+        "/etc/apache2/apache2.conf",
+        "/etc/apache2/mods-available/ssl.load",
+    ] {
+        assert!(!r.paths.contains(&PathBuf::from(p)), "{p} stays");
+    }
+}
+
+#[test]
 fn a_folder_that_holds_web_logs_or_webmail_is_retired_after_them() {
     let f = facts(Panel::Plesk);
     let fx = Fixture::new();

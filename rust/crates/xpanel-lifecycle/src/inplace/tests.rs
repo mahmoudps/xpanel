@@ -217,6 +217,12 @@ impl Fixture {
                 self.adoption_program(command, job, rest)
             }
             ["systemctl", "daemon-reload"] => ok(""),
+            ["apt-get", "-y", "-q", "install", names @ ..] => {
+                for n in names {
+                    self.installed.borrow_mut().insert((*n).into(), "1".into());
+                }
+                ok("")
+            }
             ["systemctl", verb, unit] => {
                 let mut units = self.units.borrow_mut();
                 let u = units.entry((*unit).to_owned()).or_insert(Unit {
@@ -242,6 +248,21 @@ impl Fixture {
                 }
                 ok("")
             }
+            ["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\n"] => ok(self
+                .installed
+                .borrow()
+                .keys()
+                .map(|n| format!("ii \t{n}\n"))
+                .collect::<String>()),
+            // `bind9.service` is an alias of `named.service`, as BIND's package makes it.
+            ["systemctl", "show", "--property=Id", "--value", unit] => ok(format!(
+                "{}\n",
+                if *unit == "bind9.service" {
+                    "named.service"
+                } else {
+                    unit
+                }
+            )),
             ["dpkg-query", "-W", _, names @ ..] => {
                 let installed = self.installed.borrow();
                 let mut out = String::new();
@@ -262,13 +283,29 @@ impl Fixture {
                 }
                 ok("")
             }
-            ["env", _, "apt-get", "-y", "-q", "remove", names @ ..] => {
+            [
+                "env",
+                _,
+                "apt-get",
+                "-y",
+                "-q",
+                "remove" | "purge",
+                names @ ..,
+            ] => {
                 for n in names {
                     self.installed.borrow_mut().remove(*n);
                 }
                 ok("")
             }
-            ["env", _, "dpkg", "-i", "--force-confold", files @ ..] => {
+            [
+                "env",
+                _,
+                "dpkg",
+                "-i",
+                "--force-confold",
+                "--force-confmiss",
+                files @ ..,
+            ] => {
                 for f in files {
                     let name = Path::new(f)
                         .file_name()
@@ -649,6 +686,7 @@ impl Parts for Fake {
         );
         w("etc/nginx/conf.d/xpanel.conf", "server { listen 2083; }\n");
         w("etc/nginx/nginx.conf", "events {} # xpanel\n");
+        crate::inplace::system::run_ok(host, &["apt-get", "-y", "-q", "install", "postfix"])?;
         let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap();
         w(
             "etc/passwd",
@@ -1198,6 +1236,7 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
         "dpkg",
         "-i",
         "--force-confold",
+        "--force-confmiss",
         &deb,
     ]);
     for unit in [
@@ -1240,6 +1279,31 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
             .map(String::as_str),
         Some("5.36-1")
     );
+    // The install's own package goes with its settings files before the old panel's comes back;
+    // the database server's stays.
+    let purge = host.index(&[
+        "env",
+        "DEBIAN_FRONTEND=noninteractive",
+        "apt-get",
+        "-y",
+        "-q",
+        "purge",
+        "postfix",
+    ]);
+    assert!(
+        purge
+            < host.index(&[
+                "env",
+                "DEBIAN_FRONTEND=noninteractive",
+                "dpkg",
+                "-i",
+                "--force-confold",
+                "--force-confmiss",
+                &deb
+            ])
+    );
+    assert!(!host.installed.borrow().contains_key("postfix"));
+    assert!(host.installed.borrow().contains_key("MariaDB-server"));
 
     // The moved database is put back under its old name as the adoption's own put-back does it
     // (G5): its character set, each definition under its SQL mode, the grants off the new name.
@@ -1305,6 +1369,41 @@ fn moved_database() -> DatabaseMove {
             host: "localhost".into(),
         }],
     }
+}
+
+#[test]
+fn an_alias_is_recorded_only_where_its_unit_is_not() {
+    let host = Fixture::new();
+    let dir = Path::new("/var/backups/xpanel-inplace/units");
+    super::system::private_dir(&host, dir).unwrap();
+    let names = |n: &[&str]| n.iter().map(|u| (*u).to_owned()).collect::<Vec<_>>();
+    let recorded = |n: &[&str]| -> Vec<String> {
+        super::snapshot::record_units(&host, dir, &names(n))
+            .unwrap()
+            .into_iter()
+            .map(|s| s.unit)
+            .collect()
+    };
+    assert_eq!(
+        recorded(&["bind9.service", "named.service", "exim4.service"]),
+        ["named.service", "exim4.service"]
+    );
+    assert_eq!(recorded(&["bind9.service"]), ["bind9.service"]);
+}
+
+#[test]
+fn the_package_list_never_reads_as_empty() {
+    let host = Fixture::new();
+    host.installed.borrow_mut().clear();
+    let err = super::system::Packager::Apt.records(&host).unwrap_err();
+    assert!(err.to_string().contains("INPLACE_PACKAGES_UNREAD"), "{err}");
+    host.installed
+        .borrow_mut()
+        .insert("postfix".into(), "1".into());
+    assert_eq!(
+        super::system::Packager::Apt.records(&host).unwrap(),
+        [("postfix".to_owned(), true)]
+    );
 }
 
 #[test]

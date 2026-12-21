@@ -30,8 +30,13 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/usr/local/hestia",
         "/usr/local/vesta",
         "/etc/hestiacp",
-        "/etc/nginx/conf.d/domains",
-        "/etc/apache2/conf.d/domains",
+        // Its sites, its IP's own site (with its certificate in /usr/local/hestia) and its
+        // settings files: xPanel's nginx reads every `conf.d/*.conf`, and its Apache no
+        // `conf.d`.
+        "/etc/nginx/conf.d/*",
+        "/etc/apache2/conf.d",
+        "/etc/apache2/mods-enabled/hestia-*",
+        "/etc/apache2/mods-available/hestia-*",
         "/etc/fail2ban",
         "/etc/profile.d/hestia.sh",
         "/etc/profile.d/vesta.sh",

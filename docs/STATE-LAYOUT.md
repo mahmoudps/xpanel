@@ -258,6 +258,10 @@ another account cannot list it. Each service loads every account through one inc
 | `/etc/nginx/conf.d/xpanel-accounts.conf` | `include /etc/xpanel/accounts/*/nginx/*.conf;` |
 | `xpanel-accounts.conf` in the Apache site folder (`/etc/apache2/sites-enabled` or `/etc/httpd/conf.d`) | `IncludeOptional …/*/apache/site-*.conf`, then `…/*/apache/wild-*.conf`: exact names before wildcard names |
 
+Apache's main file is xPanel's on every system (`/etc/apache2/apache2.conf`, `/etc/httpd/conf/httpd.conf`), written
+by the installer: on Debian and Ubuntu it is the distribution's own without its comments, so its site folder is read
+whatever the server held before, a panel's file that reads no `sites-enabled` included.
+
 Apache gives a request with an unbound host name to the first virtual host of the address: the default host in
 `000-xpanel-base.conf`, which sorts before `xpanel-accounts.conf`. PHP-FPM units (`--fpm-config`), the calendar units
 (`LoadCredential`), application and container units (`EnvironmentFile`) and the PHP-FPM configuration tests name the

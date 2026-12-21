@@ -603,6 +603,18 @@ pub fn unit_state(host: &dyn Host, unit: &str) -> Result<UnitState> {
     })
 }
 
+/// The unit a name stands for: itself, or the unit it is an alias of (`bind9.service` of
+/// `named.service`).
+pub fn unit_id(host: &dyn Host, unit: &str) -> Result<String> {
+    valid_unit(unit)?;
+    let out = run_ok(
+        host,
+        &["systemctl", "show", "--property=Id", "--value", unit],
+    )?;
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    Ok(if id.is_empty() { unit.to_owned() } else { id })
+}
+
 /// The system's package tool, by `ID` of `/etc/os-release`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Packager {
@@ -629,6 +641,44 @@ impl Packager {
             Packager::Apt => "deb",
             Packager::Dnf => "rpm",
         }
+    }
+
+    /// Every package the package database holds by name, with whether it is installed: `false`
+    /// is a Debian package of which only its settings files are left. Fails rather than answer
+    /// with nothing, since the rollback removes each package this list lacks.
+    pub fn records(self, host: &dyn Host) -> Result<Vec<(String, bool)>> {
+        let argv: &[&str] = match self {
+            Packager::Apt => &["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\n"],
+            Packager::Dnf => &["rpm", "-qa", "--qf", "ii \t%{NAME}\n"],
+        };
+        let out = run_ok(host, argv)?;
+        let mut records: Vec<(String, bool)> = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some((status, name)) = line.split_once('\t') else {
+                continue;
+            };
+            // The second letter of the status is the state: not installed, settings files only,
+            // installed, half-installed ...
+            let installed = match status.chars().nth(1) {
+                Some('n') | None => continue,
+                Some('c') => false,
+                Some(_) => true,
+            };
+            if valid_package(name).is_ok() {
+                match records.iter_mut().find(|(n, _)| n == name) {
+                    Some(r) => r.1 |= installed,
+                    None => records.push((name.to_owned(), installed)),
+                }
+            }
+        }
+        if !records.iter().any(|(_, installed)| *installed) {
+            return Err(LifecycleError::prerequisite(
+                "INPLACE_PACKAGES_UNREAD",
+                "the package database lists no installed package",
+            ));
+        }
+        records.sort();
+        Ok(records)
     }
 
     /// The installed ones of `names`, each with the exact version to fetch again.
@@ -692,6 +742,16 @@ impl Packager {
     }
 
     pub fn remove(self, host: &dyn Host, names: &[String]) -> Result<()> {
+        self.take_away(host, names, "remove")
+    }
+
+    /// Removes packages with their settings files (`dpkg --purge`); dnf removes them as
+    /// [`Packager::remove`] does.
+    pub fn purge(self, host: &dyn Host, names: &[String]) -> Result<()> {
+        self.take_away(host, names, "purge")
+    }
+
+    fn take_away(self, host: &dyn Host, names: &[String], verb: &'static str) -> Result<()> {
         if names.is_empty() {
             return Ok(());
         }
@@ -702,7 +762,7 @@ impl Packager {
                 "apt-get",
                 "-y",
                 "-q",
-                "remove",
+                verb,
             ],
             Packager::Dnf => vec![
                 "dnf",
@@ -767,7 +827,8 @@ impl Packager {
     }
 
     /// Installs package files (server paths) again, older versions included, keeping the settings
-    /// files that are there.
+    /// files that are there and laying the package's own back where the run moved them aside: the
+    /// quarantine's put-back then sets those aside and moves the old panel's own back.
     pub fn reinstall(self, host: &dyn Host, files: &[PathBuf]) -> Result<()> {
         if files.is_empty() {
             return Ok(());
@@ -783,6 +844,7 @@ impl Packager {
                 "dpkg",
                 "-i",
                 "--force-confold",
+                "--force-confmiss",
             ],
             Packager::Dnf => vec!["rpm", "-Uvh", "--replacepkgs", "--oldpackage"],
         };

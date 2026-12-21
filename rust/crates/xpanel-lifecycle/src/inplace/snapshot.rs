@@ -1,5 +1,6 @@
 //! The run's snapshot in `/var/backups/xpanel-inplace/<run>/` (0700, files 0600): the settings
-//! archive, the units' states, the package files of every package the cutover removes, the owners
+//! archive, the units' states, the packages the server holds, the package files of every package
+//! the cutover removes, the owners
 //! of every adopted tree and of every other file a source account owns on a local filesystem.
 //! Never a home, a mail folder or a database's data (18.4).
 
@@ -14,13 +15,15 @@ use super::journal::SnapshotFile;
 use super::model::Host;
 use super::system::{
     IDENTITY_FILES, Packager, UnitState, exists, local_mounts, move_path, outermost, private_dir,
-    quarantine_target, run_ok, sha256_file, unique, unit_state, walk, walk_pruned, write_private,
+    quarantine_target, run_ok, sha256_file, unique, unit_id, unit_state, walk, walk_pruned,
+    write_private,
 };
 use crate::error::{LifecycleError, Result};
 
 pub const ARCHIVE: &str = "config.tar.zst";
 pub const UNITS: &str = "units.json";
 pub const PACKAGES: &str = "packages";
+pub const INSTALLED: &str = "installed.tsv";
 pub const OWNERS: &str = "owners.tsv";
 pub const MANIFEST: &str = "manifest.sha256";
 
@@ -190,11 +193,16 @@ pub fn restore(host: &dyn Host, dir: &Path, run: &str, paths: &[PathBuf]) -> Res
     Ok(())
 }
 
+/// Records each unit's state. An alias of another unit of the list is left out: it follows its
+/// unit, and systemd enables no alias by its own name once its unit file is gone.
 pub fn record_units(host: &dyn Host, dir: &Path, units: &[String]) -> Result<Vec<UnitState>> {
-    let states = units
-        .iter()
-        .map(|u| unit_state(host, u))
-        .collect::<Result<Vec<_>>>()?;
+    let mut states = Vec::new();
+    for u in units {
+        let id = unit_id(host, u)?;
+        if id == *u || !units.contains(&id) {
+            states.push(unit_state(host, u)?);
+        }
+    }
     let text = serde_json::to_vec_pretty(&states).map_err(LifecycleError::json_with(UNITS))?;
     write_private(&host.path(&dir.join(UNITS)), &text)?;
     Ok(states)
@@ -203,6 +211,37 @@ pub fn record_units(host: &dyn Host, dir: &Path, units: &[String]) -> Result<Vec
 pub fn units(host: &dyn Host, dir: &Path) -> Result<Vec<UnitState>> {
     let bytes = fs::read(host.path(&dir.join(UNITS))).map_err(io(format!("read {UNITS}")))?;
     serde_json::from_slice(&bytes).map_err(LifecycleError::json_with(UNITS))
+}
+
+/// Records every package the server holds (`installed.tsv`: its name, then `installed` or
+/// `settings` for one of which only its settings files are left), so the rollback can take away
+/// what the run installed.
+pub fn record_packages(host: &dyn Host, dir: &Path, packager: Packager) -> Result<usize> {
+    let records = packager.records(host)?;
+    let text: String = records
+        .iter()
+        .map(|(n, i)| format!("{n}\t{}\n", if *i { "installed" } else { "settings" }))
+        .collect();
+    write_private(&host.path(&dir.join(INSTALLED)), text.as_bytes())?;
+    Ok(records.len())
+}
+
+/// The packages `installed.tsv` records, as [`Packager::records`] gives them.
+pub fn recorded_packages(host: &dyn Host, dir: &Path) -> Result<Vec<(String, bool)>> {
+    let text = fs::read_to_string(host.path(&dir.join(INSTALLED)))
+        .map_err(io(format!("read {INSTALLED}")))?;
+    let records: Vec<(String, bool)> = text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(n, state)| (n.to_owned(), state == "installed"))
+        .collect();
+    if !records.iter().any(|(_, installed)| *installed) {
+        return Err(LifecycleError::attention(
+            "INPLACE_PACKAGES_UNREAD",
+            format!("{INSTALLED} of the snapshot lists no installed package"),
+        ));
+    }
+    Ok(records)
 }
 
 /// Fetches each package at its installed version into `packages/`.

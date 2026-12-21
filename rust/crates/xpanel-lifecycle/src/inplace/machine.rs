@@ -822,6 +822,7 @@ impl<'a> Engine<'a> {
                 .filter_map(|c| c.split_once('='))
                 .map(|(n, v)| (n.to_owned(), v.to_owned()))
                 .collect();
+            snapshot::record_packages(host, dir, planner.packager()?)?;
             snapshot::fetch_packages(host, dir, planner.packager()?, &cached)?;
             to_json(&packages).map(Some)
         })?;

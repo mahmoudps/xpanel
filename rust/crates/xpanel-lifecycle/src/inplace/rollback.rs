@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use super::machine::Engine;
 use super::model::Pass;
 use super::model::{DatabaseMove, Phase, RunState, StepState, Undo};
+use super::panels::{glob_match, stack};
 use super::system::{
     XPANEL_PATHS, XPANEL_START, exists, is_database_unit, move_path, quarantine_target, run_ok,
     sql, unique, unit_state, valid_unit,
@@ -283,5 +284,29 @@ fn remove_install(engine: &Engine<'_>) -> Result<()> {
             set_aside(engine, &path)?;
         }
     }
-    run_ok(host, &["systemctl", "daemon-reload"]).map(|_| ())
+    run_ok(host, &["systemctl", "daemon-reload"])?;
+    remove_installed(engine)
+}
+
+/// Takes away each package the run installed, as the snapshot's package list shows: with its
+/// settings files where the server held no trace of it, else as it was left. The old panel's
+/// packages then install again where xPanel's servers held their place (Postfix for Exim,
+/// Pure-FTPd for vsftpd). The database server's packages stay: it runs through the rollback.
+fn remove_installed(engine: &Engine<'_>) -> Result<()> {
+    let host = engine.host;
+    let before = snapshot::recorded_packages(host, &engine.ctx.snapshot)?;
+    let packager = engine.planner().packager()?;
+    let (mut purge, mut remove) = (Vec::new(), Vec::new());
+    for (name, installed) in packager.records(host)? {
+        if !installed || stack::KEPT_PACKAGES.iter().any(|g| glob_match(g, &name)) {
+            continue;
+        }
+        match before.iter().find(|(n, _)| *n == name) {
+            Some((_, true)) => {}
+            Some((_, false)) => remove.push(name),
+            None => purge.push(name),
+        }
+    }
+    packager.remove(host, &remove)?;
+    packager.purge(host, &purge)
 }
