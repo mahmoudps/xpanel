@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use super::journal::{Journal, RunOptions, RunRow, plan_json};
 use super::model::Pass;
 use super::model::{
-    Account, Check, CheckState, Host, MappingState, PanelFacts, Phase, Plan, RunState, StepState,
-    Undo,
+    Account, Check, CheckState, Host, Mapping, MappingState, PanelFacts, Phase, Plan, RunState,
+    StepState, Undo,
 };
 use super::parts::{Adoption, AdoptionList, Parts, RunCtx};
 use super::system::{
@@ -139,6 +139,8 @@ pub enum Act<'p> {
     Install,
     Adopt(&'p Account, Adoption),
     StartUnits,
+    /// The adopted account into xPanel's state, once its services run.
+    State(&'p Account),
 }
 
 /// What the plan says the run does, read the same way by a run, its resume and a dry run.
@@ -513,6 +515,15 @@ impl Planner<'_> {
             undo: Undo::None,
             act: Act::StartUnits,
         });
+        for (account, _) in adoptions {
+            steps.push(Planned {
+                name: format!("state {}", account.user),
+                undo: Undo::State {
+                    account: account.user.clone(),
+                },
+                act: Act::State(account),
+            });
+        }
         Ok(steps)
     }
 
@@ -604,10 +615,29 @@ fn check_change(host: &dyn Host, account: &Account, changes: &[Adoption]) -> Res
                     return Err(invalid());
                 }
             }
-            Undo::Install => return Err(invalid()),
+            Undo::Install | Undo::State { .. } => return Err(invalid()),
         }
     }
     Ok(())
+}
+
+/// The mapping report with the rows each account's import gave: a row of the report for the same
+/// item stays as it is, taking the import's note when it has none and both say the same; every
+/// other row of the import joins the report.
+pub fn with_import_rows(mut rows: Vec<Mapping>, imported: Vec<Mapping>) -> Vec<Mapping> {
+    for m in imported {
+        let same_item =
+            |r: &&mut Mapping| r.account == m.account && r.kind == m.kind && r.subject == m.subject;
+        match rows.iter_mut().find(same_item) {
+            Some(r) => {
+                if r.note.is_none() && r.state == m.state {
+                    r.note = m.note;
+                }
+            }
+            None => rows.push(m),
+        }
+    }
+    rows
 }
 
 /// The checks of a pass against the `before` pass: an answer that differs fails, a check that was
@@ -959,7 +989,22 @@ impl<'a> Engine<'a> {
                 }
                 Ok(None)
             }
+            Act::State(account) => {
+                let rows = self.parts.state(host, &self.ctx, &self.run.plan, account)?;
+                to_json(&rows).map(Some)
+            }
         }
+    }
+
+    /// The mapping rows the accounts' imports gave, as their `state` steps recorded them.
+    fn imported_rows(&self) -> Result<Vec<Mapping>> {
+        let mut out = Vec::new();
+        for s in self.journal.steps(self.id())? {
+            if s.state == StepState::Done && matches!(s.undo, Undo::State { .. }) {
+                out.extend(from_json::<Vec<Mapping>>(s.detail.as_deref())?);
+            }
+        }
+        Ok(out)
     }
 
     fn verify(&self) -> Result<()> {
@@ -991,7 +1036,10 @@ impl<'a> Engine<'a> {
             .map(|c| format!("{} {}", c.kind, c.subject))
             .collect();
         if pass != Pass::BeforeAgain {
-            let rows = self.parts.mapping(self.host, &self.run.plan)?;
+            let rows = with_import_rows(
+                self.parts.mapping(self.host, &self.run.plan)?,
+                self.imported_rows()?,
+            );
             self.journal.save_mapping(self.id(), pass, &rows)?;
             failures.extend(
                 rows.iter()
@@ -1303,5 +1351,60 @@ mod tests {
         );
         assert!(valid_run_id(id).is_ok());
         assert!(valid_run_id("../etc").is_err());
+    }
+
+    fn row(kind: &str, subject: &str, state: MappingState, note: Option<&str>) -> Mapping {
+        Mapping {
+            account: "bob".into(),
+            kind: kind.into(),
+            subject: subject.into(),
+            source: None,
+            xpanel: None,
+            state,
+            note: note.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn the_imports_rows_join_the_report_without_overriding_what_the_servers_show() {
+        let live = vec![
+            row("database", "bob_wp", MappingState::Converted, None),
+            row("limit", "MAXPOP", MappingState::Same, Some("read here")),
+            row("domain", "a.test", MappingState::Same, None),
+        ];
+        let imported = vec![
+            row(
+                "database",
+                "bob_wp",
+                MappingState::Converted,
+                Some("database-renamed: names here start with the account name"),
+            ),
+            row("limit", "MAXPOP", MappingState::Same, Some("import note")),
+            row(
+                "domain",
+                "a.test",
+                MappingState::NotCarried,
+                Some("not here"),
+            ),
+            row("owner", "root", MappingState::Same, None),
+        ];
+        let rows = with_import_rows(live, imported);
+        let notes: Vec<(&str, MappingState, Option<&str>)> = rows
+            .iter()
+            .map(|r| (r.kind.as_str(), r.state, r.note.as_deref()))
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                (
+                    "database",
+                    MappingState::Converted,
+                    Some("database-renamed: names here start with the account name")
+                ),
+                ("limit", MappingState::Same, Some("read here")),
+                ("domain", MappingState::Same, None),
+                ("owner", MappingState::Same, None),
+            ]
+        );
     }
 }

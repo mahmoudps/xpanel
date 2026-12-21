@@ -781,6 +781,11 @@ pub fn router() -> Router<AppState> {
             "/api/server/inplace/runs/{id}/cleanup",
             post(crate::inplace_migration::cleanup),
         )
+        .route(
+            "/api/server/inplace/runs/{id}/accounts/{user}",
+            put(crate::inplace_migration::account_put)
+                .delete(crate::inplace_migration::account_delete),
+        )
         .route("/api/server/cluster", get(server_cluster_get))
         .route(
             "/api/server/cluster/{*rest}",

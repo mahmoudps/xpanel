@@ -210,3 +210,120 @@ async fn act(
         .await;
     Ok(json_response(res?))
 }
+
+/// The caller of an account's state routes: the engine, which runs `xwhmapi` as root on this
+/// server. No session or token reaches them.
+async fn engine_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    method: &Method,
+    id: &str,
+    user: &str,
+) -> Result<CallerContext, ApiError> {
+    let path = format!("{RUNS}/{id}/accounts/{user}");
+    let caller = require_root_admin(
+        state,
+        headers,
+        meta.as_deref(),
+        method,
+        &path,
+        "server.inplace.write",
+    )
+    .await?;
+    if !caller.cli_peer || !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "only this server's own command line, as root, does this",
+        ));
+    }
+    run_id(id)?;
+    Ok(caller)
+}
+
+/// `PUT /api/server/inplace/runs/{id}/accounts/{user}`: puts the account the run adopted into
+/// xPanel's state through the import (`uid`, `home`, and `read`, the reader's plan file), applies
+/// it to the host and runs the import's host steps without its restore. Answers the account's
+/// import record with its mapping (`result.mapping`). Once the account is in state, the same
+/// request answers the record as it is.
+pub(crate) async fn account_put(
+    State(state): State<AppState>,
+    Path((id, user)): Path<(String, String)>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = engine_caller(&state, &headers, meta, &Method::PUT, &id, &user).await?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(&parsed, &["uid", "home", "read"], "the account's state")?;
+    let store = state.store.clone();
+    let (run, name) = (id.clone(), user.clone());
+    let found = tokio::task::spawn_blocking(move || {
+        crate::cpanel_imports::inplace::find(&store, &run, &name)
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "the import records are busy"))?
+    .map_err(ApiError::from_xpanel)?;
+    if let Some(rec) = found.filter(|r| r["state"] == "imported") {
+        return Ok(json_response(json!({ "cpanelImport": rec })));
+    }
+    let res = state
+        .store_mutate(
+            &caller,
+            "transfers.inplace_imports.import",
+            json!({ "run": id, "user": user, "body": parsed }),
+        )
+        .await;
+    let res = match res {
+        Ok(res) => res,
+        Err(err) => {
+            // The account may be in state while the host did not apply it: the next request goes on.
+            if let Some(rec) = crate::cpanel_imports::inplace::find(&state.store, &id, &user)
+                .ok()
+                .flatten()
+                && let Some(rid) = rec["id"].as_str()
+            {
+                crate::cpanel_imports::stop(rid);
+            }
+            return Err(err);
+        }
+    };
+    let rec = &res["cpanelImport"];
+    if rec["state"] == "imported" {
+        return Ok(json_response(json!({ "cpanelImport": rec })));
+    }
+    let rid = rec["id"].as_str().unwrap_or_default().to_owned();
+    let webmail = res["resumed"] != true;
+    match crate::cpanel_imports::inplace::finish(&state, &caller, &rid, webmail).await {
+        Ok(done) => Ok(json_response(json!({ "cpanelImport": done }))),
+        Err(err) => {
+            crate::cpanel_imports::stop(&rid);
+            Err(err)
+        }
+    }
+}
+
+/// `DELETE /api/server/inplace/runs/{id}/accounts/{user}`: takes the account the run put into
+/// xPanel's state out of it again, as the run's rollback does. Its files, mail and databases stay
+/// where they are; the host stops serving the account as xPanel's. Without such an account
+/// nothing changes.
+pub(crate) async fn account_delete(
+    State(state): State<AppState>,
+    Path((id, user)): Path<(String, String)>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = engine_caller(&state, &headers, meta, &Method::DELETE, &id, &user).await?;
+    if !body.is_empty() {
+        no_fields(&body)?;
+    }
+    let res = state
+        .store_mutate(
+            &caller,
+            "transfers.inplace_imports.forget",
+            json!({ "run": id, "user": user }),
+        )
+        .await?;
+    Ok(json_response(res))
+}

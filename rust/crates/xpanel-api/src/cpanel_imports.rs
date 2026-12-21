@@ -219,14 +219,18 @@ fn project(rec: &Value) -> Value {
 }
 
 /// The records for the transfer workspace, newest first. An archive read or restore that no
-/// longer runs in this process (the API restarted) is recorded as failed, never left pending.
+/// longer runs in this process (the API restarted) is recorded as failed, never left pending. An
+/// in-place migration's records are its run's: the run goes on with them and shows them.
 pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
     let _guard = DOC_LOCK.lock().map_err(|_| {
         XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
     })?;
     let mut imports = read_all(store)?;
     let mut changed = false;
-    for rec in &mut imports {
+    for rec in imports
+        .iter_mut()
+        .filter(|r| r["origin"] != inplace::ORIGIN)
+    {
         // After dispatch a lost response cannot tell us whether extraction started.
         if rec["state"] == "syncing" && !rec["id"].as_str().is_some_and(running) {
             rec["state"] = json!("imported");
@@ -263,9 +267,10 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
     let mut out: Vec<Value> = imports
         .iter()
         .filter(|rec| {
-            !rec["createdAccountId"]
-                .as_str()
-                .is_some_and(|id| held.contains_key(id))
+            rec["origin"] != inplace::ORIGIN
+                && !rec["createdAccountId"]
+                    .as_str()
+                    .is_some_and(|id| held.contains_key(id))
         })
         .map(project)
         .collect();
@@ -393,6 +398,7 @@ pub(crate) fn create(
     )
 }
 
+pub(crate) mod inplace;
 pub(crate) mod source_plan;
 
 /// The cPanel users one SSH fetch takes: `cpanelUser` with an optional `targetUsername`, or a
@@ -980,6 +986,8 @@ fn unknown_native_hash() -> xpanel_core::Result<String> {
 
 /// `transfers.cpanel_imports.import`: saves the reviewed account. Nothing is kept when a step
 /// fails; the host applies the account after this returns, then the agent restores the archive.
+/// An account an in-place migration adopted ([`inplace`]) keeps the uid and home base its record
+/// names, and its databases are the ones already on this server.
 pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
     let id = params["id"].as_str().unwrap_or_default().to_owned();
     let body = &params["body"];
@@ -1024,6 +1032,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     cleanup::select(&mut rec["plan"], body)?;
     mail::select(&mut rec["plan"], body)?;
     let plan = rec["plan"].clone();
+    let adopted = inplace::adopted(rec)?;
     if let Some(c) = conflicts(store, &id, &plan)?.first() {
         return Err(unchanged(
             ErrorCode::PreconditionFailed,
@@ -1068,30 +1077,31 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let own_limits = (from_source && created.plan.is_none())
         .then(|| carry::overrides(&chosen_plan, &carry::source_limits(acc)))
         .flatten();
-    let made = store.create_account(
-        &NewAccount {
-            username: username.clone(),
-            primary_domain: primary.clone(),
-            plan_id: plan_id.to_owned(),
-            owner_id: owner.id.clone(),
-            contact_email: acc["contactEmail"]
-                .as_str()
-                .map_or_else(|| format!("{username}@{primary}"), str::to_owned),
-            ipv4: crate::resolve_create_ipv4(store, &json!({}), None, plan_id)?,
-            ipv6: None,
-            extra_ips: None,
-            shell,
-            home_base: None,
-            php: php_for(
-                store,
-                &params["_observedPhp"],
-                list_ref(&plan["domains"])
-                    .find(|d| d["name"] == primary.as_str())
-                    .and_then(|d| d["phpVersion"].as_str()),
-            ),
-        },
-        &opts,
-    );
+    let new_account = NewAccount {
+        username: username.clone(),
+        primary_domain: primary.clone(),
+        plan_id: plan_id.to_owned(),
+        owner_id: owner.id.clone(),
+        contact_email: acc["contactEmail"]
+            .as_str()
+            .map_or_else(|| format!("{username}@{primary}"), str::to_owned),
+        ipv4: crate::resolve_create_ipv4(store, &json!({}), None, plan_id)?,
+        ipv6: None,
+        extra_ips: None,
+        shell,
+        home_base: adopted.as_ref().map(|a| a.home_base.clone()),
+        php: php_for(
+            store,
+            &params["_observedPhp"],
+            list_ref(&plan["domains"])
+                .find(|d| d["name"] == primary.as_str())
+                .and_then(|d| d["phpVersion"].as_str()),
+        ),
+    };
+    let made = match &adopted {
+        Some(a) => store.create_account_with_uid(&new_account, a.uid, &opts),
+        None => store.create_account(&new_account, &opts),
+    };
     let (account, _) = made.inspect_err(|_| drop_created())?;
     if source_name == username {
         report.same("account", &source_name, Some(&source_name), &username);
@@ -1104,7 +1114,15 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             "account-renamed: this server gives the account another name",
         );
     }
-    let built = build(store, &account, &plan, params, own_limits, report);
+    let built = build(
+        store,
+        &account,
+        &plan,
+        params,
+        own_limits,
+        report,
+        adopted.is_some(),
+    );
     let summary = match built {
         Ok(s) => s,
         Err(mut e) => {
@@ -1440,6 +1458,8 @@ fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
     read["plan"]["phpInstallable"] = json!(installable);
 }
 
+/// `adopted`: the account's databases and their users are the ones on this server already, so
+/// their names are not checked as free.
 fn build(
     store: &StateStore,
     account: &xpanel_state::StoredAccount,
@@ -1447,6 +1467,7 @@ fn build(
     params: &Value,
     own_limits: Option<xpanel_state::AccountLimits>,
     mut report: carry::Report,
+    adopted: bool,
 ) -> xpanel_core::Result<Value> {
     let opts = MutationOptions::default();
     let mut account = account.clone();
@@ -1580,7 +1601,13 @@ fn build(
     }
     // Each name the review settled is checked once more against the server.
     let held = &params["_mariadbNames"];
-    let free = crate::server_databases::assert_kept_name_free;
+    let free = |held: &Value, kind: &str, name: &str| {
+        if adopted {
+            Ok(())
+        } else {
+            crate::server_databases::assert_kept_name_free(held, kind, name)
+        }
+    };
     let mut databases = BTreeMap::new();
     for db in list(&plan["databases"]) {
         let name = db["name"].as_str().unwrap_or_default();

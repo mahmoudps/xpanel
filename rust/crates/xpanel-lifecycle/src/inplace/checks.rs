@@ -26,7 +26,7 @@ const RCUBE_MAX_BYTES: u64 = 256 << 20;
 /// xPanel's own sign-in to its database server, as its installer writes it.
 const XPANEL_DB_SIGN_IN: &str = "--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf";
 
-const XWHMAPI: &str = "/usr/local/bin/xwhmapi";
+pub(super) const XWHMAPI: &str = "/usr/local/bin/xwhmapi";
 const XUAPI: &str = "/usr/local/bin/xuapi";
 
 /// The portals and the port each answers on.

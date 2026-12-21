@@ -1301,7 +1301,7 @@ once. `status`, `plan` and `detect` take no lock.
    `.xpanel-inplace-quarantine/` at its mount point). Conflicting packages are removed, xPanel is installed
    (`install.sh --new-install` with the roles the panel served; an existing MariaDB data folder is kept, as the
    installer already does), and every account is adopted (18.4). Services start in order: databases, DNS, mail,
-   PHP and web, then xPanel's portals.
+   PHP and web, then xPanel's portals. Last, each adopted account is put into xPanel's state (18.4.2).
 4. **Verify**: the `after` pass. xPanel on 2083, xWHM on 2087 and xMail on 2096 answer their health routes; each
    site answers as before over HTTP and HTTPS with a certificate valid for its name; each database answers and its
    users' grants are there; each zone resolves on the server's address; SMTP and IMAP answer and Dovecot finds each
@@ -1390,7 +1390,8 @@ once. `status`, `plan` and `detect` take no lock.
   No dump is taken: a server may have no backup and no room for a second copy (owner, 2026-12-21). A rollback
   therefore never downgrades the database server: it keeps the newer server and the old panel connects to it, and
   the plan says so. Another engine (MySQL 8, whose data folder MariaDB cannot open) is a refusal that names the
-  server-to-server move, which needs no room on this server. Database users keep their hashes and plugins.
+  server-to-server move, which needs no room on this server. Database users keep their hashes and plugins when
+  xPanel can set them again (native and `ed25519`, 18.4.2).
 - **Passwords** stay as their hashes where `HashScheme::kept`; every other one is named and set again. Plesk stores
   mailbox passwords only encrypted with the server's key (no hash on disk), so they fall in the second group unless
   the owner decides otherwise (IN-PLACE-RESTRUCTURE.md, G11).
@@ -1430,9 +1431,52 @@ files under 1 MiB that name the old home, with `from` and `to`); `filesystems` (
 `backups` and `logs` (the account's archives and web logs, with their sizes). A test applies the edits to a fixture
 home and compares the result with what the copy writes from the same account's backup.
 
+### 18.4.2 Into xPanel's state
+
+Once the services run, the cutover's `state <user>` step makes each adopted account exist in xPanel's state. It runs
+`xwhmapi PUT /api/server/inplace/runs/<run>/accounts/<user> uid:=<uid> home=<home> read:=@-` with the job's user,
+uid and home, the reader's plan and unmapped items on standard input (never in the arguments). While the API that
+`start-units` started is not answering yet, or fails, the call is made again for up to 90 seconds; a refusal ends
+the step at once. The route answers
+only this server's own command line as root (the CLI socket, in person); a session, a token or a team member is
+refused, and it is left out of the public API contract.
+
+- **The record.** An import record of origin `inplace` (`transfers/cpanel-imports.json`), named by the run and the
+  user, with no upload and no archive. The transfer workspace does not list it. It goes through the same import
+  as an uploaded archive (`planFromSource`, cleanup none, mail routing when the plan has any): plan, feature list,
+  reseller, account, domains, zones, mailboxes, forwarders, databases, their users and grants, and the rest of the
+  plan, then the agent's apply.
+- **The uid.** The account is saved with the uid and gid the adoption gave it, and its home base is the folder of
+  the job's home. The state's uid allocator records the number and moves its next number past it. A number outside
+  `20000..=60000`, allocated to another account, or held in `/etc/passwd` by another user is refused (`409`, or
+  `400` for the range), and nothing is saved.
+- **No restore.** The files, mail and databases are already where xPanel keeps them, so the import restores nothing:
+  no archive is opened and the database names the import keeps are not checked against the server's. After the
+  apply it applies the leech protection, carries the webmail contacts, suspends an account suspended at the source,
+  and completes the record with the import's per-item mapping (`result.mapping`).
+- **The reconcile.** The agent's apply leaves what the adoption made as it is: an existing user with the same uid and
+  gid is kept (only its shell and home in `/etc/passwd` change when they differ); the home, `public_html`, `tmp`,
+  `logs` and `mail` get xPanel's owner and mode one by one, never their contents; nothing is copied, written or
+  removed in the home (a mailbox's folder and `.dovecot.sieve` only when its filters are saved); databases
+  and their users are made only when missing (`IF NOT EXISTS`), each user keeps its stored hash, and nothing is
+  dropped or emptied. A database user whose hash is not native or `ed25519` gets a new password, which the review
+  names (`passwordResetRequired`).
+- **Resume.** A step done is not run again. A record already imported answers at once; one whose account exists but
+  whose host steps stopped finishes them (without carrying the webmail contacts again); one with no account is
+  imported again from the start.
+- **The report.** The step keeps the import's mapping rows, named by the plan's account. At each check they join the
+  mapping report: a row for the same account, kind and subject that the servers gave stays as it is (taking the
+  import's note when it has none and both agree); every other import row is added.
+- **Undo.** `Undo::State` runs before the undo of any adoption change: when the state holds the account,
+  `xwhmapi DELETE /api/server/inplace/runs/<run>/accounts/<user>` takes it and its panel login out of the state and
+  removes the record, leaving its files, mail and databases where they are. A state that never held it is left as
+  it is. The plan, feature list and reseller the import made stay in the state until the installer's own files are
+  removed by the rest of the rollback.
+
 ### 18.5 Rollback
 
-`rollback` (and the automatic one) reads the run's steps newest first and runs each `Undo`: xPanel's units stop and
+`rollback` (and the automatic one) reads the run's steps newest first and runs each `Undo`: each adopted account
+leaves xPanel's state (18.4.2); xPanel's units stop and
 are disabled and what its installer added is removed; the cached packages are installed again; settings and
 identity files come back from the snapshot archive (the database server's packages stay, 18.4); renamed trees are renamed back and given back to their owners;
 the old panel's units are enabled and started as the snapshot recorded them. The `before` probes are then taken
@@ -1454,6 +1498,8 @@ answer it cannot read is `503`, never an empty list. Root only, with the audit o
 | `POST .../{id}/verify` | The checks again, as a host job. |
 | `POST .../{id}/rollback` | A host job; refused (`409`) when the run can no longer be rolled back. |
 | `POST .../{id}/cleanup` | `{"dryRun": true}` lists what goes and changes nothing; `{"dryRun": false}` is a host job, refused (`409`) when cleanup is not possible. |
+| `PUT .../{id}/accounts/{user}` | The engine's own step (18.4.2): this server's command line as root only, never the view. |
+| `DELETE .../{id}/accounts/{user}` | Its undo: the account out of xPanel's state, its data left as it lies. |
 
 A job's command runs as its own transient unit (`systemd-run --wait`, named `inplace-migration-<action>-<id>`, not
 `xpanel-*`), so a rollback that stops xPanel and the agent does not stop it; the job then checks the run's state in
@@ -1470,7 +1516,7 @@ installer option. Each part's tests run against fixture trees and a stand-in `Ho
 panel (test servers) is the qualification; until it is recorded here the engine is not offered for a server of
 your own without a machine snapshot.
 
-Not built yet: the cutover step that makes each adopted account exist in xPanel's state (an import record of origin
-`inplace` from the reader's plan, with the job's uid recorded in the uid allocator, and the import's host steps
-without its restore of files, mail and databases). Until it is, the `after` mapping finds no account and the run
-rolls back.
+The `state <user>` step (18.4.2) is tested with the engine's stand-ins, the route's operations against a state
+folder, and the agent's compiled actions for an adopted account; it has not run on a lab server. Open: a certificate
+the account had is not bound by the step (the account's AutoSSL issues one); a database user with a hash that is
+neither native nor `ed25519` gets a new password, so its site's settings need the new one.

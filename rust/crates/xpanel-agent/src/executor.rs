@@ -1118,26 +1118,10 @@ impl LinuxHostExecutor {
                         "EnsureUser requires valid account identity, home, and shell",
                     ));
                 }
-                if let Some((existing_uid, existing_gid, existing_home, existing_shell)) =
-                    lookup_passwd_user(name)
-                {
-                    if existing_uid != *uid || existing_gid != *gid {
-                        return Err(xpanel_err(
-                            ErrorCode::Conflict,
-                            format!(
-                                "user {name} exists with {existing_uid}:{existing_gid} (expected {uid}:{gid})"
-                            ),
-                        ));
-                    }
-                    let mut argv = vec!["/usr/sbin/usermod".to_string()];
-                    if existing_shell != *shell {
-                        argv.extend(["-s".to_string(), shell.clone()]);
-                    }
-                    if existing_home != *home {
-                        argv.extend(["-d".to_string(), home.clone()]);
-                    }
-                    if argv.len() > 1 {
-                        argv.push(name.clone());
+                if let Some(existing) = lookup_passwd_user(name) {
+                    if let Some(argv) =
+                        existing_user_change(name, *uid, *gid, home, shell, &existing)?
+                    {
                         let res = self.run_command(&argv).await?;
                         if !res.ok {
                             return Err(xpanel_err(
@@ -1379,6 +1363,39 @@ fn lookup_uid(name: &str) -> Option<u32> {
     lookup_passwd_user(name).map(|(uid, ..)| uid)
 }
 
+/// The `usermod` that gives the existing user `name` (`existing`: its uid, gid, home and shell)
+/// the shell and home xPanel saved, or None when both already match. Only the passwd entry
+/// changes, never a file: an adopted user keeps its home tree as it is. A user with another uid or
+/// gid is refused, since its files belong to someone else.
+fn existing_user_change(
+    name: &str,
+    uid: u32,
+    gid: u32,
+    home: &str,
+    shell: &str,
+    existing: &(u32, u32, String, String),
+) -> Result<Option<Vec<String>>> {
+    let (existing_uid, existing_gid, existing_home, existing_shell) = existing;
+    if *existing_uid != uid || *existing_gid != gid {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("user {name} exists with {existing_uid}:{existing_gid} (expected {uid}:{gid})"),
+        ));
+    }
+    let mut argv = vec!["/usr/sbin/usermod".to_string()];
+    if existing_shell != shell {
+        argv.extend(["-s".to_string(), shell.to_string()]);
+    }
+    if existing_home != home {
+        argv.extend(["-d".to_string(), home.to_string()]);
+    }
+    if argv.len() == 1 {
+        return Ok(None);
+    }
+    argv.push(name.to_string());
+    Ok(Some(argv))
+}
+
 /// The user's uid, gid, home and shell.
 fn lookup_passwd_user(name: &str) -> Option<(u32, u32, String, String)> {
     let content = fs::read_to_string("/etc/passwd").ok()?;
@@ -1435,6 +1452,53 @@ fn account_umask(cmd: &mut Command, argv: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::LinuxHostExecutor;
+
+    #[test]
+    fn an_existing_user_with_its_own_uid_and_gid_is_kept_and_only_its_passwd_entry_changes() {
+        let adopted = (
+            45_678,
+            45_678,
+            "/srv/home/bob".to_string(),
+            "/usr/sbin/nologin".to_string(),
+        );
+        let same = super::existing_user_change(
+            "bob",
+            45_678,
+            45_678,
+            "/srv/home/bob",
+            "/usr/sbin/nologin",
+            &adopted,
+        );
+        assert_eq!(same.unwrap(), None);
+        let shell = super::existing_user_change(
+            "bob",
+            45_678,
+            45_678,
+            "/srv/home/bob",
+            "/usr/local/bin/xpanel-jail-shell",
+            &adopted,
+        );
+        assert_eq!(
+            shell.unwrap().unwrap(),
+            [
+                "/usr/sbin/usermod",
+                "-s",
+                "/usr/local/bin/xpanel-jail-shell",
+                "bob"
+            ]
+        );
+        for (uid, gid) in [(45_679, 45_678), (45_678, 45_679)] {
+            let other = super::existing_user_change(
+                "bob",
+                uid,
+                gid,
+                "/srv/home/bob",
+                "/usr/sbin/nologin",
+                &adopted,
+            );
+            assert_eq!(other.unwrap_err().code, xpanel_core::ErrorCode::Conflict);
+        }
+    }
 
     #[tokio::test]
     async fn missing_config_publishes_once_and_rolls_back_only_its_own_file() {

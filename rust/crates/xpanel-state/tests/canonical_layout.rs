@@ -815,6 +815,77 @@ fn accounts_dir_ignores_non_dirs_and_enforces_username_match() {
 }
 
 #[test]
+fn an_adopted_account_keeps_the_uid_it_was_given() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let opts = MutationOptions::default();
+    let fl = store
+        .create_feature_list(
+            &NewFeatureList {
+                name: "default".to_owned(),
+                owner_id: None,
+                disabled: Vec::new(),
+            },
+            &opts,
+        )
+        .expect("create feature list");
+    let plan = store
+        .create_plan(
+            &NewPlan {
+                name: "basic".to_owned(),
+                owner_id: None,
+                feature_list_id: fl.id.clone(),
+                resources: default_plan_resources(),
+                caps: default_plan_caps(),
+                dedicated_ip: false,
+                shell: ShellAccess::None,
+                default_mailbox_quota_mb: Limit::Bounded(1024),
+                enforce_bandwidth: None,
+                updated_at: None,
+                updated_by: None,
+            },
+            &opts,
+        )
+        .expect("create plan");
+    let account = |name: &str| NewAccount {
+        username: name.to_owned(),
+        primary_domain: format!("{name}.example.com"),
+        plan_id: plan.id.clone(),
+        owner_id: None,
+        contact_email: format!("{name}@example.com"),
+        ipv4: Some("192.0.2.10".to_owned()),
+        ipv6: None,
+        extra_ips: None,
+        shell: ShellAccess::None,
+        home_base: Some("/srv/home".to_owned()),
+        php: default_php(),
+    };
+    // No system user holds this number on a test machine.
+    let (adopted, _) = store
+        .create_account_with_uid(&account("adopted"), 45_678, &opts)
+        .expect("create the adopted account");
+    assert_eq!((adopted.uid, adopted.gid), (45_678, 45_678));
+    assert_eq!(adopted.home, "/srv/home/adopted");
+    let allocator = store.get_uid_allocator().expect("read the allocator");
+    assert_eq!(allocator.next_uid, 45_679);
+    assert!(
+        allocator
+            .allocated
+            .iter()
+            .any(|a| a.uid == 45_678 && a.username == "adopted")
+    );
+    let refused = store
+        .create_account_with_uid(&account("other"), 45_678, &opts)
+        .expect_err("the number is the adopted account's");
+    assert_eq!(refused.code, xpanel_core::ErrorCode::Conflict);
+    assert!(!tmp.path().join("accounts/other").exists());
+    let (next, _) = store
+        .create_account(&account("next"), &opts)
+        .expect("create the next account");
+    assert!(next.uid > 45_678, "{}", next.uid);
+}
+
+#[test]
 fn feature_list_cutover_keeps_originals_and_changes_each_scope_once() {
     let tmp = TempStateDir::new();
     let store = StateStore::from_root(tmp.path());

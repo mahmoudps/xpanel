@@ -1,0 +1,534 @@
+//! Accounts an in-place migration adopted where they lie (SERVER-MIGRATION.md 18.4.2), put into
+//! xPanel's state through the import: a record of origin `inplace` holds the reader's plan, the
+//! account gets the uid and home its adoption gave its system user, and the import's host steps
+//! run without its restore, since the account's files, mail and databases are in place already.
+
+use std::path::{Component, Path};
+
+use axum::http::Method;
+use serde_json::{Value, json};
+use uuid::Uuid;
+use xpanel_core::{Account, ErrorCode, Result, XpanelError};
+use xpanel_state::{MutationOptions, StateStore};
+
+use super::{
+    DOC_LOCK, MAX_IMPORTS, carry, invalid, list_ref, only_keys, project, read_all, revision,
+    running, set_running, unchanged, write_all,
+};
+use crate::AppState;
+use crate::routes::{ApiError, CallerContext};
+
+pub(super) const ORIGIN: &str = "inplace";
+
+/// What an adopted account keeps from its adoption.
+pub(super) struct Adopted {
+    pub(super) uid: u32,
+    pub(super) home_base: String,
+}
+
+/// The adoption an import record names; `None` for a record of another origin.
+pub(super) fn adopted(rec: &Value) -> Result<Option<Adopted>> {
+    if rec["origin"] != ORIGIN {
+        return Ok(None);
+    }
+    let uid = rec["inplace"]["uid"]
+        .as_u64()
+        .and_then(|u| u32::try_from(u).ok());
+    match (uid, rec["inplace"]["homeBase"].as_str()) {
+        (Some(uid), Some(base)) => Ok(Some(Adopted {
+            uid,
+            home_base: base.to_owned(),
+        })),
+        _ => Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "the in-place import names no uid and home",
+        )),
+    }
+}
+
+/// The run and the account a request names, checked.
+fn names(params: &Value) -> Result<(&str, &str)> {
+    let run = params["run"]
+        .as_str()
+        .filter(|r| Uuid::parse_str(r).is_ok_and(|u| u.hyphenated().to_string() == *r))
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "no migration run has this id"))?;
+    let user = params["user"]
+        .as_str()
+        .filter(|u| xpanel_os::validate::validate_username(u).is_ok_and(|v| v == *u))
+        .ok_or_else(|| invalid("the account name is not one this server gives"))?;
+    Ok((run, user))
+}
+
+fn position(imports: &[Value], run: &str, user: &str) -> Option<usize> {
+    imports
+        .iter()
+        .position(|r| r["origin"] == ORIGIN && r["run"] == run && r["targetUsername"] == user)
+}
+
+fn busy() -> XpanelError {
+    XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+}
+
+/// The record of the account `user` that the run `run` put into state, as a page shows it.
+pub(crate) fn find(store: &StateStore, run: &str, user: &str) -> Result<Option<Value>> {
+    let _guard = DOC_LOCK.lock().map_err(|_| busy())?;
+    let imports = read_all(store)?;
+    Ok(position(&imports, run, user).map(|at| project(&imports[at])))
+}
+
+/// The home base of `home`, the account's home its adoption gave it: `<base>/<user>`, absolute
+/// and plain.
+fn home_base<'a>(home: &'a str, user: &str) -> Result<&'a str> {
+    let path = Path::new(home);
+    let plain = path.is_absolute()
+        && !home.ends_with('/')
+        && path
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
+    match (plain, path.file_name(), path.parent()) {
+        (true, Some(name), Some(base)) if name == user && base != Path::new("/") => {
+            base.to_str().ok_or_else(|| invalid("home must be UTF-8"))
+        }
+        _ => Err(invalid(format!(
+            "home must be the absolute path <home base>/{user}"
+        ))),
+    }
+}
+
+enum Next {
+    /// The record waits for its import.
+    Import(Value),
+    /// Nothing is left to save in state.
+    Done(Value),
+}
+
+/// `transfers.inplace_imports.import`: puts the account `user` the run `run` adopted into
+/// xPanel's state from the reader's plan (`body.read`), with the uid (`body.uid`) and home
+/// (`body.home`) its adoption gave it. Once more for the same run and account it saves nothing
+/// again: an account already in state is answered as it is (`resumed` while its import's host
+/// steps are not finished yet).
+pub(crate) fn import(store: &StateStore, caller: &CallerContext, params: &Value) -> Result<Value> {
+    let (run, user) = names(params)?;
+    let body = &params["body"];
+    only_keys(body, &["uid", "home", "read"])?;
+    let uid = body["uid"]
+        .as_u64()
+        .and_then(|u| u32::try_from(u).ok())
+        .ok_or_else(|| invalid("uid is the number the adoption gave the account"))?;
+    let base = home_base(body["home"].as_str().unwrap_or_default(), user)?;
+    let read = &body["read"];
+    only_keys(read, &["plan", "unmapped"])?;
+    let plan = read["plan"].clone();
+    if !plan.is_object() || plan["account"]["username"] != user {
+        return Err(invalid("the plan read is not this account's"));
+    }
+    let unmapped = match &read["unmapped"] {
+        Value::Null => json!([]),
+        list @ Value::Array(_) => list.clone(),
+        _ => return Err(invalid("unmapped is a list")),
+    };
+    let next = {
+        let _guard = DOC_LOCK.lock().map_err(|_| busy())?;
+        let mut imports = read_all(store)?;
+        let now = crate::session::now_iso_utc();
+        let at = match position(&imports, run, user) {
+            Some(at) => at,
+            None => {
+                if imports.len() >= MAX_IMPORTS {
+                    return Err(XpanelError::new(
+                        ErrorCode::LimitExceeded,
+                        format!(
+                            "at most {MAX_IMPORTS} cPanel imports are kept; discard old ones first"
+                        ),
+                    ));
+                }
+                imports.push(json!({
+                    "id": Uuid::new_v4().to_string(), "origin": ORIGIN, "run": run,
+                    "filename": null, "source": null, "actor": caller.username(),
+                    "createdAt": now, "updatedAt": now, "state": "review", "targetUsername": user,
+                    "bytes": null, "received": 0, "sha256": null, "plan": null, "conflicts": [],
+                    "unmapped": [], "result": null, "error": null, "createdAccountId": null,
+                }));
+                imports.len() - 1
+            }
+        };
+        let rec = &mut imports[at];
+        let id = rec["id"].as_str().unwrap_or_default().to_owned();
+        if running(&id) {
+            return Err(unchanged(
+                ErrorCode::Conflict,
+                "the account is being put into xPanel's state now",
+            ));
+        }
+        let made = match rec["createdAccountId"].as_str() {
+            Some(aid) => store.get_account_by_id(aid)?,
+            None => None,
+        };
+        let next = match (rec["state"].as_str(), made) {
+            (Some("imported"), _) => Next::Done(json!({ "cpanelImport": project(rec) })),
+            (Some("importing" | "failed"), Some(account)) => {
+                rec["state"] = json!("importing");
+                rec["error"] = Value::Null;
+                rec["updatedAt"] = json!(now);
+                Next::Done(json!({
+                    "account": Account::from(&account),
+                    "cpanelImport": project(rec),
+                    "resumed": true,
+                }))
+            }
+            (Some("review" | "importing" | "failed"), None) => {
+                rec["state"] = json!("review");
+                rec["plan"] = plan;
+                rec["unmapped"] = unmapped;
+                rec["inplace"] = json!({ "uid": uid, "homeBase": base });
+                rec["createdAccountId"] = Value::Null;
+                rec["result"] = Value::Null;
+                rec["error"] = Value::Null;
+                rec["updatedAt"] = json!(now);
+                Next::Import(rec.clone())
+            }
+            _ => {
+                return Err(unchanged(
+                    ErrorCode::Conflict,
+                    "the account's in-place import cannot go on from where it stands",
+                ));
+            }
+        };
+        write_all(store, &imports)?;
+        if matches!(&next, Next::Done(out) if out["resumed"] == true) {
+            set_running(&id, true);
+        }
+        next
+    };
+    let rec = match next {
+        Next::Done(out) => return Ok(out),
+        Next::Import(rec) => rec,
+    };
+    // The server serves the account's mail routing already, so it stays; nothing is cleaned up.
+    let mut request = params.clone();
+    request["id"] = rec["id"].clone();
+    request["body"] = json!({
+        "expectedRevision": revision(&rec),
+        "planFromSource": true,
+        "cleanup": [],
+        "importMailRouting": list_ref(&rec["plan"]["mail"]).next().is_some(),
+    });
+    super::import(store, &request)
+}
+
+/// The host steps of an adopted account's import once the host applied it: its leech
+/// protection, its webmail data (with `webmail`; a resumed import leaves it, as it may be there
+/// already), its suspension, and the record's completion with the mapping. Its files, mail and
+/// databases are where the adoption left them: nothing is restored. Returns the record.
+pub(crate) async fn finish(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    webmail: bool,
+) -> std::result::Result<Value, ApiError> {
+    let rec = read_all(&state.store)
+        .map_err(ApiError::from_xpanel)?
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    let plan = &rec["plan"];
+    let username = plan["account"]["username"].as_str().unwrap_or_default();
+    let mut applied = 0;
+    for folder in list_ref(&plan["leechProtection"]) {
+        state
+            .forward_agent_json(
+                Some(caller),
+                Method::POST,
+                &format!("/accounts/{username}/leech-protection"),
+                Some(json!({ "op": "apply", "path": folder["path"] })),
+            )
+            .await?;
+        applied += 1;
+    }
+    let mut report = carry::Report::new(username);
+    if webmail {
+        carry::webmail(state, plan, &mut report).await;
+    }
+    let mut mapping = json!({});
+    report.append_to(&mut mapping);
+    let suspended = match rec["createdAccountId"].as_str() {
+        Some(aid) => state
+            .store
+            .get_account_by_id(aid)
+            .map_err(ApiError::from_xpanel)?
+            .is_some_and(|a| a.status == xpanel_core::AccountStatus::Suspended),
+        None => false,
+    };
+    if plan["account"]["suspended"] == true && !suspended {
+        state
+            .store_mutate(
+                caller,
+                "accounts.suspend",
+                json!({
+                    "caller": caller,
+                    "accountId": rec["createdAccountId"],
+                    "body": { "reason": "suspended at the source server" },
+                }),
+            )
+            .await?;
+    }
+    let done = state
+        .store_mutate(
+            caller,
+            "transfers.cpanel_imports.complete",
+            json!({ "id": id, "restore": {}, "leechApplied": applied, "mapping": mapping["mapping"] }),
+        )
+        .await?;
+    Ok(done["cpanelImport"].clone())
+}
+
+/// `transfers.inplace_imports.forget`: takes the account the run put into state out of it again,
+/// with its record. Its files, mail and databases stay where they are: the host stops serving the
+/// account as xPanel's and nothing else. Without a record of this run nothing changes.
+pub(crate) fn forget(store: &StateStore, params: &Value) -> Result<Value> {
+    let (run, user) = names(params)?;
+    let _guard = DOC_LOCK.lock().map_err(|_| busy())?;
+    let mut imports = read_all(store)?;
+    let Some(at) = position(&imports, run, user) else {
+        return Ok(json!({ "forgotten": false, "accountId": null }));
+    };
+    if imports[at]["id"].as_str().is_some_and(running) {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "the account is being put into xPanel's state now",
+        ));
+    }
+    let aid = imports[at]["createdAccountId"].as_str().map(str::to_owned);
+    if let Some(aid) = &aid
+        && store.get_account_by_id(aid)?.is_some()
+    {
+        store.delete_account(aid, &MutationOptions::default())?;
+    }
+    imports.remove(at);
+    write_all(store, &imports)?;
+    Ok(json!({ "forgotten": true, "accountId": aid }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xpanel_state::{IpOwnerKind, IpRole, NewFeatureList, ServerIpEntry, StateStoreConfig};
+
+    const RUN: &str = "6f1c2b9e-1d2a-4c3b-8a4d-5e6f7a8b9c0d";
+    // No system user holds this number on a test machine.
+    const UID: u64 = 47_321;
+
+    fn store(dir: &crate::test_dir::TestDir) -> StateStore {
+        let store = StateStore::new(StateStoreConfig {
+            root: dir.to_path_buf(),
+            state_gid: None,
+        });
+        let opts = MutationOptions::default();
+        store
+            .create_feature_list(
+                &NewFeatureList {
+                    name: "default".to_owned(),
+                    owner_id: None,
+                    disabled: Vec::new(),
+                },
+                &opts,
+            )
+            .unwrap();
+        store
+            .save_ip_pool(
+                &[ServerIpEntry {
+                    id: Uuid::new_v4().to_string(),
+                    address: "192.0.2.10".to_owned(),
+                    version: 4,
+                    prefix_length: 24,
+                    interface_name: "eth0".to_owned(),
+                    role: IpRole::Shared,
+                    owner_kind: IpOwnerKind::Root,
+                    owner_id: None,
+                    ptr_hostname: None,
+                    is_primary: true,
+                    notes: String::new(),
+                    reserved: None,
+                    public_address: None,
+                    releasing: None,
+                }],
+                &opts,
+            )
+            .unwrap();
+        store
+    }
+
+    fn root() -> CallerContext {
+        CallerContext {
+            principal: xpanel_core::Principal::Root {
+                id: "root-1".to_owned(),
+                username: "root".to_owned(),
+            },
+            team: None,
+            session_id: None,
+            api_token_id: None,
+            scopes: vec!["*".to_owned()],
+            token_accounts: Vec::new(),
+            token_domains: Vec::new(),
+            mailbox_user_id: None,
+            mfa_verified: true,
+            force_password_change: false,
+            totp_enabled: false,
+            is_mailbox: false,
+            mailbox: None,
+            impersonator: None,
+            cli_peer: true,
+        }
+    }
+
+    /// The reader's plan of bob, whose database is on this server already.
+    fn read() -> Value {
+        json!({
+            "plan": {
+                "sourceUsername": "bob",
+                "account": {
+                    "username": "bob", "primaryDomain": "bob.example.test",
+                    "contactEmail": "bob@bob.example.test", "sourcePlan": "default",
+                    "shell": "none", "suspended": false,
+                },
+                "domains": [{ "name": "bob.example.test", "docRoot": "public_html" }],
+                "databases": [{ "name": "bob_wp", "sourceName": "bob_wp" }],
+                "dbUsers": [], "mailboxes": [], "dnsZones": [],
+            },
+            "unmapped": [],
+        })
+    }
+
+    /// The request the route makes, with what the API adds before the operation.
+    fn request(body: Value) -> Value {
+        json!({
+            "run": RUN, "user": "bob", "body": body,
+            "_servicePasswordHash": xpanel_os::service_password::hash("unknown-to-anyone"),
+            "_initialPasswordHash": "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaA",
+            "_observedPhp": {},
+        })
+    }
+
+    fn body() -> Value {
+        json!({ "uid": UID, "home": "/srv/home/bob", "read": read() })
+    }
+
+    #[test]
+    fn an_adopted_account_is_saved_with_its_uid_and_home_and_answered_once_in_state() {
+        let dir = crate::test_dir::TestDir::new("xpanel-inplace-import");
+        let store = store(&dir);
+        // Without `_mariadbNames`: the account's database is the one MariaDB holds already.
+        let made = import(&store, &root(), &request(body())).unwrap();
+        let account = store.get_account("bob").unwrap().unwrap();
+        assert_eq!((account.uid, account.gid), (UID as u32, UID as u32));
+        assert_eq!(account.home, "/srv/home/bob");
+        assert_eq!(made["account"]["id"], account.id.as_str());
+        let rec = &made["cpanelImport"];
+        assert_eq!(
+            (
+                rec["origin"].as_str(),
+                rec["run"].as_str(),
+                rec["state"].as_str()
+            ),
+            (Some(ORIGIN), Some(RUN), Some("importing"))
+        );
+        // Nothing of an archive: the files, mail and databases are where they lie.
+        assert!(rec["sha256"].is_null() && rec["filename"].is_null());
+        let mapping = rec["result"]["mapping"].as_array().unwrap();
+        for (kind, subject) in [
+            ("account", "bob"),
+            ("domain", "bob.example.test"),
+            ("database", "bob_wp"),
+        ] {
+            assert!(
+                mapping
+                    .iter()
+                    .any(|m| m["kind"] == kind && m["subject"] == subject && m["account"] == "bob"),
+                "{kind} {subject}: {mapping:?}"
+            );
+        }
+        assert_eq!(store.list_databases(Some(&account.id)).unwrap().len(), 1);
+        // The transfer workspace does not list the run's record.
+        assert!(super::super::list(&store).unwrap().is_empty());
+
+        // Again, while its host steps are not finished: the same account, nothing saved twice.
+        super::super::stop(rec["id"].as_str().unwrap());
+        let again = import(&store, &root(), &request(body())).unwrap();
+        assert_eq!(again["resumed"], true);
+        assert_eq!(again["account"]["id"], account.id.as_str());
+        assert_eq!(store.list_stored_accounts(None).unwrap().len(), 1);
+        let id = again["cpanelImport"]["id"].as_str().unwrap().to_owned();
+        super::super::complete(
+            &store,
+            &json!({ "id": id, "restore": {}, "leechApplied": 0, "mapping": [] }),
+        )
+        .unwrap();
+        let done = import(&store, &root(), &request(body())).unwrap();
+        assert_eq!(done["cpanelImport"]["state"], "imported");
+        assert!(done.get("account").is_none());
+        assert_eq!(
+            find(&store, RUN, "bob").unwrap().unwrap()["result"]["mapping"],
+            rec["result"]["mapping"]
+        );
+    }
+
+    #[test]
+    fn an_adopted_account_is_refused_without_its_own_home_uid_or_plan() {
+        let dir = crate::test_dir::TestDir::new("xpanel-inplace-refused");
+        let store = store(&dir);
+        let mut other = read();
+        other["plan"]["account"]["username"] = json!("carol");
+        for body in [
+            json!({ "uid": UID, "home": "/srv/home/carol", "read": read() }),
+            json!({ "uid": UID, "home": "/srv/home/../bob", "read": read() }),
+            json!({ "uid": UID, "home": "/bob", "read": read() }),
+            json!({ "uid": UID, "home": "srv/bob", "read": read() }),
+            json!({ "uid": -1, "home": "/srv/home/bob", "read": read() }),
+            json!({ "uid": 19_999, "home": "/srv/home/bob", "read": read() }),
+            json!({ "uid": UID, "home": "/srv/home/bob", "read": other }),
+            json!({ "uid": UID, "home": "/srv/home/bob", "read": read(), "more": 1 }),
+        ] {
+            assert!(
+                import(&store, &root(), &request(body.clone())).is_err(),
+                "{body}"
+            );
+            assert!(store.get_account("bob").unwrap().is_none(), "{body}");
+        }
+        let mut bad = request(body());
+        bad["run"] = json!("not-a-run");
+        assert_eq!(
+            import(&store, &root(), &bad).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+    }
+
+    #[test]
+    fn forgetting_an_adopted_account_takes_only_it_out_of_state() {
+        let dir = crate::test_dir::TestDir::new("xpanel-inplace-forget");
+        let store = store(&dir);
+        let names = json!({ "run": RUN, "user": "bob" });
+        assert_eq!(forget(&store, &names).unwrap()["forgotten"], false);
+        let made = import(&store, &root(), &request(body())).unwrap();
+        let id = made["cpanelImport"]["id"].as_str().unwrap().to_owned();
+        // A run of this process still putting it into state keeps it.
+        assert_eq!(
+            forget(&store, &names).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        super::super::stop(&id);
+        let gone = forget(&store, &names).unwrap();
+        assert_eq!(gone["forgotten"], true);
+        assert_eq!(gone["accountId"], made["account"]["id"]);
+        assert!(store.get_account("bob").unwrap().is_none());
+        assert!(find(&store, RUN, "bob").unwrap().is_none());
+        // Another run's account of the same name is not this run's to forget.
+        assert_eq!(
+            forget(
+                &store,
+                &json!({ "run": Uuid::new_v4().to_string(), "user": "bob" })
+            )
+            .unwrap()["forgotten"],
+            false
+        );
+    }
+}

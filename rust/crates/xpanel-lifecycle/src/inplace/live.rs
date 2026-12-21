@@ -5,8 +5,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use xpanel_state::validate::{MAX_ACCOUNT_UID, MIN_ACCOUNT_UID};
 
 use super::model::{
@@ -369,12 +370,137 @@ impl Parts for Live {
     fn unadopt(&self, host: &dyn Host, run: &RunCtx, account: &str, change: &str) -> Result<()> {
         adopt_program(host, "undo", &job_of(run, account)?, Some(change)).map(|_| ())
     }
+
+    /// Sends the reader's plan file of the account's job, its uid and home to xPanel's in-place
+    /// route through `xwhmapi`, the plan on standard input, never in the arguments.
+    fn state(
+        &self,
+        host: &dyn Host,
+        run: &RunCtx,
+        _plan: &Plan,
+        account: &Account,
+    ) -> Result<Vec<Mapping>> {
+        let job = read_job(host, run, &account.user)?.ok_or_else(|| {
+            LifecycleError::prerequisite(
+                "INPLACE_NO_JOB",
+                format!("the stage wrote no adoption job for {}", account.user),
+            )
+        })?;
+        let bytes = fs::read(host.path(&job.plan)).map_err(LifecycleError::io_with(format!(
+            "read {}",
+            job.plan.display()
+        )))?;
+        let file: Value = serde_json::from_slice(&bytes)
+            .map_err(LifecycleError::json_with("read the account's plan file"))?;
+        let read =
+            serde_json::to_vec(&json!({ "plan": file["plan"], "unmapped": file["unmapped"] }))
+                .map_err(LifecycleError::json_with("write the account's plan"))?;
+        let home = job.home.to_str().ok_or_else(|| {
+            LifecycleError::prerequisite(
+                "INPLACE_HOME_NOT_UTF8",
+                format!("the home of {} is not UTF-8", job.user),
+            )
+        })?;
+        let route = state_route(run, &job.user);
+        let (uid, home) = (format!("uid:={}", job.uid), format!("home={home}"));
+        let argv = [checks::XWHMAPI, "PUT", &route, &uid, &home, "read:=@-"];
+        let data = xwhmapi(host, &argv, Some(&read))?.map_err(|why| {
+            LifecycleError::attention(
+                "INPLACE_STATE_REFUSED",
+                format!("xPanel refused to put {} into its state: {why}", job.user),
+            )
+        })?;
+        import_rows(&data, &account.user)
+    }
+
+    /// Asks xPanel to take the account out of its state, when its state holds it.
+    fn unstate(&self, host: &dyn Host, run: &RunCtx, account: &str) -> Result<()> {
+        let Some(job) = read_job(host, run, account)? else {
+            return Ok(());
+        };
+        let held = Path::new(xpanel_state::paths::STATE_ROOT)
+            .join(xpanel_state::paths::account_file(&job.user));
+        if !exists(host, &held) {
+            return Ok(());
+        }
+        let route = state_route(run, &job.user);
+        xwhmapi(host, &[checks::XWHMAPI, "DELETE", &route], None)?
+            .map(|_| ())
+            .map_err(|why| {
+                LifecycleError::attention(
+                    "INPLACE_STATE_REFUSED",
+                    format!(
+                        "xPanel refused to take {} out of its state: {why}",
+                        job.user
+                    ),
+                )
+            })
+    }
+}
+
+/// The route that puts the adopted `user` of the run into xPanel's state and takes it out again.
+fn state_route(run: &RunCtx, user: &str) -> String {
+    format!("/api/server/inplace/runs/{}/accounts/{user}", run.id)
+}
+
+/// How long a state call waits for xPanel's API, whose unit `start-units` has only just started.
+const API_WAIT: Duration = Duration::from_secs(90);
+const API_POLL: Duration = Duration::from_millis(200);
+/// `xwhmapi`'s status when the API is unreachable or failed, rather than refused.
+const XWHMAPI_FAILED: i32 = 3;
+
+/// Runs `xwhmapi`: the `data` it answered, or xPanel's words when it refused. While the API is
+/// unreachable or fails, the call is made again until [`API_WAIT`]: both state calls give the same
+/// answer when repeated.
+fn xwhmapi(
+    host: &dyn Host,
+    argv: &[&str],
+    input: Option<&[u8]>,
+) -> Result<std::result::Result<Value, String>> {
+    let started = Instant::now();
+    loop {
+        let o = host
+            .run(argv, input)
+            .map_err(|e| LifecycleError::io(format!("run {}", argv[0]), e))?;
+        let answer: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+        if o.ok() && answer.get("data").is_some() {
+            return Ok(Ok(answer["data"].clone()));
+        }
+        if o.status != XWHMAPI_FAILED || started.elapsed() >= API_WAIT {
+            return Ok(Err(answer["error"]["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| last_line(&o.stderr))));
+        }
+        std::thread::sleep(API_POLL);
+    }
+}
+
+/// The mapping rows of the import record xPanel answered, named by the plan's `account`. Only a
+/// finished import answers them.
+fn import_rows(data: &Value, account: &str) -> Result<Vec<Mapping>> {
+    let rec = &data["cpanelImport"];
+    if rec["state"] != "imported" {
+        return Err(LifecycleError::attention(
+            "INPLACE_STATE_UNFINISHED",
+            format!("the import of {account} did not finish"),
+        ));
+    }
+    let mut rows: Vec<Mapping> = match &rec["result"]["mapping"] {
+        Value::Null => Vec::new(),
+        rows => serde_json::from_value(rows.clone())
+            .map_err(LifecycleError::json_with("read the import's mapping"))?,
+    };
+    for r in &mut rows {
+        r.account = account.to_owned();
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inplace::model::{Output, Retired};
+    use crate::inplace::model::{MappingState, Output, Retired};
     use crate::inplace::panels::fixture::Fixture;
     use crate::inplace::parts::RunCtx;
 
@@ -639,6 +765,166 @@ mod tests {
         let calls = fx.calls().len();
         assert!(live.unadopt(&fx, &run, "../al", "identity").is_err());
         assert_eq!(fx.calls().len(), calls);
+    }
+
+    /// bob's job as the stage wrote it: xPanel names him bob2, below `/srv`.
+    fn state_job(fx: &Fixture) -> AdoptionJob {
+        let job = AdoptionJob {
+            plan: "/w/accounts/bob/read/plan.json".into(),
+            run: "r".into(),
+            panel: Panel::Cpanel,
+            account: "bob".into(),
+            user: "bob2".into(),
+            uid: 20004,
+            gid: 20004,
+            home: "/srv/bob2".into(),
+            snapshot: "/s/accounts/bob".into(),
+            work: "/w/accounts/bob".into(),
+            trees: Vec::new(),
+        };
+        fx.file(
+            "/w/accounts/bob/job.json",
+            &serde_json::to_string(&job).expect("a job"),
+        );
+        fx.file(
+            "/w/accounts/bob/read/plan.json",
+            &serde_json::json!({
+                "bytes": 0,
+                "plan": { "account": { "username": "bob2", "authString": "$6$secret$hash" } },
+                "unmapped": [{ "item": "x" }],
+                "adopt": { "home": "/home/bob" },
+            })
+            .to_string(),
+        );
+        job
+    }
+
+    #[test]
+    fn the_account_goes_into_state_with_its_job_and_the_plan_only_on_standard_input() {
+        let mut fx = Fixture::new();
+        state_job(&fx);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = sent.clone();
+        // The API that start-units has just started is not listening yet at the first call.
+        let up = std::cell::Cell::new(false);
+        fx.answer_with(&["xwhmapi", "PUT"], move |_, input| {
+            if !up.replace(true) {
+                return reply(
+                    3,
+                    "",
+                    "xwhmapi: the xPanel API service is unreachable: refused",
+                );
+            }
+            *seen.borrow_mut() = input.unwrap_or_default().to_vec();
+            let answer = serde_json::json!({ "status": "ok", "data": { "cpanelImport": {
+                "state": "imported",
+                "result": { "mapping": [{
+                    "account": "bob2", "kind": "database", "subject": "bob_wp",
+                    "source": "bob_wp", "xpanel": "bob2_wp", "state": "converted",
+                    "note": "database-renamed: names here start with the account name",
+                }] },
+            } } });
+            reply(0, &answer.to_string(), "")
+        });
+        let mut run = ctx();
+        run.dry_run = false;
+        let p = plan("ubuntu", &[]);
+        let bob = crate::inplace::panels::fixture::account("bob");
+        let rows = Live::new("/r".into())
+            .state(&fx, &run, &p, &bob)
+            .expect("in state");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].account.as_str(), rows[0].kind.as_str()),
+            ("bob", "database")
+        );
+        assert_eq!(rows[0].state, MappingState::Converted);
+        assert_eq!(fx.calls().len(), 2);
+        let call = fx.calls().last().cloned().expect("a call");
+        assert_eq!(
+            call,
+            [
+                "xwhmapi",
+                "PUT",
+                "/api/server/inplace/runs/r/accounts/bob2",
+                "uid:=20004",
+                "home=/srv/bob2",
+                "read:=@-",
+            ]
+        );
+        // The plan, with its hashes, goes on standard input; the adoption's part stays here.
+        let input: Value = serde_json::from_slice(&sent.borrow()).expect("JSON on stdin");
+        assert_eq!(input["plan"]["account"]["username"], "bob2");
+        assert_eq!(input["unmapped"][0]["item"], "x");
+        assert!(input.get("adopt").is_none());
+        assert!(!call.iter().any(|a| a.contains("secret")));
+    }
+
+    #[test]
+    fn a_refused_or_unfinished_state_step_fails_in_xpanels_words() {
+        let mut fx = Fixture::new();
+        state_job(&fx);
+        fx.answer_with(&["xwhmapi", "PUT"], |call, _| {
+            if call[2].ends_with("/bob2") {
+                let refused = serde_json::json!({ "error": {
+                    "code": "CONFLICT", "message": "uid 20004 belongs to the system user carol"
+                } });
+                reply(2, &refused.to_string(), "")
+            } else {
+                reply(0, "", "")
+            }
+        });
+        let mut run = ctx();
+        run.dry_run = false;
+        let p = plan("ubuntu", &[]);
+        let live = Live::new("/r".into());
+        let bob = crate::inplace::panels::fixture::account("bob");
+        let err = live.state(&fx, &run, &p, &bob).expect_err("refused");
+        assert_eq!(err.code(), "INPLACE_STATE_REFUSED");
+        assert!(err.to_string().contains("belongs to the system user carol"));
+        // An account without a job never reaches xPanel.
+        let calls = fx.calls().len();
+        let al = crate::inplace::panels::fixture::account("al");
+        assert_eq!(
+            live.state(&fx, &run, &p, &al).expect_err("no job").code(),
+            "INPLACE_NO_JOB"
+        );
+        assert_eq!(fx.calls().len(), calls);
+        let unfinished = serde_json::json!({ "cpanelImport": { "state": "importing" } });
+        assert_eq!(
+            import_rows(&unfinished, "bob")
+                .expect_err("unfinished")
+                .code(),
+            "INPLACE_STATE_UNFINISHED"
+        );
+    }
+
+    #[test]
+    fn the_rollback_takes_the_account_out_of_state_only_when_its_state_holds_it() {
+        let mut fx = Fixture::new();
+        fx.answer(
+            &["xwhmapi", "DELETE"],
+            r#"{"status":"ok","data":{"forgotten":true}}"#,
+        );
+        let mut run = ctx();
+        run.dry_run = false;
+        let live = Live::new("/r".into());
+        // No job: the stage never reached the account.
+        live.unstate(&fx, &run, "bob").expect("nothing to do");
+        state_job(&fx);
+        // A job, but xPanel's state holds no such account: nothing to ask.
+        live.unstate(&fx, &run, "bob").expect("nothing to do");
+        assert!(fx.calls().is_empty());
+        fx.file("/var/lib/xpanel/state/accounts/bob2/account.json", "{}");
+        live.unstate(&fx, &run, "bob").expect("out of state");
+        assert_eq!(
+            fx.calls(),
+            [[
+                "xwhmapi",
+                "DELETE",
+                "/api/server/inplace/runs/r/accounts/bob2"
+            ]]
+        );
     }
 
     #[test]

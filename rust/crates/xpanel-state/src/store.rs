@@ -1649,6 +1649,43 @@ impl StateStore {
         ))
     }
 
+    /// Records `uid` as `username`'s. `holder` is the name the system's user database gives
+    /// `uid`, if any. Refused outside the account range, when another account holds the number in
+    /// the allocator, or when another system user holds it.
+    pub(crate) fn record_uid_in_state(
+        mut state: UidAllocatorState,
+        uid: u32,
+        username: &str,
+        holder: Option<&str>,
+    ) -> Result<UidAllocatorState> {
+        if !(MIN_ACCOUNT_UID..=MAX_ACCOUNT_UID).contains(&uid) {
+            return Err(validation(format!(
+                "uid {uid} is outside {MIN_ACCOUNT_UID}..={MAX_ACCOUNT_UID}"
+            )));
+        }
+        if let Some(name) = holder.filter(|name| *name != username) {
+            return Err(already_exists(format!(
+                "uid {uid} belongs to the system user {name}"
+            )));
+        }
+        match state.allocated.iter().find(|a| a.uid == uid) {
+            Some(a) if a.username != username => {
+                return Err(already_exists(format!(
+                    "uid {uid} is allocated to the account {}",
+                    a.username
+                )));
+            }
+            Some(_) => {}
+            None => state.allocated.push(UidAllocation {
+                uid,
+                username: username.to_owned(),
+                allocated_at: now_iso_utc(),
+            }),
+        }
+        state.next_uid = state.next_uid.max(uid + 1);
+        Ok(state)
+    }
+
     pub fn list_stored_accounts(
         &self,
         filter: Option<&AccountFilter>,
@@ -1718,6 +1755,26 @@ impl StateStore {
     pub fn create_account(
         &self,
         input: &NewAccount,
+        opts: &MutationOptions,
+    ) -> Result<(StoredAccount, Domain)> {
+        self.create_account_as(input, None, opts)
+    }
+
+    /// Creates the account with `uid` as its uid and gid: the number an in-place adoption
+    /// already gave the account's system user, so its files keep their owner.
+    pub fn create_account_with_uid(
+        &self,
+        input: &NewAccount,
+        uid: u32,
+        opts: &MutationOptions,
+    ) -> Result<(StoredAccount, Domain)> {
+        self.create_account_as(input, Some(uid), opts)
+    }
+
+    fn create_account_as(
+        &self,
+        input: &NewAccount,
+        given_uid: Option<u32>,
         opts: &MutationOptions,
     ) -> Result<(StoredAccount, Domain)> {
         let username = validate_username(&input.username)?;
@@ -1796,7 +1853,22 @@ impl StateStore {
         let domain_id = new_id();
 
         let uid_state = self.get_uid_allocator()?;
-        let (uid, next_uid_state) = Self::allocate_uid_in_state(uid_state, &username)?;
+        let (uid, next_uid_state) = match given_uid {
+            None => Self::allocate_uid_in_state(uid_state, &username)?,
+            Some(uid) => {
+                let holder = User::from_uid(Uid::from_raw(uid))
+                    .map_err(|e| {
+                        XpanelError::new(
+                            ErrorCode::ServiceUnavailable,
+                            format!("read the system user of uid {uid}: {e}"),
+                        )
+                    })?
+                    .map(|u| u.name);
+                let state =
+                    Self::record_uid_in_state(uid_state, uid, &username, holder.as_deref())?;
+                (uid, state)
+            }
+        };
 
         let account = validate_account_file(&StoredAccount {
             id: account_id.clone(),
@@ -5134,5 +5206,66 @@ impl DesiredStateStore for StateStore {
         let id = parse_generation_id(generation_id)?;
         let _ = self.rollback_generation_u64(id, opts)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_given_uid_is_recorded_once_and_moves_the_next_number_past_it() {
+        let state = StateStore::record_uid_in_state(
+            UidAllocatorState::default(),
+            20_005,
+            "bob",
+            Some("bob"),
+        )
+        .unwrap();
+        assert_eq!(state.next_uid, 20_006);
+        assert_eq!(
+            state
+                .allocated
+                .iter()
+                .map(|a| (a.uid, a.username.as_str()))
+                .collect::<Vec<_>>(),
+            [(20_005, "bob")]
+        );
+        validate_uid_allocator(&state).unwrap();
+        // Recorded again for the same account, it stays one allocation.
+        let again = StateStore::record_uid_in_state(state, 20_005, "bob", Some("bob")).unwrap();
+        assert_eq!(again.allocated.len(), 1);
+        // A lower number keeps the next one where it is.
+        let lower = StateStore::record_uid_in_state(again, 20_001, "carol", None).unwrap();
+        assert_eq!(lower.next_uid, 20_006);
+        validate_uid_allocator(&lower).unwrap();
+        // The next allocation skips both.
+        let (next, _) = StateStore::allocate_uid_in_state(lower, "dave").unwrap();
+        assert!(next >= 20_006);
+    }
+
+    #[test]
+    fn a_given_uid_is_refused_outside_the_range_to_another_account_or_system_user() {
+        for uid in [MIN_ACCOUNT_UID - 1, MAX_ACCOUNT_UID + 1, 0] {
+            let err =
+                StateStore::record_uid_in_state(UidAllocatorState::default(), uid, "bob", None)
+                    .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Validation, "{uid}");
+        }
+        let held =
+            StateStore::record_uid_in_state(UidAllocatorState::default(), 20_000, "carol", None)
+                .unwrap();
+        let err = StateStore::record_uid_in_state(held, 20_000, "bob", Some("bob")).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert!(err.message.contains("carol"), "{}", err.message);
+        let err = StateStore::record_uid_in_state(
+            UidAllocatorState::default(),
+            20_000,
+            "bob",
+            Some("www-data"),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert!(err.message.contains("www-data"), "{}", err.message);
     }
 }

@@ -494,6 +494,9 @@ pub enum Undo {
     /// A database the adoption moved to its xPanel name (`RENAME TABLE`, then the old one dropped):
     /// put back as the adoption's own put-back does it ([`super::database::put_back`]).
     Database(DatabaseMove),
+    /// Take the adopted account (its user name in the plan) out of xPanel's state again, leaving
+    /// its files, mail and databases where they are.
+    State { account: String },
 }
 
 /// A database the adoption moves to its xPanel name, as it was read before the move: the undo of

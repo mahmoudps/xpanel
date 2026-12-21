@@ -4973,6 +4973,249 @@ mod tests {
         );
         assert!(compile_desired_generation_for_root(&snap, &test_os(), Some(&dir), None).is_err());
     }
+
+    /// An account an in-place migration adopted: its user, home, mailbox and database were on
+    /// the server before xPanel's state named them.
+    #[test]
+    fn an_adopted_accounts_reconcile_keeps_its_home_mail_and_databases_as_they_are() {
+        use crate::ports::{
+            DatabaseGrantEntry, DatabaseRecord, DatabaseUserRecord, DomainRecord,
+            FeatureListRecord, PlanRecord, ServiceCapabilities, ServiceUserRecord,
+        };
+        use xpanel_core::{DomainKind, Limit, PlanCaps, ResourceLimits, SiteType};
+
+        let home = "/srv/home/bob";
+        let account_id = "11111111-1111-4111-8111-111111111111".to_string();
+        let plan_id = "33333333-3333-4333-8333-333333333333".to_string();
+        let db_id = "88888888-8888-4888-8888-888888888888".to_string();
+        let mut snap = firewall_snapshot(serde_json::json!({}));
+        snap.firewall = None;
+        snap.feature_lists = vec![FeatureListRecord {
+            id: "44444444-4444-4444-8444-444444444444".to_string(),
+            name: "default".to_string(),
+            owner_id: None,
+            disabled: Vec::new(),
+        }];
+        let bounded = Limit::Bounded(10);
+        snap.plans = vec![PlanRecord {
+            id: plan_id.clone(),
+            name: "default".to_string(),
+            owner_id: None,
+            feature_list_id: "44444444-4444-4444-8444-444444444444".to_string(),
+            resources: ResourceLimits {
+                disk_mb: Limit::Unlimited,
+                bandwidth_mb_month: Limit::Unlimited,
+                io_read_bps: Limit::Unlimited,
+                io_write_bps: Limit::Unlimited,
+                io_read_iops: Limit::Unlimited,
+                io_write_iops: Limit::Unlimited,
+                memory_mb: Limit::Unlimited,
+                max_processes: Limit::Unlimited,
+                cpu_percent: Limit::Unlimited,
+            },
+            caps: PlanCaps {
+                addon_domains: bounded,
+                alias_domains: bounded,
+                subdomains: bounded,
+                mailboxes: bounded,
+                forwarders: bounded,
+                mailing_lists: bounded,
+                ftp_accounts: bounded,
+                databases: bounded,
+                php_workers: bounded,
+            },
+            enforce_bandwidth: false,
+            shell: None,
+        }];
+        snap.accounts = vec![AccountRecord {
+            account: Account {
+                id: account_id.clone(),
+                username: "bob".to_string(),
+                uid: 45_678,
+                gid: 45_678,
+                home: home.to_string(),
+                primary_domain: "bob.example.test".to_string(),
+                plan_id,
+                owner_id: None,
+                status: AccountStatus::Active,
+                suspend_reason: None,
+                contact_email: "bob@bob.example.test".to_string(),
+                ipv4: "192.0.2.10".to_string(),
+                ipv6: None,
+                shell: ShellAccess::None,
+                created_at: "2026-12-21T00:00:00Z".to_string(),
+            },
+            extra: ExtendedAccountFields::default(),
+        }];
+        snap.domains = vec![DomainRecord {
+            id: "55555555-5555-4555-8555-555555555555".to_string(),
+            account_id: account_id.clone(),
+            name: "bob.example.test".to_string(),
+            kind: DomainKind::Primary,
+            parent_id: None,
+            doc_root: format!("{home}/public_html"),
+            site_type: SiteType::Static,
+            upstream: None,
+            redirect: None,
+            php: None,
+            wildcard: false,
+            certificate_id: None,
+            suspended: false,
+            expires_at: None,
+            path_quota_mb: None,
+            index_files: None,
+            ipv4: None,
+            ipv6: None,
+            proxy: None,
+            force_https: None,
+            site: None,
+        }];
+        snap.service_users = vec![ServiceUserRecord {
+            id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+            account_id: account_id.clone(),
+            login: "info@bob.example.test".to_string(),
+            local_part: Some("info".to_string()),
+            domain_id: None,
+            services: ServiceCapabilities {
+                email: true,
+                ftp: false,
+                webdisk: false,
+            },
+            mail_quota_mb: Some(Limit::Bounded(512)),
+            ftp_dir: None,
+            webdisk_read_only: None,
+            password_hash: Some("{ARGON2ID}$argon2id$v=19$m=19456,t=2,p=1$salt$hash".to_string()),
+        }];
+        snap.databases = vec![DatabaseRecord {
+            id: db_id.clone(),
+            account_id: account_id.clone(),
+            name: "bob_wp".to_string(),
+            engine: "mariadb".to_string(),
+            trashed_at: None,
+        }];
+        snap.database_users = vec![DatabaseUserRecord {
+            id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+            account_id,
+            name: "bob_wp".to_string(),
+            engine: "mariadb".to_string(),
+            auth_plugin: Some("mysql_native_password".to_string()),
+            auth_string: Some("*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19".to_string()),
+            grants: vec![DatabaseGrantEntry {
+                database_id: db_id,
+                privileges: vec!["ALL".to_string()],
+            }],
+        }];
+        let state_root = crate::test_dir::TestDir::new("xpanel-adopted-reconcile");
+        let compiled =
+            compile_desired_generation_for_root(&snap, &test_os(), Some(&state_root), None)
+                .unwrap();
+        let actions: Vec<&HostAction> = compiled
+            .pre_actions
+            .iter()
+            .chain(&compiled.post_actions)
+            .collect();
+
+        // The user it has is the one xPanel keeps: same uid, gid and home.
+        assert!(actions.iter().any(|a| matches!(a,
+            HostAction::EnsureUser { name, uid: 45_678, gid: 45_678, home: h, .. }
+                if name == "bob" && h == home)));
+        // In the home, only the folders xPanel names get their owner and mode, each one alone (a
+        // mailbox's folder is Dovecot's); nothing is copied, written or removed there, and no
+        // command walks the tree.
+        let inside = |p: &str| p == home || p.starts_with(&format!("{home}/"));
+        let mut folders = Vec::new();
+        for a in &actions {
+            match a {
+                HostAction::EnsureDir {
+                    path, owner, group, ..
+                } if inside(path) => {
+                    assert_eq!((owner.as_str(), group.as_str()), ("bob", "bob"), "{path}");
+                    folders.push(path.as_str());
+                }
+                HostAction::WriteFile { path, .. }
+                | HostAction::CopyFile { path, .. }
+                | HostAction::RemovePath { path } => {
+                    assert!(!inside(path), "{a:?}");
+                }
+                HostAction::Exec { argv, run_as_user } if argv.iter().any(|x| inside(x)) => {
+                    assert_eq!(run_as_user.as_deref(), Some("bob"), "{argv:?}");
+                    assert!(
+                        ["/usr/bin/mkdir", "/usr/sbin/restorecon"].contains(&argv[0].as_str()),
+                        "{argv:?}"
+                    );
+                }
+                _ => {}
+            }
+        }
+        folders.sort_unstable();
+        folders.dedup();
+        assert_eq!(
+            folders,
+            [
+                "/srv/home/bob",
+                "/srv/home/bob/logs",
+                "/srv/home/bob/mail",
+                "/srv/home/bob/public_html",
+                "/srv/home/bob/tmp",
+            ]
+        );
+        assert!(
+            compiled.files.iter().all(|f| !inside(&f.path)),
+            "a file in the home"
+        );
+        // The database and its user are made only when missing: nothing is dropped or emptied,
+        // and the user keeps the hash it had.
+        let sql: Vec<&String> = actions
+            .iter()
+            .filter_map(|a| match a {
+                HostAction::Sql { statements, .. } => Some(statements),
+                _ => None,
+            })
+            .flatten()
+            .filter(|s| s.contains("bob_wp"))
+            .collect();
+        assert!(
+            sql.iter()
+                .any(|s| s.starts_with("CREATE DATABASE IF NOT EXISTS `bob_wp`")),
+            "{sql:?}"
+        );
+        assert!(
+            sql.iter()
+                .any(|s| s.starts_with("CREATE USER IF NOT EXISTS")),
+            "{sql:?}"
+        );
+        for s in &sql {
+            let upper = s.to_ascii_uppercase();
+            assert!(
+                [
+                    "CREATE DATABASE IF NOT EXISTS",
+                    "CREATE USER IF NOT EXISTS",
+                    "ALTER USER",
+                    "SET PASSWORD",
+                    "ALTER DATABASE"
+                ]
+                .iter()
+                .any(|head| upper.starts_with(head)),
+                "{s}"
+            );
+            assert!(
+                !upper.contains("DROP") && !upper.contains("TRUNCATE"),
+                "{s}"
+            );
+            if upper.contains("PASSWORD") || upper.starts_with("CREATE USER") {
+                assert!(
+                    s.contains("*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19"),
+                    "{s}"
+                );
+            }
+        }
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::MariadbGrants { users }
+            if users.iter().any(|u| u.user == "bob_wp" && u.grants.contains_key("bob\\_wp"))))
+        );
+    }
 }
 
 #[cfg(test)]

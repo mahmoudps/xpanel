@@ -157,6 +157,21 @@ pub trait Parts {
 
     /// Puts back a change whose undo is `Undo::Adoption`, as far as it was made.
     fn unadopt(&self, host: &dyn Host, run: &RunCtx, account: &str, change: &str) -> Result<()>;
+
+    /// Puts the adopted `account` into xPanel's state through the import, with the uid and home
+    /// its adoption gave it and without restoring anything. Returns the import's mapping rows,
+    /// named by the plan's account. Once the account is in state, it changes nothing.
+    fn state(
+        &self,
+        host: &dyn Host,
+        run: &RunCtx,
+        plan: &Plan,
+        account: &Account,
+    ) -> Result<Vec<Mapping>>;
+
+    /// Takes the account [`Parts::state`] put into xPanel's state out of it again (`Undo::State`),
+    /// leaving its files, mail and databases where they are.
+    fn unstate(&self, host: &dyn Host, run: &RunCtx, account: &str) -> Result<()>;
 }
 
 /// The parts this release is built with.

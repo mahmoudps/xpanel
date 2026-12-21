@@ -6982,6 +6982,113 @@ async fn inplace_migration_runs_reach_root_only_and_pass_the_engine_answer_throu
     );
 }
 
+/// A request from this server's own command line (`xwhmapi` over the CLI socket) as `uid`.
+async fn cli_request(
+    router: &Router,
+    uid: u32,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, "localhost")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+        .unwrap();
+    req.extensions_mut()
+        .insert(xpanel_api::session::RequestMeta {
+            is_tls: true,
+            cli_peer: Some(xpanel_api::cli_socket::CliPeer { uid, act_as: None }),
+            ..Default::default()
+        });
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 256 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn an_adopted_account_goes_into_state_only_from_this_servers_command_line_as_root() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let store = test_store(&fix);
+    let path = format!("/api/server/inplace/runs/{INPLACE_RUN}/accounts/carol");
+    // No system user holds this number on a test machine.
+    let body = json!({
+        "uid": 47_321, "home": "/srv/home/carol",
+        "read": { "unmapped": [], "plan": {
+            "sourceUsername": "carol",
+            "account": {
+                "username": "carol", "primaryDomain": "carol.example.test",
+                "contactEmail": "carol@carol.example.test", "sourcePlan": "default",
+                "shell": "none", "suspended": false,
+            },
+            "domains": [{ "name": "carol.example.test", "docRoot": "public_html" }],
+            "databases": [{ "name": "carol_wp", "sourceName": "carol_wp" }],
+            "dbUsers": [], "mailboxes": [], "dnsZones": [],
+        } },
+    });
+
+    // A signed-in root session, and a user's own command line, are refused before anything.
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    for method in [Method::PUT, Method::DELETE] {
+        let (st, _) = authed_request(
+            &router,
+            EntryPoint::Xwhm,
+            method.clone(),
+            &path,
+            &cookie,
+            Some(&csrf),
+            (method == Method::PUT).then(|| body.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{method}");
+    }
+    let (st, _) = cli_request(&router, 1000, Method::PUT, &path, Some(body.clone())).await;
+    assert!(st.is_client_error(), "{st}");
+    assert!(store.get_account("carol").unwrap().is_none());
+
+    // Root on the command line puts it into state with the adoption's uid, restoring nothing.
+    let before = agent_log(&fix);
+    let (st, out) = cli_request(&router, 0, Method::PUT, &path, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let rec = &out["cpanelImport"];
+    assert_eq!(rec["state"], "imported", "{out}");
+    assert!(
+        rec["result"]["mapping"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["kind"] == "database" && m["subject"] == "carol_wp")
+    );
+    let carol = store.get_account("carol").unwrap().unwrap();
+    assert_eq!((carol.uid, carol.gid), (47_321, 47_321));
+    assert_eq!(carol.home, "/srv/home/carol");
+    let reached = agent_log(&fix)[before.len()..].to_owned();
+    assert!(!reached.contains("/restore"), "{reached}");
+    assert!(!reached.contains("/databases/"), "{reached}");
+    // Again: answered as it is, nothing saved twice.
+    let (st, again) = cli_request(&router, 0, Method::PUT, &path, Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    assert_eq!(again["cpanelImport"]["id"], rec["id"]);
+    assert_eq!(store.list_databases(Some(&carol.id)).unwrap().len(), 1);
+
+    // The undo takes it out of state; its data is not the API's to touch.
+    let (st, gone) = cli_request(&router, 0, Method::DELETE, &path, None).await;
+    assert_eq!(st, StatusCode::OK, "{gone}");
+    assert_eq!(gone["forgotten"], true);
+    assert!(store.get_account("carol").unwrap().is_none());
+    let (st, gone) = cli_request(&router, 0, Method::DELETE, &path, None).await;
+    assert_eq!(st, StatusCode::OK, "{gone}");
+    assert_eq!(gone["forgotten"], false);
+}
+
 #[tokio::test]
 async fn default_site_requests_reach_root_only_in_the_shape_the_page_reads() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
