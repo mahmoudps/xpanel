@@ -230,9 +230,9 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
         {stale && <ErrorState message={t('softwareCenter.stale')} onRetry={() => void reload()} />}
         {view?.state === 'unavailable' && <ErrorState hostGated message={view.reason || t('common.unavailable')} />}
         {jobReceipt && !view?.components.some(row => row.activeJob?.id === jobReceipt.id) && (
-          <PackageResult key={jobReceipt.id} id={jobReceipt.id} onLog={setLogId} />
+          <PackageResult key={`result:${jobReceipt.id}`} id={jobReceipt.id} onLog={setLogId} />
         )}
-        {logId && <PackageLogs key={logId} id={logId} onClose={() => setLogId(null)} />}
+        {logId && <PackageLogs key={`log:${logId}`} id={logId} onClose={() => setLogId(null)} />}
       </>
     ),
   }
