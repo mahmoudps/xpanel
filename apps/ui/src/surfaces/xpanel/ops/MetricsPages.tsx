@@ -830,6 +830,9 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
 
 type WebStatsGenerator = 'analog' | 'awstats' | 'webalizer'
 
+const WEB_STATS_GENERATORS = ['awstats', 'webalizer', 'analog'] as const
+const WEB_STATS_ENGINE_NAMES: Readonly<Record<WebStatsGenerator, string>> = { awstats: 'AWStats', webalizer: 'Webalizer', analog: 'Analog' }
+
 interface WebStatsView {
   readonly context: { readonly accountId: string; readonly username: string }
   readonly observedAt: string
@@ -873,6 +876,12 @@ interface WebStatsView {
     readonly countries: readonly [string, number, number, number][]
     readonly browsers: readonly [string, number][]
   } | null
+}
+
+/** The plan's engines, split by what the server reports: `offered` are installed here, `missing` are not. */
+export function webStatsEngines(engines: WebStatsView['engines']): { offered: WebStatsGenerator[]; missing: WebStatsGenerator[] } {
+  const entitled = WEB_STATS_GENERATORS.filter(eng => engines[eng].entitled)
+  return { offered: entitled.filter(eng => engines[eng].installed), missing: entitled.filter(eng => !engines[eng].installed) }
 }
 
 export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps) {
@@ -1031,6 +1040,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
 
   const activeSite = site || data?.selection?.site || data?.sites[0]?.site || ''
   const webalizerReady = Boolean(data?.engines.webalizer.installed && data?.engines.webalizer.entitled && activeSite)
+  const engines = data ? webStatsEngines(data.engines) : { offered: [], missing: [] }
 
   const toolbarExtra = (
     <div className="flex flex-wrap items-center gap-3">
@@ -1197,7 +1207,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                                 </span>
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                {(['awstats', 'webalizer', 'analog'] as const).filter(eng => data.engines[eng].entitled).map((eng) => {
+                                {engines.offered.map((eng) => {
                                   const choosable = data.choice.choosable.includes(eng)
                                   const checked = (siteChoices[item.site] ?? []).includes(eng)
                                   return (
@@ -1205,10 +1215,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                                       key={eng}
                                       checked={checked}
                                       disabled={!choosable || saving}
-                                      label={eng.toUpperCase()}
-                                      description={!data.engines[eng].installed
-                                        ? tr(locale, 'Not installed', 'غير مثبت')
-                                        : undefined}
+                                      label={WEB_STATS_ENGINE_NAMES[eng]}
                                       onCheckedChange={(on) => toggleEngine(item.site, eng, on)}
                                     />
                                   )
@@ -1216,6 +1223,16 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                               </div>
                             </div>
                           ))}
+                        </div>
+                      )}
+                      {engines.missing.length > 0 && (
+                        <div className="flex items-center gap-2 text-[13px] leading-[20px] text-muted">
+                          <ShieldAlert className="size-4 shrink-0" aria-hidden="true" />
+                          <span>
+                            {tr(locale, 'Not installed on this server:', 'غير مثبت على هذا الخادم:')}
+                            {' '}
+                            <Bdi>{engines.missing.map(eng => WEB_STATS_ENGINE_NAMES[eng]).join(', ')}</Bdi>
+                          </span>
                         </div>
                       )}
                       {!data.geoip.installed && (
