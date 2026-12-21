@@ -1130,6 +1130,27 @@ fn root_file(path: &str, lines: &[&str]) -> Result<RenderedFile> {
     })
 }
 
+/// The stub that replaces the distribution's per-user web folder rules, where the system ships
+/// them. The stock file limits `.htaccess` below every `/home/*/public_html`: a site nested in
+/// another site's folder then answers 500 on the outer file's `Options` line. The agent writes it
+/// with the rest of the Apache base, so a server installed before the stub existed gets it too.
+pub fn apache_userdir_file(profile: &XpanelOsProfile) -> Result<Option<RenderedFile>> {
+    profile
+        .paths
+        .apache_userdir_conf
+        .as_deref()
+        .map(|path| {
+            root_file(
+                path,
+                &[
+                    "# Managed by xPanel: per-user web folders are off and each site sets its own rules.",
+                    "# Kept in place so that httpd package updates do not restore the stock file.",
+                ],
+            )
+        })
+        .transpose()
+}
+
 const NO_LISTEN_NOTE: &[&str] = &[
     "# Nginx owns ports 80 and 443. Apache listens only on the loopback backend ports",
     "# declared in xPanel's base configuration, so this file carries no Listen directive.",
@@ -1269,17 +1290,6 @@ pub fn install_files(
                 welcome,
                 &[
                     "# Managed by xPanel: the distribution test page is disabled.",
-                    "# Kept in place so that httpd package updates do not restore the stock file.",
-                ],
-            )?);
-        }
-        if let Some(userdir) = &profile.paths.apache_userdir_conf {
-            // The stock file limits .htaccess below every /home/*/public_html: a site nested in
-            // another site's folder then answers 500 on the outer file's Options line.
-            files.push(root_file(
-                userdir,
-                &[
-                    "# Managed by xPanel: per-user web folders are off and each site sets its own rules.",
                     "# Kept in place so that httpd package updates do not restore the stock file.",
                 ],
             )?);

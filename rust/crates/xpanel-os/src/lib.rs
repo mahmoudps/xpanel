@@ -115,9 +115,9 @@ pub use os_release::{
 };
 pub use profiles::{
     acme_dir_action, acme_traverse_acl_argv, acme_traverse_probe_argv, apache_mpm_actions,
-    apache_mpm_files, apt_profile, apt_profile_for_os, detect_os, dnf_profile, dnf_profile_for_os,
-    install_bundle, install_configuration, install_files, install_plan, install_warnings,
-    itk_available, php_install_plan, profile_for_raw, profile_for_release,
+    apache_mpm_files, apache_userdir_file, apt_profile, apt_profile_for_os, detect_os, dnf_profile,
+    dnf_profile_for_os, install_bundle, install_configuration, install_files, install_plan,
+    install_warnings, itk_available, php_install_plan, profile_for_raw, profile_for_release,
     profile_for_supported_os, release_features, resolve_install_options, stock_awstats_files,
 };
 pub use types::{
@@ -359,8 +359,14 @@ mod tests {
             .unwrap();
         assert!(!files.is_empty());
         assert!(!files.iter().any(|f| f.path.ends_with("userdir.conf")));
+        assert!(
+            apache_userdir_file(&profile_for_supported_os(&os).unwrap())
+                .unwrap()
+                .is_none()
+        );
 
-        // On EL the stock rules for /home/*/public_html give way to each site's own.
+        // On EL the stock rules for /home/*/public_html give way to each site's own. The agent
+        // writes the stub with the Apache base, so it is not an install-only file.
         let el = SupportedOs {
             family: OsFamily::Rhel,
             id: SupportedOsId::Rocky,
@@ -371,10 +377,11 @@ mod tests {
         let files = XpanelServiceConfigRenderer
             .render_web_config(&el, &opts)
             .unwrap();
-        let userdir = files
-            .iter()
-            .find(|f| f.path == "/etc/httpd/conf.d/userdir.conf")
+        assert!(!files.iter().any(|f| f.path.ends_with("userdir.conf")));
+        let userdir = apache_userdir_file(&profile_for_supported_os(&el).unwrap())
+            .unwrap()
             .unwrap();
+        assert_eq!(userdir.path, "/etc/httpd/conf.d/userdir.conf");
         assert!(
             !userdir.content.contains("<Directory"),
             "{}",

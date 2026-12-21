@@ -4544,6 +4544,9 @@ server {{\n\
             if let Ok(base) = render_apache_base(settings, &os_prof) {
                 push_rendered(&mut files, base, "root", "root");
             }
+            if let Some(userdir) = xpanel_os::apache_userdir_file(&os_prof)? {
+                push_rendered(&mut files, userdir, "root", "root");
+            }
             push_rendered(
                 &mut files,
                 apache_accounts_include_file(&os_prof)?,
