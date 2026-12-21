@@ -13,7 +13,32 @@ fn first_non_empty_env(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
+/// `xpanel-agent read-backup <file>`: prints what the import reads in a panel backup, with no
+/// server running. Exit status 0 when the backup is readable.
+fn read_backup(file: &std::ffi::OsStr) -> ExitCode {
+    match xpanel_agent::cpanel_import::check::check_file(std::path::Path::new(file)) {
+        Ok(read) => {
+            println!("{read}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("{}", err.message);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("read-backup")) {
+        return match (args.next(), args.next()) {
+            (Some(file), None) => read_backup(&file),
+            _ => {
+                eprintln!("usage: xpanel-agent read-backup <file>");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // SAFETY: Configure glibc malloc arenas, mmap threshold, and trim threshold before spawning threads.
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
