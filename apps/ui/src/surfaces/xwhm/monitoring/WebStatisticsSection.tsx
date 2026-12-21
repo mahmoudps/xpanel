@@ -13,6 +13,7 @@ import {
   LiveFormNotice,
   Select,
   StatStrip,
+  StatusBadge,
   Switch,
   TableSkeleton,
   useToast,
@@ -80,6 +81,14 @@ export function toggled<T>(all: readonly T[], list: readonly T[], value: T): T[]
 }
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
+
+/**
+ * Whether the server can run the engine. Analog is the panel's own report; while the host agent
+ * does not answer, no engine is known to be missing.
+ */
+export function engineInstalled(host: StatisticsView['host'], engine: StatisticsEngine): boolean {
+  return engine === 'analog' || !host || host.engines[engine]
+}
 
 /** The server's statistics policy: which engines exist, who chooses them and when logs are processed. */
 export function WebStatisticsSection() {
@@ -210,17 +219,23 @@ export function WebStatisticsSection() {
               {STATISTICS_ENGINES.map(engine => (
                 <fieldset key={engine} className="space-y-4">
                   <legend className="text-[15px] font-semibold text-text"><Bdi>{ENGINE_NAMES[engine]}</Bdi></legend>
-                  <Switch
-                    label={pick(locale, 'Offer to accounts', 'إتاحته للحسابات')}
-                    checked={policy.engines[engine].available}
-                    onCheckedChange={available => change({ engines: { ...policy.engines, [engine]: { ...policy.engines[engine], available } } })}
-                  />
-                  <Switch
-                    label={pick(locale, 'On for new sites', 'مفعّل للمواقع الجديدة')}
-                    checked={policy.engines[engine].byDefault}
-                    disabled={!policy.engines[engine].available}
-                    onCheckedChange={byDefault => change({ engines: { ...policy.engines, [engine]: { ...policy.engines[engine], byDefault } } })}
-                  />
+                  {engineInstalled(data.host, engine) ? (
+                    <>
+                      <Switch
+                        label={pick(locale, 'Offer to accounts', 'إتاحته للحسابات')}
+                        checked={policy.engines[engine].available}
+                        onCheckedChange={available => change({ engines: { ...policy.engines, [engine]: { ...policy.engines[engine], available } } })}
+                      />
+                      <Switch
+                        label={pick(locale, 'On for new sites', 'مفعّل للمواقع الجديدة')}
+                        checked={policy.engines[engine].byDefault}
+                        disabled={!policy.engines[engine].available}
+                        onCheckedChange={byDefault => change({ engines: { ...policy.engines, [engine]: { ...policy.engines[engine], byDefault } } })}
+                      />
+                    </>
+                  ) : (
+                    <StatusBadge tone="neutral" label={pick(locale, 'Not installed on this server', 'غير مثبت على هذا الخادم')} />
+                  )}
                 </fieldset>
               ))}
             </div>
@@ -296,7 +311,7 @@ export function WebStatisticsSection() {
                       <li key={name} className="flex flex-wrap items-center justify-between gap-2 py-2">
                         <Bdi className="font-medium">{name}</Bdi>
                         <div className="flex flex-wrap items-center gap-2">
-                          {STATISTICS_ENGINES.map(engine => (
+                          {STATISTICS_ENGINES.filter(engine => engineInstalled(data.host, engine)).map(engine => (
                             <Button
                               key={engine}
                               size="sm"

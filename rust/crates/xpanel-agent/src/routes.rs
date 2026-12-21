@@ -10383,6 +10383,7 @@ async fn account_web_stats_handler(
         state.store.root_dir(),
         &snapshot,
         &acc,
+        &crate::web_stats::Engines::installed(),
         uri.query().unwrap_or(""),
         time::OffsetDateTime::now_utc(),
     )

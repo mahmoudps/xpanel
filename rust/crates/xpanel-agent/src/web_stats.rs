@@ -448,6 +448,11 @@ impl Engines {
     pub fn any(&self) -> bool {
         self.awstats.is_some() || self.webalizer.is_some()
     }
+    /// Whether this host can run the generator. Analog is the panel's own traffic report, so it
+    /// needs no program.
+    pub fn has(&self, generator: &str) -> bool {
+        generator == "analog" || self.program(generator).is_some()
+    }
     fn program(&self, engine: &str) -> Option<&str> {
         match engine {
             "awstats" => self.awstats.as_deref(),
@@ -1342,6 +1347,7 @@ pub fn account_view(
     state_root: &Path,
     snapshot: &StateSnapshot,
     acc: &AccountRecord,
+    installed: &Engines,
     query: &str,
     now: OffsetDateTime,
 ) -> Result<Value> {
@@ -1396,7 +1402,6 @@ pub fn account_view(
     let state = load_state(paths);
     let reports = read_reports(paths, &a.id);
     let spools = pending_spools(&state);
-    let installed = Engines::installed();
     let geoip = geoip_status(paths);
     let sa = stats_account(acc);
     let empty = SchemeReport::default();
@@ -1432,12 +1437,9 @@ pub fn account_view(
     Ok(json!({
         "context": { "accountId": a.id, "username": a.username },
         "observedAt": now_iso(now),
-        // Analog is the panel's own traffic report, so it needs no program.
-        "engines": {
-            "analog": { "installed": true, "entitled": rights["analog"] },
-            "awstats": { "installed": installed.awstats.is_some(), "entitled": rights["awstats"] },
-            "webalizer": { "installed": installed.webalizer.is_some(), "entitled": rights["webalizer"] },
-        },
+        "engines": GENERATORS.iter()
+            .map(|g| ((*g).to_owned(), json!({ "installed": installed.has(g), "entitled": rights[*g] })))
+            .collect::<serde_json::Map<_, _>>(),
         "geoip": { "installed": geoip.is_some(), "month": geoip.map(|g| g.month), "source": geoip::GEOIP_SOURCE },
         "schedule": {
             "intervalHours": config.as_ref().map(|c| c.policy.interval_hours),
@@ -1445,8 +1447,9 @@ pub fn account_view(
             "nextRunAt": next_run(config.as_ref(), state.last_run_at.as_deref()),
         },
         "choice": {
+            // An engine this host lacks is not offered: a choice of it would never run.
             "choosable": config.as_ref().map(|c| ws::choosable(c, &sa).into_iter()
-                .filter(|g| rights[*g]).collect::<Vec<_>>()).unwrap_or_default(),
+                .filter(|g| rights[*g] && installed.has(g)).collect::<Vec<_>>()).unwrap_or_default(),
             "revision": config.as_ref().map(ws::revision),
         },
         "sites": site_rows,
@@ -1797,17 +1800,40 @@ mod tests {
             "no https lines, no run"
         );
 
-        let view = |snapshot: &StateSnapshot| {
+        let view_on = |snapshot: &StateSnapshot, installed: &Engines| {
             account_view(
                 &paths,
                 &root,
                 snapshot,
                 &snapshot.accounts[0],
+                installed,
                 "site=a.test&scheme=http&month=2026-12",
                 fixed_now(),
             )
         };
-        assert_eq!(view(&snap).unwrap()["report"]["visits"], 3);
+        let view = |snapshot: &StateSnapshot| view_on(snapshot, &engines);
+        let both = view(&snap).unwrap();
+        assert_eq!(both["report"]["visits"], 3);
+        assert_eq!(
+            both["choice"]["choosable"],
+            json!(["analog", "awstats", "webalizer"])
+        );
+
+        // a host without Webalizer reports it absent and offers it to no one
+        let no_webalizer = Engines {
+            awstats: engines.awstats.clone(),
+            webalizer: None,
+        };
+        let without = view_on(&snap, &no_webalizer).unwrap();
+        assert_eq!(
+            without["engines"]["webalizer"],
+            json!({ "installed": false, "entitled": true })
+        );
+        assert_eq!(
+            without["engines"]["analog"],
+            json!({ "installed": true, "entitled": true })
+        );
+        assert_eq!(without["choice"]["choosable"], json!(["analog", "awstats"]));
         let mut restricted = snap.clone();
         restricted.feature_lists[0]
             .disabled

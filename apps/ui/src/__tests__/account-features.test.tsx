@@ -6,7 +6,7 @@ import { findRouteMatch } from '../surfaces/manifests.ts'
 import { EmailAccountsPage } from '../surfaces/xpanel/email/EmailAccountsPage.tsx'
 import { BackupWizardPage } from '../surfaces/xpanel/files/BackupWizardPage.tsx'
 import { FtpAccountsPage } from '../surfaces/xpanel/files/FtpAccountsPage.tsx'
-import { WebStatisticsPage } from '../surfaces/xpanel/ops/MetricsPages.tsx'
+import { WebStatisticsPage, webStatsEngines } from '../surfaces/xpanel/ops/MetricsPages.tsx'
 import { AccountSecurityPage } from '../surfaces/xpanel/ops/SecurityPages.tsx'
 import { I18nProvider } from '../lib/i18n.tsx'
 import type { RoutePageDef } from '../lib/types.ts'
@@ -80,6 +80,16 @@ describe('account plan features', () => {
     expect(html).not.toContain('Top URLs')
     expect(html).not.toContain('Metrics editor')
     expect(html).not.toContain('Unique visitors')
+  })
+
+  it('offers only the statistics engines the server has installed', () => {
+    const engines = {
+      analog: { entitled: true, installed: true },
+      awstats: { entitled: true, installed: true },
+      webalizer: { entitled: true, installed: false },
+    }
+    expect(webStatsEngines(engines)).toEqual({ offered: ['awstats', 'analog'], missing: ['webalizer'] })
+    expect(webStatsEngines({ ...engines, awstats: { entitled: false, installed: false } })).toEqual({ offered: ['analog'], missing: ['webalizer'] })
   })
 
   it('keeps only the permitted tools on shared file and mail pages', () => {
