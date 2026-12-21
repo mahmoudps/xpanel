@@ -286,7 +286,7 @@ impl Sink {
         if rel == ".trash" || rel.starts_with(".trash/") {
             return Ok(format!("{}{}", self.old_trash, &rel[".trash".len()..]));
         }
-        Ok(rel.to_owned())
+        Ok(maildir_on_disk(rel))
     }
 
     /// Match every selected target against the same archive before extracting any files.
