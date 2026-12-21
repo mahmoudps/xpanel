@@ -149,7 +149,11 @@ pub(super) fn survey(path: &Path, limits: Limits) -> Result<(Origin, BTreeMap<St
                 }
             }
             Some(Origin::Plesk) => {
-                if e.kind == Kind::File && e.path.ends_with(".xml") {
+                // A stream sends the content folders after the descriptions: a site's own XML
+                // files are none of them.
+                if under(&e.path, "home").is_some() || under(&e.path, "mail").is_some() {
+                    done = true;
+                } else if e.kind == Kind::File && e.path.ends_with(".xml") {
                     if docs.len() >= MAX_XML_FILES {
                         return Err(invalid(format!(
                             "the archive holds more than {MAX_XML_FILES} XML files"
@@ -1154,6 +1158,15 @@ pub(super) mod tests {
 
     /// The plan of `archive` and the files its import puts in the new home.
     pub(crate) fn staged(archive: &[u8]) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
+        staged_as(archive, false)
+    }
+
+    /// As [`staged`], for the archive of a sync: only what changed on the source.
+    pub(crate) fn staged_sync(archive: &[u8]) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
+        staged_as(archive, true)
+    }
+
+    fn staged_as(archive: &[u8], delta: bool) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
         use nix::sys::memfd::{MFdFlags, memfd_create};
         use std::io::Seek;
         let dir = std::env::temp_dir().join(format!("xp-import-{}", uuid::Uuid::new_v4().simple()));
@@ -1163,6 +1176,7 @@ pub(super) mod tests {
         let mut file =
             std::fs::File::from(memfd_create("import-test", MFdFlags::MFD_CLOEXEC).unwrap());
         let mut sink = super::super::Sink::new(file.try_clone().unwrap(), dir.join("sql"));
+        sink.cleanup = super::super::cleanup::Selection::parse(&[], delta).unwrap();
         let read = read_path(&path, None, Limits::default(), Some(&mut sink), NOW);
         std::fs::remove_dir_all(&dir).unwrap();
         let read = read.unwrap();

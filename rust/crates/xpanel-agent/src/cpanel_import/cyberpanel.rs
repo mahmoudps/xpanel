@@ -449,7 +449,7 @@ fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::formats::tests::{Item, codes, gz, plan_of, tar_of};
+    use super::super::formats::tests::{Item, codes, gz, plan_of, staged, tar_of};
 
     const META: &str = r#"<?xml version="1.0" ?>
 <metaFile>
@@ -586,5 +586,63 @@ mod tests {
             b"<!DOCTYPE x [<!ENTITY a 'b'>]><metaFile/>",
         )]));
         assert!(plan_of(&archive).is_err());
+    }
+
+    #[test]
+    fn the_stream_of_a_live_site_reads_as_the_backup_it_mirrors() {
+        let sql = b"CREATE TABLE t (id int);\n";
+        let packed_sql = gz(sql);
+        let backup = gz(&tar_of(&[
+            Item::Dir("./"),
+            Item::Dir("./public_html"),
+            Item::File("./public_html/public_html/index.php", b"<?php echo 1;"),
+            Item::File("./public_html/blog/index.html", b"blog"),
+            Item::File("./vmail/info/Maildir/cur/1", b"Subject: hi\n"),
+            Item::File("./shope_wp.sql", sql),
+            Item::File("./vhost.conf", b"x"),
+            Item::File("./meta.xml", META.as_bytes()),
+        ]));
+        // The panel's records first, in no order of their own, then the two folders as tar
+        // reads them from the disk; the panel's own top folders are left on the source.
+        let stream = gz(&tar_of(&[
+            Item::Dir("./"),
+            Item::File("./blog.shop.example.vhost.conf", b"x"),
+            Item::File("./shope_wp.backup.json", b"{}"),
+            Item::File("./shope_wp.sql.gz", &packed_sql),
+            Item::File("./vhost.conf", b"x"),
+            Item::File("./meta.xml", META.as_bytes()),
+            Item::Dir("public_html"),
+            Item::Dir("public_html/public_html"),
+            Item::File("public_html/public_html/index.php", b"<?php echo 1;"),
+            Item::Dir("public_html/blog"),
+            Item::File("public_html/blog/index.html", b"blog"),
+            Item::Dir("vmail"),
+            Item::Dir("vmail/info"),
+            Item::Dir("vmail/info/Maildir"),
+            Item::Dir("vmail/info/Maildir/cur"),
+            Item::File("vmail/info/Maildir/cur/1", b"Subject: hi\n"),
+        ]));
+        let (from_backup, packed) = staged(&backup);
+        let (from_stream, streamed) = staged(&stream);
+        assert_eq!(from_stream.plan["format"], "cyberpanel");
+        for part in ["account", "domains", "dbUsers", "mailboxes", "mail"] {
+            assert_eq!(from_stream.plan[part], from_backup.plan[part], "{part}");
+        }
+        // The dump lies at another place in a stream; it is the same database and the same SQL.
+        let (streamed_db, packed_db) = (
+            &from_stream.plan["databases"],
+            &from_backup.plan["databases"],
+        );
+        assert_eq!(streamed_db.as_array().map(Vec::len), Some(1));
+        assert_eq!(streamed_db[0]["name"], packed_db[0]["name"]);
+        assert_eq!(
+            streamed_db[0]["sql"]["sha256"],
+            packed_db[0]["sql"]["sha256"]
+        );
+        assert!(!codes(&from_stream.plan).contains(&"unsupported-item".to_owned()));
+        for (path, bytes) in &packed {
+            assert_eq!(streamed.get(path), Some(bytes), "{path}");
+        }
+        assert_eq!(streamed["mail/shop.example/info/cur/1"], b"Subject: hi\n");
     }
 }

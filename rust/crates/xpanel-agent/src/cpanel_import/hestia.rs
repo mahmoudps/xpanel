@@ -3,6 +3,8 @@
 //! `.tar.zst` or `.tar.gz`: `web/<domain>/domain_data` is `~/web/<domain>`,
 //! `mail/<domain>/accounts` is `~/mail/<domain>`, `user_dir/<name>` is `~/<name>`, and
 //! `db/<db>/<db>.mysql.sql.*` is a dump; `dns/<domain>/hestia/<domain>.conf` holds the records.
+//! A stream from a live server keeps the records and the dumps at these places and sends the
+//! home itself as `home/`, in place of the nested archives.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -13,7 +15,7 @@ use xpanel_core::Result;
 use super::formats::{
     AccountFacts, Entry, Walk, account_json, add_domain, caps_of, crypt_hash, db_user,
     forwarders_json, home_rel, join, name_account, parent_of, password_notices, php_of,
-    quoted_pairs,
+    quoted_pairs, under,
 };
 use super::{
     Kind, MB, Planned, ReadResult, build_databases, build_mailboxes, clip, invalid, is_address,
@@ -81,6 +83,10 @@ fn into_home(
 }
 
 fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Result<()> {
+    // A stream's home: every entry is where the nested archives of a backup put theirs.
+    if let Some(rel) = under(&e.path, "home") {
+        return w.home(rel, e, body, &|t: &str| under(t, "home").map(str::to_owned));
+    }
     if e.kind != Kind::File {
         return Ok(());
     }
@@ -560,7 +566,7 @@ fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::formats::tests::{Item, codes, gz, plan_of, tar_of, zst};
+    use super::super::formats::tests::{Item, codes, gz, plan_of, staged, tar_of, zst};
 
     #[test]
     fn reads_a_hestia_backup_into_a_plan() {
@@ -732,5 +738,94 @@ mod tests {
                 .message
                 .contains("no account name")
         );
+    }
+
+    #[test]
+    fn a_stream_puts_the_home_where_the_nested_archives_of_a_backup_put_it() {
+        let records = [
+            Item::Dir("./"),
+            Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+            Item::File("./hestia/user.conf", b"NAME='Bob'\nPACKAGE='default'\nCONTACT='bob@bob.example'\nSUSPENDED='no'\n"),
+            Item::File("./web/bob.example/hestia/web.conf", b"DOMAIN='bob.example' IP='192.0.2.7' ALIAS='www.bob.example' CUSTOM_DOCROOT='' BACKEND='PHP-8_2' SUSPENDED='no'\n"),
+            Item::File("./mail/bob.example/hestia/mail.conf", b"DOMAIN='bob.example' DKIM='no' CATCHALL=''\n"),
+            Item::File("./mail/bob.example/hestia/bob.example.conf", b"ACCOUNT='info' ALIAS='' FWD='' FWD_ONLY='' MD5='{SHA512-CRYPT}$6$x$y' QUOTA='100' SUSPENDED='no'\n"),
+            Item::File("./db/bob_wp/hestia/db.conf", b"DB='bob_wp' DBUSER='bob_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql' CHARSET='utf8mb4' SUSPENDED='no'\n"),
+            Item::File("./db/bob_wp/bob_wp.mysql.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
+        ];
+        let site = tar_of(&[
+            Item::Dir("./public_html"),
+            Item::File("./public_html/index.php", b"<?php echo 1;"),
+            Item::Hardlink("./public_html/same.php", "./public_html/index.php"),
+            Item::Symlink("./public_html/current", "index.php"),
+            Item::File("./public_html/feed.xml", b"<rss/>"),
+            Item::Dir("./logs"),
+        ]);
+        let mail = tar_of(&[Item::File("info/cur/1", b"Subject: hi\n")]);
+        let bashrc = tar_of(&[Item::File(".bashrc", b"export EDITOR=vi\n")]);
+        let (site, mail, bashrc) = (gz(&site), gz(&mail), gz(&bashrc));
+        let mut backup = records.to_vec();
+        backup.extend([
+            Item::File("./web/bob.example/domain_data.tar.gz", &site),
+            Item::File("./mail/bob.example/accounts.tar.gz", &mail),
+            Item::File("./user_dir/.bashrc.tar.gz", &bashrc),
+        ]);
+        // The home as tar reads it from the disk: every folder on the way, then its entries.
+        let mut stream = records.to_vec();
+        stream.extend([
+            Item::Dir("home"),
+            Item::File("home/.bashrc", b"export EDITOR=vi\n"),
+            Item::Dir("home/web"),
+            Item::Dir("home/web/bob.example"),
+            Item::Dir("home/web/bob.example/public_html"),
+            Item::File(
+                "home/web/bob.example/public_html/index.php",
+                b"<?php echo 1;",
+            ),
+            Item::Hardlink(
+                "home/web/bob.example/public_html/same.php",
+                "home/web/bob.example/public_html/index.php",
+            ),
+            Item::Symlink("home/web/bob.example/public_html/current", "index.php"),
+            Item::File("home/web/bob.example/public_html/feed.xml", b"<rss/>"),
+            Item::Dir("home/web/bob.example/logs"),
+            Item::Dir("home/mail"),
+            Item::Dir("home/mail/bob.example"),
+            Item::Dir("home/mail/bob.example/info"),
+            Item::Dir("home/mail/bob.example/info/cur"),
+            Item::File("home/mail/bob.example/info/cur/1", b"Subject: hi\n"),
+        ]);
+        let (from_backup, packed) = staged(&tar_of(&backup));
+        let (from_stream, streamed) = staged(&gz(&tar_of(&stream)));
+        assert_eq!(from_stream.plan["format"], "hestia");
+        for part in [
+            "account",
+            "domains",
+            "databases",
+            "dbUsers",
+            "mailboxes",
+            "mail",
+        ] {
+            assert_eq!(from_stream.plan[part], from_backup.plan[part], "{part}");
+        }
+        // The stream names the folders on the way to a file; a backup's archives do not.
+        let files = |home: &std::collections::BTreeMap<String, Vec<u8>>| -> Vec<(String, Vec<u8>)> {
+            let kept = home.iter().filter(|(path, _)| {
+                !matches!(
+                    path.as_str(),
+                    "web" | "web/bob.example" | "mail" | "mail/bob.example"
+                ) && !path.starts_with("mail/bob.example/info")
+                    || path.ends_with("/cur/1")
+            });
+            kept.map(|(path, bytes)| (path.clone(), bytes.clone()))
+                .collect()
+        };
+        assert_eq!(files(&streamed), files(&packed));
+        assert_eq!(
+            streamed["web/bob.example/public_html/index.php"],
+            b"<?php echo 1;"
+        );
+        assert_eq!(streamed["mail/bob.example/info/cur/1"], b"Subject: hi\n");
+        assert_eq!(streamed[".bashrc"], b"export EDITOR=vi\n");
+        assert!(streamed.contains_key("web/bob.example/public_html/same.php"));
     }
 }

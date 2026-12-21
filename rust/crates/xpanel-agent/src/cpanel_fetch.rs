@@ -765,6 +765,25 @@ async fn copy_archive(
         .trim()
         .parse()
         .map_err(|_| fetch_failed("reading the source clock", "unexpected answer"))?;
+    let stream = |panel: (&str, &str)| {
+        let since = changed_since.unwrap_or(0).to_string();
+        let words: Vec<String> = export::stream_command(panel.0, panel.1, remote_dir, &since)
+            .map(str::to_owned)
+            .to_vec();
+        async move {
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let log = format!("{remote_dir}/log");
+            let part = target_dir.join(format!("{id}.part"));
+            let _guard = Removed(part.clone());
+            let (bytes, digest) =
+                store_script_output(executor, source, known_hosts, &words, &log, &part).await?;
+            std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
+            Ok::<_, xpanel_core::XpanelError>((bytes, digest, started))
+        }
+    };
+    if let Method::PanelStream { panel, account } = method {
+        return stream((panel, account)).await;
+    }
     let home = if matches!(method, Method::Panel { .. }) {
         String::new()
     } else {
@@ -802,10 +821,16 @@ async fn copy_archive(
             )
             .await?;
         if !out.ok {
-            return Err(fetch_failed(
-                "the source panel's account backup",
-                &out.stderr,
-            ));
+            let mut failed = fetch_failed("the source panel's account backup", &out.stderr);
+            // A panel that cannot pack the account (a file its own user may not read, its backup
+            // limit) still lets root read it: the account comes as a stream where there is one.
+            if !export::STREAM_PANELS.contains(panel) {
+                return Err(failed);
+            }
+            return stream((panel, account)).await.map_err(|e| {
+                failed.message = format!("{}; then {}", failed.message, e.message);
+                failed
+            });
         }
     } else if let Method::Site {
         uid,
@@ -929,6 +954,68 @@ async fn copy_archive(
         })??;
     std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
     Ok((bytes + added, whole, started))
+}
+
+/// Runs [`export::PANEL_STREAM`] on the source with `words` and stores the one gzip tar it
+/// writes as `part`. Nothing but its exit tells that the tar is whole; `log` on the source
+/// names the cause when it is not.
+async fn store_script_output(
+    executor: &LinuxHostExecutor,
+    source: &Source,
+    known_hosts: &Path,
+    words: &[&str],
+    log: &str,
+    part: &Path,
+) -> Result<(u64, String)> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o640)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(part)
+        .map_err(io_err)?;
+    let (mut child, stdout) = spawn_stream(&ssh_argv(source, known_hosts, words), true)?;
+    let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
+        if let Some(mut input) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt as _;
+            if let Err(e) = input.write_all(export::PANEL_STREAM.as_bytes()).await {
+                return (Err(io_err(e)), child.wait().await);
+            }
+        }
+        let stored = append_stream(stdout, part, MAX_TOTAL_BYTES).await;
+        (stored, child.wait().await)
+    })
+    .await
+    .map_err(|_| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "copying the account did not finish in time",
+        )
+    })?;
+    let bytes = streamed.0?;
+    if !streamed.1.is_ok_and(|s| s.success()) || bytes == 0 {
+        let said = executor
+            .run_command(&ssh_argv(
+                source,
+                known_hosts,
+                &[TAIL, "-c", "300", "--", log],
+            ))
+            .await;
+        return Err(fetch_failed(
+            "reading the account from the source panel",
+            said.as_ref().map_or("", |out| out.stdout.as_str()),
+        ));
+    }
+    let path = part.to_path_buf();
+    let digest = tokio::task::spawn_blocking(move || sha256_path(&path))
+        .await
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "digesting the copied account stopped",
+            )
+        })??;
+    Ok((bytes, digest))
 }
 
 fn spawn_stream(

@@ -17,10 +17,19 @@ pub(super) enum Method<'a> {
         panel: &'a str,
         account: &'a str,
     },
+    /// The account as it lies on the source panel's disk, with no backup packed there first.
+    PanelStream {
+        panel: &'a str,
+        account: &'a str,
+    },
 }
 
 /// The panels whose own backup tool is run. cPanel and plain servers have their own methods.
 pub(super) const BACKUP_PANELS: [&str; 4] = ["directadmin", "plesk", "hestia", "cyberpanel"];
+
+/// The panels whose accounts [`PANEL_STREAM`] can send. DirectAdmin's come from its own backup
+/// only: no stream was measured against a DirectAdmin server.
+pub(super) const STREAM_PANELS: [&str; 3] = ["plesk", "hestia", "cyberpanel"];
 
 /// Plesk and CyberPanel name an account by its domain; the others have logins.
 pub(super) fn named_by_domain(panel: &str) -> bool {
@@ -75,10 +84,7 @@ impl<'a> Method<'a> {
                     databases,
                 })
             }
-            Some("panel") if sync => Err(invalid(
-                "this panel only makes whole account backups; transfer the account again to a new import",
-            )),
-            Some("panel") => {
+            Some(method @ ("panel" | "panelStream")) => {
                 let panel = body["panel"]
                     .as_str()
                     .filter(|p| BACKUP_PANELS.contains(p))
@@ -87,7 +93,21 @@ impl<'a> Method<'a> {
                     .as_str()
                     .filter(|a| is_panel_account(panel, a))
                     .ok_or_else(|| invalid("the source account is invalid"))?;
-                Ok(Self::Panel { panel, account })
+                // A backup has no "changed since": a sync takes the stream, whichever way the
+                // account first came.
+                if method == "panel" && !sync {
+                    Ok(Self::Panel { panel, account })
+                } else if STREAM_PANELS.contains(&panel) {
+                    Ok(Self::PanelStream { panel, account })
+                } else if sync {
+                    Err(invalid(
+                        "this panel only makes whole account backups; transfer the account again to a new import",
+                    ))
+                } else {
+                    Err(invalid(
+                        "accounts of this panel are transferred from its own backup only",
+                    ))
+                }
             }
             // A final sync always sends the delta, even after a full archive or rsync.
             None | Some("pkgacct" | "rsync" | "tar") if sync => Ok(Self::Tar),
@@ -140,7 +160,9 @@ tar --create --gzip --file="$top.tar.gz" -- "$top"
 ///
 /// HestiaCP has one backup folder and drops its oldest archive at the package's limit: an account
 /// at that limit is refused, and the record of the moved archive is removed again. CyberPanel
-/// writes below the site's home, which its owner controls, so the file is checked after the move.
+/// writes below the site's home, which its owner controls, so the file is checked after the move;
+/// it packs as the site's user and leaves no archive when that user may not read a file, so its
+/// own last status is the error then.
 pub(super) const PANEL_EXPORT: &str = r#"
 set -eu
 umask 077
@@ -164,8 +186,22 @@ plesk)
     one "$made"/*
     ;;
 cyberpanel)
-    /usr/bin/cyberpanel createBackup --domainName "$account" >&2
-    one $(newer "/home/$account/backup" "backup-$account-*.tar.gz")
+    /usr/bin/cyberpanel createBackup --domainName "$account" >/dev/null || :
+    archive=$(newer "/home/$account/backup" "backup-$account-*.tar.gz")
+    if [ -z "$archive" ]; then
+        # The panel packs as the site's user and tells why it failed only in this file of that
+        # user: it is read through one descriptor, and only when that user owns what was opened.
+        status=/home/$account/backup/status
+        owner=$(stat -c %u "/home/$account")
+        reason=
+        if [ "$status" -nt "$dir/start" ]; then
+            reason=$({ [ "$(stat -Lc '%F %u' /proc/self/fd/4)" = "regular file $owner" ] && head -c 240 <&4; } \
+                4< "$status" | tr -c '[:print:]' ' ')
+        fi
+        echo "CyberPanel made no backup${reason:+: $reason}" >&2
+        exit 1
+    fi
+    one $archive
     ;;
 hestia)
     export HESTIA=/usr/local/hestia
@@ -185,6 +221,199 @@ hestia)
 *) exit 1 ;;
 esac
 [ -f "$out" ] && [ ! -L "$out" ] && [ -s "$out" ]
+"#;
+
+/// The words that run [`PANEL_STREAM`]: `since` is the second of the source clock the content
+/// must have changed after, `0` for all of it.
+pub(super) fn stream_command<'c>(
+    panel: &'c str,
+    account: &'c str,
+    dir: &'c str,
+    since: &'c str,
+) -> [&'c str; 13] {
+    [
+        NICE,
+        "-n",
+        "19",
+        IONICE,
+        "-c",
+        "3",
+        "/bin/bash",
+        "-s",
+        "--",
+        panel,
+        account,
+        dir,
+        since,
+    ]
+}
+
+/// Writes one account of a source panel to its output as a single gzip tar, with no backup
+/// packed on the source first: the settings in the layout of that panel's own backup, a fresh
+/// dump of each MariaDB or MySQL database, then the content folders as they lie on the disk.
+/// Only the settings and the dumps are staged, in the private export folder, where `log` keeps
+/// what the script and the panel's tools say. `since` leaves out content that has not changed.
+///
+/// Each panel's settings are taken the way its own backup takes them: HestiaCP's from the
+/// account's records as `v-backup-user` copies them, Plesk's with `pleskbackup -c`, CyberPanel's
+/// with its `prepareBackupMeta` (no status file, no backup record) and `createDatabaseBackup`.
+/// `pleskbackup` keeps its working files in Plesk's own dump folders while it runs; CyberPanel
+/// writes its description in `/tmp` first, and its dump options file when it has none yet.
+///
+/// The body is one function, called with no input: the script itself arrives on the input.
+pub(super) const PANEL_STREAM: &str = r#"
+main() {
+set -euo pipefail
+umask 077
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+panel=$1 account=$2 dir=$3 since=$4
+export TMPDIR=$dir
+exec 3>&1 >"$dir/log" 2>&1
+fail() { echo "$*" >&2; exit 1; }
+# A name the panel's records give becomes one path segment, a database name also a file name.
+plain() { case $1 in ''|.*|-*|*/*|*[[:space:][:cntrl:]]*) fail "the panel records hold the name $1" ;; esac; }
+named() { case $1 in ''|-*|*[!A-Za-z0-9_-]*) fail "database $1 cannot be dumped by name" ;; esac; }
+# A path as tar's --transform must read it: every character for itself.
+rx() { printf '%s' "$1" | sed 's/[][\\.*^$,]/\\&/g'; }
+s=$dir/settings
+mkdir "$s"
+cd /
+case "$panel" in
+hestia)
+    conf=/usr/local/hestia/conf data=/usr/local/hestia/data/users/$account
+    [ -f "$data/user.conf" ] && [ -d "home/$account" ] && [ ! -L "home/$account" ] || fail "HestiaCP has no account $account"
+    field() { printf '%s\n' "$1" | sed -n "s/^\(.* \)\?$2='\([^']*\)'.*/\2/p"; }
+    lines() { [ ! -f "$1" ] || cat -- "$1"; }
+    mkdir "$s/hestia" "$s/pam" "$s/cron"
+    cp -- "$data/user.conf" "$s/hestia/"
+    for f in passwd shadow group; do
+        awk -F: -v u="$account" '$1 == u' "/etc/$f" > "$s/pam/$f"
+    done
+    [ -s "$s/pam/passwd" ] || fail "the system has no user $account"
+    [ ! -f "$data/cron.conf" ] || cp -- "$data/cron.conf" "$s/cron/"
+    # Each domain's record line and the files HestiaCP keeps beside it, as v-backup-user copies them.
+    for kind in web mail dns; do
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            d=$(field "$line" DOMAIN)
+            plain "$d"
+            mkdir -p "$s/$kind/$d/hestia"
+            printf '%s\n' "$line" > "$s/$kind/$d/hestia/$kind.conf"
+            case $kind in
+            web) set -- "$data/ssl/$d".* ;;
+            mail) set -- "$data/mail/$d".* "$data/mail/"*"@$d".* ;;
+            dns) set -- "$data/dns/$d.conf" ;;
+            esac
+            for f; do [ ! -f "$f" ] || cp -- "$f" "$s/$kind/$d/hestia/"; done
+        done < <(lines "$data/$kind.conf")
+    done
+    dump=/usr/bin/mariadb-dump
+    [ -f "$dump" ] || dump=mysqldump
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        db=$(field "$line" DB)
+        named "$db"
+        mkdir -p "$s/db/$db/hestia"
+        printf '%s\n' "$line" > "$s/db/$db/hestia/db.conf"
+        [ "$(field "$line" TYPE)" = mysql ] || continue
+        # The login HestiaCP's own tools use for this database's server, in a private file.
+        host=$(field "$line" HOST) server=
+        while IFS= read -r l; do
+            [ "$(field "$l" HOST)" != "$host" ] || server=$l
+        done < "$conf/mysql.conf"
+        [ -n "$server" ] || fail "HestiaCP has no login for the database server of $db"
+        port=$(field "$server" PORT)
+        printf "[client]\nhost='%s'\nuser='%s'\npassword='%s'\nport='%s'\n" "$host" \
+            "$(field "$server" USER)" "$(field "$server" PASSWORD)" "${port:-3306}" > "$dir/login"
+        "$dump" "--defaults-file=$dir/login" --single-transaction --routines --events "$db" \
+            | gzip > "$s/db/$db/$db.mysql.sql.gz"
+    done < <(lines "$data/db.conf")
+    # The home without HestiaCP's own server files, its scratch folder and the web logs.
+    options=(--anchored --no-wildcards-match-slash "--exclude=home/$account/conf"
+        "--exclude=home/$account/tmp" "--exclude=home/$account/web/*/logs/*"
+        "--transform=s,^home/$(rx "$account")\(/\|\$\),home\1,rh")
+    members=("home/$account")
+    ;;
+plesk)
+    psa() { awk -v k="$1" '$1 == k { print $2 }' /etc/psa/psa.conf; }
+    sql() { /usr/sbin/plesk db -Ne "$1"; }
+    vhosts=$(psa HTTPD_VHOSTS_D) boxes=$(psa PLESK_MAILNAMES_D)
+    vhosts=${vhosts:-/var/www/vhosts} boxes=${boxes:-/var/qmail/mailnames}
+    id=$(sql "SELECT id FROM domains WHERE name = '$account' AND webspace_id = 0")
+    case $id in ''|*[!0-9]*) fail "Plesk has no subscription $account" ;; esac
+    owner=$(sql "SELECT s.login FROM hosting h JOIN sys_users s ON s.id = h.sys_user_id WHERE h.dom_id = $id")
+    root=${vhosts#/}/$account
+    [ -n "$owner" ] && [ -d "$root" ] && [ ! -L "$root" ] || fail "the subscription $account has no hosting"
+    # The subscription's description, keys and directory passwords; no content.
+    /usr/sbin/plesk bin pleskbackup --domains-name "$account" -c "--output-file=$dir/settings.tar"
+    tar --extract --touch --no-same-owner "--file=$dir/settings.tar" "--directory=$s"
+    rm -f -- "$dir/settings.tar"
+    mkdir -p "$s/databases"
+    databases=$(sql "SELECT b.name FROM data_bases b JOIN domains d ON d.id = b.dom_id WHERE b.type = 'mysql' AND (d.id = $id OR d.webspace_id = $id)")
+    while IFS= read -r db; do
+        [ -n "$db" ] || continue
+        named "$db"
+        /usr/sbin/plesk db dump "$db" | gzip > "$s/databases/$db.sql.gz"
+    done <<< "$databases"
+    # What the subscription's system user owns in its folder, and the mail of each of its domains.
+    find "$root" -mindepth 1 -maxdepth 1 -user "$owner" ! -name logs -print0 > "$dir/members"
+    domains=$(sql "SELECT name FROM domains WHERE id = $id OR webspace_id = $id")
+    while IFS= read -r d; do
+        plain "$d"
+        [ ! -d "$boxes/$d" ] || printf '%s\0' "${boxes#/}/$d" >> "$dir/members"
+    done <<< "$domains"
+    options=("--transform=s,^$(rx "$root")/,home/,rh" "--transform=s,^$(rx "${boxes#/}")/,mail/,rh")
+    members=(--null "--files-from=$dir/members")
+    ;;
+cyberpanel)
+    [ -d "home/$account" ] && [ ! -L "home/$account" ] || fail "CyberPanel has no site $account"
+    # The site's description and its dumps by the panel's own functions, the rest as its backup copies it.
+    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" <<'PY'
+import os, shutil, sys
+sys.path.insert(0, '/usr/local/CyberCP')
+from xml.etree import ElementTree
+from plogical.backupUtilities import backupUtilities
+from plogical.mysqlUtilities import mysqlUtilities
+from plogical.backupExcludes import SITE_BACKUP_EXCLUDED_NAMES
+site, out, excluded = sys.argv[1:]
+made, why, meta = backupUtilities.prepareBackupMeta(site, 'stream', out, out, 0)
+if made != 1:
+    sys.exit('the site description was not made: %s' % why)
+shutil.move(meta, out + '/meta.xml')
+tree = ElementTree.parse(out + '/meta.xml')
+for name in tree.findall('Databases/database/dbName'):
+    if mysqlUtilities.createDatabaseBackup(name.text, out, use_compression=False) != 1:
+        sys.exit('database %s was not dumped' % name.text)
+children = [c.text for c in tree.findall('ChildDomains/domain/domain')]
+for name, prefix in [(site, '')] + [(c, c + '.') for c in children]:
+    for folder in (name, name + '-suspended'):
+        conf = '%s/conf/vhosts/%s/vhost.conf' % (backupUtilities.Server_root, folder)
+        if os.path.exists(conf):
+            shutil.copy(conf, '%s/%svhost.conf' % (out, prefix))
+            break
+    live = '/etc/letsencrypt/live/' + name
+    if os.path.isfile(live + '/fullchain.pem') and os.path.isfile(live + '/privkey.pem'):
+        backupUtilities.copyCertificateFiles(live, out, destinationPrefix=name + '.')
+with open(excluded, 'w') as f:
+    f.writelines('home/%s/%s\n' % (site, name) for name in SITE_BACKUP_EXCLUDED_NAMES)
+PY
+    for f in "$s"/*.sql; do [ ! -f "$f" ] || gzip -- "$f"; done
+    u=$(rx "$account")
+    options=(--anchored "--exclude-from=$dir/excluded"
+        "--transform=s,^home/vmail/$u\(/\|\$\),vmail\1,rh" "--transform=s,^home/$u\(/\|\$\),public_html\1,rh")
+    members=("home/$account")
+    [ ! -d "home/vmail/$account" ] || members+=("home/vmail/$account")
+    ;;
+*) fail "no stream for $panel" ;;
+esac
+[ "$since" = 0 ] || options+=("--newer-mtime=@$since")
+# tar exits 1 when a file changed while it was read: the copy is still whole.
+status=0
+tar --create --gzip --one-file-system --numeric-owner "${options[@]}" "--directory=$s" . \
+    --directory=/ "${members[@]}" >&3 || status=$?
+[ "$status" -le 1 ] || fail "the archive was not written"
+}
+main "$@" </dev/null
 "#;
 
 // Receive in a per-job service, never in the account's live home. The private temporary
@@ -297,9 +526,21 @@ mod tests {
             ("plesk", "shop.example.test"),
             ("cyberpanel", "shop.example.test"),
         ] {
-            assert!(Method::parse("bob", &body(panel, account), false).is_ok());
-            assert!(Method::parse("bob", &body(panel, account), true).is_err());
+            assert!(matches!(
+                Method::parse("bob", &body(panel, account), false),
+                Ok(Method::Panel { .. })
+            ));
             assert!(PANEL_EXPORT.contains(&format!("\n{panel})\n")));
+        }
+        // CyberPanel ends without an archive and without an error: its own status is the reason,
+        // read only from this run and only as a file of the site's user.
+        for part in [
+            r#"createBackup --domainName "$account" >/dev/null || :"#,
+            r#"[ "$status" -nt "$dir/start" ]"#,
+            r#"= "regular file $owner" ] && head -c 240 <&4; }"#,
+            r#"echo "CyberPanel made no backup${reason:+: $reason}" >&2"#,
+        ] {
+            assert!(PANEL_EXPORT.contains(part), "{part}");
         }
         for (panel, account) in [
             ("cpanel", "bob"),
@@ -310,6 +551,57 @@ mod tests {
         ] {
             assert!(Method::parse("bob", &body(panel, account), false).is_err());
         }
+    }
+
+    #[test]
+    fn a_stream_serves_the_panels_that_have_one_and_every_sync_of_their_accounts() {
+        let body = |method: &str, panel: &str| json!({"method":method, "panel":panel, "sourceAccount": if panel == "hestia" { "bob.smith" } else { "shop.example.test" }});
+        for panel in STREAM_PANELS {
+            assert!(PANEL_STREAM.contains(&format!("\n{panel})\n")));
+            for (method, sync) in [
+                ("panelStream", false),
+                ("panelStream", true),
+                ("panel", true),
+            ] {
+                let body = body(method, panel);
+                let parsed = Method::parse("bob", &body, sync);
+                assert!(
+                    matches!(parsed, Ok(Method::PanelStream { panel: p, account }) if p == panel && account == body["sourceAccount"])
+                );
+            }
+        }
+        // No stream was measured against DirectAdmin: its accounts come from its backup only.
+        for (method, sync) in [
+            ("panelStream", false),
+            ("panelStream", true),
+            ("panel", true),
+        ] {
+            let body = body(method, "directadmin");
+            let refused = Method::parse("bob", &body, sync);
+            assert!(refused.is_err_and(|e| e.message.contains("backup")));
+        }
+        assert!(Method::parse("bob", &body("panelStream", "cpanel"), false).is_err());
+        let mut odd = body("panelStream", "plesk");
+        odd["sourceAccount"] = json!("shop.example.test;id");
+        assert!(Method::parse("bob", &odd, false).is_err());
+    }
+
+    #[test]
+    fn a_stream_is_one_script_run_and_a_sync_names_the_second_content_changed_after() {
+        let all = stream_command("hestia", "bob.smith", "/root/xpanel-transfer-1", "0");
+        assert_eq!(all[6..9], ["/bin/bash", "-s", "--"]);
+        assert_eq!(
+            all[9..],
+            ["hestia", "bob.smith", "/root/xpanel-transfer-1", "0"]
+        );
+        let delta = stream_command("plesk", "shop.example.test", "/root/x", "1766140000");
+        assert_eq!(delta[12], "1766140000");
+        // The whole account without a second, only what changed with one; dumps are made anew
+        // either way, and nothing reaches the output before the one tar.
+        assert!(PANEL_STREAM.contains(r#"[ "$since" = 0 ] || options+=("--newer-mtime=@$since")"#));
+        assert!(PANEL_STREAM.contains(r#"exec 3>&1 >"$dir/log" 2>&1"#));
+        assert_eq!(PANEL_STREAM.matches(">&3").count(), 1);
+        assert!(PANEL_STREAM.trim_end().ends_with(r#"main "$@" </dev/null"#));
     }
 
     #[test]
