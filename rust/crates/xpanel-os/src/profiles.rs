@@ -150,10 +150,13 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     packages.insert(PackageRole::ApacheFcgi, str_vec(&["libapache2-mod-fcgid"]));
     packages.insert(PackageRole::Quota, str_vec(&["quota"]));
     packages.insert(PackageRole::Acme, str_vec(&["certbot"]));
-    packages.insert(
-        PackageRole::Modsecurity,
-        str_vec(&["libnginx-mod-http-modsecurity", "modsecurity-crs"]),
-    );
+    // Jammy builds libmodsecurity3 but no nginx connector: libnginx-mod-http-modsecurity starts with noble.
+    if os.version_id != "22.04" {
+        packages.insert(
+            PackageRole::Modsecurity,
+            str_vec(&["libnginx-mod-http-modsecurity", "modsecurity-crs"]),
+        );
+    }
     packages.insert(
         PackageRole::WebStats,
         str_vec(&["awstats", "webalizer", "libgeoip2-perl"]),
@@ -627,6 +630,20 @@ pub fn resolve_install_options(
     })
 }
 
+/// Refuses ModSecurity on a system whose repositories build no nginx connector for it.
+pub fn assert_modsecurity_packaged(p: &XpanelOsProfile) -> Result<()> {
+    if p.role_packages(PackageRole::Modsecurity).is_empty() {
+        return Err(XpanelError::new(
+            ErrorCode::EngineUnavailable,
+            format!(
+                "ModSecurity for nginx is not packaged for {:?} {}",
+                p.id, p.version_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn assert_profile(p: &XpanelOsProfile) -> Result<()> {
     let ok = (p.family == OsFamily::Debian && p.package_manager == PackageManager::Apt)
         || (p.family == OsFamily::Rhel
@@ -676,6 +693,9 @@ fn prepare(
     assert_profile(profile)?;
     let o = resolve_install_options(options, with_mariadb)?;
     assert_engine_available(profile, &o)?;
+    if o.with_mod_security {
+        assert_modsecurity_packaged(profile)?;
+    }
     Ok(o)
 }
 
@@ -1551,7 +1571,9 @@ pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
             builds: Vec::new(),
             daemons_off: Vec::new(),
         },
-        ReleaseFeature {
+    ];
+    if !p.role_packages(PackageRole::Modsecurity).is_empty() {
+        out.push(ReleaseFeature {
             id: "modsecurity".to_string(),
             packages: p.role_packages(PackageRole::Modsecurity).to_vec(),
             selected_by: p
@@ -1562,8 +1584,8 @@ pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
                 .collect(),
             builds: Vec::new(),
             daemons_off: Vec::new(),
-        },
-    ];
+        });
+    }
     for &version in p.php_versions() {
         let pkgs = p.php_packages(version)?;
         let selected_by = pkgs.iter().take(1).cloned().collect();

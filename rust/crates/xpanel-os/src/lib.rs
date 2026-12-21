@@ -116,10 +116,11 @@ pub use os_release::{
 };
 pub use profiles::{
     acme_dir_action, acme_traverse_acl_argv, acme_traverse_probe_argv, apache_mpm_actions,
-    apache_mpm_files, apache_userdir_file, apt_profile, apt_profile_for_os, detect_os, dnf_profile,
-    dnf_profile_for_os, install_bundle, install_configuration, install_files, install_plan,
-    install_warnings, itk_available, php_install_plan, profile_for_raw, profile_for_release,
-    profile_for_supported_os, release_features, resolve_install_options, stock_awstats_files,
+    apache_mpm_files, apache_userdir_file, apt_profile, apt_profile_for_os,
+    assert_modsecurity_packaged, detect_os, dnf_profile, dnf_profile_for_os, install_bundle,
+    install_configuration, install_files, install_plan, install_warnings, itk_available,
+    php_install_plan, profile_for_raw, profile_for_release, profile_for_supported_os,
+    release_features, resolve_install_options, stock_awstats_files,
 };
 pub use types::{
     AccountEdgePolicyExt, AccountRef, AccountRenderExt, AcmeChallengeType, ApacheWorkers,
@@ -244,6 +245,47 @@ mod tests {
             },
         })
         .unwrap()
+    }
+
+    #[test]
+    fn jammy_refuses_modsecurity_its_archive_does_not_build() {
+        let jammy = profile_for_supported_os(&SupportedOs {
+            family: OsFamily::Debian,
+            id: SupportedOsId::Ubuntu,
+            version_id: "22.04".to_string(),
+            major: 22,
+            codename: "jammy".to_string(),
+        })
+        .unwrap();
+        let noble = profile_of(OsFamily::Debian, SupportedOsId::Ubuntu, "24.04", 24);
+        let opts = |with: bool| InstallOptions {
+            engine: Engine::Apache,
+            php_versions: vec!["8.3".to_string()],
+            with_mail: false,
+            with_dns: false,
+            with_ftp: false,
+            apache_mpm: Some(ApacheMpm::Itk),
+            with_mod_security: Some(with),
+        };
+        let refusal = install_plan(&jammy, &opts(true), None).unwrap_err();
+        assert_eq!(refusal.code, xpanel_core::ErrorCode::EngineUnavailable);
+        assert_eq!(
+            refusal.message,
+            "ModSecurity for nginx is not packaged for Ubuntu 22.04"
+        );
+        assert!(install_plan(&jammy, &opts(false), None).is_ok());
+        assert!(install_plan(&noble, &opts(true), None).is_ok());
+        assert!(assert_modsecurity_packaged(&noble).is_ok());
+
+        // The release names no ModSecurity feature where nothing can install it.
+        let has = |p: &XpanelOsProfile| {
+            release_features(p)
+                .unwrap()
+                .iter()
+                .any(|f| f.id == "modsecurity")
+        };
+        assert!(!has(&jammy));
+        assert!(has(&noble));
     }
 
     #[test]
