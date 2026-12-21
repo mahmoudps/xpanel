@@ -198,7 +198,7 @@ pub fn help_text(command: CliApiCommand) -> String {
     lines.extend(commands_help(command));
     lines.extend([
         "key=value sends a string, key:=<json> a JSON value, key=@- one value read from standard input.".to_string(),
-        "Passwords, passphrases, secrets and tokens are accepted only through key=@-.".to_string(),
+        "Passwords, passphrases, secrets, tokens, hashes and private, API, access or signing keys are accepted only through key=@-; settings about them, such as passwordAuth, are not.".to_string(),
         "A call that starts a backup, restore or other job waits for it and shows its progress on standard error: one redrawn line on a terminal, one line a step otherwise.".to_string(),
         "--no-wait answers as soon as the job started; --json writes the progress as one JSON object a line on standard output, then the result.".to_string(),
         "Stopping the command does not stop the job; read it again with the jobs functions.".to_string(),
@@ -272,10 +272,63 @@ fn is_valid_param_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'-')
 }
 
-/// Matches `/(?:pass(?:word|phrase)?|secret|token)/i`.
+/// Last words that name a secret value.
+const SECRET_WORDS: [&str; 12] = [
+    "pass",
+    "passwd",
+    "password",
+    "passwords",
+    "passphrase",
+    "pwd",
+    "secret",
+    "secrets",
+    "token",
+    "tokens",
+    "hash",
+    "hashes",
+];
+
+/// Words that make a following `key` a secret one.
+const SECRET_KEY_KINDS: [&str; 6] = ["private", "secret", "api", "access", "signing", "pass"];
+
+/// Splits a parameter name into lowercase words at `_`, `-`, `.` and camel-case humps.
+fn key_words(key: &str) -> Vec<String> {
+    let chars: Vec<char> = key.chars().collect();
+    let mut words = vec![String::new()];
+    for (i, &c) in chars.iter().enumerate() {
+        if matches!(c, '_' | '-' | '.') {
+            words.push(String::new());
+            continue;
+        }
+        let hump = c.is_ascii_uppercase()
+            && i > 0
+            && (chars[i - 1].is_ascii_lowercase()
+                || chars[i - 1].is_ascii_digit()
+                || (chars[i - 1].is_ascii_uppercase()
+                    && chars.get(i + 1).is_some_and(char::is_ascii_lowercase)));
+        if hump {
+            words.push(String::new());
+        }
+        if let Some(word) = words.last_mut() {
+            word.push(c.to_ascii_lowercase());
+        }
+    }
+    words.retain(|w| !w.is_empty());
+    words
+}
+
+/// A parameter holds a secret when its last word names one: a password, passphrase, secret,
+/// token or hash (`newPassword`, `apiToken`, `password_hash`), or a private, secret, API, access
+/// or signing key (`privateKey`). A name that only starts with such a word is a setting about it
+/// (`passwordAuth`, `tokenTtl`, `secretPresent`).
 pub fn is_secret_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    lower.contains("pass") || lower.contains("secret") || lower.contains("token")
+    match key_words(key).as_slice() {
+        [.., last] if SECRET_WORDS.contains(&last.as_str()) => true,
+        [.., kind, last] => {
+            (last == "key" || last == "keys") && SECRET_KEY_KINDS.contains(&kind.as_str())
+        }
+        _ => false,
+    }
 }
 
 fn parse_param<F>(arg: &str, read_stdin: &mut F) -> Result<(String, Value), CliUsageError>
@@ -1424,6 +1477,12 @@ mod tests {
             "passphrase:=\"x\"",
             "clientSecret=x",
             "PASS_KEY=abc",
+            "privateKey=x",
+            "secret_access_key=x",
+            "passwordHash=x",
+            "rootPassword=x",
+            "csrfToken=x",
+            "APIKey=x",
         ] {
             let err =
                 parse_call(CliApiCommand::Xuapi, &["POST", "account/team", arg], None).unwrap_err();
@@ -1432,6 +1491,31 @@ mod tests {
                 "expected secret rejection for {arg}, got {}",
                 err.message
             );
+        }
+    }
+
+    #[test]
+    fn accepts_settings_named_after_a_secret_on_command_line() {
+        for (arg, key, value) in [
+            ("passwordAuth:=true", "passwordAuth", json!(true)),
+            ("pubkeyAuth:=false", "pubkeyAuth", json!(false)),
+            (
+                "forcePasswordChange:=true",
+                "forcePasswordChange",
+                json!(true),
+            ),
+            ("passwordMinLength:=12", "passwordMinLength", json!(12)),
+            ("tokenTtl:=3600", "tokenTtl", json!(3600)),
+            ("secretPresent:=false", "secretPresent", json!(false)),
+            ("keyId=abc", "keyId", json!("abc")),
+            ("key=sender@example.com", "key", json!("sender@example.com")),
+            ("sshKeys:=[]", "sshKeys", json!([])),
+            ("passed:=true", "passed", json!(true)),
+            ("ipAssignment=dedicated", "ipAssignment", json!("dedicated")),
+        ] {
+            let call = parse_call(CliApiCommand::Xwhmapi, &["PUT", "server/ssh", arg], None)
+                .unwrap_or_else(|e| panic!("{arg} refused: {}", e.message));
+            assert_eq!(call.body.as_ref().map(|b| &b[key]), Some(&value), "{arg}");
         }
     }
 
