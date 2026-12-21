@@ -1381,6 +1381,41 @@ once. `status`, `plan` and `detect` take no lock.
   mailbox passwords only encrypted with the server's key (no hash on disk), so they fall in the second group unless
   the owner decides otherwise (IN-PLACE-RESTRUCTURE.md, G11).
 
+### 18.4.1 Reading an account where it lies
+
+`plan` reads each account with `xpanel-agent inplace-read --panel <cpanel|directadmin|plesk|hestia|cyberpanel|generic>
+--account <user> [--root DIR] --out FILE`. It writes the import plan the panel's backup would give (the same reader,
+the same fields) and an `adopt` object, without changing the server and without copying the home or dumping a
+database. The plan file and the new bytes of every rewritten file (below `edits/` beside it) are mode 0600; standard
+output names counts only, never a hash.
+
+- **Records.** cPanel's (`/var/cpanel/users`, `userdata`, `/etc/valiases`, `/var/named`, domain keys, cron, ProFTPD,
+  `SHOW GRANTS` and `mysql.user`), DirectAdmin's (`/usr/local/directadmin/data/users/<user>`, `/etc/virtual`) and
+  those of a server with no panel (nginx `server` blocks and Apache `VirtualHost` sections whose root is in the
+  user's home) are laid out as pkgacct or a DirectAdmin backup lays them out and read by that reader. HestiaCP,
+  Plesk and CyberPanel run the stream script's settings part, which lists the databases instead of dumping them and
+  names the folders the stream would take. DirectAdmin's layout and the no-panel reader come from their documentation;
+  no such server has been read.
+- **Files.** The folders are walked with `openat` and `lstat`, never through a link and never into another
+  filesystem; a name that is not UTF-8, a device, socket or FIFO, and a link out of the home stay where they are and
+  are named. Each change the copy would make is an edit instead.
+- **Databases** come from the running server: character set, collation, tables, estimated rows, bytes, and the
+  views, routines, triggers and events with their definers (`databases[].live`). A server with no panel has no record
+  of whose a database is: the plan names them all (`databases-unassigned`).
+- **The account** carries its source `limits` and `features` (each with the panel's name and value and the xPanel
+  name it maps to), its login `shell`, its reseller `owner`, `cronMailto`, and each certificate's `issuer` and `acme`.
+
+`adopt` holds: `home` and `homeTarget` (below `/home` when that is the same filesystem, else beside the home);
+`owners` (the home's uid and gid, and every other owner with its count); `maildirs` (`address`, `path` as the Maildir
+lies now, `target`, and for cPanel's default inbox the `entries` that move); `utf8Folders` (`path`, `to`, deepest
+first); `dovecotFiles` (to the quarantine); `databases` (`name`, `engine`); `certificates` (paths); `edits` in the
+order they apply: `rewrite` (`sidecar` with the new bytes, or `link` with a link's new target; `reason` `created`
+for a file that is not there yet), `chmod` (setuid, setgid and sticky bits dropped), `rename` (`to`, a folder after
+what it holds), `trash` (the old panel's leftovers, and what the backup leaves out), `skip`; `textRewrites` (text
+files under 1 MiB that name the old home, with `from` and `to`); `filesystems` (the device of each home and Maildir);
+`backups` and `logs` (the account's archives and web logs, with their sizes). A test applies the edits to a fixture
+home and compares the result with what the copy writes from the same account's backup.
+
 ### 18.5 Rollback
 
 `rollback` (and the automatic one) reads the run's steps newest first and runs each `Undo`: xPanel's units stop and

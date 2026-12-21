@@ -11,8 +11,9 @@ use serde_json::Value;
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Walk, account_json, add_domain, caps_of, crypt_hash, db_hosts, home_rel,
-    key_values, name_account, password_notices, php_of, remote_notice, under,
+    AccountFacts, Entry, Source, Walk, account_json, add_domain, caps_of, crypt_hash, db_hosts,
+    home_rel, key_values, name_account, note_features, note_limits, password_notices, php_of,
+    remote_notice, under,
 };
 use super::{
     Kind, Planned, ReadResult, build_databases, build_mail, build_mailboxes, build_zones, clip,
@@ -95,6 +96,12 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
     if under(path, "domains").is_some() {
         let same = |t: &str| under(t, "domains").map(|_| t.to_owned());
         return w.home(path, e, body, &same);
+    }
+    // The rest of the home as the in-place read walks it where it lies: what
+    // `backup/home.tar.gz` holds in a backup.
+    if let Some(rel) = under(path, "home") {
+        let inner = |t: &str| under(t, "home").map(str::to_owned);
+        return w.home(rel, e, body, &inner);
     }
     if let Some(rel) = mail_rel(path) {
         return w.home(&rel, e, body, &mail_rel);
@@ -229,7 +236,7 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
 }
 
 pub(super) fn read(
-    src: Box<dyn Read + '_>,
+    src: Source<'_>,
     mut w: Walk<'_>,
     docs: &BTreeMap<String, String>,
     target: Option<&str>,
@@ -248,7 +255,7 @@ pub(super) fn read(
         &format!("/home/{source}"),
     )?;
     let mut h = Da::default();
-    w.tar(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
+    w.walk(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
     finish(h, w, now_iso)
 }
 
@@ -426,6 +433,43 @@ fn finish(h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         );
     }
     let u = &h.user;
+    note_limits(
+        s,
+        u,
+        &[
+            ("package", None),
+            ("quota", Some("diskMb")),
+            ("bandwidth", Some("bandwidthMbMonth")),
+            ("vdomains", Some("addonDomains")),
+            ("domainptr", Some("aliasDomains")),
+            ("nsubdomains", Some("subdomains")),
+            ("nemails", Some("mailboxes")),
+            ("nemailf", None),
+            ("nemailr", None),
+            ("nemailml", Some("mailingLists")),
+            ("mysql", Some("databases")),
+            ("ftp", Some("ftpAccounts")),
+            ("inode", None),
+        ],
+    );
+    note_features(
+        s,
+        u,
+        &[
+            ("cgi", Some("cgi")),
+            ("php", Some("php")),
+            ("spam", Some("spam")),
+            ("ssl", Some("ssl")),
+            ("ssh", Some("shell")),
+            ("cron", Some("cron-jobs")),
+            ("dnscontrol", Some("dns")),
+            ("sysinfo", None),
+            ("login_keys", None),
+            ("catchall", Some("default-address")),
+        ],
+        |v| v.eq_ignore_ascii_case("ON"),
+    );
+    s.source_owner = u.get("creator").map(|c| clip(c.trim(), 64));
     let account = account_json(
         s,
         &primary,

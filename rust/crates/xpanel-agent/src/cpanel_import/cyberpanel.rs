@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Walk, account_json, add_domain, crypt_hash, db_hosts, db_user,
+    AccountFacts, Entry, Source, Walk, account_json, add_domain, crypt_hash, db_hosts, db_user,
     forwarders_json, home_rel, join, mailbox_address, name_account, parent_of, password_notices,
     php_of, rehome, remote_notice, under, zone_from_records,
 };
@@ -333,7 +333,7 @@ fn on_entry(
 }
 
 pub(super) fn read(
-    src: Box<dyn Read + '_>,
+    src: Source<'_>,
     mut w: Walk<'_>,
     docs: &BTreeMap<String, String>,
     target: Option<&str>,
@@ -352,7 +352,7 @@ pub(super) fn read(
         &format!("/home/{}", m.master),
     )?;
     let mut seen = Seen::default();
-    w.tar(src, &mut |w, e, body| on_entry(&m, &mut seen, w, e, body))?;
+    w.walk(src, &mut |w, e, body| on_entry(&m, &mut seen, w, e, body))?;
     finish(m, seen, w, now_iso)
 }
 
@@ -625,6 +625,8 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
         return Err(invalid("the archive has no valid main domain"));
     }
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
+    // CyberPanel's own administrator owns every site no reseller made.
+    s.source_owner = m.owner.clone().filter(|o| o != "admin");
     let mut account = account_json(
         s,
         &m.master,
@@ -731,7 +733,7 @@ fn finish(m: Meta, seen: Seen, mut w: Walk<'_>, now_iso: &str) -> Result<ReadRes
     let (ftp_accounts, mail) = match &stream {
         Some(x) => {
             // A job names its files below the old home, which is not the new user's name.
-            let new_home = format!("/home/{}", s.target);
+            let new_home = s.new_home();
             let cron = rehome(&x.cron, &s.old_homes, &new_home);
             s.cron = Some(cron.unwrap_or_else(|| x.cron.clone()));
             if x.suspended {
@@ -798,12 +800,12 @@ fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use serde_json::{Value, json};
 
     use super::super::formats::tests::{Item, codes, gz, plan_of, staged, tar_of};
 
-    const META: &str = r#"<?xml version="1.0" ?>
+    pub(crate) const META: &str = r#"<?xml version="1.0" ?>
 <metaFile>
   <VERSION>3.0</VERSION><BUILD>22</BUILD>
   <BackupWholeDir>1</BackupWholeDir>

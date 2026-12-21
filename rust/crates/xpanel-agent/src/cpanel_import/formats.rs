@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tar::EntryType;
 use xpanel_core::rules::USERNAME_MAX;
 use xpanel_core::{ErrorCode, Result};
+use xpanel_lifecycle::inplace::model::{Feature, Limit};
 /// A stored mail, FTP or account password hash in the form this server keeps it.
 pub(super) use xpanel_os::service_password::kept as crypt_hash;
 use xpanel_os::validate as v;
@@ -136,11 +137,19 @@ fn panel_of(path: &str) -> Option<Origin> {
 /// files they describe: CyberPanel's `meta.xml`, Plesk's XML descriptions.
 pub(super) fn survey(path: &Path, limits: Limits) -> Result<(Origin, BTreeMap<String, String>)> {
     let f = crate::peer_auth::open_nofollow_readonly(path)?;
+    survey_tar(unpacked(f)?, limits)
+}
+
+/// [`survey`] of an unpacked tar.
+pub(super) fn survey_tar(
+    src: impl Read,
+    limits: Limits,
+) -> Result<(Origin, BTreeMap<String, String>)> {
     let mut w = Walk::new(limits, None);
     let mut panel = None;
     let mut docs = BTreeMap::new();
     let mut done = false;
-    w.tar(unpacked(f)?, &mut |w, e, body| {
+    w.tar(src, &mut |w, e, body| {
         if done {
             return Ok(());
         }
@@ -208,17 +217,45 @@ pub(super) fn read_path(
     let (panel, docs) = survey(path, limits)?;
     let f = crate::peer_auth::open_nofollow_readonly(path)?;
     let w = Walk::new(limits, sink.as_deref_mut());
-    let read = match panel {
-        Origin::Cpanel => return read_archive(f, target, limits, w.sink, now_iso),
-        Origin::DirectAdmin => super::directadmin::read(unpacked(f)?, w, &docs, target, now_iso),
-        Origin::Hestia => super::hestia::read(unpacked(f)?, w, &docs, target, now_iso),
-        Origin::Plesk => super::plesk::read(unpacked(f)?, w, &docs, target, now_iso),
-        Origin::CyberPanel => super::cyberpanel::read(unpacked(f)?, w, &docs, target, now_iso),
-    }?;
+    if panel == Origin::Cpanel {
+        return read_archive(f, target, limits, w.sink, now_iso);
+    }
+    let read = read_walk(
+        panel,
+        Source::Archive(unpacked(f)?),
+        w,
+        &docs,
+        target,
+        now_iso,
+    )?;
     if let Some(sink) = sink {
         sink.store_user_ini(&read.user_ini)?;
     }
     Ok(read)
+}
+
+/// Reads `src` with the reader of `panel`, one of those that read through a [`Walk`].
+pub(super) fn read_walk(
+    panel: Origin,
+    src: Source<'_>,
+    w: Walk<'_>,
+    docs: &BTreeMap<String, String>,
+    target: Option<&str>,
+    now_iso: &str,
+) -> Result<ReadResult> {
+    match panel {
+        Origin::DirectAdmin => super::directadmin::read(src, w, docs, target, now_iso),
+        Origin::Hestia => super::hestia::read(src, w, docs, target, now_iso),
+        Origin::Plesk => super::plesk::read(src, w, docs, target, now_iso),
+        Origin::CyberPanel => super::cyberpanel::read(src, w, docs, target, now_iso),
+        Origin::Cpanel => Err(invalid("a cPanel account is not read through a walk")),
+    }
+}
+
+/// What a reader walks: an archive, or the account where it lies on this server.
+pub(super) enum Source<'a> {
+    Archive(Box<dyn Read + 'a>),
+    Live(&'a super::live::Tree),
 }
 
 /// One tar entry with its checked path.
@@ -385,6 +422,29 @@ impl<'k> Walk<'k> {
         Ok(())
     }
 
+    /// Calls `f` for every entry of `src`: an archive's, or the live tree's (its records, then
+    /// its files where they lie, then its databases as the running server lists them).
+    pub(super) fn walk(&mut self, src: Source<'_>, f: &mut OnEntry<'_, 'k>) -> Result<()> {
+        let tree = match src {
+            Source::Archive(r) => return self.tar(r, f),
+            Source::Live(tree) => tree,
+        };
+        self.tar(std::io::Cursor::new(&tree.settings), f)?;
+        let limits = self.limits;
+        tree.walk(limits, &mut |e, body| match body {
+            Some(body) => {
+                super::live::visit(&mut self.s, e);
+                f(self, &e.entry, body)
+            }
+            None => {
+                super::live::refuse(&mut self.s, e);
+                Ok(())
+            }
+        })?;
+        tree.lend_databases(&mut self.s);
+        Ok(())
+    }
+
     /// Calls `f` for every entry of the archive `body`, packed as tar, gzip or zstd.
     pub(super) fn nested(&mut self, body: &mut dyn Read, f: &mut OnEntry<'_, 'k>) -> Result<()> {
         let r = unpacked(body)?;
@@ -456,6 +516,7 @@ impl<'k> Walk<'k> {
     fn skip(&mut self, rel: &str, path: &str, code: &str, reason: &str) {
         self.s.unstored.insert(rel.to_owned());
         self.s.skipped += 1;
+        self.s.recorded(|r| r.skip(path, code));
         self.s.warn(code, reason, Some(path));
     }
 
@@ -473,6 +534,7 @@ impl<'k> Walk<'k> {
         }
         if let Some((code, message)) = home_exclusion(rel) {
             self.s.unstored.insert(rel.to_owned());
+            self.s.recorded(|r| r.excluded(&e.path, code));
             self.s.warn_once(code, code, message, Some(&e.path));
             return Ok(());
         }
@@ -742,6 +804,42 @@ pub(super) fn account_json(s: &mut ReadState, primary: &str, f: AccountFacts) ->
         "passwordResetRequired": kept.is_none(),
         "authString": kept,
     })
+}
+
+/// Notes each limit of `values` that `keys` names, in the panel's words and with the plan limit
+/// it sets here (None where nothing here holds it), for the mapping report.
+pub(super) fn note_limits(
+    s: &mut ReadState,
+    values: &BTreeMap<String, String>,
+    keys: &[(&str, Option<&str>)],
+) {
+    for (key, here) in keys {
+        if let Some(value) = values.get(*key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            s.source_limits.push(Limit {
+                source_name: (*key).to_owned(),
+                source_value: clip(value, 100),
+                xpanel_name: here.map(str::to_owned),
+            });
+        }
+    }
+}
+
+/// Notes each feature of `values` that `keys` names, switched on where `on` says so.
+pub(super) fn note_features(
+    s: &mut ReadState,
+    values: &BTreeMap<String, String>,
+    keys: &[(&str, Option<&str>)],
+    on: fn(&str) -> bool,
+) {
+    for (key, here) in keys {
+        if let Some(value) = values.get(*key) {
+            s.source_features.push(Feature {
+                source_name: (*key).to_owned(),
+                enabled: on(value.trim()),
+                xpanel_name: here.map(str::to_owned),
+            });
+        }
+    }
 }
 
 /// Source limit keys and the plan count each one sets here.
@@ -1192,20 +1290,6 @@ pub(super) fn zone_from_records(
             && let Some(split) = long_txt(&r.content)
         {
             r.content = split;
-        }
-        if r.name == "*" || r.name.starts_with("*.") {
-            // A zone here holds no wildcard owner name.
-            s.warn(
-                "dns-wildcard-not-imported",
-                format!(
-                    "{zone}: the wildcard record {} {} {} is not imported; zones here hold no wildcard names, so give each name it answered its own record",
-                    clip(&r.name, 100),
-                    clip(&r.record_type, 10),
-                    clip(&r.content, 100)
-                ),
-                None,
-            );
-            continue;
         }
         match xpanel_os::dns::validate_record(&r) {
             Ok(rec) => ok.push(rec),
@@ -2027,30 +2111,47 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_wildcard_record_is_named_and_left_out_of_the_zone() {
+    fn wildcard_owners_and_the_wider_record_types_reach_the_zone_as_records() {
         let mut s = ReadState::default();
-        let record = |name: &str| xpanel_os::types::RecordInput {
+        let record = |name: &str, record_type: &str, content: &str| xpanel_os::types::RecordInput {
             zone: "a.test".to_owned(),
             name: name.to_owned(),
-            record_type: "A".to_owned(),
+            record_type: record_type.to_owned(),
             ttl: 3600,
-            content: "192.0.2.7".to_owned(),
+            content: content.to_owned(),
             priority: None,
         };
         let zone = zone_from_records(
             &mut s,
             "a.test",
-            vec![record("@"), record("*"), record("*.shop.a.test.")],
+            vec![
+                record("@", "A", "192.0.2.7"),
+                record("*", "A", "192.0.2.7"),
+                record("*.shop", "A", "192.0.2.8"),
+                record(
+                    "_443._tcp",
+                    "TLSA",
+                    "3 1 1 0C72AC70B745AC19998811B131D662C9AC69DBDBE7CB23E5B514B56664C5D3D6",
+                ),
+                record(
+                    "@",
+                    "SSHFP",
+                    "4 2 123456789ABCDEF67890123456789ABCDEF67890123456789ABCDEF123456789",
+                ),
+            ],
         );
-        assert_eq!(zone["records"].as_array().unwrap().len(), 1);
-        let notes = messages(&s);
-        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(messages(&s), [], "nothing is left out");
+        let names: Vec<&str> = zone["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
         assert!(
-            notes
-                .iter()
-                .all(|(code, _)| code == "dns-wildcard-not-imported")
+            names.contains(&"*") && names.contains(&"*.shop"),
+            "{names:?}"
         );
-        assert!(notes[1].1.contains("*.shop.a.test."));
+        assert_eq!(names.len(), 5, "{zone}");
     }
 
     #[test]

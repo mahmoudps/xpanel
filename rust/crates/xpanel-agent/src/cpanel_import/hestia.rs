@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Login, Responder, Walk, account_json, add_domain, add_responder,
+    AccountFacts, Entry, Login, Responder, Source, Walk, account_json, add_domain, add_responder,
     add_wildcard, caps_of, db_hosts, db_user, forwarders_json, home_rel, join, kept_hash,
-    name_account, parent_of, password_notices, php_of, quoted_pairs, remote_notice, set_redirect,
-    under,
+    name_account, note_limits, parent_of, password_notices, php_of, quoted_pairs, remote_notice,
+    set_redirect, under,
 };
 use super::{
     Kind, MB, PlanDomain, Planned, ReadResult, ReadState, build_databases, build_db_users,
@@ -298,18 +298,21 @@ fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) ->
 }
 
 pub(super) fn read(
-    src: Box<dyn Read + '_>,
+    src: Source<'_>,
     mut w: Walk<'_>,
     docs: &BTreeMap<String, String>,
     target: Option<&str>,
     now_iso: &str,
 ) -> Result<ReadResult> {
     w.leftover = leftover;
-    let source = docs
-        .get("pam/passwd")
-        .and_then(|t| t.lines().next()?.split(':').next())
+    let passwd = docs.get("pam/passwd").and_then(|t| t.lines().next());
+    let source = passwd
+        .and_then(|l| l.split(':').next())
         .filter(|l| !l.is_empty())
         .ok_or_else(|| invalid("the archive has no account name"))?;
+    let shell = passwd
+        .and_then(|l| l.split(':').nth(6))
+        .map(|s| clip(s.trim(), 200));
     name_account(
         &mut w.s,
         "hestia",
@@ -317,8 +320,9 @@ pub(super) fn read(
         target,
         &format!("/home/{source}"),
     )?;
+    w.s.shell = shell.or(w.s.shell.take());
     let mut h = Hestia::default();
-    w.tar(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
+    w.walk(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
     finish(h, w, now_iso)
 }
 
@@ -438,6 +442,24 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
 
     let u = &h.user;
+    note_limits(
+        s,
+        u,
+        &[
+            ("PACKAGE", None),
+            ("DISK_QUOTA", Some("diskMb")),
+            ("BANDWIDTH", Some("bandwidthMbMonth")),
+            ("WEB_DOMAINS", Some("addonDomains")),
+            ("WEB_ALIASES", Some("aliasDomains")),
+            ("DNS_DOMAINS", None),
+            ("DNS_RECORDS", None),
+            ("MAIL_DOMAINS", None),
+            ("MAIL_ACCOUNTS", Some("mailboxes")),
+            ("DATABASES", Some("databases")),
+            ("CRON_JOBS", None),
+            ("BACKUPS", None),
+        ],
+    );
     // The system user's hash, which HestiaCP's own sign-in checks: yescrypt on a current Debian or
     // Ubuntu.
     s.account_shadow = u.get("MD5").and_then(|m| kept_hash(s, Login::Account, m));

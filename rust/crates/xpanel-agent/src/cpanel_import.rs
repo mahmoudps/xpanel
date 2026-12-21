@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tar::EntryType;
 use xpanel_core::{ErrorCode, Result};
+use xpanel_lifecycle::inplace::model::{Feature, Limit};
 use xpanel_os::service_password;
 use xpanel_os::validate as v;
 
@@ -31,8 +32,10 @@ mod cyberpanel;
 mod db_names;
 mod directadmin;
 mod formats;
+mod generic;
 mod hestia;
 mod inbox;
+pub mod live;
 mod php_directives;
 mod plesk;
 mod tar_links;
@@ -83,7 +86,6 @@ const IGNORED_TOP: &[&str] = &[
     "mysql-timestamps",
     "sds",
     "sds2",
-    "shell",
     "ssldomain",
     "suspended",
     "suspendinfo",
@@ -793,6 +795,9 @@ struct SqlRef {
     sha256: String,
     /// The dump creates scheduled events, which fire only while the event scheduler is on.
     events: bool,
+    /// An in-place read lists the database where it lies instead of a dump: what the running
+    /// server says of it.
+    live: Option<Value>,
 }
 
 #[derive(Default)]
@@ -866,6 +871,20 @@ struct ReadState {
     warnings: Vec<Value>,
     warning_count: usize,
     reported_once: HashSet<String>,
+    /// The folder the account's home lies in here; `/home` when None.
+    home_base: Option<String>,
+    /// The account's login shell at the source, as its records name it.
+    shell: Option<String>,
+    /// Where the account's crontab mailed its output (`MAILTO`).
+    cron_mailto: Vec<String>,
+    /// Each limit of the source panel as it names it: `{sourceName, sourceValue, xpanelName}`.
+    source_limits: Vec<Limit>,
+    /// Each feature or permission of the source panel: `{sourceName, enabled, xpanelName}`.
+    source_features: Vec<Feature>,
+    /// The reseller or customer that owns the account at the source.
+    source_owner: Option<String>,
+    /// An in-place read: what each entry of the home needs where it lies. None for an archive.
+    recorder: Option<live::Recording>,
 }
 
 impl ReadState {
@@ -892,7 +911,17 @@ impl ReadState {
             self.unstored.insert(rel.to_owned());
             self.skipped += 1;
         }
+        self.recorded(|r| r.skip(path, code));
         self.warn(code, reason, Some(path));
+    }
+
+    /// The account's home here.
+    fn new_home(&self) -> String {
+        format!(
+            "{}/{}",
+            self.home_base.as_deref().unwrap_or("/home"),
+            self.target
+        )
     }
 }
 
@@ -1307,6 +1336,7 @@ fn on_home(
         && e.kind == Kind::File
     {
         s.unstored.insert(rel.to_owned());
+        s.recorded(|r| r.excluded(e.path, "mail-auth-file"));
         let domain = c[1].to_ascii_lowercase();
         let Some(t) = text_of(s, body, META_CAP, e.path)? else {
             return Ok(());
@@ -1337,6 +1367,7 @@ fn on_home(
         && !matches!(code, "cpanel-internal" | "cagefs-internal")
     {
         s.unstored.insert(rel.to_owned());
+        s.recorded(|r| r.excluded(e.path, code));
         if matches!(rel, ".my.cnf" | "access-logs") {
             s.warn_once(code, code, message, Some(e.path));
         }
@@ -1363,6 +1394,7 @@ fn on_home(
     if e.kind == Kind::File && name == ".leechprotect-conf" && !rel.starts_with("mail/") {
         // cPanel's settings for the folder move into the xPanel Leech Protection record.
         s.unstored.insert(rel.to_owned());
+        s.recorded(|r| r.excluded(e.path, "leech-protection-settings"));
         if let Some(t) = text_of(s, body, LEECH_CONF_CAP, e.path)? {
             s.leech_conf.insert(folder, parse_leech_conf(&t));
         }
@@ -1444,7 +1476,7 @@ fn htaccess_for_here(
             bytes
         }
     };
-    let new_home = format!("/home/{}", s.target);
+    let new_home = s.new_home();
     if let Some(text) = std::str::from_utf8(&bytes)
         .ok()
         .and_then(|t| formats::rehome(t, &s.old_homes, &new_home))
@@ -1511,6 +1543,9 @@ fn store_home(
     let merged = user_ini && e.size <= HTACCESS_CAP && s.user_ini_bytes <= USER_INI_HELD_CAP;
     if user_ini && !merged {
         s.php_ini.entry(parent_dir(e.rel)).or_default().unmerged = true;
+    }
+    if let Some(r) = s.recorder.clone() {
+        return live::lock(&r).stored(s, e, link.as_deref(), replaced.as_deref(), body);
     }
     let Some(sink) = sink else {
         return Ok(());
@@ -1802,6 +1837,10 @@ fn on_meta_file(
     if dir == "domainkeys" {
         return Ok(());
     }
+    if rel == "shell" {
+        s.shell = text_of(s, body, QUOTA_CAP, path)?.map(|t| clip(t.trim(), 200));
+        return Ok(());
+    }
     if rel == "meta/hostname" {
         s.source_hostname =
             text_of(s, body, META_CAP, path)?.map(|t| t.trim().to_ascii_lowercase());
@@ -1950,6 +1989,7 @@ fn stage_dump(
             size: total,
             sha256: hex_lower(&hash.finalize()),
             events: scan.scheduled,
+            live: None,
         },
     );
     Ok(())
@@ -1966,6 +2006,11 @@ pub struct CertificateChoice {
     /// The domain of the account it is installed on; None when it names none of them itself.
     pub domain: Option<String>,
     pub not_after: String,
+    /// The authority that signed it, as its organisation or common name.
+    pub issuer: Option<String>,
+    /// Signed by an authority that renews through ACME (Let's Encrypt, ZeroSSL, Google Trust
+    /// Services, Buypass, Sectigo's ACME): AutoSSL renews it here.
+    pub acme: bool,
     pub cert_pem: String,
     pub key_pem: Option<String>,
 }
@@ -2019,6 +2064,61 @@ pub fn read_archive(
         sink.store_user_ini(&read.user_ini)?;
     }
     Ok(read)
+}
+
+/// The in-place read of an account in pkgacct's layout: `tree.settings` holds its records as
+/// pkgacct lays them out, without the home or a dump; the home is walked where it lies and the
+/// databases come from the running server.
+fn read_live(
+    mut s: ReadState,
+    tree: &live::Tree,
+    limits: Limits,
+    now_iso: &str,
+) -> Result<ReadResult> {
+    let mut settings: &[u8] = &tree.settings;
+    let outer: &mut dyn Read = &mut settings;
+    walk(
+        &mut tar::Archive::new(outer),
+        false,
+        &mut s,
+        &mut (0, 0),
+        limits,
+        None,
+        &mut None,
+    )?;
+    if s.top.is_empty() {
+        return Err(invalid("the account has no records"));
+    }
+    s.home_seen = true;
+    tree.walk(limits, &mut |e, body| {
+        let Some(mut body) = body else {
+            live::refuse(&mut s, e);
+            return Ok(());
+        };
+        live::visit(&mut s, e);
+        let link = match e.entry.kind {
+            Kind::Symlink => {
+                let raw = e.entry.link.clone().unwrap_or_default();
+                match home_symlink(&mut s, &e.entry.path, &e.rel, raw) {
+                    Some(target) => Some(target),
+                    None => return Ok(()),
+                }
+            }
+            _ => None,
+        };
+        let entry = HomeEntry {
+            kind: e.entry.kind,
+            path: &e.entry.path,
+            rel: &e.rel,
+            mode: e.entry.mode,
+            mtime: e.entry.mtime,
+            size: e.entry.size,
+            link,
+        };
+        on_home(&mut s, entry, &mut body, None)
+    })?;
+    tree.lend_databases(&mut s);
+    finalize(s, now_iso)
 }
 
 /// The name an entry of the nested home archive would have in an inline `homedir/`.
@@ -2092,8 +2192,11 @@ fn walk(
             // Named before the home streams: a name nobody can be given here fails first.
             s.target = formats::target_name(s, &user, target_username)?;
             // cPanel keeps homes below /home, or /home2 and on where the server has more disks.
+            // The in-place read names the home where it lies, wherever that is.
+            let live = std::mem::take(&mut s.old_homes);
             s.old_homes = std::iter::once(format!("/home/{user}"))
                 .chain((2..=9).map(|n| format!("/home{n}/{user}")))
+                .chain(live)
                 .collect();
             s.top = top;
             s.source_user = user;
@@ -2143,29 +2246,10 @@ fn walk(
                 }
                 link = Some(t);
             } else if in_home {
-                let home_root = format!("{top}/homedir");
                 let home_rel = &rel["homedir/".len().min(rel.len())..];
-                let link_dir = home_rel.rsplit_once('/').map_or("", |(d, _)| d);
-                let target = link_into_home(&target, &s.old_homes, link_dir).unwrap_or(target);
-                let resolved = (!target.starts_with('/') && !has_control(&target))
-                    .then(|| resolve_link(&parent_dir(&path), &target))
-                    .flatten();
-                if let Some((code, message)) = home_exclusion(home_rel) {
-                    // Excluded anyway: its target does not matter.
-                    s.unstored.insert(home_rel.to_owned());
-                    s.warn_once(code, code, message, Some(&path));
+                let Some(target) = home_symlink(s, &path, home_rel, target) else {
                     continue;
-                }
-                if !resolved
-                    .is_some_and(|r| r == home_root || r.starts_with(&format!("{home_root}/")))
-                {
-                    s.skip(
-                        &path,
-                        "symlink-escape",
-                        "the symlink points outside the account home",
-                    );
-                    continue;
-                }
+                };
                 link = Some(target);
             }
         }
@@ -2232,6 +2316,34 @@ fn walk(
     Ok(())
 }
 
+/// The target a symlink below the home keeps here: one into a source home folder is written
+/// relative to its folder. None when it is left out: excluded with its path, or pointing outside
+/// the home (skipped and named). `path` is the link's archive path below `<top>/homedir`.
+fn home_symlink(s: &mut ReadState, path: &str, home_rel: &str, target: String) -> Option<String> {
+    let home_root = format!("{}/homedir", s.top);
+    let link_dir = home_rel.rsplit_once('/').map_or("", |(d, _)| d);
+    let target = link_into_home(&target, &s.old_homes, link_dir).unwrap_or(target);
+    let resolved = (!target.starts_with('/') && !has_control(&target))
+        .then(|| resolve_link(&parent_dir(path), &target))
+        .flatten();
+    if let Some((code, message)) = home_exclusion(home_rel) {
+        // Excluded anyway: its target does not matter.
+        s.unstored.insert(home_rel.to_owned());
+        s.recorded(|r| r.excluded(path, code));
+        s.warn_once(code, code, message, Some(path));
+        return None;
+    }
+    if !resolved.is_some_and(|r| r == home_root || r.starts_with(&format!("{home_root}/"))) {
+        s.skip(
+            path,
+            "symlink-escape",
+            "the symlink points outside the account home",
+        );
+        return None;
+    }
+    Some(target)
+}
+
 // --- Plan ---------------------------------------------------------------------------------------
 
 /// cPanel limit keys and the plan count each one sets here.
@@ -2286,6 +2398,42 @@ fn primary_domain_of(s: &ReadState) -> Result<String> {
 
 fn build_account(s: &mut ReadState, primary: &str) -> Value {
     let cp = s.cp.clone().unwrap_or_default();
+    let mut values = cp.clone();
+    if let Some(q) = &s.quota {
+        values.insert("QUOTA".to_owned(), q.trim().to_owned());
+    }
+    formats::note_limits(
+        s,
+        &values,
+        &[
+            ("QUOTA", Some("diskMb")),
+            ("BWLIMIT", Some("bandwidthMbMonth")),
+            ("MAXADDON", Some("addonDomains")),
+            ("MAXPARK", Some("aliasDomains")),
+            ("MAXSUB", Some("subdomains")),
+            ("MAXPOP", Some("mailboxes")),
+            ("MAXSQL", Some("databases")),
+            ("MAXFTP", Some("ftpAccounts")),
+            ("MAXLST", Some("mailingLists")),
+            ("MAX_EMAIL_PER_HOUR", None),
+            ("MAX_DEFER_FAIL_PERCENTAGE", None),
+            ("MAX_EMAILACCT_QUOTA", None),
+            ("MAXPASSENGERAPPS", None),
+            ("FEATURELIST", None),
+        ],
+    );
+    formats::note_features(
+        s,
+        &cp,
+        &[
+            ("HASCGI", Some("cgi")),
+            ("HASDKIM", Some("dkim")),
+            ("HASSPF", Some("spf")),
+            ("HASSHELL", Some("shell")),
+        ],
+        |v| v == "1",
+    );
+    s.source_owner = cp.get("OWNER").map(|o| clip(o.trim(), 64));
     let mut caps = serde_json::Map::new();
     for (key, cap) in CAPS {
         if let Some(l) = limit_of(cp.get(*key).map(String::as_str)) {
@@ -2372,8 +2520,8 @@ fn rebase_docroot(docroot: Option<&str>, old_homes: &[String], new_home: &str) -
 }
 
 fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
-    let (source, target) = (s.source_user.clone(), s.target.clone());
-    let new_home = format!("/home/{target}");
+    let source = s.source_user.clone();
+    let new_home = s.new_home();
     let old_homes = |s: &ReadState, ud: &str| {
         let mut homes = Vec::new();
         if let Some(h) = s
@@ -2595,7 +2743,13 @@ fn build_databases(s: &mut ReadState) -> (Vec<Value>, BTreeMap<String, String>) 
             continue;
         }
         map.insert(src.clone(), name.clone());
-        let mut db = json!({ "sourceName": src, "name": name, "sql": { "archivePath": sql.archive_path, "size": sql.size, "sha256": sql.sha256 } });
+        let mut db = match &sql.live {
+            Some(live) => json!({ "sourceName": src, "name": name, "sql": null, "live": live }),
+            None => {
+                json!({ "sourceName": src, "name": name, "sql": { "archivePath": sql.archive_path, "size": sql.size, "sha256": sql.sha256 } })
+            }
+        };
+        db["engine"] = json!("mariadb");
         if sql.events {
             db["events"] = json!(true);
         }
@@ -3278,6 +3432,8 @@ fn select_certificates(
                 names,
                 domain,
                 not_after: cert.not_after.clone(),
+                issuer: cert.issuer_name.clone(),
+                acme: acme_issuer(&cert.issuer),
                 cert_pem: pem,
                 key_pem: matched.map(|(_, k, _)| k.clone()),
             },
@@ -3310,7 +3466,7 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
         &SCHEDULE,
         r"^(@(yearly|annually|monthly|weekly|daily|hourly)|[0-9*/,-]{1,64} [0-9*/,-]{1,64} [0-9*/,-]{1,64} [0-9A-Za-z*/,-]{1,64} [0-9A-Za-z*/,-]{1,64})$",
     );
-    let new_home = format!("/home/{}", s.target);
+    let new_home = s.new_home();
     // Programs that came with the source panel and are not on this server.
     const PANEL_PROGRAMS: [&str; 8] = [
         "/opt/plesk/",
@@ -3331,6 +3487,12 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
         }
         if re(&VAR, r"^[A-Za-z_][A-Za-z0-9_]*\s*=").is_match(line) {
             let name = clip(line.split('=').next().unwrap_or("").trim(), 32);
+            if name == "MAILTO" {
+                let to = line
+                    .split_once('=')
+                    .map_or("", |(_, v)| v.trim().trim_matches('"'));
+                s.cron_mailto.push(clip(to, 200));
+            }
             s.warn(
                 "cron-variable-skipped",
                 format!("cron variable {name} is not imported"),
@@ -3576,6 +3738,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
     let cron = build_cron(&mut s);
     let user_ini = php_settings(&mut s, &domains);
     account["suspended"] = json!(s.suspended);
+    source_account(&mut s, &mut account);
     if s.suspended {
         s.warn(
             "account-suspended",
@@ -3660,8 +3823,9 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "dkimKept": dkim.keys().collect::<Vec<_>>(),
         "mail": mail,
         "autoresponders": s.autoresponders,
-        "certificates": certificates.iter().map(|c| json!({ "names": c.names, "domain": c.domain, "notAfter": c.not_after, "hasKey": c.key_pem.is_some() })).collect::<Vec<_>>(),
+        "certificates": certificates.iter().map(|c| json!({ "names": c.names, "domain": c.domain, "notAfter": c.not_after, "hasKey": c.key_pem.is_some(), "issuer": c.issuer, "acme": c.acme })).collect::<Vec<_>>(),
         "cronJobs": cron,
+        "cronMailto": s.cron_mailto,
         "leechProtection": leech,
         "home": { "files": s.files, "directories": s.directories, "symlinks": s.symlinks, "bytes": s.bytes, "skipped": s.skipped },
         "warnings": s.warnings,
@@ -3673,6 +3837,48 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         dkim,
         user_ini,
     })
+}
+
+/// The issuers whose certificates are renewed through ACME, as their distinguished name names
+/// them.
+fn acme_issuer(issuer: &str) -> bool {
+    const ACME: [&str; 6] = [
+        "O=Let's Encrypt",
+        "O=ZeroSSL",
+        "O=Google Trust Services",
+        "O=Buypass",
+        "CN=Sectigo Public Server Authentication CA DV",
+        "O=SSL Corporation",
+    ];
+    ACME.iter().any(|a| issuer.contains(a))
+}
+
+/// What the source panel's own records say of the account, kept in its words for the mapping
+/// report: each limit and feature with the name it has here, the login shell and the reseller
+/// that owns it.
+fn source_account(s: &mut ReadState, account: &mut Value) {
+    let shell = s.shell.clone().filter(|v| !v.is_empty());
+    let login = shell.as_deref().is_some_and(|path| {
+        !["nologin", "false", "noshell", "sync"]
+            .iter()
+            .any(|n| path.rsplit('/').next() == Some(*n))
+    });
+    if login {
+        s.warn(
+            "shell-converted",
+            format!(
+                "the account signed in with the shell {} at the source; it gets the jailed shell here",
+                clip(shell.as_deref().unwrap_or_default(), 100)
+            ),
+            None,
+        );
+    }
+    account["limits"] = json!(s.source_limits);
+    account["features"] = json!(s.source_features);
+    account["shell"] = json!(shell);
+    if let Some(owner) = s.source_owner.clone().filter(|o| o != "root") {
+        account["owner"] = json!(owner);
+    }
 }
 
 /// The review of the PHP lines found in `.htaccess` files, and each `.user.ini` the restore

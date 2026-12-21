@@ -31,6 +31,13 @@ fn read_backup(file: &std::ffi::OsStr) -> ExitCode {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("inplace-read") => {
+            // A word that is not UTF-8 is no flag the read takes: it answers with its usage.
+            let words: Option<Vec<String>> = args.map(|a| a.into_string().ok()).collect();
+            return ExitCode::from(xpanel_agent::cpanel_import::live::main(
+                &words.unwrap_or_else(|| vec![String::new()]),
+            ));
+        }
         Some("read-backup") => {
             return match (args.next(), args.next()) {
                 (Some(file), None) => read_backup(&file),
