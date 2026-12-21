@@ -33,6 +33,7 @@
     "ftp": "FTP: Pure-FTPd",
     "mariadb": "MariaDB",
     "modsecurity": "ModSecurity web application firewall",
+    "modsecurityHint": "Not on Ubuntu 22.04: its archive has no ModSecurity build for Apache.",
     "dns": "DNS: PowerDNS",
     "dnsAddress": "DNS address",
     "dnsAddressHint": "An address assigned to this server, such as {example}."

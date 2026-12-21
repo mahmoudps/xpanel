@@ -9,7 +9,7 @@ This guide describes the Pure-Rust installer contract of this source revision: `
 Check the host first ([step 1](#1-check-the-host)) and point the DNS names at it ([step 2](#2-plan-dns-and-the-firewall)). Then run, as root on the server:
 
 ```sh
-curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
 ```
 
 Drop `--dry-run` to install. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. To convert a server that runs another panel, or none, add `--migrate-in-place` instead.
@@ -26,8 +26,8 @@ When a release publishes no archive key, pass the key file you received from the
 To read the script before it runs, download it, check it against the release's checksums, then run it:
 
 ```sh
-curl -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh
-curl -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/SHA256SUMS
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 sudo bash xpanel-install.sh --dry-run
 ```

@@ -52,15 +52,15 @@ test('the generator builds every option it offers, and reads back what it prints
 
 test('the default command is the shortest one, from the latest release', () => {
   const built = buildCommand(model, defaultChoices(model))
-  assert.equal(built.oneLine, 'curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash')
+  assert.equal(built.oneLine, 'curl --proto \'=https\' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash')
   assert.deepEqual(built.steps, [
-    'curl -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh',
-    'curl -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/SHA256SUMS',
+    'curl --proto \'=https\' --tlsv1.2 -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh',
+    'curl --proto \'=https\' --tlsv1.2 -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/SHA256SUMS',
     'sha256sum --check --ignore-missing SHA256SUMS',
     'sudo bash xpanel-install.sh',
   ])
   const pinned = buildCommand(model, { ...defaultChoices(model), version: '0.1.214', dryRun: true })
-  assert.equal(pinned.oneLine, 'curl -fsSL https://github.com/mahmoudps/xpanel/releases/download/v0.1.214/xpanel-install.sh | sudo bash -s -- --dry-run --version=0.1.214')
+  assert.equal(pinned.oneLine, 'curl --proto \'=https\' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/download/v0.1.214/xpanel-install.sh | sudo bash -s -- --dry-run --version=0.1.214')
 })
 
 test('a value the shell would read as more than one word is refused, never quoted into the command', () => {
@@ -139,4 +139,20 @@ test('the page catalogs pass the catalog checks and hold exactly the keys the pa
     ...model.engines.map(({ engine }) => `web.engines.${engine}`),
   ])
   assert.deepEqual([...used].sort(), Object.keys(en).sort())
+})
+
+test('the management name and addresses follow the rules xpanel-ctl tls plan enforces', () => {
+  const tls = (hostname, addresses) => buildCommand(model, {
+    ...defaultChoices(model), tls: true, hostname, addresses, acmeEmail: 'ops@panel.example.org', acceptAcmeTerms: true,
+  }).errors
+  assert.deepEqual(tls('panel.example.org', '203.0.113.7 2001:db8::7'), [])
+  for (const hostname of ['Panel.Example.org', 'panel', 'panel.local', 'panel.test', 'panel.example', '203.0.113.7',
+    '-panel.example.org', `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.org`]) {
+    assert.deepEqual(tls(hostname, '203.0.113.7'), ['hostname'], hostname)
+  }
+  for (const addresses of ['10.0.0.5', '192.168.1.2', '172.16.0.1', '100.64.0.1', '169.254.1.1', '127.0.0.1', '0.0.0.0',
+    '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'ff02::1', '::ffff:203.0.113.7', '203.0.113.7 203.0.113.7',
+    '203.0.113.1 203.0.113.2 203.0.113.3 203.0.113.4 203.0.113.5', '']) {
+    assert.deepEqual(tls('panel.example.org', addresses), ['addresses'], addresses)
+  }
 })
