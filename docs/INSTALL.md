@@ -9,7 +9,7 @@ This guide describes the Pure-Rust installer contract of this source revision: `
 | Requirement | Detail |
 |---|---|
 | Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9. These are the five qualification profiles. The installer also accepts Enterprise Linux 10 package plans, which are not a qualification profile. |
-| Server | A fresh server dedicated to xPanel, with root access and a running systemd. |
+| Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP or CyberPanel is converted with [CONVERT.md](CONVERT.md) instead. |
 | cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
 | `/home` | ext4, where the installer enables journaled user quota, or XFS mounted with `uquota` at boot. Account creation refuses until user quota is enforced. Disk limits for single sites also need XFS mounted with `prjquota`; they are optional. |

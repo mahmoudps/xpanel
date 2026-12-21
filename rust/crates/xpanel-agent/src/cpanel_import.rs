@@ -24,6 +24,7 @@ use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::ports::{AccountRecord, DatabaseRecord};
 
+pub mod check;
 mod cleanup;
 mod cyberpanel;
 mod directadmin;
