@@ -112,8 +112,9 @@ pub fn archive(host: &dyn Host, dir: &Path, paths: &[PathBuf]) -> Result<Vec<Pat
     Ok(held)
 }
 
-/// Puts each of `paths` back as the archive holds it. What is there now is moved aside into the
-/// run's `<run>.replaced` quarantine, never deleted.
+/// Puts each of `paths` back as the archive holds it, and sets aside one the archive lacks (the
+/// server had none). What is there now is moved aside into the run's `<run>.replaced`
+/// quarantine, never deleted.
 pub fn restore(host: &dyn Host, dir: &Path, run: &str, paths: &[PathBuf]) -> Result<()> {
     let stage = |top: &Path| -> Result<PathBuf> {
         let name = top
@@ -169,9 +170,6 @@ pub fn restore(host: &dyn Host, dir: &Path, run: &str, paths: &[PathBuf]) -> Res
         *found = true;
     }
     for (top, staged, found) in &tops {
-        if !found {
-            continue;
-        }
         if exists(host, top) {
             let aside = unique(
                 host,
@@ -179,14 +177,17 @@ pub fn restore(host: &dyn Host, dir: &Path, run: &str, paths: &[PathBuf]) -> Res
             );
             move_path(host, top, &aside)?;
         }
-        fs::rename(host.path(staged), host.path(top))
-            .map_err(io(format!("restore {}", top.display())))?;
+        if *found {
+            fs::rename(host.path(staged), host.path(top))
+                .map_err(io(format!("restore {}", top.display())))?;
+        }
     }
-    if host.path(Path::new("/sys/fs/selinux/enforce")).exists() && !paths.is_empty() {
-        let real: Vec<String> = paths
-            .iter()
-            .map(|p| host.path(p).to_string_lossy().into_owned())
-            .collect();
+    let real: Vec<String> = paths
+        .iter()
+        .filter(|p| exists(host, p))
+        .map(|p| host.path(p).to_string_lossy().into_owned())
+        .collect();
+    if host.path(Path::new("/sys/fs/selinux/enforce")).exists() && !real.is_empty() {
         let mut argv = vec!["restorecon", "-R"];
         argv.extend(real.iter().map(String::as_str));
         run_ok(host, &argv)?;

@@ -388,21 +388,35 @@ impl Planner<'_> {
 
     /// The settings a rollback restores from the archive: what it holds, except what comes back
     /// with the quarantine's renames.
+    /// The archived paths the settings' undo puts back, with each system file the server lacked,
+    /// which it sets aside.
     pub fn restore_paths(&self, archived: &[PathBuf]) -> Result<Vec<PathBuf>> {
         let moved = self.quarantine_paths()?;
+        let lacked = SYSTEM_SETTINGS
+            .iter()
+            .map(PathBuf::from)
+            .filter(|p| !archived.contains(p));
         Ok(archived
             .iter()
             .filter(|a| !moved.iter().any(|m| a.starts_with(m)))
             .cloned()
+            .chain(lacked)
             .collect())
     }
 
     pub fn packages(&self) -> Result<Packages> {
         let packager = self.packager()?;
         let installed = packager.installed(self.host, &self.plan.retired.packages)?;
+        // What their removal takes with it (a mail client that needs Exim) comes back with them.
+        let taken = packager.removal_takes(self.host, &self.plan.retired.packages)?;
+        let with = packager.installed(self.host, &taken)?;
         Ok(Packages {
             remove: installed.iter().map(|(n, _)| n.clone()).collect(),
-            cached: installed.iter().map(|(n, v)| format!("{n}={v}")).collect(),
+            cached: installed
+                .iter()
+                .chain(&with)
+                .map(|(n, v)| format!("{n}={v}"))
+                .collect(),
         })
     }
 

@@ -189,7 +189,17 @@ fn restore_units(engine: &Engine<'_>, units: &[String]) -> Result<()> {
         let Some(was) = recorded.iter().find(|r| &r.unit == name) else {
             continue;
         };
-        let now = unit_state(host, name)?;
+        let mut now = unit_state(host, name)?;
+        // A mask the run left (the installer's runtime one through the package install, a
+        // package script's) goes first: a masked unit is neither enabled nor started.
+        if now.enabled.starts_with("masked") && now.enabled != was.enabled {
+            if now.enabled == "masked-runtime" {
+                run_ok(host, &["systemctl", "unmask", "--runtime", name])?;
+            } else {
+                run_ok(host, &["systemctl", "unmask", name])?;
+            }
+            now = unit_state(host, name)?;
+        }
         if !was.loaded() {
             if now.loaded() {
                 if now.running() {

@@ -30,6 +30,8 @@ struct Fixture {
     /// Every command with its standard input.
     calls: RefCell<Vec<(Vec<String>, String)>>,
     units: RefCell<BTreeMap<String, Unit>>,
+    /// Masked units: `masked` or `masked-runtime`.
+    masks: RefCell<BTreeMap<String, &'static str>>,
     installed: RefCell<BTreeMap<String, String>>,
     /// The change whose first run by the adoption program stops the process.
     adoption_stops_at: RefCell<Option<String>>,
@@ -69,6 +71,7 @@ impl Fixture {
             root: TestDir::new("xpanel-inplace"),
             calls: RefCell::new(Vec::new()),
             units: RefCell::new(BTreeMap::new()),
+            masks: RefCell::new(BTreeMap::new()),
             installed: RefCell::new(BTreeMap::new()),
             adoption_stops_at: RefCell::new(None),
         };
@@ -176,6 +179,7 @@ impl Fixture {
         fs::set_permissions(f.root.join("home"), fs::Permissions::from_mode(0o755)).unwrap();
         f.installed.borrow_mut().extend([
             ("cpanel-perl".to_owned(), "5.36-1".to_owned()),
+            ("bsd-mailx".to_owned(), "8.1.2-2".to_owned()),
             ("MariaDB-server".to_owned(), "11.4.4-1".to_owned()),
         ]);
         f
@@ -207,6 +211,11 @@ impl Fixture {
             ["systemctl", "show", _, unit] => {
                 let units = self.units.borrow();
                 let u = units.get(*unit);
+                if let Some(mask) = self.masks.borrow().get(*unit) {
+                    return ok(format!(
+                        "LoadState=masked\nActiveState=inactive\nUnitFileState={mask}\n"
+                    ));
+                }
                 ok(format!(
                     "LoadState={}\nActiveState={}\nUnitFileState={}\n",
                     if u.is_some_and(|u| u.loaded) {
@@ -239,6 +248,35 @@ impl Fixture {
                 self.adoption_program(command, job, rest)
             }
             ["systemctl", "daemon-reload"] => ok(""),
+            // Removing cpanel-perl takes bsd-mailx with it.
+            ["apt-get", "-s", "-q", "remove", names @ ..] => ok(names
+                .iter()
+                .chain(&["bsd-mailx"])
+                .map(|n| format!("Remv {n} [1]\n"))
+                .collect::<String>()),
+            ["systemctl", "mask", rest @ ..] | ["systemctl", "unmask", rest @ ..] => {
+                let (kind, unit) = match rest {
+                    ["--runtime", unit] => ("masked-runtime", *unit),
+                    [unit] => ("masked", *unit),
+                    _ => panic!("systemctl {args:?}"),
+                };
+                let mut masks = self.masks.borrow_mut();
+                if args[1] == "mask" {
+                    masks.insert(unit.to_owned(), kind);
+                } else if masks.get(unit) == Some(&kind) {
+                    masks.remove(unit);
+                }
+                ok("")
+            }
+            ["systemctl", "enable" | "start" | "restart", unit]
+                if self.masks.borrow().contains_key(*unit) =>
+            {
+                Output {
+                    status: 1,
+                    stdout: Vec::new(),
+                    stderr: format!("Unit file {unit} is masked.").into_bytes(),
+                }
+            }
             ["apt-get", "-y", "-q", "install", names @ ..] => {
                 for n in names {
                     self.installed.borrow_mut().insert((*n).into(), "1".into());
@@ -723,6 +761,7 @@ impl Parts for Fake {
             "etc/sysctl.d/99-xpanel-symlink-protection.conf",
             "fs.protected_symlinks=1\n",
         );
+        w("etc/aliases.db", "postfix\n");
         w(
             "etc/apt/sources.list.d/ondrej-ubuntu-php-jammy.list",
             "deb http://ppa\n",
@@ -952,7 +991,7 @@ fn a_dry_run_changes_nothing_and_lists_every_step_in_order() {
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .as_slice(),
-            ["systemctl", "show", ..] | ["dpkg-query", ..]
+            ["systemctl", "show", ..] | ["dpkg-query", ..] | ["apt-get", "-s", ..]
         );
         assert!(read, "a dry run ran {call:?}");
     }
@@ -983,7 +1022,7 @@ fn a_dry_run_changes_nothing_and_lists_every_step_in_order() {
     assert!(at("keep") < at("verify-final"));
     assert_eq!(
         actions[at("snapshot-packages")]["packages"]["cached"],
-        serde_json::json!(["cpanel-perl=5.36-1"])
+        serde_json::json!(["cpanel-perl=5.36-1", "bsd-mailx=8.1.2-2"])
     );
     // The monitor first, then the scheduler, the panel, mail, the web and PHP; the database
     // server keeps running.
@@ -1022,6 +1061,7 @@ fn a_run_ends_verified_with_its_commands_in_order() {
             "-q",
             "download",
             "cpanel-perl=5.36-1",
+            "bsd-mailx=8.1.2-2",
         ],
         &["systemctl", "stop", "tailwatchd.service"],
         &["systemctl", "disable", "tailwatchd.service"],
@@ -1085,6 +1125,9 @@ fn a_run_ends_verified_with_its_commands_in_order() {
         "owners.tsv",
         "manifest.sha256",
         "packages/cpanel-perl_5.36-1_amd64.deb",
+        "packages/bsd-mailx_8.1.2-2_amd64.deb",
+        "modes.tsv",
+        "installed.tsv",
     ] {
         assert_eq!(host.mode(&snapshot(&id, f)), 0o600, "{f}");
     }
@@ -1276,7 +1319,8 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
     let verify = journal.step(&id, "verify").unwrap().unwrap();
     assert_eq!(verify.state, StepState::Failed);
     assert!(verify.error.unwrap().contains("site a.test"));
-    let deb = format!("{SNAPSHOT_BASE}/{id}/packages/cpanel-perl_5.36-1_amd64.deb");
+    // The package the panel's removal took with it comes back too.
+    let deb = |n: &str| format!("{SNAPSHOT_BASE}/{id}/packages/{n}_amd64.deb");
     host.index(&[
         "env",
         "DEBIAN_FRONTEND=noninteractive",
@@ -1284,7 +1328,8 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
         "-i",
         "--force-confold",
         "--force-confmiss",
-        &deb,
+        &deb("bsd-mailx_8.1.2-2"),
+        &deb("cpanel-perl_5.36-1"),
     ]);
     for unit in [
         "tailwatchd.service",
@@ -1347,7 +1392,8 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
                 "-i",
                 "--force-confold",
                 "--force-confmiss",
-                &deb
+                &deb("bsd-mailx_8.1.2-2"),
+                &deb("cpanel-perl_5.36-1"),
             ])
     );
     assert!(!host.installed.borrow().contains_key("postfix"));
@@ -1931,4 +1977,30 @@ fn a_file_given_back_to_its_owner_keeps_its_set_user_id_bit() {
     let meta = fs::metadata(&file).unwrap();
     assert_eq!((meta.uid(), meta.gid()), (uid, gid));
     assert_eq!(meta.mode() & 0o7777, 0o4755);
+}
+
+#[test]
+fn a_mask_the_run_left_is_lifted_before_the_unit_is_set_back() {
+    let host = Fixture::new();
+    let parts = Fake::new(plan());
+    parts.after.set("500");
+    let req = ApplyRequest {
+        no_auto_rollback: true,
+        ..request()
+    };
+    let exim = host.unit("exim4.service");
+    let id = run_id(apply(&host, &parts, &req).unwrap());
+    // An install that stopped while the installer held nginx masked through the package install,
+    // and a removed package whose script masked its unit.
+    host.run(&["systemctl", "mask", "--runtime", "nginx.service"], None)
+        .unwrap();
+    host.run(&["systemctl", "mask", "exim4.service"], None)
+        .unwrap();
+
+    let (out, _) = cli::run(&strings(&["rollback", &id, "--json"]), &host, &parts).unwrap();
+
+    assert_eq!(out.code, "INPLACE_ROLLED_BACK");
+    assert!(host.masks.borrow().is_empty());
+    assert_eq!(host.unit("nginx.service"), (true, true));
+    assert_eq!(host.unit("exim4.service"), exim);
 }

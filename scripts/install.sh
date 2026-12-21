@@ -889,10 +889,14 @@ render_map_header() {
 }
 
 # A server converted in place keeps its Dovecot package while the old panel's settings of it are
-# in the quarantine: the package lays its own files back, as on a new install.
+# in the quarantine: the package lays its own files back, as on a new install, before the package
+# install, whose Dovecot packages write into /etc/dovecot/conf.d.
 restore_dovecot_settings() {
   [[ -e /etc/dovecot/dovecot.conf ]] && return 0
   if [[ "$OS_FAMILY" == debian ]]; then
+    [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' dovecot-core 2>/dev/null)" == ii* ]] || return 0
+    # ucf lays a missing file back, never its folder.
+    install -d -o root -g root -m 0755 /etc/dovecot /etc/dovecot/conf.d
     UCF_FORCE_CONFFMISS=1 DEBIAN_FRONTEND=noninteractive dpkg-reconfigure --frontend=noninteractive dovecot-core
     install -d -o root -g root -m 0700 /etc/dovecot/private
     if [[ ! -e /etc/dovecot/private/dovecot.pem && ! -e /etc/dovecot/private/dovecot.key ]]; then
@@ -900,13 +904,13 @@ restore_dovecot_settings() {
       ln -s /etc/ssl/private/ssl-cert-snakeoil.key /etc/dovecot/private/dovecot.key
     fi
   else
+    rpm -q dovecot > /dev/null 2>&1 || return 0
     dnf reinstall -y dovecot
   fi
   [[ -e /etc/dovecot/dovecot.conf ]] || die "Dovecot's package laid no dovecot.conf back."
 }
 
 install_local_mail() {
-  restore_dovecot_settings
   install -d -o root -g root -m 0755 /etc/dovecot/conf.d /etc/dovecot/xpanel /etc/postfix/xpanel
   install -d -o postfix -g root -m 0700 /var/spool/postfix/private
   install -d -o root -g dovecot -m 0750 /etc/dovecot/xpanel/domains
@@ -1532,6 +1536,7 @@ else
 fi
 
 echo "[2/6] Installing packages via ${PKG_MGR}..."
+if [[ "$WITH_MAIL" -eq 1 ]]; then restore_dovecot_settings; fi
 if [[ "$OS_FAMILY" == "debian" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   export NEEDRESTART_MODE=l
@@ -1547,8 +1552,11 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   apt-get update -y
   mapfile -t held_daemons < <(package_held_daemons)
   if ((${#held_daemons[@]})); then systemctl mask --runtime -- "${held_daemons[@]}"; fi
-  apt-get install -y --no-install-recommends "${PACKAGES[@]}"
+  # The mask is lifted whatever the install's outcome: a mask left behind blocks the rollback.
+  package_status=0
+  apt-get install -y --no-install-recommends "${PACKAGES[@]}" || package_status=$?
   if ((${#held_daemons[@]})); then systemctl unmask --runtime -- "${held_daemons[@]}"; fi
+  ((package_status == 0)) || die "The package install failed: apt-get ended with status ${package_status}."
 else
   dnf install -y --setopt=install_weak_deps=False "${BOOTSTRAP_PACKAGES[@]}"
   for repository in "${REPOSITORY_SOURCES[@]}"; do

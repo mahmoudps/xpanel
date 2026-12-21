@@ -188,10 +188,16 @@ pub const SERVICE_SETTINGS: &[&str] = &[
 ];
 
 /// The system files xPanel's installer and agent change (disk quotas, the jail shell, kernel
-/// settings, package sources), kept in the snapshot's archive too.
+/// settings, package sources, the identity files' backups, Postfix's alias database), kept in the
+/// snapshot's archive too; one the server lacked is set aside by the rollback.
 pub const SYSTEM_SETTINGS: &[&str] = &[
     "/etc/fstab",
     "/etc/shells",
+    "/etc/passwd-",
+    "/etc/group-",
+    "/etc/shadow-",
+    "/etc/gshadow-",
+    "/etc/aliases.db",
     "/etc/sysctl.d",
     "/etc/apt/sources.list.d",
     "/etc/apt/trusted.gpg.d",
@@ -873,8 +879,8 @@ impl Packager {
         self.without_services(host, || run_ok(host, &argv).map(|_| ()))
     }
 
-    /// Runs `f` while Debian's package scripts start, stop and restart no service: a
-    /// `policy-rc.d` of the engine's answers 101. The units are the engine's to set (stop-units,
+    /// Runs `f` while Debian's package scripts start and restart no service: a `policy-rc.d` of
+    /// the engine's answers 101 to all but `stop`. The units are the engine's to set (stop-units,
     /// start-units, the rollback's), and a script that restarted a server would read settings the
     /// quarantine still holds. An administrator's own `policy-rc.d` stays as it is.
     fn without_services<T>(self, host: &dyn Host, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -903,7 +909,13 @@ impl Packager {
 
 const POLICY_RC: &str = "/usr/sbin/policy-rc.d";
 /// Written whole and compared whole, so a file left by a stopped run is known for the engine's.
-const POLICY_RC_BODY: &str = "#!/bin/sh\n# xPanel in-place: package scripts change no service while the engine changes packages.\nexit 101\n";
+/// A server may stop (a removed package's server must not run on), never start or restart.
+const POLICY_RC_BODY: &str = r#"#!/bin/sh
+# xPanel in-place: package scripts stop servers and start none while the engine changes packages.
+while [ "${1#-}" != "$1" ]; do shift; done
+case " $2 " in *" stop "*) exit 0 ;; esac
+exit 101
+"#;
 
 /// Creates a folder of the engine's own with mode 0700; missing folders above it are made as the
 /// system makes them.
