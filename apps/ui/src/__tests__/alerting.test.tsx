@@ -70,7 +70,7 @@ describe('alerting', () => {
     Object.assign(observation, { data: { alerts, rules: { ...rules, editable: false }, policy: { quiet: null, escalateAfterMinutes: null, muted: [] }, channels, deliveries: { entries: [], pending: 0, held: 0 } } })
     const owner = wrap(<AlertingWorkspace scope="account" title="Alerts" breadcrumbs={[{ label: 'Alerts' }]} />)
     expect(owner).not.toContain('Evaluate now')
-    expect(owner).toContain('Alerts about your sites and mail')
+    expect(owner).toContain('Last check')
   })
 
   it('reports a timed-out send as an unknown outcome, never as sent', () => {

@@ -1231,25 +1231,12 @@
     "stopping": "Stopping after the current account"
   },
   "alerting": {
-    "subtitle": {
-      "server": "Security and monitoring alerts for the whole server, and where they are sent.",
-      "reseller": "Alerts about the accounts you own, and where they are sent.",
-      "account": "Alerts about your sites and mail, and where they are sent."
-    },
     "evaluate": "Evaluate now",
     "evaluated": "The checks ran",
     "evaluateFailed": "The checks could not run",
     "loadFailed": "Alerts could not be loaded",
     "staleTitle": "Showing the last good read",
     "staleBody": "The latest refresh failed. The data below may be out of date.",
-    "stats": {
-      "needsAction": "Needs action",
-      "channels": "Channels ready",
-      "channelsValue": "{ready} of {total}",
-      "noChannel": "Nothing is sent",
-      "evaluated": "Last check",
-      "notYet": "Not yet"
-    },
     "tabs": {
       "inbox": "Inbox",
       "inboxCount": "Inbox ({count})",
@@ -1564,7 +1551,10 @@
       "save": "Save",
       "saved": "Quiet hours saved",
       "saveFailed": "Quiet hours could not be saved"
-    }
+    },
+    "lastCheck": "Last check",
+    "notChecked": "Not checked yet",
+    "noChannel": "Nothing is sent"
   },
   "headerAlerts": {
     "title": "Alerts",
