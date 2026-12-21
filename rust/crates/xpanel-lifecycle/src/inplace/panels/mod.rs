@@ -496,7 +496,7 @@ fn backups_of(host: &dyn Host, f: &PanelFacts, a: &Account) -> Vec<PathBuf> {
 }
 
 /// Where xPanel keeps the accounts' web logs.
-const XPANEL_LOGS: &str = "/var/log/xpanel/accounts";
+const XPANEL_LOGS: &str = xpanel_os::account_logs::ACCOUNTS_ROOT;
 
 /// The web server xPanel's installer is given (`--engine=`, `apache` when none).
 fn engine(installer: &[String]) -> &str {

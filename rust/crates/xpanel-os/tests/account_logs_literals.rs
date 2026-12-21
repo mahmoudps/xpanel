@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const ALLOWED: &str = "xpanel-os/src/account_logs.rs";
+/// The in-place readers name where another panel keeps its sites' logs, never xPanel's.
+const OTHER_PANELS: &str = "xpanel-lifecycle/src/inplace/panels/";
 
 /// The account log tree, and the retired places of account logs.
 const REFUSED: [&str; 7] = [
@@ -64,7 +66,7 @@ fn account_log_paths_come_only_from_the_path_module() {
             .unwrap()
             .to_string_lossy()
             .to_string();
-        if rel != ALLOWED {
+        if rel != ALLOWED && !rel.starts_with(OTHER_PANELS) {
             found.extend(findings(&rel, &fs::read_to_string(&file).unwrap()));
         }
     }
