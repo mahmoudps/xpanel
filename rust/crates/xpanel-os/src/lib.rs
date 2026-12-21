@@ -39,6 +39,7 @@ pub mod web_stats;
 #[serde(rename_all = "lowercase")]
 pub enum SupportedOsId {
     Ubuntu,
+    Debian,
     Centos,
     Almalinux,
     Rocky,
@@ -151,7 +152,8 @@ mod tests {
     use crate::systemd::{
         CronJobInput, CronMail, account_slice_name, render_account_slice, render_cron_units,
     };
-    use xpanel_core::{Account, AccountStatus, Limit, ResourceLimits, ShellAccess};
+    use crate::validate::SUPPORTED_PHP_VERSIONS;
+    use xpanel_core::{Account, AccountStatus, ErrorCode, Limit, ResourceLimits, ShellAccess};
 
     fn sample_account() -> Account {
         Account {
@@ -202,6 +204,21 @@ mod tests {
                 "24.04",
             ),
             (
+                "ID=ubuntu\nVERSION_ID=\"26.04\"\nVERSION_CODENAME=resolute\n",
+                SupportedOsId::Ubuntu,
+                "26.04",
+            ),
+            (
+                "ID=debian\nVERSION_ID=\"12\"\nVERSION_CODENAME=bookworm\n",
+                SupportedOsId::Debian,
+                "12",
+            ),
+            (
+                "ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n",
+                SupportedOsId::Debian,
+                "13",
+            ),
+            (
                 "ID=\"almalinux\"\nVERSION_ID=\"9.4\"\n",
                 SupportedOsId::Almalinux,
                 "9.4",
@@ -224,6 +241,143 @@ mod tests {
             let prof = profile_for_supported_os(&os).unwrap();
             assert!(!prof.service_unit(ServiceRole::Nginx).is_empty());
         }
+    }
+
+    fn release_profile(raw: &str) -> XpanelOsProfile {
+        profile_for_raw(raw).unwrap()
+    }
+
+    #[test]
+    fn unsupported_debian_and_ubuntu_releases_are_refused() {
+        for raw in [
+            "ID=debian\nVERSION_ID=\"11\"\nVERSION_CODENAME=bullseye\n",
+            "ID=debian\nVERSION_CODENAME=forky\n",
+            "ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=bookworm\n",
+            "ID=ubuntu\nVERSION_ID=\"25.10\"\nVERSION_CODENAME=questing\n",
+        ] {
+            let err = profile_for_raw(raw).unwrap_err();
+            assert_eq!(err.code, ErrorCode::UnsupportedOs, "{raw}");
+        }
+        let matrix = supported_os_matrix();
+        let versions = |id| {
+            matrix
+                .iter()
+                .find(|e| e.id == id)
+                .map(|e| e.versions.clone())
+                .unwrap()
+        };
+        assert_eq!(versions(SupportedOsId::Ubuntu), ["22.04", "24.04", "26.04"]);
+        assert_eq!(versions(SupportedOsId::Debian), ["12", "13"]);
+    }
+
+    #[test]
+    fn each_debian_family_release_follows_its_own_archive() {
+        let jammy = release_profile("ID=ubuntu\nVERSION_ID=\"22.04\"\n");
+        let noble = release_profile("ID=ubuntu\nVERSION_ID=\"24.04\"\n");
+        let resolute = release_profile("ID=ubuntu\nVERSION_ID=\"26.04\"\n");
+        let bookworm = release_profile("ID=debian\nVERSION_ID=\"12\"\n");
+        let trixie = release_profile("ID=debian\nVERSION_ID=\"13\"\n");
+        let pg = |p: &XpanelOsProfile| p.paths.postgresql_data_dir.clone();
+        assert_eq!(pg(&jammy), "/var/lib/postgresql/14/main");
+        assert_eq!(pg(&noble), "/var/lib/postgresql/16/main");
+        assert_eq!(pg(&resolute), "/var/lib/postgresql/18/main");
+        assert_eq!(pg(&bookworm), "/var/lib/postgresql/15/main");
+        assert_eq!(pg(&trixie), "/var/lib/postgresql/17/main");
+
+        // Socket-activated SSH is Ubuntu's default from 22.10; Debian keeps ssh.service.
+        let socket = |p: &XpanelOsProfile| p.ssh_socket_unit.clone();
+        assert_eq!(socket(&jammy), None);
+        assert_eq!(socket(&noble).as_deref(), Some("ssh.socket"));
+        assert_eq!(socket(&resolute).as_deref(), Some("ssh.socket"));
+        assert_eq!(socket(&bookworm), None);
+        assert_eq!(socket(&trixie), None);
+
+        // Debian has no add-apt-repository; its Sury source comes from the installer.
+        for p in [&bookworm, &trixie] {
+            assert_eq!(p.bin.add_apt_repository, None);
+            assert!(
+                !p.bootstrap_packages
+                    .iter()
+                    .any(|n| n == "software-properties-common")
+            );
+        }
+        let plan = |p: &XpanelOsProfile| -> Vec<String> {
+            php_install_plan(p, &[p.php_versions()[0].to_string()])
+                .unwrap()
+                .into_iter()
+                .filter_map(|a| match a {
+                    HostAction::Exec { argv, .. } => Some(argv.join(" ")),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(
+            plan(&noble)
+                .iter()
+                .any(|c| c.ends_with("-n ppa:ondrej/php"))
+        );
+        assert!(plan(&resolute).iter().any(|c| c.ends_with("-n universe")));
+        assert!(!plan(&resolute).iter().any(|c| c.contains("ppa:")));
+        assert!(
+            !plan(&bookworm)
+                .iter()
+                .any(|c| c.contains("add-apt-repository"))
+        );
+
+        // The PPA and Sury build every version; Ubuntu 26.04 has only its own PHP 8.5.
+        for p in [&jammy, &noble, &bookworm, &trixie] {
+            assert_eq!(p.php_versions(), SUPPORTED_PHP_VERSIONS);
+        }
+        assert_eq!(resolute.php_versions(), ["8.5"]);
+        assert_eq!(
+            resolute.php_packages("8.3").unwrap_err().message,
+            "PHP 8.3 is not built for this system: it has only its own PHP 8.5"
+        );
+
+        // dig comes from bind9-dnsutils; the dnsutils name left Ubuntu 26.04 and Debian 13.
+        for p in [&jammy, &noble, &resolute, &bookworm, &trixie] {
+            let dns = p.role_packages(PackageRole::Powerdns);
+            assert!(dns.iter().any(|n| n == "bind9-dnsutils"));
+            assert!(!dns.iter().any(|n| n == "dnsutils"));
+        }
+        let webalizer = |p: &XpanelOsProfile| {
+            p.role_packages(PackageRole::WebStats)
+                .iter()
+                .any(|n| n == "webalizer")
+        };
+        assert!(webalizer(&jammy) && webalizer(&noble) && webalizer(&bookworm));
+        assert!(!webalizer(&resolute) && !webalizer(&trixie));
+    }
+
+    #[test]
+    fn mail_is_refused_where_the_system_ships_dovecot_2_4() {
+        let opts = |with_mail| InstallOptions {
+            engine: Engine::Apache,
+            php_versions: vec!["8.5".to_string()],
+            with_mail,
+            with_dns: true,
+            with_ftp: true,
+            apache_mpm: None,
+            with_mod_security: None,
+        };
+        let has_mail =
+            |p: &XpanelOsProfile| release_features(p).unwrap().iter().any(|f| f.id == "mail");
+        for raw in [
+            "ID=ubuntu\nVERSION_ID=\"26.04\"\n",
+            "ID=debian\nVERSION_ID=\"13\"\n",
+        ] {
+            let p = release_profile(raw);
+            assert!(p.role_packages(PackageRole::Dovecot).is_empty(), "{raw}");
+            assert!(p.role_packages(PackageRole::Postfix).is_empty(), "{raw}");
+            assert!(!has_mail(&p), "{raw}");
+            let err = install_plan(&p, &opts(true), None).unwrap_err();
+            assert_eq!(err.code, ErrorCode::EngineUnavailable, "{raw}");
+            assert!(err.message.contains("Dovecot 2.4"), "{}", err.message);
+            assert!(install_plan(&p, &opts(false), None).is_ok(), "{raw}");
+        }
+        let bookworm = release_profile("ID=debian\nVERSION_ID=\"12\"\n");
+        assert!(has_mail(&bookworm));
+        assert!(install_plan(&bookworm, &opts(true), None).is_ok());
     }
 
     fn profile_of(
