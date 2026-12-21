@@ -711,6 +711,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                                 .chain(["root".to_owned()])
                                 .collect(),
                             mariadb_read: true,
+                            events_run: true,
                         };
                         let read = xpanel_agent::cpanel_import::inspect(&root, &id, &req, &server)
                             .unwrap();
