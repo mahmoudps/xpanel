@@ -99,7 +99,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 // Query and selection live inside the portal so every opening starts a fresh search.
 function PaletteSearch({ surface, sections, routeForPage, onOpenChange, onSignOut }: CommandPaletteProps) {
   const navigate = useNavigate()
-  const { locale, offeredLocales, t, tPage, tSection } = useI18n()
+  const { locale, offeredLocales, t, tPage, tSection, ensureCatalog } = useI18n()
   const { me, theme, setTheme, density, setDensity, setLanguage, logout } = useAuth()
   const passwordRoute = passwordSettingsRoute(surface, me)
   const [query, setQuery] = useState('')
@@ -107,9 +107,11 @@ function PaletteSearch({ surface, sections, routeForPage, onOpenChange, onSignOu
   const search = useRef<HTMLInputElement>(null)
   const selectedRef = useRef<HTMLLIElement>(null)
   const listId = useId()
+  const nextLanguage = locale === 'en' ? 'ar' : 'en'
+  // The search also matches the other language's page names; their catalog loads on opening.
+  useEffect(() => ensureCatalog(nextLanguage), [nextLanguage, ensureCatalog])
 
   const items = useMemo<PaletteItem[]>(() => {
-    const nextLanguage = locale === 'en' ? 'ar' : 'en'
     const routes: PaletteItem[] = sections.flatMap(section => {
       const meta = tSection(surface, section.id, section.name)
       return section.pages.map(page => ({

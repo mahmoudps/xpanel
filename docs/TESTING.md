@@ -37,7 +37,7 @@ pnpm --filter @xpanel/ui build
 pnpm --filter @xpanel/ui check:bundle
 ```
 
-`pnpm --filter @xpanel/ui check:bundle` enforces the static `apps/ui/dist/` artifact budgets: initial JS `<= 200 KB` gzip, per-route lazy chunk `<= 60 KB` gzip (excluding the isolated `terminal-vendor` `@xterm/*` chunk), and total CSS `<= 40 KB` gzip.
+`pnpm --filter @xpanel/ui check:bundle` enforces the static `apps/ui/dist/` artifact budgets: initial JS `<= 200 KB` gzip, also with the catalog of each locale added (the first load in that locale), per-route lazy chunk `<= 60 KB` gzip (excluding the isolated `terminal-vendor` `@xterm/*` chunk), and total CSS `<= 40 KB` gzip. It fails when the initial JS holds a locale catalog, or when a catalog is not in exactly one lazy chunk of its own.
 
 ## Static design QA, i18n, and script tests
 

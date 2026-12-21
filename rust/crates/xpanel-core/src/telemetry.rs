@@ -682,68 +682,6 @@ pub fn measured_total_text(total: Option<&MeasuredTotal>, locale: Locale) -> Str
     }
 }
 
-// ---- Monitoring Alerts (`packages/core/src/monitoring-alerts.ts`) ---------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MonitoringAlertRow {
-    pub id: &'static str,
-    pub title: &'static str,
-    pub unit: Option<&'static str>,
-}
-
-pub const MONITORING_ALERT_ROWS: [MonitoringAlertRow; 10] = [
-    MonitoringAlertRow {
-        id: "load",
-        title: "Load per processor",
-        unit: Some("per processor"),
-    },
-    MonitoringAlertRow {
-        id: "memory",
-        title: "Available memory",
-        unit: Some("% available"),
-    },
-    MonitoringAlertRow {
-        id: "swap",
-        title: "Swap use",
-        unit: Some("% used"),
-    },
-    MonitoringAlertRow {
-        id: "disk-space",
-        title: "Disk space per filesystem",
-        unit: Some("% used"),
-    },
-    MonitoringAlertRow {
-        id: "disk-inodes",
-        title: "Inodes per filesystem",
-        unit: Some("% used"),
-    },
-    MonitoringAlertRow {
-        id: "services",
-        title: "Failed services",
-        unit: None,
-    },
-    MonitoringAlertRow {
-        id: "drift",
-        title: "Configuration drift",
-        unit: None,
-    },
-    MonitoringAlertRow {
-        id: "certificates",
-        title: "Certificates expiring",
-        unit: Some("days left"),
-    },
-    MonitoringAlertRow {
-        id: "reboot",
-        title: "Reboot required",
-        unit: None,
-    },
-    MonitoringAlertRow {
-        id: "bandwidth",
-        title: "Monthly bandwidth per account",
-        unit: Some("% of plan limit"),
-    },
-];
-
 // ---- Website Analytics (`packages/core/src/website-analytics.ts`) --------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

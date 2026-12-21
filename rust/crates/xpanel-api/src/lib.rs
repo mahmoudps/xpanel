@@ -9,6 +9,7 @@ mod account_skeleton;
 mod account_templates;
 pub(crate) mod admin_home;
 pub mod agent_client;
+mod alerting;
 mod announcements;
 mod api_platform;
 mod api_shell;
@@ -53,7 +54,6 @@ mod mail_spam;
 mod mailbox_security;
 mod measured_usage;
 mod migration_grants;
-mod monitoring_alerts;
 mod nginx_proxy;
 mod notification_templates;
 mod ops_assistant;
@@ -61,7 +61,6 @@ mod portable_settings;
 pub use ops_assistant::ops_action_ids;
 mod panel_branding;
 mod panel_languages;
-mod panel_notifications;
 mod plugin_generator;
 pub(crate) mod proxy_projects;
 pub(crate) mod registered_apps;
@@ -5765,7 +5764,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         "panel.languages.catalog_read" => {
             panel_languages::catalog_read(store, params["tag"].as_str().unwrap_or_default())?
         }
-        "panel.notifications.get" => panel_notifications::view(store, &params["signingKey"])?,
         "panel.whmcs.get" => build_whmcs_response(store, None)?,
         "panel.whmcs.activity" => {
             let raw = store
@@ -5893,9 +5891,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         "server.hooks.list" => lifecycle_hooks::view(store)?,
         "server.integrations.get" => integrations::webhooks_view(store)?,
         "server.metrics_export.get" => integrations::metrics_export_view(store)?,
-        "server.monitoring_alerts.get" | "server.monitoring_alerts.sub" => {
-            monitoring_alerts::view(store)?
-        }
         "server.nginx_proxy.get" => workspace_views::build_server_nginx_proxy(store)?,
         "server.nginx_proxy.domain.get" => nginx_proxy::domain_view(
             store,
@@ -6343,7 +6338,6 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "server.mailing_lists.password",
         "webmail.mailing_lists.admin_signin",
         "server.databases.access_hosts.put",
-        "server.monitoring_alerts.put",
         "server.demo_mode.put",
         "server.file_sharing.put",
         "server.notification_templates.save",
@@ -9046,7 +9040,6 @@ fn dispatch_store_mutate(
             mail_routing::lists_moderation_put(store, caller, id, body, &opts)
         }
         "mail.filters.create" => mail_filters::create(store, caller, body),
-        "server.monitoring_alerts.put" => monitoring_alerts::put(store, caller, body),
         "server.notification_templates.save" => notification_templates::change(store, body, true),
         "server.notification_templates.reset" => notification_templates::change(store, body, false),
         "server.integrations.put" => integrations::webhooks_put(store, body),
@@ -9483,8 +9476,6 @@ fn dispatch_store_mutate(
             panel_languages::copy_create(store, caller.username(), body)
         }
         "panel.languages.copy_delete" => panel_languages::copy_delete(store, params),
-        "panel.notifications.put" => panel_notifications::put(store, caller, params),
-        "panel.notifications.reset" => panel_notifications::reset(store, params),
         "panel.whmcs.put" => {
             let current_resp = build_whmcs_response(store, None)?;
             let current_rev = current_resp

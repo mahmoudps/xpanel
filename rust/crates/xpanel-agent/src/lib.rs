@@ -628,14 +628,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             alerts::ALERTS_INTERVAL_SECS,
             state.clone(),
             shutdown_rx.clone(),
-            |st| async move { alerts::tick(&st, true).await },
-        ),
-        spawn_scheduler(
-            "ssh-login-alarm",
-            ssh_login_alarm::SSH_ALARM_INTERVAL_SECS,
-            state.clone(),
-            shutdown_rx.clone(),
-            |st| async move { ssh_login_alarm::tick(&st).await },
+            |st| async move { alerts::tick(&st, false).await },
         ),
         spawn_scheduler(
             "leech-protection",

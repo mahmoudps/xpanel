@@ -488,6 +488,53 @@ pub fn account_setting(username: &str, setting: AccountSetting) -> String {
     format!("{ACCOUNTS_DIR}/{username}/{}", setting.file())
 }
 
+/// The alerting folder of a scope: its notification settings, outside generation snapshots.
+const ALERTING_DIR: &str = "alerting";
+
+/// Alerting files. Every scope has a policy, channels and their secrets; the server scope also
+/// holds the detection rules and the agent's records of every alert and delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertingFile {
+    /// Detection rules: which rules run and their thresholds (server scope).
+    Rules,
+    /// Quiet hours, escalation and the rules the owner does not want to hear about.
+    Policy,
+    /// Delivery channels without their secrets.
+    Channels,
+    /// Channel secrets, readable by root only.
+    Secrets,
+    /// Every alert and its state (server scope, written by the agent).
+    Alerts,
+    /// The outbox, the delivery log and the rate-limit windows (server scope).
+    Deliveries,
+    /// How far each event source has been read (server scope).
+    Cursors,
+}
+
+impl AlertingFile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Rules => "rules.json",
+            Self::Policy => "policy.json",
+            Self::Channels => "channels.json",
+            Self::Secrets => "secrets.json",
+            Self::Alerts => "alerts.json",
+            Self::Deliveries => "deliveries.json",
+            Self::Cursors => "cursors.json",
+        }
+    }
+}
+
+/// An alerting file of a scope.
+pub fn alerting_file(scope: Scope, file: AlertingFile) -> String {
+    format!("{}/{ALERTING_DIR}/{}", scope_dir(scope), file.name())
+}
+
+/// An alerting file of the server, relative to the server folder (`ServerSettingsStore`).
+pub fn server_alerting_file(file: AlertingFile) -> String {
+    format!("{ALERTING_DIR}/{}", file.name())
+}
+
 /// One installed application's record, by its id.
 pub fn account_web_app(username: &str, id: &str) -> String {
     format!("{ACCOUNTS_DIR}/{username}/{WEB_DIR}/apps/{id}.json")
@@ -521,7 +568,10 @@ pub fn is_generation_managed_account_file(rel: &str) -> bool {
     let segments: Vec<&str> = inner.split('/').collect();
     let outside = inner == RUNTIME_FILE
         || AccountSetting::ALL.iter().any(|s| s.file() == inner)
-        || matches!(segments[..], [WEB_DIR | EDGE_DIR | PREFERENCES_DIR, _, ..])
+        || matches!(
+            segments[..],
+            [WEB_DIR | EDGE_DIR | PREFERENCES_DIR | ALERTING_DIR, _, ..]
+        )
         || matches!(segments[..], ["mail", _, MAILBOXES_DIR, _, ..]);
     !outside
 }

@@ -5784,6 +5784,834 @@
         "x-xpanel-scope": "admin-preferences:write"
       }
     },
+    "/api/alerting/alerts": {
+      "get": {
+        "operationId": "alerting_alerts_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "List the open alerts and the newest resolved ones",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "alerts_list",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      }
+    },
+    "/api/alerting/alerts/{id}/acknowledge": {
+      "post": {
+        "operationId": "alerting_alert_acknowledge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Acknowledge an alert, which stops its escalation",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "alert_acknowledge",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/alerting/alerts/{id}/resolve": {
+      "post": {
+        "operationId": "alerting_alert_resolve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Resolve an alert by hand",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "alert_resolve",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/alerting/channels": {
+      "get": {
+        "operationId": "alerting_channels_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "List the alert channels and whether each can send",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "channels_list",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      },
+      "post": {
+        "operationId": "alerting_channel_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Add a channel; give name=, type=, settings:=<json> and secret=@-",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_create",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/alerting/channels/{id}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "alerting_channel_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Delete an alert channel and its secret",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_delete",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      },
+      "put": {
+        "operationId": "alerting_channel_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: channel update",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_update",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/alerting/channels/{id}/signing-key": {
+      "post": {
+        "operationId": "alerting_channel_signing_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: channel signing key",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_signing_key",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/alerting/channels/{id}/test": {
+      "post": {
+        "operationId": "alerting_channel_test",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Send a test message on a channel and show each result",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_test",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/alerting/deliveries": {
+      "get": {
+        "operationId": "alerting_deliveries_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "List the delivery log, newest first",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "deliveries_list",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      }
+    },
+    "/api/alerting/evaluate": {
+      "post": {
+        "operationId": "alerting_evaluate",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Evaluate every alert rule now and deliver what it finds",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "evaluate",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/alerting/policy": {
+      "get": {
+        "operationId": "alerting_policy_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "Alerting: policy get",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "policy_get",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      },
+      "put": {
+        "operationId": "alerting_policy_update",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: policy update",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "policy_update",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/alerting/rules": {
+      "get": {
+        "operationId": "alerting_rules_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "List the alert rules, their thresholds and severities",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "rules_get",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      },
+      "put": {
+        "operationId": "alerting_rules_update",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: rules update",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "alert-rules",
+          "notification-channels"
+        ],
+        "x-xpanel-function": {
+          "fn": "rules_update",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
     "/api/analytics/io": {
       "get": {
         "operationId": "analytics_io",
@@ -48813,1686 +49641,6 @@
         "x-xpanel-scope": "server:write"
       }
     },
-    "/api/server/monitoring-alerts": {
-      "get": {
-        "operationId": "server_monitoring_alerts_list",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "bounds": {
-                      "properties": {
-                        "bandwidth": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "certificates": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "disk-inodes": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "disk-space": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "drift": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "load": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "memory": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "reboot": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "services": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "swap": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "delivery": {
-                      "properties": {
-                        "channels": {
-                          "properties": {
-                            "active": {
-                              "items": {
-                                "examples": [
-                                  "email",
-                                  "telegram",
-                                  "webhook"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "alerts": {
-                              "type": "boolean"
-                            },
-                            "email": {
-                              "type": "number"
-                            },
-                            "webhook": {
-                              "type": "boolean"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "log": {
-                          "items": {
-                            "properties": {
-                              "at": {
-                                "type": "string"
-                              },
-                              "attempt": {
-                                "type": "number"
-                              },
-                              "channel": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "error": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "kind": {
-                                "examples": [
-                                  "firing",
-                                  "login",
-                                  "resolved",
-                                  "test"
-                                ],
-                                "type": "string"
-                              },
-                              "noticeId": {
-                                "type": "string"
-                              },
-                              "result": {
-                                "examples": [
-                                  "failed",
-                                  "gave_up",
-                                  "no_channel",
-                                  "sent"
-                                ],
-                                "type": "string"
-                              },
-                              "ruleId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "status": {
-                                "type": [
-                                  "number",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "pending": {
-                          "items": {
-                            "properties": {
-                              "attempts": {
-                                "type": "number"
-                              },
-                              "channel": {
-                                "examples": [
-                                  "email",
-                                  "telegram",
-                                  "webhook"
-                                ],
-                                "type": "string"
-                              },
-                              "kind": {
-                                "type": "string"
-                              },
-                              "nextAt": {
-                                "type": "string"
-                              },
-                              "noticeId": {
-                                "type": "string"
-                              },
-                              "ruleId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "scheduler": {
-                          "properties": {
-                            "everyMinutes": {
-                              "type": "number"
-                            },
-                            "lastRun": {
-                              "properties": {
-                                "at": {
-                                  "type": "string"
-                                },
-                                "result": {
-                                  "examples": [
-                                    "evaluated",
-                                    "host_unavailable",
-                                    "rules_invalid"
-                                  ],
-                                  "type": "string"
-                                }
-                              },
-                              "type": [
-                                "object",
-                                "null"
-                              ]
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "state": {
-                          "examples": [
-                            "invalid",
-                            "none",
-                            "read"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "evaluation": {
-                      "properties": {
-                        "evaluatedAt": {
-                          "type": "string"
-                        },
-                        "host": {
-                          "examples": [
-                            "read",
-                            "unavailable"
-                          ],
-                          "type": "string"
-                        },
-                        "observedAt": {
-                          "type": "string"
-                        },
-                        "quiet": {
-                          "type": "boolean"
-                        },
-                        "results": {
-                          "items": {
-                            "properties": {
-                              "enabled": {
-                                "type": "boolean"
-                              },
-                              "evidence": {
-                                "type": "string"
-                              },
-                              "firstFiredAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "health": {
-                                "examples": [
-                                  "ok",
-                                  "problem",
-                                  "unavailable",
-                                  "warning"
-                                ],
-                                "type": "string"
-                              },
-                              "id": {
-                                "examples": [
-                                  "bandwidth",
-                                  "certificates",
-                                  "disk-inodes",
-                                  "disk-space",
-                                  "drift",
-                                  "load",
-                                  "memory",
-                                  "reboot",
-                                  "services",
-                                  "swap"
-                                ],
-                                "type": "string"
-                              },
-                              "matches": {
-                                "items": {
-                                  "type": "string"
-                                },
-                                "type": "array"
-                              },
-                              "severity": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "state": {
-                                "examples": [
-                                  "disabled",
-                                  "firing",
-                                  "ok",
-                                  "unavailable"
-                                ],
-                                "type": "string"
-                              },
-                              "threshold": {
-                                "type": [
-                                  "number",
-                                  "null"
-                                ]
-                              },
-                              "value": {
-                                "type": [
-                                  "number",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "rulesRevision": {
-                          "type": "string"
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "evaluationState": {
-                      "examples": [
-                        "invalid",
-                        "none",
-                        "read"
-                      ],
-                      "type": "string"
-                    },
-                    "quiet": {
-                      "properties": {
-                        "end": {
-                          "type": "string"
-                        },
-                        "start": {
-                          "type": "string"
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "revision": {
-                      "type": "string"
-                    },
-                    "rules": {
-                      "items": {
-                        "properties": {
-                          "enabled": {
-                            "type": "boolean"
-                          },
-                          "id": {
-                            "examples": [
-                              "bandwidth",
-                              "certificates",
-                              "disk-inodes",
-                              "disk-space",
-                              "drift",
-                              "load",
-                              "memory",
-                              "reboot",
-                              "services",
-                              "swap"
-                            ],
-                            "type": "string"
-                          },
-                          "threshold": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "state": {
-                      "examples": [
-                        "default",
-                        "invalid",
-                        "saved"
-                      ],
-                      "type": "string"
-                    },
-                    "updatedAt": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "updatedBy": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "bounds",
-                    "delivery",
-                    "evaluation",
-                    "evaluationState",
-                    "quiet",
-                    "revision",
-                    "rules",
-                    "state",
-                    "updatedAt",
-                    "updatedBy"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "server:read"
-            ]
-          }
-        ],
-        "summary": "Server: monitoring alerts list",
-        "tags": [
-          "server"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-function": {
-          "fn": "monitoring_alerts_list",
-          "module": "server"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
-        "x-xpanel-scope": "server:read"
-      },
-      "put": {
-        "operationId": "server_monitoring_alerts_update",
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "expectedRevision": {
-                    "type": "string"
-                  },
-                  "quiet": {
-                    "properties": {
-                      "end": {
-                        "type": "string"
-                      },
-                      "start": {
-                        "type": "string"
-                      }
-                    },
-                    "type": [
-                      "object",
-                      "null"
-                    ]
-                  },
-                  "rules": {
-                    "items": {
-                      "properties": {
-                        "enabled": {
-                          "type": "boolean"
-                        },
-                        "id": {
-                          "examples": [
-                            "bandwidth",
-                            "certificates",
-                            "disk-inodes",
-                            "disk-space",
-                            "drift",
-                            "load",
-                            "memory",
-                            "reboot",
-                            "services",
-                            "swap"
-                          ],
-                          "type": "string"
-                        },
-                        "threshold": {
-                          "type": [
-                            "number",
-                            "null"
-                          ]
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "type": "array"
-                  }
-                },
-                "type": "object",
-                "x-xpanel-always-sent": [
-                  "expectedRevision",
-                  "quiet",
-                  "rules"
-                ]
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "bounds": {
-                      "properties": {
-                        "bandwidth": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "certificates": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "disk-inodes": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "disk-space": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "drift": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "load": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "memory": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "reboot": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "services": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "swap": {
-                          "properties": {
-                            "decimals": {
-                              "type": "number"
-                            },
-                            "default": {
-                              "type": "number"
-                            },
-                            "direction": {
-                              "examples": [
-                                "above",
-                                "below"
-                              ],
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "number"
-                            },
-                            "min": {
-                              "type": "number"
-                            },
-                            "unit": {
-                              "examples": [
-                                "days",
-                                "per-processor",
-                                "percent"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "delivery": {
-                      "properties": {
-                        "channels": {
-                          "properties": {
-                            "active": {
-                              "items": {
-                                "examples": [
-                                  "email",
-                                  "telegram",
-                                  "webhook"
-                                ],
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "alerts": {
-                              "type": "boolean"
-                            },
-                            "email": {
-                              "type": "number"
-                            },
-                            "webhook": {
-                              "type": "boolean"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "log": {
-                          "items": {
-                            "properties": {
-                              "at": {
-                                "type": "string"
-                              },
-                              "attempt": {
-                                "type": "number"
-                              },
-                              "channel": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "error": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "kind": {
-                                "examples": [
-                                  "firing",
-                                  "login",
-                                  "resolved",
-                                  "test"
-                                ],
-                                "type": "string"
-                              },
-                              "noticeId": {
-                                "type": "string"
-                              },
-                              "result": {
-                                "examples": [
-                                  "failed",
-                                  "gave_up",
-                                  "no_channel",
-                                  "sent"
-                                ],
-                                "type": "string"
-                              },
-                              "ruleId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "status": {
-                                "type": [
-                                  "number",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "pending": {
-                          "items": {
-                            "properties": {
-                              "attempts": {
-                                "type": "number"
-                              },
-                              "channel": {
-                                "examples": [
-                                  "email",
-                                  "telegram",
-                                  "webhook"
-                                ],
-                                "type": "string"
-                              },
-                              "kind": {
-                                "type": "string"
-                              },
-                              "nextAt": {
-                                "type": "string"
-                              },
-                              "noticeId": {
-                                "type": "string"
-                              },
-                              "ruleId": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "scheduler": {
-                          "properties": {
-                            "everyMinutes": {
-                              "type": "number"
-                            },
-                            "lastRun": {
-                              "properties": {
-                                "at": {
-                                  "type": "string"
-                                },
-                                "result": {
-                                  "examples": [
-                                    "evaluated",
-                                    "host_unavailable",
-                                    "rules_invalid"
-                                  ],
-                                  "type": "string"
-                                }
-                              },
-                              "type": [
-                                "object",
-                                "null"
-                              ]
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "state": {
-                          "examples": [
-                            "invalid",
-                            "none",
-                            "read"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "evaluation": {
-                      "properties": {
-                        "evaluatedAt": {
-                          "type": "string"
-                        },
-                        "host": {
-                          "examples": [
-                            "read",
-                            "unavailable"
-                          ],
-                          "type": "string"
-                        },
-                        "observedAt": {
-                          "type": "string"
-                        },
-                        "quiet": {
-                          "type": "boolean"
-                        },
-                        "results": {
-                          "items": {
-                            "properties": {
-                              "enabled": {
-                                "type": "boolean"
-                              },
-                              "evidence": {
-                                "type": "string"
-                              },
-                              "firstFiredAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "health": {
-                                "examples": [
-                                  "ok",
-                                  "problem",
-                                  "unavailable",
-                                  "warning"
-                                ],
-                                "type": "string"
-                              },
-                              "id": {
-                                "examples": [
-                                  "bandwidth",
-                                  "certificates",
-                                  "disk-inodes",
-                                  "disk-space",
-                                  "drift",
-                                  "load",
-                                  "memory",
-                                  "reboot",
-                                  "services",
-                                  "swap"
-                                ],
-                                "type": "string"
-                              },
-                              "matches": {
-                                "items": {
-                                  "type": "string"
-                                },
-                                "type": "array"
-                              },
-                              "severity": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "state": {
-                                "examples": [
-                                  "disabled",
-                                  "firing",
-                                  "ok",
-                                  "unavailable"
-                                ],
-                                "type": "string"
-                              },
-                              "threshold": {
-                                "type": [
-                                  "number",
-                                  "null"
-                                ]
-                              },
-                              "value": {
-                                "type": [
-                                  "number",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "rulesRevision": {
-                          "type": "string"
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "evaluationState": {
-                      "examples": [
-                        "invalid",
-                        "none",
-                        "read"
-                      ],
-                      "type": "string"
-                    },
-                    "quiet": {
-                      "properties": {
-                        "end": {
-                          "type": "string"
-                        },
-                        "start": {
-                          "type": "string"
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "revision": {
-                      "type": "string"
-                    },
-                    "rules": {
-                      "items": {
-                        "properties": {
-                          "enabled": {
-                            "type": "boolean"
-                          },
-                          "id": {
-                            "examples": [
-                              "bandwidth",
-                              "certificates",
-                              "disk-inodes",
-                              "disk-space",
-                              "drift",
-                              "load",
-                              "memory",
-                              "reboot",
-                              "services",
-                              "swap"
-                            ],
-                            "type": "string"
-                          },
-                          "threshold": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "state": {
-                      "examples": [
-                        "default",
-                        "invalid",
-                        "saved"
-                      ],
-                      "type": "string"
-                    },
-                    "updatedAt": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "updatedBy": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "bounds",
-                    "delivery",
-                    "evaluation",
-                    "evaluationState",
-                    "quiet",
-                    "revision",
-                    "rules",
-                    "state",
-                    "updatedAt",
-                    "updatedBy"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "server:write"
-            ]
-          }
-        ],
-        "summary": "Server: monitoring alerts update",
-        "tags": [
-          "server"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-function": {
-          "fn": "monitoring_alerts_update",
-          "module": "server"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
-        "x-xpanel-scope": "server:write"
-      }
-    },
-    "/api/server/monitoring-alerts/{rest}": {
-      "get": {
-        "operationId": "server_monitoring_alerts_get",
-        "parameters": [
-          {
-            "allowReserved": true,
-            "description": "The rest of the path; it may contain `/`.",
-            "in": "path",
-            "name": "rest",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "server:read"
-            ]
-          }
-        ],
-        "summary": "Server: monitoring alerts get",
-        "tags": [
-          "server"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-function": {
-          "fn": "monitoring_alerts_get",
-          "module": "server"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
-        "x-xpanel-scope": "server:read"
-      },
-      "post": {
-        "operationId": "server_monitoring_alerts_create",
-        "parameters": [
-          {
-            "allowReserved": true,
-            "description": "The rest of the path; it may contain `/`.",
-            "in": "path",
-            "name": "rest",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "server:write"
-            ]
-          }
-        ],
-        "summary": "Server: monitoring alerts create",
-        "tags": [
-          "server"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-function": {
-          "fn": "monitoring_alerts_create",
-          "module": "server"
-        },
-        "x-xpanel-idempotent": false,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
-        "x-xpanel-scope": "server:write"
-      }
-    },
     "/api/server/monitoring/processes/kill-user": {
       "post": {
         "description": "Destructive: it removes, replaces or stops something.",
@@ -56878,399 +56026,6 @@
         ],
         "x-xpanel-root-only": true,
         "x-xpanel-scope": "languages:write"
-      }
-    },
-    "/api/server/panel/notifications": {
-      "get": {
-        "operationId": "server_panel_notifications_list",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "createdSigningKey": {
-                      "type": "string"
-                    },
-                    "events": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "revision": {
-                      "type": "string"
-                    },
-                    "settings": {
-                      "properties": {
-                        "emailMinimumSeverity": {
-                          "type": "string"
-                        },
-                        "events": {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "recipients": {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "telegram": {
-                          "properties": {
-                            "chatId": {
-                              "type": "string"
-                            },
-                            "enabled": {
-                              "type": "boolean"
-                            },
-                            "tokenSet": {
-                              "type": "boolean"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "webhook": {
-                          "properties": {
-                            "enabled": {
-                              "type": "boolean"
-                            },
-                            "url": {
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "signingKey": {
-                      "properties": {
-                        "createdAt": {
-                          "type": "string"
-                        },
-                        "createdBy": {
-                          "type": "string"
-                        },
-                        "fingerprint": {
-                          "type": "string"
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "state": {
-                      "examples": [
-                        "default",
-                        "invalid",
-                        "saved"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "settings",
-                    "state"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "server:read"
-            ]
-          }
-        ],
-        "summary": "Server: panel notifications list",
-        "tags": [
-          "server"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-function": {
-          "fn": "panel_notifications_list",
-          "module": "server"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
-        "x-xpanel-scope": "server:read"
-      },
-      "put": {
-        "operationId": "server_panel_notifications_update",
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "emailMinimumSeverity": {
-                    "type": "string"
-                  },
-                  "events": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "expectedRevision": {
-                    "type": "string"
-                  },
-                  "recipients": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "webhook": {
-                    "properties": {
-                      "enabled": {
-                        "type": "boolean"
-                      },
-                      "url": {
-                        "type": "string"
-                      }
-                    },
-                    "type": [
-                      "object",
-                      "null"
-                    ]
-                  }
-                },
-                "type": "object",
-                "x-xpanel-always-sent": [
-                  "emailMinimumSeverity",
-                  "events",
-                  "expectedRevision",
-                  "recipients",
-                  "webhook"
-                ]
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "createdSigningKey": {
-                      "type": "string"
-                    },
-                    "events": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "revision": {
-                      "type": "string"
-                    },
-                    "settings": {
-                      "properties": {
-                        "emailMinimumSeverity": {
-                          "type": "string"
-                        },
-                        "events": {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "recipients": {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "telegram": {
-                          "properties": {
-                            "chatId": {
-                              "type": "string"
-                            },
-                            "enabled": {
-                              "type": "boolean"
-                            },
-                            "tokenSet": {
-                              "type": "boolean"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        },
-                        "webhook": {
-                          "properties": {
-                            "enabled": {
-                              "type": "boolean"
-                            },
-                            "url": {
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "signingKey": {
-                      "properties": {
-                        "createdAt": {
-                          "type": "string"
-                        },
-                        "createdBy": {
-                          "type": "string"
-                        },
-                        "fingerprint": {
-                          "type": "string"
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "state": {
-                      "examples": [
-                        "default",
-                        "invalid",
-                        "saved"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "events",
-                    "revision",
-                    "settings",
-                    "signingKey",
-                    "state"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "server:write"
-            ]
-          }
-        ],
-        "summary": "Server: panel notifications update",
-        "tags": [
-          "server"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-function": {
-          "fn": "panel_notifications_update",
-          "module": "server"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
-        "x-xpanel-scope": "server:write"
-      }
-    },
-    "/api/server/panel/notifications/{action}": {
-      "post": {
-        "operationId": "server_panel_notifications_run",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "action",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "server:write"
-            ]
-          }
-        ],
-        "summary": "Server: panel notifications run",
-        "tags": [
-          "server"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-function": {
-          "fn": "panel_notifications_run",
-          "module": "server"
-        },
-        "x-xpanel-idempotent": false,
-        "x-xpanel-roles": [
-          "root"
-        ],
-        "x-xpanel-root-only": true,
-        "x-xpanel-scope": "server:write"
       }
     },
     "/api/server/panel/settings": {

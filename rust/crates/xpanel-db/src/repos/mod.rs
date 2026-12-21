@@ -1,3 +1,4 @@
+pub mod alert_signals;
 pub mod api_tokens;
 pub mod audit;
 pub mod generations;
@@ -17,6 +18,7 @@ pub mod team;
 pub mod upgrades;
 pub mod util;
 
+pub use alert_signals::*;
 pub use api_tokens::*;
 pub use audit::*;
 pub use generations::*;

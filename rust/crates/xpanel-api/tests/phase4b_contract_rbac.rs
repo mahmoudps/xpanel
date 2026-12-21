@@ -456,7 +456,6 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.contains("/leech-protection ")
                     || head.starts_with("GET /host/schedulers ")
                     || head.starts_with("PUT /host/watchdog ")
-                    || head.starts_with("POST /host/monitoring-alerts/evaluate ")
                     || head.starts_with("POST /state/apply ")
                     || head.contains("/cloudflare")
                     || head.starts_with("GET /host/file-sharing ")
@@ -1358,8 +1357,9 @@ fn applications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(
 
 fn notifications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     let line = head.lines().next()?;
-    let path = line.split(' ').nth(1)?;
-    if !path.starts_with("/host/notifications/") {
+    let (method, path) = line.split_once(' ')?;
+    let path = path.split(' ').next()?;
+    if !path.starts_with("/host/notifications/") && !path.starts_with("/host/alerting/") {
         return None;
     }
     let body = head.split("\r\n\r\n").nth(1).unwrap_or_default();
@@ -1369,36 +1369,22 @@ fn notifications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<
         .open(drop_log)
         .ok()?;
     std::io::Write::write_all(&mut log, format!("{line} {body}\n").as_bytes()).ok()?;
-    let extended = drop_log.parent()?.join("server");
-    let answer = match (line.starts_with("GET "), path) {
-        (true, "/host/notifications/signing-key") => {
-            Ok(xpanel_agent::alerts::signing_key_view(&extended))
+    let answer = match (method, path) {
+        ("POST", "/host/notifications/admin-mail") => json!({ "sentTo": "admin@example.test" }),
+        ("POST", "/host/alerting/channels") => {
+            let req: Value = serde_json::from_str(body).ok()?;
+            json!({ "channel": { "id": "ch_1", "name": req["name"], "type": req["type"],
+                "enabled": req["enabled"], "settings": req["settings"], "configured": true,
+                "secret": { "field": "botToken", "set": true } }, "signingKey": null })
         }
-        (false, "/host/notifications/signing-key") => {
-            let by: Value = serde_json::from_str(body).ok()?;
-            xpanel_agent::alerts::create_signing_key(
-                &extended,
-                by["createdBy"].as_str().unwrap_or_default(),
-                time::OffsetDateTime::now_utc(),
-            )
-        }
-        (false, "/host/notifications/test") => Ok(json!({
-            "at": "2026-12-16T10:00:00.000Z",
-            "results": [
-                { "channel": "email", "error": null, "status": null },
-                { "channel": "webhook", "error": "rejected_status", "status": 503 },
-            ],
-        })),
-        (false, "/host/notifications/admin-mail") => Ok(json!({ "sentTo": "admin@example.test" })),
-        _ => return None,
+        ("POST", "/host/alerting/channels/ch_1/test") => json!({ "results": [
+            { "to": null, "result": "failed", "error": "rejected_status", "status": 503 },
+        ] }),
+        ("GET", "/host/alerting/alerts") => json!({ "alerts": [],
+            "counts": { "firing": 0, "acknowledged": 0, "resolved": 0 }, "evaluatedAt": null }),
+        _ => json!({}),
     };
-    Some(match answer {
-        Ok(v) => (200, v.to_string()),
-        Err(e) => (
-            xpanel_agent::error::agent_status_for_code(e.code).as_u16(),
-            json!({ "code": e.code, "detail": e.message, "details": e.detail }).to_string(),
-        ),
-    })
+    Some((200, answer.to_string()))
 }
 
 async fn setup_fixture(mfa_mode: MfaRuntimeMode) -> TestFixture {
@@ -7511,6 +7497,28 @@ fn saved_mail(fix: &TestFixture, list: &str) -> Value {
     all.get(list).cloned().unwrap_or_else(|| json!([]))
 }
 
+/// One saved server alert channel, as the agent writes it.
+fn alert_channel(name: &str, enabled: bool, categories: &[&str], kind: Value) -> Value {
+    let mut c = json!({ "id": format!("ch_{}", name.len()), "name": name, "enabled": enabled,
+        "minSeverity": "info", "categories": categories, "escalation": false, "accounts": false,
+        "createdAt": "2026-12-21T10:00:00.000Z", "updatedAt": "2026-12-21T10:00:00.000Z",
+        "updatedBy": "root" });
+    c.as_object_mut()
+        .unwrap()
+        .extend(kind.as_object().unwrap().clone());
+    c
+}
+
+fn write_alert_channels(fix: &TestFixture, channels: Value) {
+    let dir = fix._sandbox.root.join("server/alerting");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("channels.json"),
+        json!({ "channels": channels }).to_string(),
+    )
+    .unwrap();
+}
+
 fn saved_json(fix: &TestFixture, rel: &str) -> Value {
     std::fs::read_to_string(fix._sandbox.root.join(rel))
         .map(|raw| serde_json::from_str(&raw).unwrap())
@@ -11438,131 +11446,115 @@ async fn database_limits_watchdog_and_scheduler_runs_reach_the_host_only_for_roo
 }
 
 #[tokio::test]
-async fn alert_rules_are_saved_with_a_revision_and_evaluated_by_the_host_for_root_only() {
+async fn alerting_reaches_the_host_with_each_caller_and_audits_changes_without_secrets() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
-    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
-    for (method, path) in [
-        (Method::PUT, "/api/server/monitoring-alerts"),
-        (Method::POST, "/api/server/monitoring-alerts/evaluate"),
-    ] {
-        let body = (method == Method::PUT).then(|| json!({}));
+    let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+
+    // An account owner has no xWHM alerting, and an undeclared route never reaches the host.
+    let (st, cookie, csrf, res) =
+        login_portal(&xwhm, EntryPoint::Xwhm, "alice", TEST_PASSWORD).await;
+    if st == StatusCode::OK {
         let (st, res) = authed_request(
-            &router,
+            &xwhm,
             EntryPoint::Xwhm,
-            method,
-            path,
-            &cookie,
-            Some(&csrf),
-            body,
+            Method::GET,
+            "/api/alerting/alerts",
+            &cookie.unwrap(),
+            csrf.as_deref(),
+            None,
         )
         .await;
         assert!(
             matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
-            "{path}: {st} {res}"
+            "{st} {res}"
         );
+    } else {
+        assert!(!st.is_success(), "{res}");
     }
-    assert_eq!(agent_log(&fix), "", "nothing reached the host");
-
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
-    let (st, view) = authed_request(
-        &router,
+    let (st, res) = authed_request(
+        &xwhm,
         EntryPoint::Xwhm,
         Method::GET,
-        "/api/server/monitoring-alerts",
+        "/api/alerting/channels/ch_1/secret",
         &cookie,
         None,
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{view}");
-    assert_eq!(view["state"], "default");
-    assert_eq!(
-        view["rules"][0],
-        json!({ "id": "load", "enabled": true, "threshold": 1.0 })
-    );
-    assert_eq!(view["bounds"]["certificates"]["max"], 14.0);
-    let first = view["revision"].as_str().unwrap().to_owned();
+    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
+    assert_eq!(agent_log(&fix), "", "nothing reached the host");
 
-    let mut rules = view["rules"].clone();
-    rules[0]["threshold"] = json!(2.5);
-    rules[8]["enabled"] = json!(false);
-    let put = |rules: Value, rev: &str| json!({ "rules": rules, "quiet": { "start": "22:00", "end": "06:00" }, "expectedRevision": rev });
-    let mut bad = rules.clone();
-    bad[1]["threshold"] = json!(80);
-    let (st, res) = authed_request(
-        &router,
-        EntryPoint::Xwhm,
-        Method::PUT,
-        "/api/server/monitoring-alerts",
-        &cookie,
-        Some(&csrf),
-        Some(put(bad, &first)),
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
-    let (st, saved) = authed_request(
-        &router,
-        EntryPoint::Xwhm,
-        Method::PUT,
-        "/api/server/monitoring-alerts",
-        &cookie,
-        Some(&csrf),
-        Some(put(rules.clone(), &first)),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{saved}");
-    assert_eq!(
-        (
-            saved["state"].as_str(),
-            saved["rules"][0]["threshold"].as_f64()
-        ),
-        (Some("saved"), Some(2.5))
-    );
-    let file = saved_json(&fix, "server/monitoring/alerts.json");
-    assert_eq!(file["quiet"], json!({ "start": "22:00", "end": "06:00" }));
-    assert_eq!(
-        (
-            file["rules"][8]["enabled"].as_bool(),
-            file["updatedBy"].as_str()
-        ),
-        (Some(false), Some("root"))
-    );
-    let (st, res) = authed_request(
-        &router,
-        EntryPoint::Xwhm,
-        Method::PUT,
-        "/api/server/monitoring-alerts",
-        &cookie,
-        Some(&csrf),
-        Some(put(rules, &first)),
-    )
-    .await;
-    assert_eq!(
-        st,
-        StatusCode::CONFLICT,
-        "a stale revision is refused: {res}"
-    );
-
-    let (st, res) = authed_request(
-        &router,
+    // Root adds a channel: the secret goes to the host and stays out of the audit entry.
+    let token = "123456:SECRET-bot-token";
+    let (st, created) = authed_request(
+        &xwhm,
         EntryPoint::Xwhm,
         Method::POST,
-        "/api/server/monitoring-alerts/evaluate",
+        "/api/alerting/channels",
         &cookie,
         Some(&csrf),
+        Some(json!({ "type": "telegram", "name": "Ops", "enabled": true,
+            "minSeverity": "warning", "categories": ["security", "monitoring"],
+            "settings": { "chatId": "42" }, "secret": { "botToken": token } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    assert!(agent_log(&fix).contains("POST /host/alerting/channels HTTP/1.1"));
+    let (st, tested) = authed_request(
+        &xwhm,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/alerting/channels/ch_1/test",
+        &cookie,
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tested}");
+    assert_eq!(tested["results"][0]["result"], "failed");
+    let db = fix.base_state.db.clone().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap();
+    let audit = serde_json::to_string(&audit).unwrap();
+    assert!(audit.contains("alerting.channel_created") && audit.contains("alert-channel:ch_1"));
+    assert!(audit.contains("alerting.channel_tested"));
+    assert!(
+        !audit.contains("SECRET-bot-token") && !audit.contains("\"42\""),
+        "{audit}"
+    );
+
+    // A reseller reads its own scope through xWHM, an owner through xPanel.
+    let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
+    let (st, res) = authed_request(
+        &xwhm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/alerting/alerts",
+        &cookie.unwrap(),
+        None,
         None,
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["state"], "saved");
-    assert!(
-        agent_log(&fix).starts_with("POST /host/monitoring-alerts/evaluate "),
-        "{}",
-        agent_log(&fix)
-    );
+    let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
+    let (st, res) = authed_request(
+        &xpanel,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/account/alerting/alerts",
+        &cookie.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let reads = agent_log(&fix)
+        .lines()
+        .filter(|l| l.starts_with("GET /host/alerting/alerts "))
+        .count();
+    assert_eq!(reads, 2, "{}", agent_log(&fix));
 }
 
 #[tokio::test]
@@ -12932,17 +12924,10 @@ async fn leech_protection_saves_canonical_folders_and_applies_them_as_the_owner(
 }
 
 #[tokio::test]
-async fn notification_settings_keep_secrets_and_test_through_the_host_for_root_only() {
+async fn notification_templates_keep_both_languages_and_test_through_the_host_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let routes = [
-        (Method::GET, "/api/server/panel/notifications"),
-        (Method::PUT, "/api/server/panel/notifications"),
-        (Method::POST, "/api/server/panel/notifications/webhook-key"),
-        (Method::POST, "/api/server/panel/notifications/test"),
-        (Method::POST, "/api/server/panel/notifications/reset"),
-        (Method::POST, "/api/server/notification-templates/test"),
-    ];
+    let routes = [(Method::POST, "/api/server/notification-templates/test")];
     for (ep, who) in [
         (EntryPoint::Xwhm, "resellera"),
         (EntryPoint::Xpanel, "alice"),
@@ -12981,161 +12966,6 @@ async fn notification_settings_keep_secrets_and_test_through_the_host_for_root_o
             .await
         }
     };
-    let (st, view) = call(Method::GET, "/api/server/panel/notifications", None).await;
-    assert_eq!(st, StatusCode::OK, "{view}");
-    assert_eq!(
-        (&view["state"], &view["settings"], &view["signingKey"]),
-        (&json!("default"), &Value::Null, &Value::Null)
-    );
-    let first = view["revision"].as_str().unwrap().to_owned();
-    let put = |webhook: Value, telegram: Value, rev: &str| {
-        json!({ "recipients": ["Ops@Example.com"], "events": ["monitoring.alert"], "webhook": webhook,
-                "emailMinimumSeverity": "critical", "telegram": telegram, "expectedRevision": rev })
-    };
-    let hook = json!({ "url": "https://hooks.example.com/x", "enabled": true });
-    let token = "123456:SECRET-bot-token";
-    let (st, res) = call(
-        Method::PUT,
-        "/api/server/panel/notifications",
-        Some(put(
-            hook.clone(),
-            json!({ "chatId": "42", "botToken": token }),
-            &first,
-        )),
-    )
-    .await;
-    assert_eq!(
-        st,
-        StatusCode::BAD_REQUEST,
-        "a webhook needs a key first: {res}"
-    );
-
-    let (st, created) = call(
-        Method::POST,
-        "/api/server/panel/notifications/webhook-key",
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{created}");
-    let key = created["createdSigningKey"].as_str().unwrap().to_owned();
-    assert!(key.starts_with("whsec_") && key.len() == 49, "{key}");
-    let key_file = fix
-        ._sandbox
-        .root
-        .join("server/panel/notification-signing-key.json");
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&key_file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
-    assert_eq!(
-        saved_json(&fix, "server/panel/notification-signing-key.json")["key"],
-        key
-    );
-    let fingerprint = created["signingKey"]["fingerprint"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(fingerprint.len(), 16);
-
-    let (st, saved) = call(
-        Method::PUT,
-        "/api/server/panel/notifications",
-        Some(put(
-            hook.clone(),
-            json!({ "chatId": "42", "botToken": token }),
-            &first,
-        )),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{saved}");
-    assert_eq!(saved["state"], "saved");
-    assert_eq!(
-        saved["settings"]["telegram"],
-        json!({ "chatId": "42", "enabled": true, "tokenSet": true })
-    );
-    let file = saved_json(&fix, "server/panel/notifications.json");
-    assert_eq!(file["recipients"], json!(["ops@example.com"]));
-    assert_eq!(file["webhook"], hook);
-    assert_eq!(
-        file["telegram"],
-        json!({ "botToken": token, "chatId": "42", "enabled": true })
-    );
-    assert_eq!(file["updatedBy"], "root");
-    let channels = xpanel_state::monitoring_alerts::channels_of(&file, None);
-    assert_eq!(
-        channels.telegram,
-        Some((Some(token.to_owned()), "42".to_owned()))
-    );
-
-    // Omitting botToken keeps it; a stale revision is refused; null clears it.
-    let rev = saved["revision"].as_str().unwrap().to_owned();
-    let (st, res) = call(
-        Method::PUT,
-        "/api/server/panel/notifications",
-        Some(put(hook.clone(), json!({ "chatId": "43" }), &first)),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CONFLICT, "{res}");
-    let (st, kept) = call(
-        Method::PUT,
-        "/api/server/panel/notifications",
-        Some(put(hook.clone(), json!({ "chatId": "43" }), &rev)),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{kept}");
-    assert_eq!(
-        saved_json(&fix, "server/panel/notifications.json")["telegram"]["botToken"],
-        token
-    );
-
-    let (st, tested) = call(Method::POST, "/api/server/panel/notifications/test", None).await;
-    assert!(
-        !st.is_success() && tested["code"] == "ENGINE_UNAVAILABLE",
-        "a refused channel is reported: {st} {tested}"
-    );
-    assert!(
-        tested.to_string().contains("webhook (rejected_status)"),
-        "{tested}"
-    );
-    assert!(agent_log(&fix).contains("POST /host/notifications/test "));
-
-    let (st, view) = call(Method::GET, "/api/server/panel/notifications", None).await;
-    assert_eq!(st, StatusCode::OK, "{view}");
-    assert_eq!(view["signingKey"]["fingerprint"], fingerprint.as_str());
-    let rev = view["revision"].as_str().unwrap().to_owned();
-    let db = fix.base_state.db.clone().unwrap();
-    let audit = xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap();
-    let audit = serde_json::to_string(&audit).unwrap();
-    assert!(audit.contains("server.notifications.webhook_key_created"));
-    assert!(audit.contains("server.notifications.tested"));
-    for (what, text) in [
-        ("GET", view.to_string()),
-        ("audit", audit),
-        ("PUT", kept.to_string()),
-    ] {
-        assert!(
-            !text.contains("SECRET-bot-token"),
-            "{what} shows the bot token"
-        );
-        assert!(!text.contains(&key), "{what} shows the signing key");
-    }
-
-    let (st, reset) = call(
-        Method::POST,
-        "/api/server/panel/notifications/reset",
-        Some(json!({ "expectedRevision": rev })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{reset}");
-    assert_eq!(reset["state"], "default");
-    assert!(
-        !fix._sandbox
-            .root
-            .join("server/panel/notifications.json")
-            .exists()
-    );
-
     // Templates: a save keeps both versions, a preview fills them, a test reaches the host.
     let (st, tpl) = call(Method::GET, "/api/server/notification-templates", None).await;
     assert_eq!(st, StatusCode::OK, "{tpl}");
@@ -22224,19 +22054,36 @@ async fn server_service_and_database_admin_routes_reach_the_agent_for_root_only(
         .filter(|l| l.contains(" /host/db-profiles"))
         .count();
     assert_eq!(profiles, 6, "one agent call per profile request");
-    // The login alarm reports on every configured channel, whether or not alerts are selected.
-    let panel = fix._sandbox.root.join("server/panel");
-    fs::create_dir_all(&panel).unwrap();
-    fs::write(
-        panel.join("notifications.json"),
-        json!({
-            "events": [], "recipients": ["ops@example.com"],
-            "webhook": { "enabled": true, "url": "https://hooks.example.test/x" },
-            "telegram": { "enabled": false, "chatId": "42" },
-        })
-        .to_string(),
-    )
-    .unwrap();
+    // The login alarm names the server channels that take its security alerts.
+    write_alert_channels(
+        &fix,
+        json!([
+            alert_channel(
+                "Ops mail",
+                true,
+                &["security"],
+                json!({ "type": "email", "settings": { "addresses": ["ops@example.com"] } })
+            ),
+            alert_channel(
+                "Hook",
+                true,
+                &["security", "monitoring"],
+                json!({ "type": "webhook", "settings": { "url": "https://hooks.example.test/x" } })
+            ),
+            alert_channel(
+                "Off",
+                false,
+                &["security"],
+                json!({ "type": "telegram", "settings": { "chatId": "42" } })
+            ),
+            alert_channel(
+                "Health",
+                true,
+                &["monitoring"],
+                json!({ "type": "telegram", "settings": { "chatId": "43" } })
+            ),
+        ]),
+    );
     let server_ssh = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -22255,7 +22102,7 @@ async fn server_service_and_database_admin_routes_reach_the_agent_for_root_only(
     assert_eq!(server_ssh["host"]["today"]["failed"], 2);
     assert_eq!(server_ssh["host"]["openSessions"]["count"], 1);
     assert!(server_ssh["settings"]["revision"].is_string());
-    assert_eq!(server_ssh["alarmChannels"], json!(["email", "webhook"]));
+    assert_eq!(server_ssh["alarmChannels"], json!(["Ops mail", "Hook"]));
     let ssh = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -22832,13 +22679,15 @@ async fn server_ssh_policy_port_alarm_and_service_follow_the_page_and_guard_the_
     assert_eq!(res["details"]["reason"], "no_notification_channel");
     seed_server_settings(&fix);
     assert!(server().get("ssh").is_none());
-    let panel = fix._sandbox.root.join("server/panel");
-    fs::create_dir_all(&panel).unwrap();
-    fs::write(
-        panel.join("notifications.json"),
-        json!({ "events": [], "recipients": ["ops@example.com"] }).to_string(),
-    )
-    .unwrap();
+    write_alert_channels(
+        &fix,
+        json!([alert_channel(
+            "Ops mail",
+            true,
+            &["security"],
+            json!({ "type": "email", "settings": { "addresses": ["ops@example.com"] } })
+        )]),
+    );
     let (st, res) = req(
         Method::PUT,
         "/api/server/ssh/login-alarm",

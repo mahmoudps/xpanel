@@ -117,6 +117,713 @@
         "x-xpanel-scope": ""
       }
     },
+    "/api/account/alerting/alerts": {
+      "get": {
+        "operationId": "alerting_alerts_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "Alerting: alerts list",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "alerts_list",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      }
+    },
+    "/api/account/alerting/alerts/{id}/acknowledge": {
+      "post": {
+        "operationId": "alerting_alert_acknowledge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: alert acknowledge",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "alert_acknowledge",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/account/alerting/alerts/{id}/resolve": {
+      "post": {
+        "operationId": "alerting_alert_resolve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: alert resolve",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "alert_resolve",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/account/alerting/channels": {
+      "get": {
+        "operationId": "alerting_channels_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "Alerting: channels list",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "channels_list",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      },
+      "post": {
+        "operationId": "alerting_channel_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: channel create",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_create",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/account/alerting/channels/{id}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "alerting_channel_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: channel delete",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_delete",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      },
+      "put": {
+        "operationId": "alerting_channel_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: channel update",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_update",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/account/alerting/channels/{id}/signing-key": {
+      "post": {
+        "operationId": "alerting_channel_signing_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: channel signing key",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_signing_key",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/account/alerting/channels/{id}/test": {
+      "post": {
+        "operationId": "alerting_channel_test",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: channel test",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "channel_test",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/account/alerting/deliveries": {
+      "get": {
+        "operationId": "alerting_deliveries_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "Alerting: deliveries list",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "deliveries_list",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      }
+    },
+    "/api/account/alerting/policy": {
+      "get": {
+        "operationId": "alerting_policy_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "Alerting: policy get",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "policy_get",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      },
+      "put": {
+        "operationId": "alerting_policy_update",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:write"
+            ]
+          }
+        ],
+        "summary": "Alerting: policy update",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "policy_update",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:write"
+      }
+    },
+    "/api/account/alerting/rules": {
+      "get": {
+        "operationId": "alerting_rules_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "alerting:read"
+            ]
+          }
+        ],
+        "summary": "Alerting: rules get",
+        "tags": [
+          "alerting"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "account-alerts"
+        ],
+        "x-xpanel-function": {
+          "fn": "rules_get",
+          "module": "alerting"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "alerting:read"
+      }
+    },
     "/api/account/announcements": {
       "get": {
         "operationId": "announcements_get",

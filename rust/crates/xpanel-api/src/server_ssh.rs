@@ -76,22 +76,31 @@ pub(crate) fn settings_view(settings: &ServerSettings) -> Value {
     })
 }
 
-/// A login notice goes to every configured channel, whether or not alerts are selected.
-pub(crate) fn alarm_channels(store: &StateStore) -> xpanel_core::Result<Vec<&'static str>> {
+/// The names of the server's channels that a root SSH sign-in alert reaches: enabled, taking
+/// security alerts at the rule's severity in force, and not kept for escalations only.
+pub(crate) fn alarm_channels(store: &StateStore) -> xpanel_core::Result<Vec<String>> {
     use xpanel_state::monitoring_alerts::{
-        NOTIFICATION_SIGNING_KEY_FILE, NOTIFICATIONS_FILE, channels_of,
+        Category, Channel, Severity, read_saved_rules, rule_spec,
     };
+    use xpanel_state::paths::{AlertingFile, server_alerting_file};
     let ext = store.server_settings();
-    Ok(ext
-        .read_value_if_exists(NOTIFICATIONS_FILE)?
-        .map(|raw| {
-            let key = ext
-                .read_value_if_exists(NOTIFICATION_SIGNING_KEY_FILE)
-                .ok()
-                .flatten();
-            channels_of(&raw, key.as_ref()).active(true)
-        })
-        .unwrap_or_default())
+    let saved = ext
+        .read_value_if_exists(&server_alerting_file(AlertingFile::Rules))?
+        .and_then(|raw| read_saved_rules(&raw));
+    let severity = saved
+        .and_then(|s| s.rules.into_iter().find(|r| r.id == "ssh-login"))
+        .and_then(|r| r.severity)
+        .or_else(|| rule_spec("ssh-login").and_then(|r| r.severity))
+        .unwrap_or(Severity::Warning);
+    let channels: Vec<Channel> = ext
+        .read_value_if_exists(&server_alerting_file(AlertingFile::Channels))?
+        .and_then(|raw| serde_json::from_value(raw["channels"].clone()).ok())
+        .unwrap_or_default();
+    Ok(channels
+        .into_iter()
+        .filter(|c| !c.escalation && c.wants(severity, Category::Security, false))
+        .map(|c| c.name)
+        .collect())
 }
 
 /// The body has exactly these keys, so a misspelt field is refused rather than ignored.

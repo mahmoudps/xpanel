@@ -72,7 +72,7 @@ export const PANEL_GROUPS: readonly ToolGroupDef[] = [
     id: 'metrics',
     labelKey: 'nav.sections.xpanel.metrics',
     icon: 'metrics',
-    tools: ['logs', 'site-health', 'traffic', 'web-statistics', 'resources'],
+    tools: ['logs', 'site-health', 'alerts', 'traffic', 'web-statistics', 'resources'],
   },
   {
     id: 'security',

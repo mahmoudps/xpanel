@@ -1,17 +1,27 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { setReaderLocale } from './api-client.ts'
 import { toAsciiDigits } from './formatters.ts'
-import arMessages from './locales/ar.json'
-import enMessages from './locales/en.json'
 import type { LocaleCode, OfferedLocale, Surface } from './types.ts'
 
 export const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
 
 type MessageTree = Record<string, unknown>
 
-const CATALOGS: Record<LocaleCode, MessageTree> = {
-  en: enMessages as MessageTree,
-  ar: arMessages as MessageTree,
+type Catalogs = Partial<Record<LocaleCode, MessageTree>>
+
+// Each locale's catalog is a chunk of its own: a page loads only the locale it shows.
+const CATALOG_LOADERS: Record<LocaleCode, () => Promise<{ readonly default: unknown }>> = {
+  en: () => import('./locales/en.json'),
+  ar: () => import('./locales/ar.json'),
+}
+
+const catalogs: Catalogs = {}
+
+/** Loads a locale's catalog once. The interface shows a locale only after its catalog is here. */
+export async function loadCatalog(locale: LocaleCode): Promise<void> {
+  if (catalogs[locale]) return
+  const loaded = await CATALOG_LOADERS[locale]()
+  catalogs[locale] = loaded.default as MessageTree
 }
 
 export const DEFAULT_OFFERED_LOCALES: readonly OfferedLocale[] = [
@@ -75,7 +85,7 @@ export function bootLocale(input: {
   return { locale: offeredTag(input.defaultLocale) ?? (isSupportedLocale(first) ? first : 'en'), source: 'default' }
 }
 
-function lookupPath(tree: MessageTree, key: string): string | null {
+function lookupPath(tree: MessageTree | undefined, key: string): string | null {
   const parts = key.split('.')
   let current: unknown = tree
   for (const part of parts) {
@@ -86,7 +96,7 @@ function lookupPath(tree: MessageTree, key: string): string | null {
 }
 
 export function pageLabel(locale: LocaleCode, surface: Surface, pageId: string): string | null {
-  return lookupPath(CATALOGS[locale], `nav.pages.${surface}.${pageId}`)
+  return lookupPath(catalogs[locale], `nav.pages.${surface}.${pageId}`)
 }
 
 function interpolate(template: string, vars?: Record<string, string | number>): string {
@@ -104,6 +114,8 @@ export interface I18nContextValue {
   readonly offeredLocales: readonly OfferedLocale[]
   readonly setLocale: (next: LocaleCode, persistStorage?: boolean) => void
   readonly setOfferedLocales: (locales: readonly OfferedLocale[]) => void
+  /** Loads another locale's catalog, for a search that also matches that locale's names. */
+  readonly ensureCatalog: (locale: LocaleCode) => void
   readonly t: (key: string, vars?: Record<string, string | number>) => string
   readonly tSection: (surface: Surface, sectionId: string, fallback: string) => string
   readonly tPage: (surface: Surface, pageId: string, fallback: string) => string
@@ -113,6 +125,9 @@ const I18nContext = createContext<I18nContextValue | null>(null)
 
 export function I18nProvider({ children }: { readonly children: ReactNode }) {
   const [locale, setLocaleState] = useState<LocaleCode>(() => resolveInitialLocale())
+  // The catalogs loaded so far; a new one gives every label a fresh lookup.
+  const [loaded, setLoaded] = useState<Catalogs>(() => ({ ...catalogs }))
+  const requested = useRef(locale)
   // Set while rendering, before any child's effect sends its first request.
   setReaderLocale(locale)
   const [offeredLocales, setOfferedLocales] = useState<readonly OfferedLocale[]>(DEFAULT_OFFERED_LOCALES)
@@ -127,34 +142,43 @@ export function I18nProvider({ children }: { readonly children: ReactNode }) {
     document.documentElement.dir = dir
   }, [locale, dir])
 
+  // The language and direction change together, once the new catalog is here; until then the
+  // page stays whole in the language it shows. The last choice wins over a slower earlier one.
   const setLocale = useCallback((next: LocaleCode, persistStorage = true) => {
-    setLocaleState(next)
-    if (persistStorage && typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(LOCALE_STORAGE_KEY, next)
-      } catch {
-        // Ignore storage errors.
+    requested.current = next
+    const show = () => {
+      if (requested.current !== next) return
+      setLoaded({ ...catalogs })
+      setLocaleState(next)
+      if (persistStorage && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(LOCALE_STORAGE_KEY, next)
+        } catch {
+          // Ignore storage errors.
+        }
       }
     }
+    if (catalogs[next]) show()
+    else loadCatalog(next).then(show, () => undefined)
+  }, [])
+
+  const ensureCatalog = useCallback((wanted: LocaleCode) => {
+    if (catalogs[wanted]) return
+    loadCatalog(wanted).then(() => setLoaded({ ...catalogs }), () => undefined)
   }, [])
 
   const t = useCallback((key: string, vars?: Record<string, string | number>): string => {
-    const localized = lookupPath(CATALOGS[locale], key)
-    if (localized !== null) return interpolate(localized, vars)
-    const fallback = lookupPath(CATALOGS.en, key)
-    if (fallback !== null) return interpolate(fallback, vars)
-    return key
-  }, [locale])
+    const localized = lookupPath(loaded[locale], key)
+    return localized === null ? key : interpolate(localized, vars)
+  }, [loaded, locale])
 
   const tSection = useCallback((surface: Surface, sectionId: string, fallback: string): string => {
-    const key = `nav.sections.${surface}.${sectionId}`
-    const localized = lookupPath(CATALOGS[locale], key) ?? lookupPath(CATALOGS.en, key)
-    return localized ?? fallback
-  }, [locale])
+    return lookupPath(loaded[locale], `nav.sections.${surface}.${sectionId}`) ?? fallback
+  }, [loaded, locale])
 
   const tPage = useCallback((surface: Surface, pageId: string, fallback: string): string => {
-    return pageLabel(locale, surface, pageId) ?? pageLabel('en', surface, pageId) ?? fallback
-  }, [locale])
+    return lookupPath(loaded[locale], `nav.pages.${surface}.${pageId}`) ?? fallback
+  }, [loaded, locale])
 
   const value = useMemo<I18nContextValue>(() => ({
     locale,
@@ -162,10 +186,11 @@ export function I18nProvider({ children }: { readonly children: ReactNode }) {
     offeredLocales,
     setLocale,
     setOfferedLocales,
+    ensureCatalog,
     t,
     tSection,
     tPage,
-  }), [locale, dir, offeredLocales, setLocale, t, tSection, tPage])
+  }), [locale, dir, offeredLocales, setLocale, ensureCatalog, t, tSection, tPage])
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
 }

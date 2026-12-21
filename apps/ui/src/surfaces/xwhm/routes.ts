@@ -1088,9 +1088,10 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "name": "Alerts",
           "route": "/whm/monitoring/alerts",
           "template": "list",
-          "primaryAction": "Create rule",
+          "primaryAction": "Evaluate now",
           "roles": [
-            "root"
+            "root",
+            "reseller"
           ],
           "disposition": "verified",
           "summaryKey": "nav.pages.xwhm.alerts"
