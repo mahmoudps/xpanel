@@ -812,9 +812,9 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
                   </div>
                 </div>
                 <div>
-                  <div className="text-[13px] leading-[20px] text-muted">{td('common.account')}</div>
+                  <div className="text-[13px] leading-[20px] text-muted">{td('mariadb.newNamePrefix')}</div>
                   <div className="mt-1 font-mono text-[14px] leading-[22px] text-text">
-                    <Bdi>{username ? `${username}_*` : '—'}</Bdi>
+                    <Bdi>{username ? `${username}_` : '—'}</Bdi>
                   </div>
                 </div>
               </div>
