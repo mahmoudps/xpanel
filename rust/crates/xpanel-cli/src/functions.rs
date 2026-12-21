@@ -796,36 +796,6 @@ pub const XUAPI_FUNCTIONS: &[CliApiFunction] = &[
         POST,
         "/api/backups/snapshots/{id}/restore-file",
     ),
-    f(
-        "backups",
-        "workspace_destinations_recover",
-        POST,
-        "/api/backups/workspace/destinations/{id}/recover",
-    ),
-    f(
-        "backups",
-        "workspace_destinations_retention_create",
-        POST,
-        "/api/backups/workspace/destinations/{id}/retention",
-    ),
-    f(
-        "backups",
-        "workspace_destinations_retention_list",
-        GET,
-        "/api/backups/workspace/destinations/{id}/retention",
-    ),
-    f(
-        "backups",
-        "workspace_runs_create",
-        POST,
-        "/api/backups/workspace/runs",
-    ),
-    f(
-        "backups",
-        "workspace_runs_list",
-        GET,
-        "/api/backups/workspace/runs",
-    ),
     f("cache", "get", GET, "/api/cache/{account}"),
     f(
         "calendars-contacts",

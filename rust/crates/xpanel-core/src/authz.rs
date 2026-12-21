@@ -682,11 +682,14 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
         );
     }
 
-    // xpanel branch
+    // xpanel branch. The server backup workspace (schedule runs, destination retention and
+    // recovery) belongs to root on xWHM.
     if pathname == "/api/backups/files"
         || pathname.starts_with("/api/backups/files/")
         || pathname == "/api/backups/components"
         || pathname.starts_with("/api/backups/components/")
+        || pathname == "/api/backups/workspace"
+        || pathname.starts_with("/api/backups/workspace/")
     {
         return false;
     }

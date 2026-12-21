@@ -2904,7 +2904,6 @@
         "root"
       ],
       "listeners": [
-        "xpanel",
         "xwhm"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:createBackupRunsWorkspaceRoutes + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
@@ -2925,7 +2924,6 @@
         "root"
       ],
       "listeners": [
-        "xpanel",
         "xwhm"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:createBackupRunsWorkspaceRoutes + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
@@ -2946,7 +2944,6 @@
         "root"
       ],
       "listeners": [
-        "xpanel",
         "xwhm"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:createBackupRunsWorkspaceRoutes + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
@@ -2967,7 +2964,6 @@
         "root"
       ],
       "listeners": [
-        "xpanel",
         "xwhm"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:createBackupRunsWorkspaceRoutes + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
@@ -2988,7 +2984,6 @@
         "root"
       ],
       "listeners": [
-        "xpanel",
         "xwhm"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:createBackupRunsWorkspaceRoutes + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"

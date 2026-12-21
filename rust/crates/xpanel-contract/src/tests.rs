@@ -104,6 +104,18 @@ fn account_trash_is_absent_from_every_token_surface() {
 }
 
 #[test]
+fn the_server_backup_workspace_is_only_on_the_server_surface() {
+    let on = |surface| {
+        operations(surface)
+            .iter()
+            .any(|op| op.path.starts_with("/api/backups/workspace"))
+    };
+    assert!(on(Surface::Server));
+    assert!(!on(Surface::Account));
+    assert!(!on(Surface::Mailbox));
+}
+
+#[test]
 fn every_token_route_of_the_router_is_in_the_contract() {
     let catalog: Vec<_> = XUAPI_FUNCTIONS
         .iter()

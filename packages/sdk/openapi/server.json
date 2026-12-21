@@ -19766,7 +19766,10 @@
                     "domainOverrides",
                     "mode"
                   ],
-                  "type": "object"
+                  "type": [
+                    "object",
+                    "null"
+                  ]
                 }
               }
             },
@@ -20760,7 +20763,10 @@
                           "type": "boolean"
                         },
                         "updatedAt": {
-                          "type": "string"
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         }
                       },
                       "type": "object"
@@ -20914,7 +20920,10 @@
                           "type": "boolean"
                         },
                         "updatedAt": {
-                          "type": "string"
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         }
                       },
                       "type": "object"
@@ -21775,7 +21784,7 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "lists": {
+                    "aclLists": {
                       "items": {
                         "properties": {
                           "acl": {
@@ -21810,7 +21819,7 @@
                     }
                   },
                   "required": [
-                    "lists"
+                    "aclLists"
                   ],
                   "type": "object"
                 }
@@ -23035,61 +23044,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "properties": {
-                    "checkedAt": {
-                      "type": "string"
-                    },
-                    "checks": {
-                      "items": {
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "state": {
-                            "examples": [
-                              "attention",
-                              "observed-ok",
-                              "unavailable"
-                            ],
-                            "type": "string"
-                          },
-                          "value": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "configuration": {
-                      "properties": {
-                        "engine": {
-                          "type": "string"
-                        },
-                        "panelPort": {
-                          "type": "number"
-                        },
-                        "sshPort": {
-                          "type": "number"
-                        },
-                        "state": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    }
-                  },
-                  "required": [
-                    "checkedAt",
-                    "checks",
-                    "configuration"
-                  ],
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "The result."
@@ -42476,10 +42431,16 @@
                             ]
                           },
                           "queueId": {
-                            "type": "string"
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "recipientCount": {
-                            "type": "number"
+                            "type": [
+                              "number",
+                              "null"
+                            ]
                           },
                           "recipients": {
                             "items": {
@@ -52577,18 +52538,10 @@
                         "type": "object"
                       },
                       "type": "array"
-                    },
-                    "canBuild": {
-                      "type": "boolean"
-                    },
-                    "folder": {
-                      "type": "string"
                     }
                   },
                   "required": [
-                    "backups",
-                    "canBuild",
-                    "folder"
+                    "backups"
                   ],
                   "type": "object"
                 }
@@ -56241,52 +56194,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "properties": {
-                    "fpmPoolCount": {
-                      "type": "number"
-                    },
-                    "fpmPoolDefaults": {
-                      "properties": {
-                        "maxChildren": {
-                          "type": "number"
-                        },
-                        "maxRequests": {
-                          "type": "number"
-                        },
-                        "maxSpareServers": {
-                          "type": "number"
-                        },
-                        "minSpareServers": {
-                          "type": "number"
-                        },
-                        "mode": {
-                          "examples": [
-                            "dynamic",
-                            "ondemand",
-                            "static"
-                          ],
-                          "type": "string"
-                        },
-                        "processIdleTimeoutSec": {
-                          "type": "number"
-                        },
-                        "startServers": {
-                          "type": "number"
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "fpmPoolCount",
-                    "fpmPoolDefaults"
-                  ],
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "The result."
@@ -71623,44 +71531,57 @@
                       ]
                     },
                     "settings": {
-                      "properties": {
-                        "loginAlarm": {
-                          "type": "boolean"
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "passwordAuth": {
+                              "type": "boolean"
+                            },
+                            "rootLogin": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         },
-                        "passwordAuth": {
-                          "type": "boolean"
-                        },
-                        "port": {
-                          "type": "number"
-                        },
-                        "previousPort": {
-                          "type": [
-                            "number",
-                            "null"
-                          ]
-                        },
-                        "pubkeyAuth": {
-                          "type": "boolean"
-                        },
-                        "revision": {
-                          "type": "string"
-                        },
-                        "rootLogin": {
-                          "examples": [
-                            "forced-commands-only",
-                            "no",
-                            "prohibit-password",
-                            "yes"
-                          ],
-                          "type": "string"
+                        {
+                          "properties": {
+                            "loginAlarm": {
+                              "type": "boolean"
+                            },
+                            "passwordAuth": {
+                              "type": "boolean"
+                            },
+                            "port": {
+                              "type": "number"
+                            },
+                            "previousPort": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "pubkeyAuth": {
+                              "type": "boolean"
+                            },
+                            "revision": {
+                              "type": "string"
+                            },
+                            "rootLogin": {
+                              "examples": [
+                                "forced-commands-only",
+                                "no",
+                                "prohibit-password",
+                                "yes"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         }
-                      },
-                      "type": "object"
+                      ]
                     }
                   },
                   "required": [
-                    "alarmChannels",
-                    "host",
                     "settings"
                   ],
                   "type": "object"
