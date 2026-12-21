@@ -738,8 +738,9 @@ pub(crate) fn put(store: &StateStore, params: &Value) -> xpanel_core::Result<Val
     }))
 }
 
-/// Who already uses the archive's account name or one of its domains here.
-fn conflicts(store: &StateStore, plan: &Value) -> xpanel_core::Result<Vec<Value>> {
+/// Who already uses the archive's account name, one of its domains or one of its database names
+/// here; an import read before `id` and not built yet holds its names too.
+fn conflicts(store: &StateStore, id: &str, plan: &Value) -> xpanel_core::Result<Vec<Value>> {
     let mut out = Vec::new();
     let username = plan["account"]["username"].as_str().unwrap_or_default();
     if store.get_account(username)?.is_some() {
@@ -755,6 +756,15 @@ fn conflicts(store: &StateStore, plan: &Value) -> xpanel_core::Result<Vec<Value>
             out.push(json!({ "kind": "domain", "value": name }));
         }
     }
+    let earlier: Vec<Value> = read_all(store)?
+        .into_iter()
+        .take_while(|r| r["id"] != id)
+        .filter(|r| matches!(r["state"].as_str(), Some("review" | "importing")))
+        .map(|r| r["plan"].clone())
+        .collect();
+    out.extend(crate::server_databases::plan_name_conflicts(
+        store, plan, &earlier,
+    )?);
     Ok(out)
 }
 
@@ -807,7 +817,7 @@ pub(crate) async fn inspect(state: AppState, caller: CallerContext, id: String) 
         Ok(mut read) => {
             let default = default_php_settings(&store).version;
             php_warnings(&mut read, &observed, &default);
-            let found = conflicts(&store, &read["plan"]);
+            let found = conflicts(&store, &id_c, &read["plan"]);
             let saved = update(&store, &id_c, |rec| {
                 if read["sha256"] != rec["sha256"] || read["bytes"] != rec["bytes"] {
                     rec["state"] = json!("failed");
@@ -982,7 +992,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     cleanup::select(&mut rec["plan"], body)?;
     mail::select(&mut rec["plan"], body)?;
     let plan = rec["plan"].clone();
-    if let Some(c) = conflicts(store, &plan)?.first() {
+    if let Some(c) = conflicts(store, &id, &plan)?.first() {
         return Err(unchanged(
             ErrorCode::PreconditionFailed,
             format!(
@@ -1374,19 +1384,19 @@ fn build(
         )?;
         domains.insert(name, (created.id, created.doc_root));
     }
-    // A name the review kept as the source wrote it is checked once more against the server.
+    // Each name the review settled is checked once more against the server.
     let held = &params["_mariadbNames"];
     let free = crate::server_databases::assert_kept_name_free;
     let mut databases = BTreeMap::new();
     for db in list(&plan["databases"]) {
         let name = db["name"].as_str().unwrap_or_default();
-        free(held, "databases", &account.username, name)?;
+        free(held, "databases", name)?;
         databases.insert(name.to_owned(), store.keep_database(&aid, name, &opts)?.id);
     }
     let users = list(&plan["dbUsers"]);
     for user in &users {
         let name = user["name"].as_str().unwrap_or_default();
-        free(held, "users", &account.username, name)?;
+        free(held, "users", name)?;
         let created = store.keep_database_user(
             &NewDatabaseUser {
                 account_id: aid.clone(),
@@ -2093,6 +2103,48 @@ mod tests {
         assert_eq!(
             certificate_choices(&plan),
             [json!({ "index": 0, "domain": "shop.example" })]
+        );
+    }
+
+    #[test]
+    fn two_archives_that_name_one_database_conflict_at_review() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-names");
+        let store = StateStore::from_root(&*dir);
+        let plan = |user: &str, database: &str| {
+            json!({
+                "account": { "username": user }, "domains": [],
+                "databases": [{ "name": database }], "dbUsers": [{ "name": "shopuser" }],
+            })
+        };
+        let rec =
+            |id: &str, state: &str, plan: Value| json!({ "id": id, "state": state, "plan": plan });
+        write_all(
+            &store,
+            &[
+                rec("a", "review", plan("first", "shop")),
+                rec("b", "failed", plan("second", "blog")),
+                rec("c", "inspecting", Value::Null),
+                rec("d", "review", plan("fourth", "blog")),
+            ],
+        )
+        .unwrap();
+        // The archive read first keeps a name; a failed import holds none, and neither does
+        // one read later.
+        assert_eq!(
+            conflicts(&store, "c", &plan("third", "Shop")).unwrap(),
+            [
+                json!({ "kind": "database", "value": "Shop" }),
+                json!({ "kind": "database-user", "value": "shopuser" }),
+            ]
+        );
+        assert!(
+            conflicts(&store, "a", &plan("first", "shop"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            conflicts(&store, "c", &plan("third", "blog")).unwrap(),
+            [json!({ "kind": "database-user", "value": "shopuser" })]
         );
     }
 

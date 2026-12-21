@@ -292,7 +292,9 @@ pub async fn copy_database(
         ));
     }
     xpanel_os::validate::db_grant_pattern(to)?;
-    if databases.iter().any(|d| d.name == to) || schema_exists(exec, to).await? {
+    // Capitals make no other name: a copy beside a saved name that differs only in them could
+    // never be dropped again (`rename_leftover`).
+    if databases.iter().any(|d| d.name.eq_ignore_ascii_case(to)) || schema_exists(exec, to).await? {
         return Err(xpanel_err(
             ErrorCode::Conflict,
             format!("database {to} already exists"),
@@ -620,7 +622,7 @@ async fn retire_definer(exec: &LinuxHostExecutor, db: &str, target: &str) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::table_results;
+    use super::{ErrorCode, LinuxHostExecutor, table_results};
 
     #[test]
     fn a_rename_drops_only_the_copy_that_no_account_s_state_holds() {
@@ -658,6 +660,27 @@ mod tests {
                 super::rename_leftover(&acc, &saved, database, leftover).is_err(),
                 "{database} {leftover}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_never_lands_beside_a_saved_name_that_differs_only_in_capitals() {
+        let acc = crate::account_software::tests::account();
+        let db = |account: &str, name: &str| crate::ports::DatabaseRecord {
+            id: name.to_owned(),
+            account_id: account.to_owned(),
+            name: name.to_owned(),
+            engine: "mariadb".to_owned(),
+            trashed_at: None,
+        };
+        // Refused before MariaDB is asked anything: this account's name and another's.
+        let saved = [db("acc-1", "alice_old"), db("acc-2", "alice_Shop")];
+        let exec = LinuxHostExecutor::with_limits(1_000, 1024);
+        for to in ["alice_OLD", "alice_shop"] {
+            let err = super::copy_database(&exec, &acc, &saved, "alice_old", to)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Conflict, "{to}");
         }
     }
 

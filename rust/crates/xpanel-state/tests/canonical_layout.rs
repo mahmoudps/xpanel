@@ -1305,7 +1305,7 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
             &opts,
         )
         .unwrap();
-    let account = |username: &str| {
+    let try_account = |username: &str| {
         store
             .create_account(
                 &NewAccount {
@@ -1323,9 +1323,9 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
                 },
                 &opts,
             )
-            .unwrap()
-            .0
+            .map(|(account, _)| account)
     };
+    let account = |username: &str| try_account(username).unwrap();
     let (alice, bob) = (account("alice"), account("bob"));
 
     // The panel's own names carry the prefix; a name from a source is held as it was written.
@@ -1358,6 +1358,31 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
         );
     }
     store.keep_database(&bob.id, "bob_shop", &opts).unwrap();
+    // Capitals make no other name: not beside a saved name, and not beside an account.
+    for (who, name) in [
+        (&alice.id, "PSRC1_shop"),
+        (&alice.id, "Bob_Shop"),
+        (&alice.id, "BOB"),
+        (&bob.id, "Alice_new"),
+    ] {
+        assert!(store.keep_database(who, name, &opts).is_err(), "{name}");
+    }
+    assert!(store.create_database(&bob.id, "bob_SHOP", &opts).is_err());
+    // A default MariaDB opens `test` and `test_...` to everyone, and no account may take the
+    // head of the others: such a name is the panel's to prefix.
+    for name in ["test", "Test_shop", "xpanel_data", "root_db"] {
+        let err = store.keep_database(&alice.id, name, &opts).unwrap_err();
+        assert!(
+            err.message.contains("rename it to start with alice_"),
+            "{name}: {}",
+            err.message
+        );
+    }
+    // `<username>_...` would be a new account's names, so a username that is the head of a
+    // name another account holds is not free.
+    let taken = try_account("psrc1").unwrap_err();
+    assert_eq!(taken.code, xpanel_core::ErrorCode::Conflict);
+    assert!(taken.message.contains("psrc1_Shop"), "{}", taken.message);
 
     let user = |account_id: &str, name: &str| NewDatabaseUser {
         account_id: account_id.to_owned(),
@@ -1386,6 +1411,10 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
         (&bob.id, "psrc1_shopuser"),
         (&alice.id, "root"),
         (&alice.id, "bob_app"),
+        (&alice.id, "BOB_app"),
+        (&alice.id, "PSRC1_ShopUser"),
+        (&alice.id, "test_user"),
+        (&alice.id, "event_scheduler"),
         (&alice.id, "xpsso-0000001800-0a0a"),
     ] {
         assert!(
@@ -1394,6 +1423,32 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
         );
     }
     assert_eq!(store.list_database_users(Some(&alice.id)).unwrap().len(), 2);
+
+    // No new user takes the event scheduler's name; one saved before that rule still reads,
+    // and so does every user beside it.
+    let event = account("event");
+    assert!(
+        store
+            .create_database_user(&user(&event.id, "scheduler"), &opts)
+            .is_err()
+    );
+    store
+        .create_database_user(&user(&event.id, "app"), &opts)
+        .unwrap();
+    let users = tmp.path().join("accounts/event/databases/mariadb/users");
+    let saved = fs::read_to_string(users.join("event_app.json")).unwrap();
+    fs::write(
+        users.join("event_scheduler.json"),
+        saved.replace("event_app", "event_scheduler"),
+    )
+    .unwrap();
+    let names: Vec<String> = store
+        .list_database_users(Some(&event.id))
+        .unwrap()
+        .into_iter()
+        .map(|u| u.name)
+        .collect();
+    assert_eq!(names, ["event_app", "event_scheduler"]);
 
     // A rename is the panel's: the new name carries the prefix.
     assert!(store.rename_database(&kept.id, "shop2", &opts).is_err());
@@ -1404,4 +1459,10 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
             .name,
         "alice_shop"
     );
+    // Capitals make no other name, its own included: the host could not drop the old copy
+    // beside a saved name that differs from it only in them.
+    for name in ["alice_Shop", "alice_OWN"] {
+        let err = store.rename_database(&kept.id, name, &opts).unwrap_err();
+        assert_eq!(err.code, xpanel_core::ErrorCode::Conflict, "{name}");
+    }
 }

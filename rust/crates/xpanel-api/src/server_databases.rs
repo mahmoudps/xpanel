@@ -307,30 +307,72 @@ pub fn map_request(body: &Value) -> Result<(String, Vec<String>, Vec<String>)> {
 }
 
 /// Refuses a database (`kind` "databases") or database user (`kind` "users") name that an import
-/// or a transfer keeps as its source wrote it when MariaDB here already holds it, or was not
-/// read (`held` is the host's `/host/databases/names`). A `<username>_` name is the panel's own.
-pub(crate) fn assert_kept_name_free(
-    held: &Value,
-    kind: &str,
-    username: &str,
-    name: &str,
-) -> Result<()> {
-    if name.starts_with(&format!("{username}_")) {
-        return Ok(());
-    }
+/// or a transfer saves when MariaDB here already holds it, whatever its capitals, or was not
+/// read (`held` is the host's `/host/databases/names`). A schema left under the account's own
+/// prefix is held too: the build fills only names nobody has.
+pub(crate) fn assert_kept_name_free(held: &Value, kind: &str, name: &str) -> Result<()> {
     let Some(names) = held[kind].as_array() else {
         return Err(err(
             ErrorCode::ServiceUnavailable,
             "MariaDB did not answer, so a database name kept from the source could not be checked",
         ));
     };
-    if names.iter().any(|n| n == name) {
+    if names
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|n| n.eq_ignore_ascii_case(name))
+    {
         return Err(err(
             ErrorCode::Conflict,
             format!("MariaDB on this server already holds {name}; nothing was changed"),
         ));
     }
     Ok(())
+}
+
+/// The database and database user names of an import's plan that have no room, as the review's
+/// conflicts: the saved state holds the name, or an import read before this one and not built
+/// yet (`earlier`, their plans) names it too. Capitals make no difference, as in the store.
+pub(crate) fn plan_name_conflicts(
+    store: &StateStore,
+    plan: &Value,
+    earlier: &[Value],
+) -> Result<Vec<Value>> {
+    let names = |plan: &Value, key: &str| -> Vec<String> {
+        plan[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let saved_databases = store
+        .list_databases(None)?
+        .into_iter()
+        .chain(store.list_postgresql_databases(None)?)
+        .map(|d| d.name);
+    let saved_users = store
+        .list_stored_database_users(None)?
+        .into_iter()
+        .map(|u| u.name);
+    let mut out = Vec::new();
+    for (key, kind, saved) in [
+        ("databases", "database", saved_databases.collect::<Vec<_>>()),
+        ("dbUsers", "database-user", saved_users.collect()),
+    ] {
+        let held: BTreeSet<String> = earlier
+            .iter()
+            .flat_map(|p| names(p, key))
+            .chain(saved)
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
+        for name in names(plan, key) {
+            if held.contains(&name.to_ascii_lowercase()) {
+                out.push(json!({ "kind": kind, "value": name }));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// What the map changes: the account, each new database's grant pattern, and the users with
@@ -955,22 +997,29 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_name_needs_a_read_mariadb_that_does_not_hold_it() {
-        let held = json!({ "databases": ["mysql", "wordpress"], "users": ["root", "shop"] });
-        assert!(assert_kept_name_free(&held, "databases", "alice", "psrc1_shop").is_ok());
-        assert!(assert_kept_name_free(&held, "users", "alice", "wordpress").is_ok());
-        let taken = assert_kept_name_free(&held, "databases", "alice", "wordpress").unwrap_err();
-        assert_eq!(taken.code, ErrorCode::Conflict);
-        assert_eq!(
-            assert_kept_name_free(&held, "users", "alice", "shop")
-                .unwrap_err()
-                .code,
-            ErrorCode::Conflict
-        );
-        // With MariaDB unread only the panel's own `<username>_` names pass.
-        let unread = assert_kept_name_free(&Value::Null, "databases", "alice", "wordpress");
-        assert_eq!(unread.unwrap_err().code, ErrorCode::ServiceUnavailable);
-        assert!(assert_kept_name_free(&Value::Null, "databases", "alice", "alice_wp").is_ok());
+    fn a_saved_name_needs_a_read_mariadb_that_does_not_hold_it() {
+        let held = json!({
+            "databases": ["mysql", "wordpress", "alice_left"],
+            "users": ["root", "shop"],
+        });
+        assert!(assert_kept_name_free(&held, "databases", "psrc1_shop").is_ok());
+        assert!(assert_kept_name_free(&held, "users", "wordpress").is_ok());
+        // Capitals make no other name, and a schema left under the account's own prefix is
+        // held like any other.
+        for (kind, name) in [
+            ("databases", "wordpress"),
+            ("databases", "WordPress"),
+            ("databases", "alice_left"),
+            ("users", "Shop"),
+        ] {
+            let taken = assert_kept_name_free(&held, kind, name).unwrap_err();
+            assert_eq!(taken.code, ErrorCode::Conflict, "{name}");
+        }
+        // With MariaDB unread no name passes.
+        for name in ["wordpress", "alice_wp"] {
+            let unread = assert_kept_name_free(&Value::Null, "databases", name);
+            assert_eq!(unread.unwrap_err().code, ErrorCode::ServiceUnavailable);
+        }
     }
 
     #[test]

@@ -9108,10 +9108,14 @@ async fn account_databases_maintenance_handler(
     )
     .await?;
     let payload = parse_json_value(&body, &uri)?;
-    let dbs = state
-        .store
-        .list_databases(&acc.account.id)
-        .map_err(|e| RouteError::from_err(e, &uri))?;
+    // A copy's new name is asked of every account's databases; each step finds its own source
+    // among the account's.
+    let dbs = if uri.path().ends_with("/copy") {
+        state.store.read_snapshot().map(|snap| snap.databases)
+    } else {
+        state.store.list_databases(&acc.account.id)
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     let path = uri.path().to_string();
     // REPAIR TABLE, copies and imports outlast the default route timeout; the 280 s transfer
     // budget in mariadb_ops ends first, so the caller gets its error rather than a cut-off.

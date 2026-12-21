@@ -3694,9 +3694,9 @@ impl AppState {
         }
     }
 
-    /// The schema and user names MariaDB on this host holds, for a name an import or a transfer
-    /// keeps as its source wrote it; `Null` when the host did not answer, which refuses such a
-    /// name (`server_databases::assert_kept_name_free`).
+    /// The schema and user names MariaDB on this host holds, for the names an import or a
+    /// transfer saves; `Null` when the host did not answer, which refuses every such name
+    /// (`server_databases::assert_kept_name_free`).
     async fn mariadb_names(&self, caller: &CallerContext) -> Value {
         self.forward_agent_json(Some(caller), Method::GET, "/host/databases/names", None)
             .await

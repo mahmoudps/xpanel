@@ -16,12 +16,14 @@ use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
 use crate::state_store::FileDesiredStateStore;
 
-/// Whether MariaDB can hold `name` as it is written: a database, or a user when `what` says so.
+/// Whether `name` may stay as it is written: MariaDB can hold it, as a database or as a user
+/// when `what` says so, and it is no name this server reserves.
 pub(super) fn holds(what: &str, name: &str) -> bool {
-    match what {
-        "database-user" => v::assert_mariadb_user_name(name).is_ok(),
-        _ => v::db_grant_pattern(name).is_ok(),
-    }
+    v::mariadb_name_keeps(name)
+        && match what {
+            "database-user" => v::assert_mariadb_user_name(name).is_ok(),
+            _ => v::db_grant_pattern(name).is_ok(),
+        }
 }
 
 /// `<target>_<rest>`, a name as the panel makes one, or why it is none.
@@ -38,12 +40,15 @@ pub(super) fn prefixed(
     }
     if what == "database-user" {
         v::assert_mariadb_user_name(&name).map_err(|e| clip(&e.message, 200))?;
+        if !v::mariadb_name_keeps(&name) {
+            return Err("MariaDB uses that name itself".to_owned());
+        }
     }
     Ok(name)
 }
 
 /// The names this server has: its accounts, and every database and database user that the saved
-/// state or MariaDB itself holds.
+/// state or MariaDB itself holds. Each is in lowercase: names here differ by more than capitals.
 #[derive(Default)]
 pub struct ServerNames {
     pub accounts: BTreeSet<String>,
@@ -62,48 +67,44 @@ impl ServerNames {
                 .into_iter()
                 .map(|a| a.account.username)
                 .collect(),
-            databases: snap.databases.into_iter().map(|d| d.name).collect(),
-            users: snap.database_users.into_iter().map(|u| u.name).collect(),
+            databases: snap.databases.iter().map(|d| lower(&d.name)).collect(),
+            users: snap.database_users.iter().map(|u| lower(&u.name)).collect(),
             mariadb_read: false,
         };
         if let Ok((databases, users)) = crate::mariadb_ops::names_held(executor).await {
             out.mariadb_read = true;
-            out.databases.extend(databases);
-            out.users.extend(users);
+            out.databases.extend(databases.iter().map(|n| lower(n)));
+            out.users.extend(users.iter().map(|n| lower(n)));
         }
         Ok(out)
     }
 
-    /// Why this server has no room for the kept `name` of an account `target`, as a notice says
-    /// it. The account's own `<target>_` names are the panel's and are not asked here.
+    /// Why this server has no room for `name` of an account `target`, as a notice says it. A
+    /// name the saved state or MariaDB holds has none whoever's prefix it carries: a schema
+    /// left under the target's own prefix is not this archive's to fill.
     fn refuses(&self, target: &str, name: &str, held: &BTreeSet<String>) -> Option<String> {
-        if name.starts_with(&format!("{target}_")) {
-            return None;
+        if held.contains(&lower(name)) {
+            return Some("this server already has that name".to_owned());
         }
-        let head = name.split('_').next().unwrap_or_default();
-        if head != target && self.accounts.contains(head) {
-            return Some(format!("names that start with {head} are that account's"));
-        }
-        held.contains(name)
-            .then(|| "this server already has that name".to_owned())
+        let head = lower(name.split('_').next().unwrap_or_default());
+        (head != target && self.accounts.contains(&head))
+            .then(|| format!("names that start with {head} are that account's"))
     }
 }
 
-/// Moves each kept database and database user name of a read plan that this server has no room
-/// for into the target's prefix, with the notice that tells the reader to use the new name.
+fn lower(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+/// Moves each database and database user name of a read plan that this server has no room for
+/// into the target's prefix, with the notice that tells the reader to use the new name.
 pub(super) fn settle(read: &mut ReadResult, server: &ServerNames) -> Result<()> {
     let target = read.plan["account"]["username"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    let kept = |list: &Value| {
-        list.as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|x| x["name"].as_str())
-            .any(|n| !n.starts_with(&format!("{target}_")))
-    };
-    if !server.mariadb_read && (kept(&read.plan["databases"]) || kept(&read.plan["dbUsers"])) {
+    let named = |list: &Value| list.as_array().is_some_and(|l| !l.is_empty());
+    if !server.mariadb_read && (named(&read.plan["databases"]) || named(&read.plan["dbUsers"])) {
         return Err(xpanel_err(
             ErrorCode::ServiceUnavailable,
             "MariaDB did not answer, so the database names this archive keeps could not be checked",
@@ -124,17 +125,27 @@ pub(super) fn settle(read: &mut ReadResult, server: &ServerNames) -> Result<()> 
         let Some(list) = read.plan[key].as_array_mut() else {
             continue;
         };
-        let mut taken: BTreeSet<String> = list
+        // Every name the archive wrote, and the names settled so far: a moved name takes
+        // neither, and of two names that differ only in capitals the second one moves.
+        let written: BTreeSet<String> = list
             .iter()
-            .filter_map(|x| x["name"].as_str().map(str::to_owned))
+            .filter_map(|x| x["name"].as_str().map(lower))
             .collect();
+        let mut settled: BTreeSet<String> = BTreeSet::new();
         list.retain_mut(|item| {
             let name = item["name"].as_str().unwrap_or_default().to_owned();
-            let Some(why) = server.refuses(&target, &name, held) else {
+            let why = server.refuses(&target, &name, held).or_else(|| {
+                settled.contains(&lower(&name)).then(|| {
+                    "another name of this archive differs from it only in capitals".to_owned()
+                })
+            });
+            let Some(why) = why else {
+                settled.insert(lower(&name));
                 return true;
             };
             let new = prefixed(what, &target, &name, max).and_then(|n| {
-                if held.contains(&n) || !taken.insert(n.clone()) {
+                let low = lower(&n);
+                if held.contains(&low) || written.contains(&low) || !settled.insert(low) {
                     Err("this server already has that name too".to_owned())
                 } else {
                     Ok(n)
@@ -197,7 +208,7 @@ mod tests {
     use super::*;
 
     fn server(accounts: &[&str], databases: &[&str], users: &[&str]) -> ServerNames {
-        let set = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect();
+        let set = |l: &[&str]| l.iter().map(|s| lower(s)).collect();
         ServerNames {
             accounts: set(accounts),
             databases: set(databases),
@@ -337,15 +348,56 @@ mod tests {
     }
 
     #[test]
-    fn the_target_s_own_prefix_is_the_panel_s_and_an_unread_mariadb_keeps_no_name() {
-        // `<target>_x` is a name the panel makes for this account: it is not asked.
-        let mut own = read(&["psrc1ftp_wp"], &[("psrc1ftp_wp", "psrc1ftp_wp")]);
+    fn every_name_is_asked_of_the_server_and_an_unread_mariadb_settles_none() {
+        // A schema left under the target's own prefix is not this archive's to fill: the
+        // archive's database of that name moves, as any other taken name does.
+        let mut own = read(
+            &["psrc1ftp_wp", "psrc1ftp_new"],
+            &[("psrc1ftp_wp", "psrc1ftp_wp")],
+        );
+        let s = server(&[], &["psrc1ftp_wp"], &["psrc1ftp_wp"]);
+        settle(&mut own, &s).unwrap();
+        assert_eq!(own.plan["databases"][0]["name"], "psrc1ftp_psrc1ftp_wp");
+        assert_eq!(own.plan["databases"][1]["name"], "psrc1ftp_new");
+        assert_eq!(own.plan["dbUsers"][0]["name"], "psrc1ftp_psrc1ftp_wp");
+        assert_eq!(
+            own.plan["dbUsers"][0]["grants"][0]["database"],
+            "psrc1ftp_psrc1ftp_wp"
+        );
+        assert_eq!(codes(&own), ["database-renamed", "database-user-renamed"]);
+
         let unread = ServerNames::default();
-        settle(&mut own, &unread).unwrap();
-        assert!(codes(&own).is_empty());
-        let mut kept = read(&["wordpress"], &[]);
-        let err = settle(&mut kept, &unread).unwrap_err();
-        assert_eq!(err.code, ErrorCode::ServiceUnavailable);
+        for mut plan in [read(&["wordpress"], &[]), read(&["psrc1ftp_wp"], &[])] {
+            let err = settle(&mut plan, &unread).unwrap_err();
+            assert_eq!(err.code, ErrorCode::ServiceUnavailable);
+        }
+        settle(&mut read(&[], &[]), &unread).unwrap();
+    }
+
+    #[test]
+    fn names_that_differ_only_in_capitals_are_one_name() {
+        // `bob` is an account here and holds `bob_shop`; MariaDB holds `Legacy` by hand.
+        let mut r = read(&["Bob_Shop", "LEGACY", "Wp", "wp"], &[("BOB_app", "Wp")]);
+        let s = server(&["bob"], &["bob_shop", "Legacy"], &[]);
+        settle(&mut r, &s).unwrap();
+        let names: Vec<&str> = r.plan["databases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["psrc1ftp_Bob_Shop", "psrc1ftp_LEGACY", "Wp", "psrc1ftp_wp"]
+        );
+        assert_eq!(r.plan["dbUsers"][0]["name"], "psrc1ftp_BOB_app");
+        assert_eq!(r.plan["dbUsers"][0]["grants"][0]["database"], "Wp");
+        assert!(
+            r.plan["warnings"][2]["message"]
+                .as_str()
+                .unwrap()
+                .contains("another name of this archive differs from it only in capitals")
+        );
     }
 
     #[test]
@@ -358,6 +410,14 @@ mod tests {
         }
         for name in ["", "_x", "shop-db", "a.b", "mysql", "SYS"] {
             assert!(!holds("database", name), "{name}");
+        }
+        // A default MariaDB opens `test` and `test_...` to everyone, and no account may take
+        // the head of the others.
+        for name in ["test", "Test_Shop", "xpanel_data", "root_db", "admin"] {
+            assert!(
+                !holds("database", name) && !holds("database-user", name),
+                "{name}"
+            );
         }
         for name in ["root", "PUBLIC", "event_scheduler", &"u".repeat(33)] {
             assert!(!holds("database-user", name), "{name}");

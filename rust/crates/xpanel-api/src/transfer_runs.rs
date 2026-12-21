@@ -23,6 +23,7 @@ use axum::http::Method;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
+use xpanel_core::rules::{DB_NAME_MAX, DB_USER_MAX};
 use xpanel_core::{Account, ErrorCode, XpanelError};
 use xpanel_state::{
     DatabaseGrant, DomainPatch, MutationOptions, NewAccount, NewDatabaseUser, NewDomain, NewPlan,
@@ -40,8 +41,6 @@ const POLL: Duration = Duration::from_secs(3);
 const STEP_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 /// One PHP version installs in minutes; past this the move goes on without it.
 const PHP_INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-const DB_NAME_MAX: usize = 64;
-const DB_USER_MAX: usize = 80;
 
 /// Sessions whose run this process drives now.
 static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -568,7 +567,7 @@ fn build(
     for db in list(&b["databases"]) {
         let name = db["name"].as_str().unwrap_or_default();
         let renamed = rename_prefixed(name, source, &target, DB_NAME_MAX)?;
-        free(held, "databases", &target, &renamed)?;
+        free(held, "databases", &renamed)?;
         databases.insert(
             name.to_owned(),
             (
@@ -585,7 +584,7 @@ fn build(
         } else {
             rename_prefixed(name, source, &target, DB_USER_MAX)?
         };
-        free(held, "users", &target, &renamed)?;
+        free(held, "users", &renamed)?;
         let created = store.keep_database_user(
             &NewDatabaseUser {
                 account_id: aid.clone(),

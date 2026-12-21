@@ -856,19 +856,34 @@ with prefixing off name them freely, so an import that moved every name into `<a
   1. MariaDB can hold it: letters, digits and `_`, starting with a letter or digit; 64 characters for a database
      with each `_` counted twice, 32 for a user. Capitals stay.
   2. It is not MariaDB's own: the schemas `mysql`, `information_schema`, `performance_schema`, `sys`; the users
-     `root`, `mysql`, `public`, `event_scheduler`.
-  3. No account's saved state records it, for either engine, and MariaDB does not hold it.
-  4. Its part before the first `_` is not the username of another account.
+     `root`, `mysql`, `public`, and for a new user `event_scheduler` (one saved earlier still reads).
+  3. This server does not reserve it: its part before the first `_` is none of the reserved usernames or reserved
+     username prefixes (`RESERVED_USERNAMES`, `RESERVED_USERNAME_PREFIXES`). That covers `test` and `test_...`, which
+     a default MariaDB opens to every user, and names such as `xpanel_...`, `root_...` and `mysql_...`.
+  4. No account's saved state records it, for either engine, and MariaDB does not hold it.
+  5. Its part before the first `_` is not the username of another account.
+- Capitals make no other name: conditions 4 and 5 and every uniqueness check compare without regard to ASCII case,
+  so `Bob_Shop` is not kept beside the account `bob` or beside `bob_shop`.
+- The store asks whether a name is taken inside the locked write that saves it, so two writers cannot both keep it.
+- A new account may not take a username that is, or is the part before the first `_` of, a MariaDB name another
+  account's state records.
 - On an import or a transfer that renames the account, `<source>_x` becomes `<target>_x` with no notice, as before.
+  That name is asked of the server like every other: a schema left under `<target>_` is not adopted, the archive's
+  database becomes `<target>_<target>_x` with the notice.
+- The three validators (`xpanel-core`, `xpanel-os`, `xpanel-state`) accept the same names, with no trimming; one
+  table of names in each crate's tests holds them together.
 - PostgreSQL names are unchanged: every one carries the account prefix.
 
 ### 17.2 Where it is decided
 
 | Place | What it does |
 |---|---|
-| State store (`keep_database`, `keep_database_user`) | Conditions 1, 2 and 4, and a name no account records. `create_database`, `create_database_user` and `rename_database` keep the prefix. |
-| Import review (`cpanel_import/db_names.rs`) | Reads the saved state and MariaDB. A name with no room becomes `<target>_<name>` with `database-renamed` or `database-user-renamed`, which names the old name, the new one and says the site's configuration must use the new one; grants follow the database. When the prefixed name has no room either, the name is left out with `database-skipped` or `database-user-skipped`. With MariaDB unread the review is refused while the archive keeps a name. |
-| Import and transfer build (`server_databases::assert_kept_name_free`) | The API reads `GET /host/databases/names` again just before the state write. A name MariaDB holds by then, or an unread MariaDB, stops the build with nothing changed. A transfer has no review notices, so a kept name with no room fails that account with the name in the message; it is not renamed. |
+| State store (`keep_database`, `keep_database_user`) | Conditions 1, 2, 3 and 5, and under its lock a name no account records. `create_database`, `create_database_user` and `rename_database` keep the prefix. `create_account` refuses a username that heads a recorded name. |
+| Import review (`cpanel_import/db_names.rs`) | Reads the saved state and MariaDB. A name with no room becomes `<target>_<name>` with `database-renamed` or `database-user-renamed`, which names the old name, the new one and says the site's configuration must use the new one; grants follow the database. When the prefixed name has no room either, the name is left out with `database-skipped` or `database-user-skipped`. Every name of the plan is asked, and of two names that differ only in capitals the second one moves. A name the server reserves (condition 3) is given the prefix when the archive is read. With MariaDB unread the review is refused while the archive names a database or a database user. |
+| Import and transfer build (`server_databases::assert_kept_name_free`) | The API reads `GET /host/databases/names` again just before the state write and asks every name of it, prefixed or not. A name MariaDB holds by then, or an unread MariaDB, stops the build with nothing changed. A transfer has no review notices, so a name with no room fails that account with the name in the message; it is not renamed. |
+| Import batch (`server_databases::plan_name_conflicts`) | A review lists a database or database user name as a conflict when the saved state records it or an import read earlier and not built yet names it too; the import step refuses it before anything is saved. Reading the archive again after the earlier import is built gives the name its prefix. |
+| Database rename (`mariadb_ops::rename_leftover`) | After the copy and the saved rename, the host drops the old copy: the one beside the account's saved database that no account records. The same step removes the new copy when the saved rename failed. |
+| Transfer restore (`transfer_tasks::restore`) | Checks that the account's state records every target of the database map before the first statement. |
 | Host | The SQL builders take any name MariaDB can hold. The drop route, the cleanup of a removed account and the phpMyAdmin sign-on decide by the saved state, not by the prefix. |
 
 ### 17.3 Open

@@ -2201,9 +2201,9 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
 }
 
 /// The name a source database or database user has here. `<source>_x` is `<target>_x`. Any other
-/// name stays as it was written, so the site's own configuration keeps naming it; one MariaDB
-/// cannot hold as written moves into the target's prefix. `db_names::settle` then moves the kept
-/// names this server has no room for.
+/// name stays as it was written, so the site's own configuration keeps naming it; one that
+/// cannot stay (`db_names::holds`) moves into the target's prefix. `db_names::settle` then moves
+/// the names this server has no room for.
 fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<String> {
     let own = src.strip_prefix(&format!("{}_", s.source_user));
     if own.is_none() && db_names::holds(what, src) {
@@ -2222,7 +2222,7 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
         Ok(name) if own.is_none() => (
             "renamed",
             format!(
-                "{} is {} here, since MariaDB cannot hold that name as it is; use the new name in the site's configuration",
+                "{} is {} here, since that name cannot be kept here as it is; use the new name in the site's configuration",
                 clip(src, 80),
                 clip(name, 80)
             ),
@@ -3986,6 +3986,10 @@ DROP DATABASE bob_wp;\n";
                     b"CREATE TABLE t (id int);\n",
                 ),
                 Item::File("cpmove-bob/mysql/sys.sql", b"CREATE TABLE t (id int);\n"),
+                Item::File(
+                    "cpmove-bob/mysql/test_shop.sql",
+                    b"CREATE TABLE t (id int);\n",
+                ),
             ])
             .as_slice(),
             None,
@@ -4007,11 +4011,13 @@ DROP DATABASE bob_wp;\n";
         assert!(warnings.contains("bob_my_db"), "{warnings}");
         assert!(names.contains(&"wordpress".to_owned()), "{names:?}");
         assert!(!warnings.contains("wordpress"), "{warnings}");
-        // MariaDB's own schema name gets the prefix, and the review says which name to use.
+        // MariaDB's own schema name and a name a default MariaDB opens to everyone get the
+        // prefix, and the review says which name to use.
         assert!(names.contains(&"bob_sys".to_owned()), "{names:?}");
+        assert!(names.contains(&"bob_test_shop".to_owned()), "{names:?}");
         assert!(
             warnings.contains(
-                "sys is bob_sys here, since MariaDB cannot hold that name as it is; use the new \
+                "sys is bob_sys here, since that name cannot be kept here as it is; use the new \
                  name in the site's configuration"
             ),
             "{warnings}"

@@ -4,7 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use xpanel_core::rules::DB_USER_MAX;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
 use crate::crypto::{hex_upper, sha1};
@@ -80,21 +79,12 @@ pub fn quote_string(val: &str) -> Result<String> {
 }
 
 pub fn assert_database_name(name: &str) -> Result<String> {
-    let trimmed = name.trim();
-    let _ = db_grant_pattern(trimmed)?;
-    Ok(trimmed.to_string())
+    db_grant_pattern(name)?;
+    Ok(name.to_owned())
 }
 
 pub fn assert_db_user(user: &str) -> Result<String> {
-    let trimmed = user.trim();
-    if trimmed.is_empty() || trimmed.len() > DB_USER_MAX {
-        return Err(invalid(
-            "database user",
-            user,
-            &format!("must be 1..={DB_USER_MAX} characters"),
-        ));
-    }
-    assert_mariadb_user_name(trimmed)
+    assert_mariadb_user_name(user)
 }
 
 /// A MariaDB account host the panel manages: localhost, an exact IP address, or an IPv4

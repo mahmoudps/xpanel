@@ -545,6 +545,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     let body = if head.starts_with("POST /host/databases/ownership/inspect ") {
                         // The server holds alice_legacy and a user granted on it with bare underscores.
                         r#"{"databases":["alice_legacy"],"users":[{"name":"alice_lu","authPlugin":"mysql_native_password","authString":"*0123456789ABCDEF0123456789ABCDEF01234567","grants":{"alice_legacy":["SELECT","INSERT"]}}]}"#
+                    } else if head.starts_with("GET /host/databases/names ") {
+                        r#"{"databases":["mysql","left_by_hand"],"users":["root","mariadb.sys"]}"#
                     } else if head.starts_with("GET /host/php-installed ") {
                         r#"{"versions":["8.2","8.3"]}"#
                     } else if head.starts_with("GET /host/php/manage ") {
@@ -685,13 +687,33 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         let req: Value =
                             serde_json::from_str(head.split("\r\n\r\n").nth(1).unwrap_or("{}"))
                                 .unwrap_or_else(|_| json!({}));
-                        let read = xpanel_agent::cpanel_import::inspect(
-                            &root,
-                            &id,
-                            &req,
-                            &Default::default(),
-                        )
-                        .unwrap();
+                        // The names the saved state holds, and MariaDB as `/host/databases/names`
+                        // answers it below.
+                        let snap = xpanel_agent::state_store::FileDesiredStateStore::new(&root)
+                            .read_snapshot()
+                            .unwrap();
+                        let server = xpanel_agent::cpanel_import::ServerNames {
+                            accounts: snap
+                                .accounts
+                                .iter()
+                                .map(|a| a.account.username.clone())
+                                .collect(),
+                            databases: snap
+                                .databases
+                                .iter()
+                                .map(|d| d.name.to_ascii_lowercase())
+                                .chain(["mysql".to_owned(), "left_by_hand".to_owned()])
+                                .collect(),
+                            users: snap
+                                .database_users
+                                .iter()
+                                .map(|u| u.name.to_ascii_lowercase())
+                                .chain(["root".to_owned()])
+                                .collect(),
+                            mariadb_read: true,
+                        };
+                        let read = xpanel_agent::cpanel_import::inspect(&root, &id, &req, &server)
+                            .unwrap();
                         Box::leak(read.to_string().into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/")
                         && head.contains("/fetch ")
