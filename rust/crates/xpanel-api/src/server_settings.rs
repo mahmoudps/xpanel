@@ -59,6 +59,11 @@ pub(crate) fn put(store: &StateStore, body: &Value, opts: &MutationOptions) -> R
             ));
         }
     };
+    // The host's PHP-FPM versions, put here by the API, never by the caller.
+    let installed: Vec<String> = input
+        .remove("_installedPhp")
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
     let current = store.get_server_settings()?;
     let mut merged = match &current {
         Some(s) => match serde_json::to_value(&s.settings) {
@@ -82,12 +87,15 @@ pub(crate) fn put(store: &StateStore, body: &Value, opts: &MutationOptions) -> R
         return Err(refused("defaultSite, ftp and ssh", "their own workspaces"));
     }
     merged.extend(input);
-    let next: ServerSettings = serde_json::from_value(Value::Object(merged)).map_err(|e| {
+    let mut next: ServerSettings = serde_json::from_value(Value::Object(merged)).map_err(|e| {
         XpanelError::new(
             ErrorCode::Validation,
             format!("invalid server settings: {e}"),
         )
     })?;
+    if next.default_php_version.is_none() {
+        next.default_php_version = crate::server_php::host_default_version(&installed);
+    }
     let mut saved = store.save_server_settings(&next, None, opts)?;
     if mark_complete {
         saved = store.mark_setup_completed(opts)?;
@@ -312,4 +320,42 @@ pub(crate) fn default_site_put(
     srv.default_site = Some(policy);
     store.save_server_settings(&srv, None, opts)?;
     crate::workspace_views::build_server_default_site(store)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_without_a_default_php_take_the_version_the_host_runs() {
+        let dir = crate::test_dir::TestDir::new("xpanel-settings-php");
+        let store = StateStore::new(xpanel_state::StateStoreConfig {
+            root: dir.to_path_buf(),
+            state_gid: None,
+        });
+        let opts = MutationOptions::default();
+        let mut body = serde_json::to_value(crate::default_server_settings()).unwrap();
+        for key in ["defaultPhpVersion", "defaultSite", "ftp", "ssh"] {
+            body.as_object_mut().unwrap().remove(key);
+        }
+        body["hostname"] = json!("host.example.net");
+        body["nameservers"] = json!(["ns1.example.net", "ns2.example.net"]);
+        body["adminEmail"] = json!("admin@example.net");
+        let put_with = |installed: Value| {
+            let mut b = body.clone();
+            b["_installedPhp"] = installed;
+            put(&store, &b, &opts).unwrap()["settings"]["defaultPhpVersion"].clone()
+        };
+        // Ubuntu 26.04 runs only its own PHP 8.5; the release default where the host has it.
+        assert_eq!(put_with(json!(["8.5"])), json!("8.5"));
+        let mut cleared = store.get_server_settings().unwrap().unwrap().settings;
+        cleared.default_php_version = None;
+        store.save_server_settings(&cleared, None, &opts).unwrap();
+        assert_eq!(put_with(json!(["7.4", "8.3", "8.4"])), json!("8.3"));
+        // A saved default stays; an unread host leaves it unset.
+        assert_eq!(put_with(json!(["8.5"])), json!("8.3"));
+        cleared.default_php_version = None;
+        store.save_server_settings(&cleared, None, &opts).unwrap();
+        assert_eq!(put_with(Value::Null), Value::Null);
+    }
 }

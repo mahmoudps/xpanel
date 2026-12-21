@@ -2602,6 +2602,13 @@ impl AppState {
             let installed = crate::server_php::installed_versions(self).await;
             obj.insert("_installedPhp".to_owned(), json!(installed));
         }
+        // Settings that name no default PHP take one this host runs.
+        if op == "server.settings.put"
+            && let Some(obj) = params.as_object_mut()
+        {
+            let installed = crate::server_php::installed_versions(self).await;
+            obj.insert("_installedPhp".to_owned(), json!(installed));
+        }
         match op {
             "account.preferences.update" => {
                 let current_pw = body
