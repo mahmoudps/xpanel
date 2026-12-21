@@ -202,7 +202,7 @@ fn work() -> String {
 }
 
 /// The job of account `bob`, adopted as `user` with `home`, and its plan with `adopt`.
-fn job(fake: &Fake, panel: &str, user: &str, home: &str, adopt: Value) -> Job {
+fn job(fake: &Fake, panel: &str, user: &str, home: &str, adopt: Value) -> AdoptionJob {
     let plan = format!("{}/plan/plan.json", work());
     fake.write(&plan, &json!({ "adopt": adopt }).to_string());
     let job = json!({
@@ -221,11 +221,11 @@ fn job(fake: &Fake, panel: &str, user: &str, home: &str, adopt: Value) -> Job {
     load_job(fake, Path::new("/job.json")).unwrap()
 }
 
-fn changes(fake: &Fake, job: &Job) -> Vec<Adoption> {
+fn changes(fake: &Fake, job: &AdoptionJob) -> Vec<Adoption> {
     serde_json::from_value(list(fake, job).unwrap()["changes"].clone()).unwrap()
 }
 
-fn run_all(fake: &Fake, job: &Job) -> Vec<Adoption> {
+fn run_all(fake: &Fake, job: &AdoptionJob) -> Vec<Adoption> {
     let changes = changes(fake, job);
     for change in &changes {
         run_change(fake, job, &change.name).unwrap();
@@ -235,7 +235,7 @@ fn run_all(fake: &Fake, job: &Job) -> Vec<Adoption> {
 
 /// What the engine and this program do to put a run's changes back, newest first: the renames
 /// back and the adoption's own undo. Identity files and owners come from the snapshot.
-fn undo_all(fake: &Fake, job: &Job, changes: &[Adoption]) {
+fn undo_all(fake: &Fake, job: &AdoptionJob, changes: &[Adoption]) {
     for change in changes.iter().rev() {
         match &change.undo {
             Undo::Rename { from, to } if fake.path(to).exists() => {
@@ -627,7 +627,7 @@ fn a_maildir_moves_home_with_its_arabic_folder_in_modified_utf7_and_its_uids_kep
 
 /// One database `bob_wp` with two tables, one named with a backtick, a view, a procedure, a
 /// trigger and a grant, moved to `bob2_wp`.
-fn database_world(fake: &Fake) -> Job {
+fn database_world(fake: &Fake) -> AdoptionJob {
     fake.write("usr/bin/mariadb", "");
     fake.write("home/bob/public_html/index.php", "<?php echo 1;");
     fake.answer(
@@ -697,29 +697,40 @@ fn a_database_moves_by_rename_table_in_order_and_its_undo_is_journaled() {
         .iter()
         .find(|c| c.name == "database bob_wp")
         .unwrap();
-    let Undo::Database {
-        from,
-        to,
-        tables,
-        definitions,
-        grants,
-    } = &database.undo
-    else {
+    let Undo::Database(moved) = &database.undo else {
         panic!("{:?}", database.undo);
     };
-    assert_eq!((from.as_str(), to.as_str()), ("bob_wp", "bob2_wp"));
-    assert_eq!(tables, &["wp_posts", "we`ird"]);
+    assert_eq!(
+        (moved.from.as_str(), moved.to.as_str()),
+        ("bob_wp", "bob2_wp")
+    );
+    assert_eq!(
+        (moved.charset.as_str(), moved.collation.as_str()),
+        ("utf8mb4", "utf8mb4_unicode_ci")
+    );
+    assert_eq!(moved.tables, ["wp_posts", "we`ird"]);
+    let definitions = &moved.definitions;
     assert_eq!(definitions.len(), 3);
     assert!(
         definitions[0]
+            .text
             .starts_with("CREATE DEFINER=`bob`@`localhost` PROCEDURE `count_posts`()\nBEGIN")
     );
-    assert!(definitions[1].starts_with("CREATE ALGORITHM=UNDEFINED DEFINER=`bob`@`localhost`"));
-    assert!(definitions[2].contains("TRIGGER `bump`"));
     assert_eq!(
-        grants,
-        &["GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`localhost`"]
+        definitions[0].sql_mode.as_deref(),
+        Some("STRICT_TRANS_TABLES")
     );
+    assert!(
+        definitions[1]
+            .text
+            .starts_with("CREATE ALGORITHM=UNDEFINED DEFINER=`bob`@`localhost`")
+    );
+    assert!(definitions[2].text.contains("TRIGGER `bump`"));
+    assert_eq!(
+        moved.grants,
+        ["GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO `bob_wp`@`localhost`"]
+    );
+    assert_eq!(moved.grantees.len(), 1);
     let listed = fake.calls.borrow().len();
 
     run_change(&fake, &job, &database.name).unwrap();

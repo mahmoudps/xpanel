@@ -1353,6 +1353,17 @@ once. `status`, `plan` and `detect` take no lock.
   (application settings such as `wp-config.php`, `.user.ini`), each kept in the snapshot.
   The full map of what each panel holds and where it goes is [IN-PLACE-RESTRUCTURE.md](IN-PLACE-RESTRUCTURE.md),
   with its gaps and the order of the steps.
+- **The adoption program.** In the stage, for each account in the plan's order, the reader runs again into the
+  run's work folder (`<work>/accounts/<source user>/read/`, 0700) and the account's job is written beside it
+  (`job.json`, 0600): the plan file, the account's name and home here (`/home/<user>`, or below the account's home
+  base), its new uid and gid, its snapshot folder and the trees outside the home that hold files of its old uid (from
+  the snapshot's owner list). The uid is the lowest number of xPanel's range (`20000` to `60000`) that `/etc/passwd`
+  holds as no uid and `/etc/group` as no gid, and that no earlier account of the run was given; the gid is the same
+  number, since xPanel's state gives an account's group its own uid. `xpanel-agent inplace-adopt list --job` names
+  the changes, which the journal keeps with the program's notices; each cutover step runs `run --job --change`, and
+  the rollback `undo --job --change` for a change only the program puts back. The job is found again from the run and
+  the account alone, so a resumed stage keeps its numbers and reads nothing again, and it goes with the work folder
+  at cleanup.
 - **Mail.** Maildirs are renamed into the account's `mail/<domain>/<local>/` (the inner `Maildir` of CyberPanel's
   `/home/vmail`, Plesk's `/var/qmail/mailnames`, DirectAdmin's `imap/` and cPanel's default inbox included); message
   files keep their names. Folders named in UTF-8 are renamed to their modified UTF-7 names and `subscriptions` is
@@ -1368,8 +1379,11 @@ once. `status`, `plan` and `detect` take no lock.
   table moves with `RENAME TABLE old.t TO new.t` (a change of the data dictionary, no copy of rows), views,
   routines, triggers and events are created again from their `SHOW CREATE` text under the new name, the grants
   follow, the counts of tables and rows are compared, and only then is the empty old database dropped. A failure
-  on the way renames the tables back, and the finished step records what undoes it (the old name, the tables, the
-  `SHOW CREATE` texts and the grants), so a rollback restores the old database. The users' hosts other than
+  on the way renames the tables back, and the finished step records what undoes it (the old name, its character
+  set and collation, the tables, the `SHOW CREATE` texts with the SQL mode and time zone each was made with, the
+  grants and who holds them), so a rollback restores the old database exactly as that failure does: one put-back
+  text for both (`inplace/database.rs`), each definition dropped and made again (a view replaced), the grants on
+  the new name removed, then the emptied new database and its definer dropped. The users' hosts other than
   localhost become the account's remote database access entries before the grants are reconciled, since the
   reconciler revokes any host the state lacks. When the cutover replaces the packages, the new server must be the
   same major and minor version or newer, and it opens the same data folder; newer runs `mariadb-upgrade` in place.
@@ -1455,3 +1469,8 @@ six detectors and planners with fixture trees; the adoption import; the checks; 
 installer option. Each part's tests run against fixture trees and a stand-in `Host`. A run on a lab server of each
 panel (test servers) is the qualification; until it is recorded here the engine is not offered for a server of
 your own without a machine snapshot.
+
+Not built yet: the cutover step that makes each adopted account exist in xPanel's state (an import record of origin
+`inplace` from the reader's plan, with the job's uid recorded in the uid allocator, and the import's host steps
+without its restore of files, mail and databases). Until it is, the `after` mapping finds no account and the run
+rolls back.

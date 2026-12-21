@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 
 use super::machine::Engine;
 use super::model::Pass;
-use super::model::{Phase, RunState, StepState, Undo};
-use super::snapshot;
+use super::model::{DatabaseMove, Phase, RunState, StepState, Undo};
 use super::system::{
-    XPANEL_PATHS, XPANEL_START, exists, ident, is_database_unit, literal, move_path,
-    quarantine_target, run_ok, sql, unique, unit_state, valid_unit,
+    XPANEL_PATHS, XPANEL_START, exists, is_database_unit, move_path, quarantine_target, run_ok,
+    sql, unique, unit_state, valid_unit,
 };
+use super::{database, snapshot};
 use crate::error::{LifecycleError, Result};
 use crate::units::{COORDINATOR_UNIT_NAMES, MANAGED_UNIT_NAMES};
 
@@ -100,13 +100,7 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
         Undo::Adoption { account, change } => {
             engine.parts.unadopt(host, &engine.ctx, account, change)
         }
-        Undo::Database {
-            from,
-            to,
-            tables,
-            definitions,
-            grants,
-        } => undo_database(engine, from, to, tables, definitions, grants),
+        Undo::Database(m) => undo_database(engine, m),
     }
 }
 
@@ -129,83 +123,21 @@ fn recorded_as(engine: &Engine<'_>, path: &Path) -> Result<PathBuf> {
     })
 }
 
-/// Ends each recreated definition in the client's input; a definition never holds it.
-pub const DELIMITER: &str = "$xpanel_inplace$";
-
-/// Puts a database the adoption moved back under its old name: `from` again, the tables renamed
-/// back from `to`, the definitions created again, the grants applied. `to` is dropped once no
-/// table of its own is left. Run again, it does only what is left.
-fn undo_database(
-    engine: &Engine<'_>,
-    from: &str,
-    to: &str,
-    tables: &[String],
-    definitions: &[String],
-    grants: &[String],
-) -> Result<()> {
+/// Puts a database the adoption moved back under its old name, as the adoption's own put-back
+/// does it ([`database::put_back`]); the new database is dropped once no table of its own is left.
+/// Run again, it does only what is left.
+fn undo_database(engine: &Engine<'_>, m: &DatabaseMove) -> Result<()> {
     let host = engine.host;
-    let rows = sql(
-        host,
-        &format!(
-            "SELECT 'table', TABLE_NAME, '' FROM information_schema.TABLES WHERE TABLE_SCHEMA = {to} \
-             AND TABLE_TYPE = 'BASE TABLE' UNION ALL SELECT 'trigger', TRIGGER_NAME, \
-             EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = {to};\n",
-            to = literal(to)
-        ),
-    )?;
-    let there: Vec<&str> = rows
-        .iter()
-        .filter(|r| r.first().is_some_and(|k| k == "table"))
-        .filter_map(|r| r.get(1).map(String::as_str))
-        .collect();
-    let moving: Vec<&String> = tables
-        .iter()
-        .filter(|t| there.contains(&t.as_str()))
-        .collect();
-    let mut s = format!("CREATE DATABASE IF NOT EXISTS {};\n", ident(from));
-    // A table with triggers cannot move to another database: its triggers are made again below.
-    for r in &rows {
-        if let [kind, name, table] = &r[..]
-            && kind == "trigger"
-            && moving.contains(&table)
-        {
-            s.push_str(&format!(
-                "DROP TRIGGER IF EXISTS {}.{};\n",
-                ident(to),
-                ident(name)
-            ));
-        }
+    let refused = |e: xpanel_core::XpanelError| {
+        LifecycleError::attention("INPLACE_DATABASE_NOT_PUT_BACK", e.message)
+    };
+    let query = database::tables_query(m).map_err(refused)?;
+    let now = database::tables_of(m, &sql(host, &query)?);
+    for input in database::put_back(m, &now).map_err(refused)? {
+        sql(host, &input)?;
     }
-    if !moving.is_empty() {
-        let pairs: Vec<String> = moving
-            .iter()
-            .map(|t| format!("{}.{} TO {}.{}", ident(to), ident(t), ident(from), ident(t)))
-            .collect();
-        s.push_str(&format!("RENAME TABLE {};\n", pairs.join(", ")));
-    }
-    s.push_str(&format!("USE {};\nDELIMITER {DELIMITER}\n", ident(from)));
-    for d in definitions {
-        let body = d.trim_start();
-        let rest = &body[body.len().min(6)..];
-        let replace = rest
-            .trim_start()
-            .get(..10)
-            .is_some_and(|w| w.eq_ignore_ascii_case("OR REPLACE"));
-        if replace {
-            s.push_str(body);
-        } else {
-            s.push_str(&format!("CREATE OR REPLACE{rest}"));
-        }
-        s.push_str(&format!("{DELIMITER}\n"));
-    }
-    s.push_str("DELIMITER ;\n");
-    for g in grants {
-        s.push_str(&format!("{g};\n"));
-    }
-    if moving.len() == there.len() {
-        s.push_str(&format!("DROP DATABASE IF EXISTS {};\n", ident(to)));
-    }
-    sql(host, &s).map(|_| ())
+    let after = database::tables_of(m, &sql(host, &query)?);
+    sql(host, &database::drop_moved(m, &after).map_err(refused)?).map(|_| ())
 }
 
 /// Moves what is at a server path now into the run's `<run>.replaced` quarantine.

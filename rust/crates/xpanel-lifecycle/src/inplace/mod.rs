@@ -4,6 +4,7 @@
 pub mod checks;
 pub mod cleanup;
 pub mod cli;
+pub mod database;
 pub mod journal;
 pub mod live;
 pub mod lock;

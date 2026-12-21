@@ -14,8 +14,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use xpanel_core::{ErrorCode, Result};
-use xpanel_lifecycle::inplace::model::Undo;
-use xpanel_lifecycle::inplace::rollback::DELIMITER;
+use xpanel_lifecycle::inplace::database::{
+    self, DELIMITER, Tables, charset_word, definer, definition_script, drop_triggers,
+    forget_grants, pattern,
+};
+use xpanel_lifecycle::inplace::model::{DatabaseMove, Definition, DefinitionKind, Grantee, Undo};
 use xpanel_os::db::{quote_ident, quote_string};
 
 use super::{Action, Ctx, Notes, Ops, broken, unreadable, write_private};
@@ -25,72 +28,14 @@ use crate::mariadb_ops::ADMIN_CNF;
 /// Tables up to this size are counted row by row; larger ones by the server's estimate.
 const EXACT_COUNT_CAP: u64 = 64 * 1024 * 1024;
 
-/// What one database move needs, read before the cutover.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Record {
-    pub from: String,
-    pub to: String,
-    pub charset: String,
-    pub collation: String,
-    /// The tables, views aside.
-    pub tables: Vec<String>,
-    /// Routines first, then views in the order they can be made, triggers, events.
-    pub definitions: Vec<Definition>,
-    /// The `GRANT` statements that name `from`, as `SHOW GRANTS` gave them.
-    pub grants: Vec<String>,
-    /// The accounts those grants are given to.
-    pub grantees: Vec<Grantee>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
-    Procedure,
-    Function,
-    View,
-    Trigger,
-    Event,
-}
-
-impl Kind {
-    fn sql(self) -> &'static str {
-        match self {
-            Kind::Procedure => "PROCEDURE",
-            Kind::Function => "FUNCTION",
-            Kind::View => "VIEW",
-            Kind::Trigger => "TRIGGER",
-            Kind::Event => "EVENT",
-        }
+/// Routines first, then views, triggers and events.
+fn rank(kind: DefinitionKind) -> u8 {
+    match kind {
+        DefinitionKind::Procedure | DefinitionKind::Function => 0,
+        DefinitionKind::View => 1,
+        DefinitionKind::Trigger => 2,
+        DefinitionKind::Event => 3,
     }
-
-    fn rank(self) -> u8 {
-        match self {
-            Kind::Procedure | Kind::Function => 0,
-            Kind::View => 1,
-            Kind::Trigger => 2,
-            Kind::Event => 3,
-        }
-    }
-}
-
-/// A view, routine, trigger or event as `SHOW CREATE` gave it in the old database.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Definition {
-    pub kind: Kind,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sql_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub time_zone: Option<String>,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) struct Grantee {
-    pub user: String,
-    pub host: String,
 }
 
 /// The rows of a table as the cutover counted them before the move.
@@ -152,14 +97,8 @@ fn validate(from: &str, to: &str) -> Result<()> {
 }
 
 /// The undo of a move as the engine journals it before the move starts.
-pub(crate) fn undo_of(record: &Record) -> Undo {
-    Undo::Database {
-        from: record.from.clone(),
-        to: record.to.clone(),
-        tables: record.tables.clone(),
-        definitions: record.definitions.iter().map(|d| d.text.clone()).collect(),
-        grants: record.grants.clone(),
-    }
+pub(crate) fn undo_of(record: &DatabaseMove) -> Undo {
+    Undo::Database(record.clone())
 }
 
 /// The `mysql` client as root uses it, with the statements on its input and each row of its
@@ -245,28 +184,6 @@ fn unescape(field: &str) -> String {
     out
 }
 
-/// `name` as a pattern of `mysql.db`, where `_` and `%` match any character.
-fn pattern(name: &str) -> String {
-    name.replace('\\', "\\\\")
-        .replace('_', "\\_")
-        .replace('%', "\\%")
-}
-
-fn word(value: &str) -> Result<&str> {
-    if !value.is_empty()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        Ok(value)
-    } else {
-        Err(xpanel_err(
-            ErrorCode::Validation,
-            "the database server named a character set this move cannot use",
-        ))
-    }
-}
-
 fn account(grantee: &Grantee) -> Result<String> {
     Ok(if grantee.host.is_empty() {
         quote_string(&grantee.user)?
@@ -287,7 +204,7 @@ struct Size {
 }
 
 /// What `from` holds now, with the size and estimated rows of each table.
-fn read_facts(client: &Client<'_>, from: &str, to: &str) -> Result<(Record, Vec<Size>)> {
+fn read_facts(client: &Client<'_>, from: &str, to: &str) -> Result<(DatabaseMove, Vec<Size>)> {
     let (o, n, op) = (
         quote_string(from)?,
         quote_string(to)?,
@@ -312,7 +229,10 @@ fn read_facts(client: &Client<'_>, from: &str, to: &str) -> Result<(Record, Vec<
         let field = |i: usize| row.get(i).cloned().unwrap_or_default();
         match row.first().map(String::as_str) {
             Some("schema") => {
-                names = Some((word(&field(1))?.to_owned(), word(&field(2))?.to_owned()))
+                names = Some((
+                    charset_word(&field(1))?.to_owned(),
+                    charset_word(&field(2))?.to_owned(),
+                ))
             }
             Some("taken") => {
                 return Err(xpanel_err(
@@ -320,7 +240,7 @@ fn read_facts(client: &Client<'_>, from: &str, to: &str) -> Result<(Record, Vec<
                     format!("database {to} already exists"),
                 ));
             }
-            Some("table") if field(2) == "VIEW" => objects.push((Kind::View, field(1))),
+            Some("table") if field(2) == "VIEW" => objects.push((DefinitionKind::View, field(1))),
             Some("table") => {
                 tables.push(field(1));
                 sizes.push(Size {
@@ -331,8 +251,8 @@ fn read_facts(client: &Client<'_>, from: &str, to: &str) -> Result<(Record, Vec<
             }
             Some("routine") => {
                 let kind = match field(1).as_str() {
-                    "PROCEDURE" => Kind::Procedure,
-                    "FUNCTION" => Kind::Function,
+                    "PROCEDURE" => DefinitionKind::Procedure,
+                    "FUNCTION" => DefinitionKind::Function,
                     other => {
                         return Err(xpanel_err(
                             ErrorCode::PreconditionFailed,
@@ -344,8 +264,8 @@ fn read_facts(client: &Client<'_>, from: &str, to: &str) -> Result<(Record, Vec<
                 };
                 objects.push((kind, field(2)));
             }
-            Some("trigger") => objects.push((Kind::Trigger, field(1))),
-            Some("event") => objects.push((Kind::Event, field(1))),
+            Some("trigger") => objects.push((DefinitionKind::Trigger, field(1))),
+            Some("event") => objects.push((DefinitionKind::Event, field(1))),
             Some("grantee") => grantees.push(Grantee {
                 user: field(1),
                 host: field(2),
@@ -380,9 +300,11 @@ fn read_facts(client: &Client<'_>, from: &str, to: &str) -> Result<(Record, Vec<
         for ((kind, name), row) in objects.into_iter().zip(answers) {
             let at = |i: usize| row.get(i).cloned().filter(|v| v != "NULL");
             let (sql_mode, time_zone, text) = match kind {
-                Kind::View => (None, None, at(1)),
-                Kind::Procedure | Kind::Function | Kind::Trigger => (at(1), None, at(2)),
-                Kind::Event => (at(1), at(2), at(3)),
+                DefinitionKind::View => (None, None, at(1)),
+                DefinitionKind::Procedure | DefinitionKind::Function | DefinitionKind::Trigger => {
+                    (at(1), None, at(2))
+                }
+                DefinitionKind::Event => (at(1), at(2), at(3)),
             };
             let Some(text) = text.filter(|t| t.starts_with("CREATE ")) else {
                 return Err(xpanel_err(
@@ -433,7 +355,7 @@ fn read_facts(client: &Client<'_>, from: &str, to: &str) -> Result<(Record, Vec<
             grants.push(line);
         }
     }
-    let record = Record {
+    let record = DatabaseMove {
         from: from.to_owned(),
         to: to.to_owned(),
         charset,
@@ -448,9 +370,10 @@ fn read_facts(client: &Client<'_>, from: &str, to: &str) -> Result<(Record, Vec<
 
 /// Routines first, a view after the views it reads, then triggers and events.
 fn in_order(mut definitions: Vec<Definition>, schema: &str) -> Vec<Definition> {
-    definitions.sort_by_key(|d| d.kind.rank());
-    let (views, rest): (Vec<Definition>, Vec<Definition>) =
-        definitions.into_iter().partition(|d| d.kind == Kind::View);
+    definitions.sort_by_key(|d| rank(d.kind));
+    let (views, rest): (Vec<Definition>, Vec<Definition>) = definitions
+        .into_iter()
+        .partition(|d| d.kind == DefinitionKind::View);
     let reads = |a: &Definition, b: &Definition| {
         quote_ident(&b.name)
             .map(|name| a.text.contains(&format!("{schema}.{name}")))
@@ -466,7 +389,7 @@ fn in_order(mut definitions: Vec<Definition>, schema: &str) -> Vec<Definition> {
         placed.push(left.remove(ready));
     }
     let (routines, later): (Vec<Definition>, Vec<Definition>) =
-        rest.into_iter().partition(|d| d.kind.rank() == 0);
+        rest.into_iter().partition(|d| rank(d.kind) == 0);
     routines.into_iter().chain(placed).chain(later).collect()
 }
 
@@ -508,44 +431,16 @@ fn moved_grant(line: &str, from: &str, to: &str) -> Result<String> {
     ))
 }
 
-/// Which of the two databases exist and the tables (views aside) each holds.
-struct State {
-    from: Option<Vec<String>>,
-    to: Option<Vec<String>>,
-}
-
-fn state(client: &Client<'_>, record: &Record) -> Result<State> {
-    let (o, n) = (quote_string(&record.from)?, quote_string(&record.to)?);
-    let rows = client.query(&format!(
-        "SELECT 'schema', SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ({o}, {n});\n\
-         SELECT 'table', TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA IN ({o}, {n}) AND TABLE_TYPE <> 'VIEW' ORDER BY TABLE_NAME;\n"
-    ))?;
-    let mut state = State {
-        from: None,
-        to: None,
-    };
-    for row in &rows {
-        let (Some(tag), Some(schema)) = (row.first(), row.get(1)) else {
-            continue;
-        };
-        let side = if *schema == record.from {
-            &mut state.from
-        } else if *schema == record.to {
-            &mut state.to
-        } else {
-            continue;
-        };
-        let tables = side.get_or_insert_with(Vec::new);
-        if tag == "table" {
-            tables.push(row.get(2).cloned().unwrap_or_default());
-        }
-    }
-    Ok(state)
+fn state(client: &Client<'_>, record: &DatabaseMove) -> Result<Tables> {
+    Ok(database::tables_of(
+        record,
+        &client.query(&database::tables_query(record)?)?,
+    ))
 }
 
 /// Moves the database at the cutover. Each statement checks what is already done, so a resumed
 /// run goes on where the last one stopped; a failure puts the old database back.
-pub(crate) fn restructure(ctx: &Ctx<'_>, record: &Record, notes: &mut Notes) -> Result<()> {
+pub(crate) fn restructure(ctx: &Ctx<'_>, record: &DatabaseMove, notes: &mut Notes) -> Result<()> {
     let client = Client::new(ctx.ops)?;
     let now = state(&client, record)?;
     match (&now.from, &now.to) {
@@ -580,7 +475,7 @@ pub(crate) fn restructure(ctx: &Ctx<'_>, record: &Record, notes: &mut Notes) -> 
 fn counted(
     ctx: &Ctx<'_>,
     client: &Client<'_>,
-    record: &Record,
+    record: &DatabaseMove,
     notes: &mut Notes,
 ) -> Result<Vec<Count>> {
     let path: PathBuf = ctx
@@ -649,7 +544,12 @@ fn counted(
     Ok(counts)
 }
 
-fn forward(client: &Client<'_>, record: &Record, counts: &[Count], now: &State) -> Result<()> {
+fn forward(
+    client: &Client<'_>,
+    record: &DatabaseMove,
+    counts: &[Count],
+    now: &Tables,
+) -> Result<()> {
     let (qo, qn) = (quote_ident(&record.from)?, quote_ident(&record.to)?);
     let from = &record.from;
     let held: Vec<&String> = now.from.iter().flatten().collect();
@@ -669,8 +569,8 @@ fn forward(client: &Client<'_>, record: &Record, counts: &[Count], now: &State) 
     }
     client.exec(&format!(
         "CREATE DATABASE IF NOT EXISTS {qn} CHARACTER SET {} COLLATE {};",
-        word(&record.charset)?,
-        word(&record.collation)?
+        charset_word(&record.charset)?,
+        charset_word(&record.collation)?
     ))?;
     if !record.definitions.is_empty() {
         let target = definer(&record.to)?;
@@ -723,7 +623,7 @@ fn forward(client: &Client<'_>, record: &Record, counts: &[Count], now: &State) 
 }
 
 /// The table count and the counted rows of the new database against what the old one held.
-fn compare(client: &Client<'_>, record: &Record, counts: &[Count]) -> Result<()> {
+fn compare(client: &Client<'_>, record: &DatabaseMove, counts: &[Count]) -> Result<()> {
     let qn = quote_ident(&record.to)?;
     let mut sql = format!(
         "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = {} AND TABLE_TYPE <> 'VIEW';\n",
@@ -760,116 +660,19 @@ fn compare(client: &Client<'_>, record: &Record, counts: &[Count]) -> Result<()>
     Ok(())
 }
 
-/// Puts the old database back as the record shows it, from wherever a move stopped: its tables,
-/// its views, routines, triggers and events, its grants; then drops the new database once it holds
-/// no table, and its definer.
-fn put_back(client: &Client<'_>, record: &Record) -> Result<()> {
-    let (qo, qn) = (quote_ident(&record.from)?, quote_ident(&record.to)?);
-    client.exec(&format!(
-        "CREATE DATABASE IF NOT EXISTS {qo} CHARACTER SET {} COLLATE {};",
-        word(&record.charset)?,
-        word(&record.collation)?
-    ))?;
-    let now = state(client, record)?;
-    let moved: Vec<&String> = record
-        .tables
-        .iter()
-        .filter(|t| now.to.iter().flatten().any(|n| n == *t))
-        .collect();
-    if now.to.is_some() {
-        let triggers = drop_triggers(record, &qn)?;
-        if !triggers.is_empty() {
-            client.exec(&triggers)?;
-        }
+/// Puts the old database back as the record shows it, from wherever a move stopped, as the
+/// rollback does ([`database::put_back`]); then drops the new database once it holds no table,
+/// and its definer.
+fn put_back(client: &Client<'_>, record: &DatabaseMove) -> Result<()> {
+    for input in database::put_back(record, &state(client, record)?)? {
+        client.exec(&input)?;
     }
-    if !moved.is_empty() {
-        let pairs = moved
-            .iter()
-            .map(|t| {
-                let name = quote_ident(t)?;
-                Ok(format!("{qn}.{name} TO {qo}.{name}"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        client.exec(&format!("RENAME TABLE {};", pairs.join(", ")))?;
-    }
-    for definition in &record.definitions {
-        client.exec(&definition_script(
-            &record.from,
-            definition,
-            &definition.text,
-        )?)?;
-    }
-    if !record.grants.is_empty() {
-        client.exec(&format!(
-            "{};\n{}",
-            record.grants.join(";\n"),
-            forget_grants(&record.to, &record.grantees)?
-        ))?;
-    }
-    if state(client, record)?
-        .to
-        .is_some_and(|tables| !tables.is_empty())
-    {
-        let to = &record.to;
-        return Err(xpanel_err(
-            ErrorCode::Conflict,
-            format!("database {to} still holds tables; it was not dropped"),
-        ));
-    }
-    client.exec(&format!(
-        "DROP DATABASE IF EXISTS {qn};\nDROP USER IF EXISTS {};",
-        definer(&record.to)?
-    ))
-}
-
-/// Removes what `grantees` were granted on `db` by name, then reloads the grant tables.
-fn forget_grants(db: &str, grantees: &[Grantee]) -> Result<String> {
-    let (name, exact) = (quote_string(db)?, quote_string(&pattern(db))?);
-    let mut sql = String::new();
-    for grantee in grantees {
-        let who = format!(
-            "User = {} AND Host = {}",
-            quote_string(&grantee.user)?,
-            quote_string(&grantee.host)?
-        );
-        sql.push_str(&format!(
-            "DELETE FROM mysql.db WHERE Db IN ({name}, {exact}) AND {who};\n"
-        ));
-        for table in ["tables_priv", "columns_priv", "procs_priv"] {
-            sql.push_str(&format!(
-                "DELETE FROM mysql.{table} WHERE Db = {name} AND {who};\n"
-            ));
-        }
-    }
-    sql.push_str("FLUSH PRIVILEGES;");
-    Ok(sql)
-}
-
-fn definer(db: &str) -> Result<String> {
-    Ok(format!(
-        "{}@'localhost'",
-        quote_string(&xpanel_os::db::definer_user(db))?
-    ))
-}
-
-fn drop_triggers(record: &Record, schema: &str) -> Result<String> {
-    let mut out = String::new();
-    for definition in record
-        .definitions
-        .iter()
-        .filter(|d| d.kind == Kind::Trigger)
-    {
-        out.push_str(&format!(
-            "DROP TRIGGER IF EXISTS {schema}.{};\n",
-            quote_ident(&definition.name)?
-        ));
-    }
-    Ok(out)
+    client.exec(&database::drop_moved(record, &state(client, record)?)?)
 }
 
 /// The definition as it is made in the new database: its definer the new database's locked
 /// definer, and each name qualified by the old database qualified by the new one.
-fn moved_text(record: &Record, definition: &Definition) -> Result<String> {
+fn moved_text(record: &DatabaseMove, definition: &Definition) -> Result<String> {
     let definer = format!(
         "{}@`localhost`",
         quote_ident(&xpanel_os::db::definer_user(&record.to))?
@@ -921,38 +724,4 @@ fn names_unquoted(text: &str, db: &str) -> bool {
             .next_back()
             .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '`' | '$'))
     })
-}
-
-/// The client input that makes `definition` with `text` in `db`, under the SQL mode and time zone
-/// it was made with.
-fn definition_script(db: &str, definition: &Definition, text: &str) -> Result<String> {
-    let mut out = String::new();
-    if let Some(mode) = &definition.sql_mode {
-        out.push_str(&format!(
-            "SET SESSION sql_mode = {};\n",
-            quote_string(mode)?
-        ));
-    }
-    if let Some(zone) = &definition.time_zone {
-        out.push_str(&format!(
-            "SET SESSION time_zone = {};\n",
-            quote_string(zone)?
-        ));
-    }
-    out.push_str(&format!(
-        "USE {};\nDELIMITER {DELIMITER}\n",
-        quote_ident(db)?
-    ));
-    if definition.kind == Kind::View {
-        let body = text.strip_prefix("CREATE ").unwrap_or(text);
-        out.push_str(&format!("CREATE OR REPLACE {body}{DELIMITER}\n"));
-    } else {
-        out.push_str(&format!(
-            "DROP {} IF EXISTS {}{DELIMITER}\n{text}{DELIMITER}\n",
-            definition.kind.sql(),
-            quote_ident(&definition.name)?
-        ));
-    }
-    out.push_str("DELIMITER ;\n");
-    Ok(out)
 }

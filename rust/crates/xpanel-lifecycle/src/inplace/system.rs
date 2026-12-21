@@ -266,14 +266,22 @@ pub fn valid_database(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-'))
 }
 
+/// Keeps each path that is not inside another of the list, sorted.
+pub fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.sort();
+    paths.dedup();
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for p in paths {
+        if !kept.iter().any(|k| p.starts_with(k)) {
+            kept.push(p);
+        }
+    }
+    kept
+}
+
 /// `name` as a quoted identifier.
 pub fn ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
-}
-
-/// `text` as a quoted string.
-pub fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 /// Runs SQL statements with the server's client as root, given on standard input so no statement
@@ -284,7 +292,13 @@ pub fn sql(host: &dyn Host, statements: &str) -> Result<Vec<Vec<String>>> {
     } else {
         "mysql"
     };
-    let argv = [client, "--batch", "--skip-column-names"];
+    // The texts a rollback makes again (views, routines) are UTF-8 as the server gave them.
+    let argv = [
+        client,
+        "--default-character-set=utf8mb4",
+        "--batch",
+        "--skip-column-names",
+    ];
     let out = host
         .run(&argv, Some(statements.as_bytes()))
         .map_err(|e| LifecycleError::io(format!("run {client}"), e))?;
@@ -1061,7 +1075,6 @@ mod tests {
     #[test]
     fn the_database_client_batch_output_is_read_back_as_written() {
         assert_eq!(unescape_batch("a\\tb\\nc\\\\d"), "a\tb\nc\\d");
-        assert_eq!(literal("it's \\ ok"), "'it''s \\\\ ok'");
         assert_eq!(ident("a`b"), "`a``b`");
     }
 

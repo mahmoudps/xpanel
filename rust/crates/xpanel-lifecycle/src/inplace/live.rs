@@ -2,15 +2,22 @@
 //! ([`super::panels`]), the checks and the mapping report ([`super::checks`]), and the installer
 //! of the release `xpanel-ctl` runs from.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use xpanel_state::validate::{MAX_ACCOUNT_UID, MIN_ACCOUNT_UID};
 
 use super::model::{
     Account, Check, Detection, Host, Mapping, Notice, Panel, PanelFacts, Pass, Plan,
 };
 use super::panels::{self, stack};
-use super::parts::{Adoption, Parts, RunCtx};
-use super::system::{Packager, last_line, run, run_ok};
-use super::{checks, panels::glob_match};
+use super::parts::{Adoption, AdoptionJob, AdoptionList, Parts, RunCtx};
+use super::system::{
+    IDENTITY_FILES, Packager, exists, last_line, private_dir, run, run_ok, write_private,
+};
+use super::{checks, panels::glob_match, snapshot};
 use crate::error::{LifecycleError, Result};
 
 /// The parts of the release at `release` (the folder holding `rust/bin/xpanel-ctl` and
@@ -66,11 +73,160 @@ fn kept(package: &str) -> bool {
     stack::KEPT_PACKAGES.iter().any(|k| glob_match(k, package))
 }
 
-fn not_built() -> LifecycleError {
-    LifecycleError::prerequisite(
-        "INPLACE_ADOPTION_NOT_BUILT",
-        "the in-place adoption of accounts is not built into this release",
-    )
+/// The job of `account`: the reader run again into the account's work folder, the account's
+/// name and home here, the lowest number free as both its uid and gid, and what of its old uid
+/// lies outside the adopted trees.
+fn new_job(host: &dyn Host, run: &RunCtx, plan: &Plan, account: &Account) -> Result<AdoptionJob> {
+    let panel = plan.detection.panel;
+    let folder = AdoptionJob::folder(run, &account.user);
+    let read = folder.join("read");
+    private_dir(host, &folder)?;
+    private_dir(host, &read)?;
+    let answer = read.join("plan.json");
+    panels::run_reader(
+        host,
+        panel,
+        &reader_id(panel, account)?,
+        &host.path(&answer),
+    )?;
+    let user = account
+        .xpanel_user
+        .clone()
+        .unwrap_or_else(|| account.user.clone());
+    let home = account
+        .home_base
+        .as_deref()
+        .unwrap_or(Path::new("/home"))
+        .join(&user);
+    let id = free_id(host, run, plan, account)?;
+    // A dry run takes no snapshot, so it has no owner list to name the trees from.
+    let trees = match snapshot::account_uids(host, &[&account.user])?.first() {
+        Some(uid) if !run.dry_run => snapshot::owned_by(host, &run.snapshot, *uid)?,
+        _ => Vec::new(),
+    };
+    Ok(AdoptionJob {
+        plan: answer,
+        run: run.id.clone(),
+        panel,
+        account: account.user.clone(),
+        user,
+        uid: id,
+        gid: id,
+        home,
+        snapshot: run.snapshot.join("accounts").join(&account.user),
+        work: folder,
+        trees,
+    })
+}
+
+/// The name the reader knows `account` by: Plesk and CyberPanel name an account by its domain,
+/// the folder its home is.
+fn reader_id(panel: Panel, account: &Account) -> Result<String> {
+    if !matches!(panel, Panel::Plesk | Panel::Cyberpanel) {
+        return Ok(account.user.clone());
+    }
+    account
+        .home
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|d| xpanel_os::validate::is_domain_name(d))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            LifecycleError::prerequisite(
+                "INPLACE_ACCOUNT_UNREADABLE",
+                format!("the home of {} names no domain", account.user),
+            )
+        })
+}
+
+/// The lowest number of xPanel's account range that `/etc/passwd` holds as no uid and
+/// `/etc/group` as no gid, and that no account before this one in the plan was given (their jobs
+/// keep it). xPanel's state gives an account's group the account's own uid, so one number serves
+/// both.
+fn free_id(host: &dyn Host, run: &RunCtx, plan: &Plan, account: &Account) -> Result<u32> {
+    let mut taken = BTreeSet::new();
+    for file in &IDENTITY_FILES[..2] {
+        let text = fs::read_to_string(host.path(Path::new(file)))
+            .map_err(LifecycleError::io_with(format!("read {file}")))?;
+        taken.extend(
+            text.lines()
+                .filter_map(|l| l.split(':').nth(2)?.parse::<u32>().ok()),
+        );
+    }
+    for earlier in (plan.inventory.accounts.iter()).take_while(|a| a.user != account.user) {
+        if let Some(job) = read_job(host, run, &earlier.user)? {
+            taken.extend([job.uid, job.gid]);
+        }
+    }
+    (MIN_ACCOUNT_UID..=MAX_ACCOUNT_UID)
+        .find(|n| !taken.contains(n))
+        .ok_or_else(|| {
+            LifecycleError::prerequisite(
+                "INPLACE_NO_FREE_UID",
+                "no number of xPanel's account range is free as both a uid and a gid",
+            )
+        })
+}
+
+/// The job the stage wrote for `account`, when it wrote one.
+fn read_job(host: &dyn Host, run: &RunCtx, account: &str) -> Result<Option<AdoptionJob>> {
+    let path = AdoptionJob::path(run, account);
+    if !exists(host, &path) {
+        return Ok(None);
+    }
+    let bytes = fs::read(host.path(&path))
+        .map_err(LifecycleError::io_with(format!("read {}", path.display())))?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(LifecycleError::json_with("read the adoption's job"))
+}
+
+/// The job of `account`, a user name of the plan: it names a folder of the work folder.
+fn job_of(run: &RunCtx, account: &str) -> Result<PathBuf> {
+    if panels::valid_user(account) {
+        Ok(AdoptionJob::path(run, account))
+    } else {
+        Err(LifecycleError::prerequisite(
+            "INPLACE_INVALID_ADOPTION",
+            format!("{account} is not a user name of the plan"),
+        ))
+    }
+}
+
+/// Runs `xpanel-agent inplace-adopt <command> --job <job> [--change <change>]` and returns its
+/// answer; a refusal is the error, in the program's own words.
+fn adopt_program(
+    host: &dyn Host,
+    command: &str,
+    job: &Path,
+    change: Option<&str>,
+) -> Result<Value> {
+    let agent = panels::release_program("xpanel-agent");
+    let job = host.path(job);
+    let (agent, job) = (agent.to_string_lossy(), job.to_string_lossy());
+    let mut argv = vec![
+        agent.as_ref(),
+        "inplace-adopt",
+        command,
+        "--job",
+        job.as_ref(),
+    ];
+    if let Some(change) = change {
+        argv.extend(["--change", change]);
+    }
+    let o = run(host, &argv)?;
+    let answer: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+    if o.ok() && answer.is_object() && answer.get("error").is_none() {
+        return Ok(answer);
+    }
+    let why = answer["error"]["message"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| last_line(&o.stderr));
+    Err(LifecycleError::attention(
+        "INPLACE_ADOPTION_REFUSED",
+        format!("the adoption refused {command}: {why}"),
+    ))
 }
 
 impl Parts for Live {
@@ -176,23 +332,42 @@ impl Parts for Live {
         .map(|_| ())
     }
 
-    fn adoption(&self, _: &dyn Host, _: &RunCtx, _: &Plan, _: &Account) -> Result<Vec<Adoption>> {
-        Err(not_built())
+    /// Writes the account's job once (a resumed stage finds it and keeps its numbers), then asks
+    /// the adoption program for the change list.
+    fn adoption(
+        &self,
+        host: &dyn Host,
+        run: &RunCtx,
+        plan: &Plan,
+        account: &Account,
+    ) -> Result<AdoptionList> {
+        let job = job_of(run, &account.user)?;
+        if read_job(host, run, &account.user)?.is_none() {
+            let made = new_job(host, run, plan, account)?;
+            let bytes = serde_json::to_vec_pretty(&made)
+                .map_err(LifecycleError::json_with("write the adoption's job"))?;
+            write_private(&host.path(&job), &bytes)?;
+        }
+        serde_json::from_value(adopt_program(host, "list", &job, None)?)
+            .map_err(LifecycleError::json_with("read the adoption's change list"))
     }
 
     fn adopt(
         &self,
-        _: &dyn Host,
-        _: &RunCtx,
+        host: &dyn Host,
+        run: &RunCtx,
         _: &Plan,
-        _: &Account,
-        _: &Adoption,
+        account: &Account,
+        change: &Adoption,
     ) -> Result<Vec<Notice>> {
-        Err(not_built())
+        let job = job_of(run, &account.user)?;
+        let answer = adopt_program(host, "run", &job, Some(&change.name))?;
+        serde_json::from_value(answer["notices"].clone())
+            .map_err(LifecycleError::json_with("read the adoption's notices"))
     }
 
-    fn unadopt(&self, _: &dyn Host, _: &RunCtx, _: &str, _: &str) -> Result<()> {
-        Err(not_built())
+    fn unadopt(&self, host: &dyn Host, run: &RunCtx, account: &str, change: &str) -> Result<()> {
+        adopt_program(host, "undo", &job_of(run, account)?, Some(change)).map(|_| ())
     }
 }
 
@@ -335,5 +510,146 @@ mod tests {
             .expect_err("refused");
         assert_eq!(err.code(), "INPLACE_INSTALLER_REFUSED");
         assert!(err.to_string().contains("require --new-install"));
+    }
+
+    /// The value after `flag` in a call.
+    fn after<'a>(call: &'a [String], flag: &str) -> &'a str {
+        let at = call.iter().position(|a| a == flag).expect("the flag");
+        &call[at + 1]
+    }
+
+    #[test]
+    fn an_account_gets_the_lowest_number_free_in_passwd_group_and_the_earlier_jobs() {
+        let mut fx = Fixture::new();
+        fx.file(
+            "/etc/passwd",
+            "root:x:0:0::/root:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\n\
+             x:x:20000:20000::/home/x:/bin/sh\ny:x:20002:1::/home/y:/bin/sh\n",
+        )
+        .file("/etc/group", "root:x:0:\nbob:x:1001:\nz:x:20001:\n")
+        .file(
+            "/s/owners.tsv",
+            "T\t1001\t1001\t/home/bob\nU\t1001\t1001\t/var/spool/cron/crontabs/bob\n\
+             U\t1001\t1001\t/tmp/bob\nU\t1001\t1001\t/tmp/bob/sess\nU\t1000\t1000\t/var/mail/al\n",
+        );
+        let root = fx.root_path();
+        fx.answer_with(&["xpanel-agent", "inplace-read"], |call, _| {
+            std::fs::write(after(call, "--out"), "{}").expect("write the plan");
+            reply(0, "", "")
+        });
+        fx.answer_with(&["xpanel-agent", "inplace-adopt"], |call, _| {
+            let answer = match call[2].as_str() {
+                "list" => serde_json::json!({ "changes": [], "notices": [] }),
+                "run" => serde_json::json!({ "change": after(call, "--change"), "notices": [
+                    { "code": "mail-moved", "message": "1 mailbox moved" }
+                ] }),
+                _ => serde_json::json!({ "error": {
+                    "code": "conflict", "message": "uid 20004 is held by another user"
+                } }),
+            };
+            reply(i32::from(call[2] == "undo"), &answer.to_string(), "")
+        });
+        let mut run = ctx();
+        run.dry_run = false;
+        let mut p = plan("ubuntu", &[]);
+        let mut bob = crate::inplace::panels::fixture::account("bob");
+        bob.xpanel_user = Some("bob2".into());
+        bob.home_base = Some("/srv".into());
+        p.inventory.accounts = vec![crate::inplace::panels::fixture::account("al"), bob.clone()];
+        // An earlier account of the run was given 20003 already.
+        let earlier = AdoptionJob {
+            plan: "/w/accounts/al/read/plan.json".into(),
+            run: "r".into(),
+            panel: Panel::Cpanel,
+            account: "al".into(),
+            user: "al".into(),
+            uid: 20003,
+            gid: 20003,
+            home: "/home/al".into(),
+            snapshot: "/s/accounts/al".into(),
+            work: "/w/accounts/al".into(),
+            trees: Vec::new(),
+        };
+        fx.file(
+            "/w/accounts/al/job.json",
+            &serde_json::to_string(&earlier).expect("a job"),
+        );
+        let live = Live::new("/r".into());
+        let listed = live.adoption(&fx, &run, &p, &bob).expect("listed");
+        assert_eq!(listed, AdoptionList::default());
+        let job: AdoptionJob = serde_json::from_slice(
+            &std::fs::read(root.join("w/accounts/bob/job.json")).expect("the job"),
+        )
+        .expect("a job");
+        assert_eq!((job.uid, job.gid), (20004, 20004));
+        assert_eq!(
+            (job.user.as_str(), job.home.as_path()),
+            ("bob2", Path::new("/srv/bob2"))
+        );
+        assert_eq!(
+            job.trees,
+            [
+                PathBuf::from("/tmp/bob"),
+                PathBuf::from("/var/spool/cron/crontabs/bob")
+            ]
+        );
+        let reader = &fx.calls()[0];
+        assert_eq!(after(reader, "--account"), "bob");
+        assert_eq!(
+            after(reader, "--out"),
+            root.join("w/accounts/bob/read/plan.json").to_string_lossy()
+        );
+
+        // Listed again (a resumed stage), the job stays as it was: no second read, same number.
+        fx.file(
+            "/etc/passwd",
+            "root:x:0:0::/root:/bin/bash\nbob2:x:20004:20004::/srv/bob2:/bin/sh\n",
+        );
+        live.adoption(&fx, &run, &p, &bob).expect("listed again");
+        let reads = fx.calls().iter().filter(|c| c[1] == "inplace-read").count();
+        assert_eq!(reads, 1);
+        let again: AdoptionJob = serde_json::from_slice(
+            &std::fs::read(root.join("w/accounts/bob/job.json")).expect("the job"),
+        )
+        .expect("a job");
+        assert_eq!(again, job);
+
+        let change = Adoption {
+            name: "maildir info@a.test".into(),
+            undo: crate::inplace::model::Undo::None,
+        };
+        let notices = live.adopt(&fx, &run, &p, &bob, &change).expect("made");
+        assert_eq!(notices[0].code, "mail-moved");
+        let made = fx.calls().last().cloned().expect("a call");
+        assert_eq!(after(&made, "--change"), "maildir info@a.test");
+        assert_eq!(
+            after(&made, "--job"),
+            root.join("w/accounts/bob/job.json").to_string_lossy()
+        );
+        // The program's refusal is the error, in its words; a name that is no user is refused
+        // before any program runs.
+        let err = live
+            .unadopt(&fx, &run, "bob", "identity")
+            .expect_err("refused");
+        assert_eq!(err.code(), "INPLACE_ADOPTION_REFUSED");
+        assert!(
+            err.to_string()
+                .contains("uid 20004 is held by another user")
+        );
+        let calls = fx.calls().len();
+        assert!(live.unadopt(&fx, &run, "../al", "identity").is_err());
+        assert_eq!(fx.calls().len(), calls);
+    }
+
+    #[test]
+    fn no_number_is_left_when_the_range_is_taken() {
+        let fx = Fixture::new();
+        let passwd: String = (MIN_ACCOUNT_UID..=MAX_ACCOUNT_UID)
+            .map(|n| format!("u{n}:x:{n}:{n}::/home/u{n}:/bin/sh\n"))
+            .collect();
+        fx.file("/etc/passwd", &passwd).file("/etc/group", "");
+        let bob = crate::inplace::panels::fixture::account("bob");
+        let err = free_id(&fx, &ctx(), &plan("ubuntu", &[]), &bob).expect_err("none free");
+        assert_eq!(err.code(), "INPLACE_NO_FREE_UID");
     }
 }
