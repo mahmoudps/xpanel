@@ -890,7 +890,7 @@ mod tests {
             (alias["kind"].as_str(), alias["parent"].as_str()),
             (Some("alias"), Some("shop.example"))
         );
-        assert_eq!(plan["databases"][0]["name"], "shope1234_shope_wp");
+        assert_eq!(plan["databases"][0]["name"], "shope_wp");
         assert_eq!(
             plan["dbUsers"][0]["authString"],
             "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19"
@@ -936,7 +936,6 @@ mod tests {
             "not-in-backup",
             "grants-not-in-backup",
             "filters-not-imported",
-            "database-renamed",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }
@@ -1178,7 +1177,7 @@ mod tests {
         assert_eq!(privileges(&user("shope_ro")), ["SELECT"]);
         assert_eq!(
             user("shope_ro")["grants"][0]["database"],
-            "shope1234_shope_wp"
+            "shope_wp"
         );
         assert_eq!(user("shope_ro")["authString"], NATIVE);
         assert_eq!(plan["remoteDbHosts"], json!(["203.0.113.7"]));

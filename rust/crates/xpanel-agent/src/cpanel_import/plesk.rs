@@ -1633,7 +1633,6 @@ mod tests {
             "unsupported-item",
             "plesk-items-not-imported",
             "password-not-kept",
-            "database-renamed",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }

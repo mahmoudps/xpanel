@@ -231,6 +231,7 @@ mod tests {
             unmapped: Vec::new(),
             certificates: Vec::new(),
             dkim: BTreeMap::new(),
+            user_ini: Vec::new(),
         }
     }
 
