@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -296,6 +297,7 @@ impl Parts for Live {
                 subject: None,
             });
         }
+        database_admin(host, plan)?;
         let installer = self.installer();
         let out = run(host, &self.installer_argv(&installer, true, installer_args))?;
         if !out.ok() {
@@ -322,9 +324,19 @@ impl Parts for Live {
         &self,
         host: &dyn Host,
         _run: &RunCtx,
-        _plan: &Plan,
+        plan: &Plan,
         installer_args: &[String],
     ) -> Result<()> {
+        if let Some(sign_in) = database_admin(host, plan)?
+            && !exists(host, Path::new(DATABASE_ADMIN))
+        {
+            let file = host.path(Path::new(DATABASE_ADMIN));
+            let folder = file.parent().expect("the sign-in lies in a folder");
+            fs::create_dir_all(folder)
+                .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(0o755)))
+                .map_err(|e| LifecycleError::io(format!("make {}", folder.display()), e))?;
+            write_private(&file, &sign_in)?;
+        }
         let installer = self.installer();
         run_ok(
             host,
@@ -495,6 +507,80 @@ fn import_rows(data: &Value, account: &str) -> Result<Vec<Mapping>> {
         r.account = account.to_owned();
     }
     Ok(rows)
+}
+
+/// xPanel's administrator sign-in to its database server, as its installer reads it. The
+/// rollback removes it with the rest of `/etc/xpanel`.
+const DATABASE_ADMIN: &str = "/etc/xpanel/mariadb-admin.cnf";
+
+/// Client files that may sign root in to a kept database server: root's own, which cPanel,
+/// CyberPanel and HestiaCP write, then DirectAdmin's.
+const DATABASE_CLIENT_FILES: [&str; 2] = ["/root/.my.cnf", "/usr/local/directadmin/conf/my.cnf"];
+
+/// What the installer needs to take the database server the plan keeps: None when no server is
+/// kept or root signs in through the socket, as the installer then writes its own sign-in.
+/// Otherwise the sign-in of the first client file that signs root in over the socket, which the
+/// install writes as xPanel's before the installer runs. Nothing on the database server changes.
+fn database_admin(host: &dyn Host, plan: &Plan) -> Result<Option<Vec<u8>>> {
+    if plan.detection.database.is_none() {
+        return Ok(None);
+    }
+    let socket = match Packager::of(&plan.detection.os.id)? {
+        Packager::Apt => "/run/mysqld/mysqld.sock",
+        Packager::Dnf => "/var/lib/mysql/mysql.sock",
+    };
+    let client = if exists(host, Path::new("/usr/bin/mariadb")) {
+        "mariadb"
+    } else {
+        "mysql"
+    };
+    let socket_arg = format!("--socket={socket}");
+    let answers = |defaults: &str| {
+        let argv = [
+            client,
+            defaults,
+            "--protocol=SOCKET",
+            &socket_arg,
+            "--batch",
+            "--skip-column-names",
+            "--execute=SELECT @@socket",
+        ];
+        run(host, &argv)
+            .is_ok_and(|o| o.ok() && String::from_utf8_lossy(&o.stdout).trim() == socket)
+    };
+    if answers("--no-defaults") {
+        return Ok(None);
+    }
+    for file in DATABASE_CLIENT_FILES {
+        let Ok(text) = fs::read_to_string(host.path(Path::new(file))) else {
+            continue;
+        };
+        if !answers(&format!("--defaults-extra-file={file}")) {
+            continue;
+        }
+        let mut sign_in = String::from("[client]\n");
+        let mut section = String::new();
+        for line in text.lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = name.trim().to_ascii_lowercase();
+            } else if section == "client"
+                && line
+                    .split('=')
+                    .next()
+                    .map(|k| k.trim().to_ascii_lowercase())
+                    .is_some_and(|k| matches!(k.as_str(), "user" | "password" | "pass"))
+            {
+                sign_in.push_str(line);
+                sign_in.push('\n');
+            }
+        }
+        sign_in.push_str(&format!("protocol=SOCKET\nsocket={socket}\n"));
+        return Ok(Some(sign_in.into_bytes()));
+    }
+    Err(LifecycleError::prerequisite(
+        "INPLACE_DATABASE_ADMIN",
+        "xPanel cannot sign in to the database server it keeps: root does not sign in through its socket, and no client file of root or the panel signs it in",
+    ))
 }
 
 #[cfg(test)]
@@ -937,5 +1023,102 @@ mod tests {
         let bob = crate::inplace::panels::fixture::account("bob");
         let err = free_id(&fx, &ctx(), &plan("ubuntu", &[]), &bob).expect_err("none free");
         assert_eq!(err.code(), "INPLACE_NO_FREE_UID");
+    }
+
+    fn kept_database(os: &str) -> Plan {
+        let mut p = plan(os, &[]);
+        p.detection.database = Some(crate::inplace::model::DatabaseServer {
+            engine: "mariadb".into(),
+            version: "12.3.4".into(),
+            package: "mariadb-server".into(),
+            source: Some("/etc/apt/sources.list.d/mariadb.list".into()),
+        });
+        p
+    }
+
+    /// Answers `mariadb ... SELECT @@socket` with the socket for the sign-ins in `signs_in`.
+    fn database(fx: &mut Fixture, socket: &'static str, signs_in: &'static [&'static str]) {
+        fx.file("/usr/bin/mariadb", "");
+        fx.answer_with(&["mariadb"], move |args, _| {
+            if signs_in.contains(&args[1].as_str()) {
+                reply(0, &format!("{socket}\n"), "")
+            } else {
+                reply(
+                    1,
+                    "",
+                    "ERROR 1045 (28000): Access denied for user 'root'@'localhost'",
+                )
+            }
+        });
+    }
+
+    #[test]
+    fn a_kept_database_server_root_signs_in_to_by_its_own_file_gets_that_sign_in_before_the_installer()
+     {
+        let mut fx = Fixture::new();
+        database(
+            &mut fx,
+            "/run/mysqld/mysqld.sock",
+            &["--defaults-extra-file=/root/.my.cnf"],
+        );
+        fx.file(
+            "/root/.my.cnf",
+            "[mysql]\nprompt=x\n[client]\nuser=root\npassword='s3cr=t'\nhost=localhost\n",
+        );
+        fx.answer(&["bash"], "");
+        let live = Live::new("/r".into());
+        let p = kept_database("ubuntu");
+        live.install(&fx, &ctx(), &p, &[]).expect("install");
+        let file = fx.path(Path::new(DATABASE_ADMIN));
+        assert_eq!(
+            fs::read_to_string(&file).expect("sign-in"),
+            "[client]\nuser=root\npassword='s3cr=t'\nprotocol=SOCKET\nsocket=/run/mysqld/mysqld.sock\n"
+        );
+        assert_eq!(
+            fs::metadata(&file).expect("mode").permissions().mode() & 0o777,
+            0o600
+        );
+        let calls = fx.calls();
+        assert_eq!(
+            calls.last().expect("installer")[0],
+            "bash",
+            "the installer runs after"
+        );
+        assert!(
+            calls.iter().all(|c| !c.iter().any(|a| a.contains("s3cr"))),
+            "no password in a command"
+        );
+        // A second install finds the file and leaves it.
+        fs::write(&file, "kept").expect("mark");
+        live.install(&fx, &ctx(), &p, &[]).expect("again");
+        assert_eq!(fs::read_to_string(&file).expect("kept"), "kept");
+    }
+
+    #[test]
+    fn root_on_the_socket_or_no_kept_server_writes_no_sign_in_and_none_refuses_the_stage() {
+        let mut fx = Fixture::new();
+        database(&mut fx, "/var/lib/mysql/mysql.sock", &["--no-defaults"]);
+        assert_eq!(
+            database_admin(&fx, &kept_database("rocky")).expect("socket"),
+            None
+        );
+        assert_eq!(
+            database_admin(&fx, &plan("rocky", &[])).expect("no server"),
+            None
+        );
+
+        let mut fx = Fixture::new();
+        database(&mut fx, "/run/mysqld/mysqld.sock", &[]);
+        fx.file("/root/.my.cnf", "[client]\nuser=root\npassword=wrong\n");
+        fx.answer(&["apt-get", "-s"], "");
+        let err = Live::new("/r".into())
+            .stage(&fx, &ctx(), &kept_database("ubuntu"), &[])
+            .expect_err("no sign-in");
+        assert_eq!(err.code(), "INPLACE_DATABASE_ADMIN");
+        assert!(
+            !fx.calls().iter().any(|c| c[0] == "bash"),
+            "the installer's dry run does not run"
+        );
+        assert!(!fx.path(Path::new(DATABASE_ADMIN)).exists());
     }
 }

@@ -1391,7 +1391,11 @@ once. `status`, `plan` and `detect` take no lock.
   therefore never downgrades the database server: it keeps the newer server and the old panel connects to it, and
   the plan says so. Another engine (MySQL 8, whose data folder MariaDB cannot open) is a refusal that names the
   server-to-server move, which needs no room on this server. Database users keep their hashes and plugins when
-  xPanel can set them again (native and `ed25519`, 18.4.2).
+  xPanel can set them again (native and `ed25519`, 18.4.2). xPanel signs in to the kept server as its
+  administrator: when root does not sign in through the socket (cPanel, CyberPanel and HestiaCP give root a
+  password in `/root/.my.cnf`), the stage checks that root's own client file, or DirectAdmin's, signs in over the
+  socket, and the install writes that sign-in to `/etc/xpanel/mariadb-admin.cnf` (0600) before the installer runs;
+  nothing on the database server changes. Neither signing in is a refusal (`INPLACE_DATABASE_ADMIN`).
 - **Passwords** stay as their hashes where `HashScheme::kept`; every other one is named and set again. Plesk stores
   mailbox passwords only encrypted with the server's key (no hash on disk), so they fall in the second group unless
   the owner decides otherwise (IN-PLACE-RESTRUCTURE.md, G11).
