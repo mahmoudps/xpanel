@@ -103,11 +103,12 @@ check_platform() {
     esac
   done < <(grep -E '^(ID|VERSION_ID)=' "$OS_RELEASE_FILE" || true)
   case "$id" in
-    ubuntu) [[ "$version" == 22.04 || "$version" == 24.04 ]] && OS_FAMILY=debian ;;
+    ubuntu) [[ "$version" == 22.04 || "$version" == 24.04 || "$version" == 26.04 ]] && OS_FAMILY=debian ;;
+    debian) [[ "$version" == 12 || "$version" == 13 ]] && OS_FAMILY=debian ;;
     almalinux|rocky|centos) [[ "${version%%.*}" == 9 || "${version%%.*}" == 10 ]] && OS_FAMILY=rhel ;;
   esac
   [[ -n "${OS_FAMILY:-}" ]] \
-    || die "xPanel installs on Ubuntu 22.04 or 24.04, or AlmaLinux, Rocky Linux or CentOS Stream 9 or 10; this server is ${id:-unknown} ${version:-unknown}."
+    || die "xPanel installs on Ubuntu 22.04, 24.04 or 26.04, Debian 12 or 13, or AlmaLinux, Rocky Linux or CentOS Stream 9 or 10; this server is ${id:-unknown} ${version:-unknown}."
 }
 
 ensure_tools() {

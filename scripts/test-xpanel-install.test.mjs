@@ -167,7 +167,7 @@ test('the script accepts exactly the systems install.sh installs on', linux, (t)
   const systems = [
     ['ubuntu', '20.04'], ['ubuntu', '22.04'], ['ubuntu', '24.04'], ['ubuntu', '26.04'],
     ['rocky', '8.10'], ['rocky', '9.5'], ['rocky', '10.0'], ['almalinux', '9.4'], ['almalinux', '10'],
-    ['centos', '9'], ['centos', '10'], ['debian', '12'], ['fedora', '41'],
+    ['centos', '9'], ['centos', '10'], ['debian', '11'], ['debian', '12'], ['debian', '13'], ['fedora', '41'],
   ]
   for (const [id, version] of systems) {
     const file = join(dir, `${id}-${version}`)

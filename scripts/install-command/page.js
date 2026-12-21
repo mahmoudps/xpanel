@@ -49,8 +49,8 @@ function applyLocale() {
   for (const element of document.querySelectorAll('[data-i18n]')) render(element, element.dataset.i18n)
   byId('language').lang = locale === 'ar' ? 'en' : 'ar'
   fillSelect(byId('engine'), PAGE.model.engines.map(({ engine }) => [engine, message(`web.engines.${engine}`)]))
-  fillSelect(byId('php'), PAGE.model.phpVersions.map(({ version, ubuntuOnly }) =>
-    [version, ubuntuOnly ? message('web.ubuntuOnly').replace('{version}', version) : version]))
+  fillSelect(byId('php'), PAGE.model.phpVersions.map(({ version, aptOnly }) =>
+    [version, aptOnly ? message('web.aptOnly').replace('{version}', version) : version]))
   update()
 }
 
@@ -96,6 +96,7 @@ async function copy(button) {
 
 byId('engine').dataset.default = PAGE.defaults.engine
 byId('php').dataset.default = PAGE.defaults.php
+byId('php-hint').dataset.own = PAGE.model.ownPhp
 byId('options').addEventListener('input', update)
 byId('options').addEventListener('change', update)
 byId('options').addEventListener('submit', (event) => event.preventDefault())

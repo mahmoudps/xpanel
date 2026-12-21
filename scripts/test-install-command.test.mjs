@@ -83,12 +83,30 @@ test('install.sh installs each PHP version the page offers on the systems the pa
   const dir = mkdtempSync(join(tmpdir(), 'install-command-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(join(dir, 'ubuntu'), 'ID=ubuntu\nVERSION_ID="24.04"\n')
+  writeFileSync(join(dir, 'debian'), 'ID=debian\nVERSION_ID="12"\n')
+  writeFileSync(join(dir, 'resolute'), 'ID=ubuntu\nVERSION_ID="26.04"\n')
   writeFileSync(join(dir, 'rocky'), 'ID=rocky\nVERSION_ID="9.5"\n')
   const status = (system, php) => spawnSync('bash', [installer, '--dry-run', `--os-release=${join(dir, system)}`, `--php=${php}`]).status
-  for (const { version, ubuntuOnly } of model.phpVersions) {
+  for (const { version, aptOnly } of model.phpVersions) {
     assert.equal(status('ubuntu', version), 0, `ubuntu ${version}`)
-    assert.equal(status('rocky', version), ubuntuOnly ? 1 : 0, `rocky ${version}`)
+    assert.equal(status('debian', version), 0, `debian ${version}`)
+    assert.equal(status('rocky', version), aptOnly ? 1 : 0, `rocky ${version}`)
+    assert.equal(status('resolute', version), version === model.ownPhp ? 0 : 1, `ubuntu 26.04 ${version}`)
   }
+})
+
+test('install.sh refuses mail on the systems the page names as having none yet', linux, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'install-command-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const mail = (id, version) => {
+    const file = join(dir, `${id}-${version}`)
+    writeFileSync(file, `ID=${id}\nVERSION_ID="${version}"\n`)
+    return spawnSync('bash', [installer, '--dry-run', `--os-release=${file}`, '--with-mail']).status
+  }
+  assert.notEqual(mail('ubuntu', '26.04'), 0)
+  assert.notEqual(mail('debian', '13'), 0)
+  assert.equal(mail('ubuntu', '24.04'), 0)
+  assert.equal(mail('debian', '12'), 0)
 })
 
 test('the options of a built command pass xpanel-install.sh and the dry run of install.sh', linux, (t) => {

@@ -9,12 +9,12 @@ from the options an operator picks. Section 6 lists what the release publisher s
   its options: `--new-install` or `--resume-prepared` (live provisioning), `--migrate-in-place` with
   `--cleanup-after-verify` and `--no-auto-rollback` (the in-place engine, `SERVER-MIGRATION.md` section 18),
   `--dry-run`, `--engine=apache` and `--apache-mpm=itk` (the only accepted pair), `--php=` (one version for the default
-  pool; 5.6 to 7.3 on Ubuntu only, 7.4 to 8.6 everywhere, default 8.3), `--with-mail`, `--with-dns --dns-address=`,
+  pool; 5.6 to 8.6 on Ubuntu 22.04 and 24.04 and Debian, 7.4 to 8.6 on Enterprise Linux, only its own 8.5 on Ubuntu 26.04, default 8.3), `--with-mail`, `--with-dns --dns-address=`,
   `--with-ftp`, `--with-mariadb`, `--with-modsecurity`, the management TLS options (`--management-hostname=`,
   `--management-address=` repeated, `--acme-email=`, `--accept-acme-terms`), the release inputs (`--artifact=`,
   `--artifact-sha256=`, `--release-keys-file=`, `--release-trust-file=`, `--signing-key=`, `--key-id=`) and three
   internal ones (`--kernel-snapshot=`, `--os-release=`, `--el-source-build=`).
-- **Systems.** Ubuntu 22.04 and 24.04; AlmaLinux, Rocky Linux and CentOS Stream 9 and 10. Releases are built for
+- **Systems.** Ubuntu 22.04, 24.04 and 26.04; Debian 12 and 13; AlmaLinux, Rocky Linux and CentOS Stream 9 and 10. Releases are built for
   x86_64 only (`linux-x64`, glibc 2.34 floor, `scripts/build-release-binaries.sh`).
 - **A release** (`xpanel-ctl release package`, `rust/crates/xpanel-lifecycle/src/release.rs`) is two files:
   `xpanel-release-X.Y.Z.tar.gz`, which holds `rust/bin/*`, `apps/ui/dist/`, `deploy/systemd/`, the
@@ -97,7 +97,7 @@ and without either it stops with "publishes no archive key; pass --archive-key=F
 
 ### 3.4 The generator
 
-- **Model.** `scripts/install-command.mjs` reads the option names, the PHP versions (and which are Ubuntu only), the
+- **Model.** `scripts/install-command.mjs` reads the option names, the PHP versions (which Enterprise Linux builds, and the one Ubuntu 26.04 has), the
   default PHP version and the accepted engine straight from `install.sh`, and the bootstrap's options from
   `xpanel-install.sh`.
 - **Drift guard.** `scripts/test-install-command.test.mjs` fails when an option of `install.sh` is neither offered,

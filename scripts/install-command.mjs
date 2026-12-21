@@ -61,17 +61,22 @@ export function parserOptions(source) {
 export function readInstallerModel(root = ROOT) {
   const installer = readFileSync(join(root, 'scripts/install.sh'), 'utf8')
   const bootstrap = readFileSync(join(root, 'scripts/xpanel-install.sh'), 'utf8')
-  const php = installer.match(/case "\$PHP_VERSION" in\n\s+([\d.|]+)\)\n\s+if \[\[ "\$OS_FAMILY" != "debian" \]\]; then[\s\S]*?\n\s+([\d.|]+)\) ;;/)
+  const php = installer.match(/case "\$PHP_VERSION" in\n\s+([\d.|]+)\)\n/)
+  const remi = installer.match(/^\s+remi\) PHP_BUILT=\(([\d. ]+)\) ;;$/m)
+  const ownPhp = installer.match(/PHP_SOURCE=distribution PHP_DEFAULT=([\d.]+)/)
   const engine = installer.match(/\[\[ "\$ENGINE" == "([a-z]+)" && "\$APACHE_MPM" == "([a-z]+)" \]\] \|\| die/)
-  const defaultPhp = installer.match(/^PHP_VERSION="([\d.]+)"$/m)
+  const defaultPhp = installer.match(/^PHP_DEFAULT="([\d.]+)"$/m)
   const defaultEngine = installer.match(/^ENGINE="([a-z]+)"$/m)
-  if (!php || !engine || !defaultPhp || !defaultEngine) throw new Error('scripts/install.sh no longer reads as the generator expects')
-  const ubuntuOnly = php[1].split('|')
+  if (!php || !remi || !ownPhp || !engine || !defaultPhp || !defaultEngine) throw new Error('scripts/install.sh no longer reads as the generator expects')
+  const enterpriseLinux = remi[1].split(' ')
   return {
     releasesUrl: RELEASES_URL,
     installerOptions: parserOptions(installer),
     bootstrapOptions: parserOptions(bootstrap),
-    phpVersions: [...ubuntuOnly, ...php[2].split('|')].map((version) => ({ version, ubuntuOnly: ubuntuOnly.includes(version) })),
+    // Ubuntu 22.04 and 24.04 and Debian build every version; Enterprise Linux builds the Remi ones;
+    // Ubuntu 26.04 has only its own.
+    phpVersions: php[1].split('|').map((version) => ({ version, aptOnly: !enterpriseLinux.includes(version) })),
+    ownPhp: ownPhp[1],
     defaultPhp: defaultPhp[1],
     engines: [{ engine: engine[1], mpm: engine[2] }],
     defaultEngine: defaultEngine[1],

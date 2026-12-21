@@ -126,7 +126,7 @@ footer p { margin: 0; max-inline-size: 72ch; }
       <fieldset>
         <legend data-i18n="services.legend">Services</legend>
         <div class="grid grid-2">
-          <div class="choice"><input type="checkbox" id="mail"><label for="mail" data-i18n="services.mail">Mail</label></div>
+          <div class="choice"><input type="checkbox" id="mail" aria-describedby="mail-hint"><label for="mail" data-i18n="services.mail">Mail</label><p class="hint" id="mail-hint" data-i18n="services.mailHint">Not on every system yet.</p></div>
           <div class="choice"><input type="checkbox" id="ftp"><label for="ftp" data-i18n="services.ftp">FTP</label></div>
           <div class="choice"><input type="checkbox" id="mariadb"><label for="mariadb" data-i18n="services.mariadb">MariaDB</label></div>
           <div class="choice"><input type="checkbox" id="modsecurity"><label for="modsecurity" data-i18n="services.modsecurity">ModSecurity</label></div>

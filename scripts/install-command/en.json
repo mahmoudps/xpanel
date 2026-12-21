@@ -24,12 +24,13 @@
       "apache": "Apache with mpm-itk behind nginx"
     },
     "php": "PHP version of the default pool",
-    "phpHint": "Add more versions later in xWHM, under Software, PHP.",
-    "ubuntuOnly": "{version} (Ubuntu only)"
+    "phpHint": "Ubuntu 26.04 has only its own PHP {own}. Add more versions later in xWHM, under Software, PHP.",
+    "aptOnly": "{version} (Ubuntu and Debian only)"
   },
   "services": {
     "legend": "Services",
     "mail": "Mail: Postfix, Dovecot and OpenDKIM",
+    "mailHint": "Not yet on Ubuntu 26.04 or Debian 13.",
     "ftp": "FTP: Pure-FTPd",
     "mariadb": "MariaDB",
     "modsecurity": "ModSecurity web application firewall",
