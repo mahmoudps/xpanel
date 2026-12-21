@@ -8,7 +8,7 @@ This guide describes the Pure-Rust installer contract of this source revision: `
 
 | Requirement | Detail |
 |---|---|
-| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9. These are the five qualification profiles. The installer also accepts Ubuntu 26.04 LTS, Debian 12, Debian 13 and the Enterprise Linux 10 package plans. They are not qualification profiles until a real install on a lab guest proves them. Their package names were checked against each release's package index on 2026-12-21. |
+| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12, Debian 13, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9. These are the qualification profiles. Ubuntu 26.04, Debian 12 and Debian 13 joined them on 2026-12-21: release 0.1.902 installed on a fresh lab guest of each and passed the release probes, with mail on Debian 12. The installer also accepts the Enterprise Linux 10 package plans, which are not qualification profiles until a real install on a lab guest proves them. |
 | Mail on newer systems | Ubuntu 26.04 and Debian 13 ship Dovecot 2.4. Its configuration language differs from Dovecot 2.3, and xPanel writes only the 2.3 form. The installer therefore refuses `--with-mail` on these two systems, and the panel offers no mail feature there. |
 | Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP or CyberPanel is converted with [CONVERT.md](CONVERT.md) instead. |
 | cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. |
