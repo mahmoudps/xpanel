@@ -2,7 +2,37 @@
 
 This guide describes the Pure-Rust installer contract of this source revision: `scripts/install.sh` and `rust/bin/xpanel-ctl` (`rust/crates/xpanel-lifecycle`).
 
-> **No public release exists yet.** Installation needs a signed release archive (`rust/bin/*` + `apps/ui/dist/` + `deploy/systemd/`) and its trust material from the release publisher. This repository does not publish a download location, and the installer requires **zero** Node.js, pnpm, or C compiler on target production hosts. xPanel is prelaunch: install it only on a fresh server dedicated to it. See [status](STATUS.md).
+> **No public release exists yet.** The command below works once the publisher publishes a signed GitHub release. The installer requires **zero** Node.js, pnpm, or C compiler on target production hosts. xPanel is prelaunch: install it only on a fresh server dedicated to it. See [status](STATUS.md).
+
+## Quick install
+
+Check the host first ([step 1](#1-check-the-host)) and point the DNS names at it ([step 2](#2-plan-dns-and-the-firewall)). Then run, as root on the server:
+
+```sh
+curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
+```
+
+Drop `--dry-run` to install. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. To convert a server that runs another panel, or none, add `--migrate-in-place` instead.
+
+`xpanel-install.sh` stops at the first problem. It:
+
+1. refuses unless it runs as root on x86_64 with a supported system;
+2. resolves the release once (the newest, or `--version=X.Y.Z`) and downloads it over HTTPS from that release's own address into `/root/xpanel-release/X.Y.Z`;
+3. checks the archive's SHA-256 against the signed publisher manifest and the manifest's Ed25519 signature against the publisher keys pinned in the script, before it extracts or runs anything;
+4. runs that release's `scripts/install.sh` with `--new-install`, the verified release inputs of [step 3](#3-prepare-the-release-inputs) and your options. The installer verifies the release again before it changes the host.
+
+When a release publishes no archive key, pass the key file you received from the publisher with `--archive-key=/root/xpanel-trust/archive.key`.
+
+To read the script before it runs, download it, check it against the release's checksums, then run it:
+
+```sh
+curl -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh
+curl -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+sudo bash xpanel-install.sh --dry-run
+```
+
+Steps 3 to 5 below describe the same installation by hand, from release files you already hold.
 
 ## 1. Check the host
 
@@ -213,6 +243,7 @@ Installation does not qualify the host. Native qualification of a release is a s
 
 | Path | Contents |
 |---|---|
+| `/root/xpanel-release/<version>` | The release `xpanel-install.sh` downloaded and verified: archive, publisher manifest, publisher keys, archive key and the extracted copy it ran the installer from |
 | `/opt/xpanel/releases/<version>`, `/opt/xpanel/current` | Installed releases (`rust/bin/*`, `apps/ui/dist/`, `deploy/systemd/`) and the active release link |
 | `/opt/xpanel/bin` | `xpanel-ctl`, `xuapi`, `xwhmapi`, `xpanel-account-files` (`.sha256`), `xpanel-terminal-pty` (`.sha256`) |
 | `/usr/local/sbin/xpanel-sieve-execute/`, `/usr/local/sbin/xpanel-host-task` | Confined Rust host programs (`xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`) |

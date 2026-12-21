@@ -1,0 +1,125 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import {
+  BOOTSTRAP_OFFERED, LEFT_OUT, OFFERED, PAGE_PATH, SUPPLIED,
+  buildCommand, choicesFromArgs, defaultChoices, readInstallerModel, renderPage,
+} from './install-command.mjs'
+import { checkCatalogPair, flattenLocaleMessages } from './i18n-catalog.mjs'
+
+const installer = fileURLToPath(new URL('./install.sh', import.meta.url))
+const bootstrap = fileURLToPath(new URL('./xpanel-install.sh', import.meta.url))
+const pageSource = fileURLToPath(new URL('./install-command/', import.meta.url))
+const linux = { skip: process.platform !== 'linux' }
+const model = readInstallerModel()
+const flag = (arg) => (arg.includes('=') ? arg.slice(0, arg.indexOf('=') + 1) : arg)
+
+test('every option of install.sh is offered, supplied by xpanel-install.sh or left out with a reason', () => {
+  const classified = [...OFFERED, ...SUPPLIED, ...Object.keys(LEFT_OUT)]
+  assert.equal(new Set(classified).size, classified.length, 'an option is classified twice')
+  assert.deepEqual([...classified].sort(), model.installerOptions)
+})
+
+test('xpanel-install.sh refuses exactly the options it supplies, and the page offers its own', () => {
+  const passed = ['--migrate-in-place', '--resume-prepared']
+  assert.deepEqual([...SUPPLIED, ...BOOTSTRAP_OFFERED, '--help', ...passed].sort(), model.bootstrapOptions)
+})
+
+const full = [
+  '--migrate-in-place', '--cleanup-after-verify', '--no-auto-rollback', '--dry-run', '--php=7.4', '--with-mail',
+  '--with-dns', '--dns-address=192.0.2.10', '--with-ftp', '--with-mariadb', '--with-modsecurity',
+  '--management-hostname=panel.example.com', '--management-address=192.0.2.10', '--management-address=2001:db8::10',
+  '--acme-email=hostmaster@example.com', '--accept-acme-terms', '--version=0.1.214', '--archive-key=/root/xpanel-trust/archive.key',
+]
+
+test('the generator builds every option it offers, and reads back what it prints', () => {
+  const built = buildCommand(model, choicesFromArgs(model, full))
+  assert.deepEqual(built.errors, [])
+  assert.deepEqual(built.args, full)
+  const flags = new Set(built.args.map(flag))
+  for (const option of [...OFFERED, ...BOOTSTRAP_OFFERED]) {
+    // The engine and PHP version are left out at their defaults; apache is the only engine today.
+    if (option === '--engine=') continue
+    assert.ok(flags.has(option), `${option} is offered but never built`)
+  }
+  assert.deepEqual(model.engines, [{ engine: model.defaultEngine, mpm: 'itk' }])
+  assert.throws(() => choicesFromArgs(model, ['--kernel-snapshot=20260101T000000Z']), /not an option of the install command/)
+})
+
+test('the default command is the shortest one, from the latest release', () => {
+  const built = buildCommand(model, defaultChoices(model))
+  assert.equal(built.oneLine, 'curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash')
+  assert.deepEqual(built.steps, [
+    'curl -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh',
+    'curl -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/SHA256SUMS',
+    'sha256sum --check --ignore-missing SHA256SUMS',
+    'sudo bash xpanel-install.sh',
+  ])
+  const pinned = buildCommand(model, { ...defaultChoices(model), version: '0.1.214', dryRun: true })
+  assert.equal(pinned.oneLine, 'curl -fsSL https://github.com/mahmoudps/xpanel/releases/download/v0.1.214/xpanel-install.sh | sudo bash -s -- --dry-run --version=0.1.214')
+})
+
+test('a value the shell would read as more than one word is refused, never quoted into the command', () => {
+  const hostile = ['panel.example.com; reboot', '$(id)', '`id`', "a'b", 'panel example.com', '192.0.2.1 && id', '../root']
+  for (const value of hostile) {
+    const choices = {
+      ...defaultChoices(model), dns: true, dnsAddress: value, tls: true, hostname: value, addresses: value,
+      acmeEmail: value, acceptAcmeTerms: true, version: value, archiveKey: value,
+    }
+    const built = buildCommand(model, choices)
+    assert.deepEqual(built.errors, ['dnsAddress', 'hostname', 'addresses', 'acmeEmail', 'version', 'archiveKey'], value)
+    assert.ok(built.args.every((arg) => /^--[a-z-]+(=[A-Za-z0-9@%+:,./_-]+)?$/.test(arg)), built.args.join(' '))
+  }
+  const missing = buildCommand(model, { ...defaultChoices(model), tls: true, dns: true })
+  assert.deepEqual(missing.errors, ['dnsAddress', 'hostname', 'addresses', 'acmeEmail', 'acceptAcmeTerms'])
+  assert.deepEqual(buildCommand(model, { ...defaultChoices(model), php: '9.0' }).errors, ['php'])
+})
+
+test('install.sh installs each PHP version the page offers on the systems the page names', linux, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'install-command-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'ubuntu'), 'ID=ubuntu\nVERSION_ID="24.04"\n')
+  writeFileSync(join(dir, 'rocky'), 'ID=rocky\nVERSION_ID="9.5"\n')
+  const status = (system, php) => spawnSync('bash', [installer, '--dry-run', `--os-release=${join(dir, system)}`, `--php=${php}`]).status
+  for (const { version, ubuntuOnly } of model.phpVersions) {
+    assert.equal(status('ubuntu', version), 0, `ubuntu ${version}`)
+    assert.equal(status('rocky', version), ubuntuOnly ? 1 : 0, `rocky ${version}`)
+  }
+})
+
+test('the options of a built command pass xpanel-install.sh and the dry run of install.sh', linux, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'install-command-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'os-release'), 'ID=ubuntu\nVERSION_ID="24.04"\n')
+  const fresh = full.filter((arg) => !['--migrate-in-place', '--cleanup-after-verify', '--no-auto-rollback'].includes(arg))
+  const { args } = buildCommand(model, choicesFromArgs(model, fresh))
+  const parsed = spawnSync('bash', ['-c', 'source "$1"; shift; parse_options "$@"; printf "%s\\n" "${INSTALL_MODE[@]}" "${INSTALL_ARGS[@]}"', 'bash', bootstrap, ...args], { encoding: 'utf8' })
+  assert.equal(parsed.status, 0, parsed.stderr)
+  const handed = parsed.stdout.trim().split('\n')
+  assert.deepEqual(handed, ['--new-install', ...args.filter((arg) => !BOOTSTRAP_OFFERED.includes(flag(arg)))])
+  const run = spawnSync('bash', [installer, `--os-release=${join(dir, 'os-release')}`, ...handed], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  assert.match(run.stdout, /Package List/)
+})
+
+test('the page is the one the generator writes', () => {
+  assert.equal(readFileSync(PAGE_PATH, 'utf8'), renderPage(), 'run node scripts/install-command.mjs page')
+})
+
+test('the page catalogs pass the catalog checks and hold exactly the keys the page uses', () => {
+  const read = (locale) => flattenLocaleMessages(JSON.parse(readFileSync(join(pageSource, `${locale}.json`), 'utf8')))
+  const en = read('en')
+  assert.deepEqual(checkCatalogPair(en, read('ar')), [])
+  const template = readFileSync(join(pageSource, 'template.html'), 'utf8')
+  const script = readFileSync(join(pageSource, 'page.js'), 'utf8')
+  const used = new Set([
+    ...[...template.matchAll(/data-i18n="([a-zA-Z.]+)"/g)].map((m) => m[1]),
+    ...[...script.matchAll(/(?:message|render)\([^'`)]*'([a-zA-Z.]+)'\)/g)].map((m) => m[1]),
+    ...model.engines.map(({ engine }) => `web.engines.${engine}`),
+  ])
+  assert.deepEqual([...used].sort(), Object.keys(en).sort())
+})

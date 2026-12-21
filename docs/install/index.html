@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Build the one-line command that installs xPanel from its signed GitHub release.">
+<title>Install xPanel</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #F4F6FA;
+  --surface: #FFFFFF;
+  --subtle: #F8FAFC;
+  --sunken: #EEF2F6;
+  --text: #0B1220;
+  --text-2: #334155;
+  --muted: #526074;
+  --line: #E2E8F0;
+  --line-strong: #64748B;
+  --focus: #0A6A5F;
+  --accent: #0A6A5F;
+  --accent-fill: #0A6A5F;
+  --accent-fill-hover: #075249;
+  --accent-soft: #E1F2EE;
+  --accent-line: #9BD2C6;
+  --on-accent: #FFFFFF;
+  --ok: #047857;
+  --ok-soft: #ECFDF5;
+  --ok-line: #A7F3D0;
+  --warn: #9A4506;
+  --warn-soft: #FFFBEB;
+  --warn-line: #FDE68A;
+  --bad: #B91C1C;
+  --bad-fill: #B91C1C;
+  --bad-soft: #FEF2F2;
+  --bad-line: #FECACA;
+  --info: #1A51C2;
+  --info-soft: #EFF5FF;
+  --info-line: #BFDBFE;
+  --code: #0B1220;
+  --code-text: #E2E8F0;
+  --code-muted: #94A3B8;
+  --chart-2: #B45309;
+  --font-en: 'IBM Plex Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-ar: 'IBM Plex Sans Arabic', 'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'IBM Plex Sans Arabic', ui-monospace, Consolas, 'Liberation Mono', sans-serif;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --target: 44px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #090D16;
+    --surface: #111827;
+    --subtle: #161F31;
+    --sunken: #0D1321;
+    --text: #F1F5F9;
+    --text-2: #CBD5E1;
+    --muted: #94A3B8;
+    --line: #1E293B;
+    --line-strong: #64748B;
+    --focus: #4FE0C2;
+    --accent: #4FE0C2;
+    --accent-fill: #0D7369;
+    --accent-fill-hover: #0A5D55;
+    --accent-soft: rgba(79, 224, 194, 0.14);
+    --accent-line: rgba(79, 224, 194, 0.34);
+    --on-accent: #FFFFFF;
+    --ok: #34D399;
+    --ok-soft: rgba(52, 211, 153, 0.14);
+    --ok-line: rgba(52, 211, 153, 0.34);
+    --warn: #FBBF24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --warn-line: rgba(251, 191, 36, 0.34);
+    --bad: #F87171;
+    --bad-fill: #B91C1C;
+    --bad-soft: rgba(248, 113, 113, 0.14);
+    --bad-line: rgba(248, 113, 113, 0.34);
+    --info: #7EB0FF;
+    --info-soft: rgba(126, 176, 255, 0.14);
+    --info-line: rgba(126, 176, 255, 0.32);
+    --code: #060A12;
+    --code-text: #E2E8F0;
+    --code-muted: #94A3B8;
+    --chart-2: #2DD4BF;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 14px/22px var(--font-en); }
+html[lang="ar"] body { font-family: var(--font-ar); line-height: 24px; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.page { max-inline-size: 1280px; margin-inline: auto; padding: 16px; }
+@media (min-width: 768px) { .page { padding: 32px 24px; } }
+.top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; margin-block-end: 32px; }
+.top-text { flex: 1 1 320px; min-inline-size: 0; }
+.brand { margin: 0 0 8px; font-weight: 600; color: var(--accent); }
+h1 { margin: 0 0 8px; font-size: 26px; line-height: 34px; font-weight: 600; }
+.lead { margin: 0; max-inline-size: 72ch; color: var(--text-2); }
+.layout { display: grid; gap: 24px; }
+@media (min-width: 960px) {
+  .layout { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: start; }
+  .output { position: sticky; inset-block-start: 24px; }
+}
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card); padding: 16px; }
+@media (min-width: 768px) { .card { padding: 24px; } }
+form { display: grid; gap: 32px; }
+fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: grid; gap: 16px; }
+legend { padding: 0; margin-block-end: 16px; font-size: 16px; line-height: 24px; font-weight: 600; }
+.grid { display: grid; gap: 16px; }
+@media (min-width: 600px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.field { display: grid; gap: 8px; align-content: start; min-inline-size: 0; }
+.field > label { font-weight: 500; }
+.hint, .error { margin: 0; font-size: 13px; line-height: 20px; color: var(--muted); }
+.error { color: var(--bad); }
+input[type="text"], select {
+  inline-size: 100%; min-block-size: var(--target); padding: 8px 12px; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-control);
+}
+input[aria-invalid="true"] { border-color: var(--bad); }
+.choice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; row-gap: 4px; align-items: start; min-block-size: var(--target); padding-block: 10px; }
+.choice input { inline-size: 20px; block-size: 20px; margin: 2px 0 0; accent-color: var(--accent-fill); }
+.choice .hint { grid-column: 2; }
+.choice label { font-weight: 500; }
+.nested { display: grid; gap: 16px; padding-inline-start: 32px; }
+.output { display: grid; gap: 24px; }
+.block { display: grid; gap: 8px; }
+.block h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+.code { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--code); color: var(--code-text); }
+.code-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; background: var(--subtle); border-block-end: 1px solid var(--line); color: var(--text); }
+.code-bar span { flex: 1 1 auto; font: 600 13px/20px var(--font-mono); color: var(--accent); }
+pre { margin: 0; padding: 16px; font: 13px/24px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; unicode-bidi: isolate; }
+pre:focus-visible { outline-offset: -2px; }
+button {
+  min-block-size: var(--target); min-inline-size: var(--target); padding: 8px 16px; font: inherit; font-weight: 500; cursor: pointer;
+  color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-control);
+}
+button:hover { background: var(--sunken); }
+button:disabled { cursor: not-allowed; opacity: 0.6; }
+.invalid { margin: 0; padding: 12px 16px; border: 1px solid var(--warn-line); border-radius: var(--radius-control); background: var(--warn-soft); color: var(--warn); }
+.sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+footer { margin-block-start: 32px; display: grid; gap: 8px; color: var(--muted); font-size: 13px; line-height: 20px; }
+footer p { margin: 0; max-inline-size: 72ch; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="top-text">
+      <p class="brand"><bdi lang="en" dir="ltr">xPanel</bdi></p>
+      <h1 data-i18n="page.title">Install xPanel</h1>
+      <p class="lead" data-i18n="page.lead">Choose how to install. The page builds the command to run as root on the server.</p>
+    </div>
+    <button type="button" id="language" data-i18n="page.otherLanguage">العربية</button>
+  </header>
+  <main class="layout">
+    <form id="options" class="card" novalidate>
+      <fieldset>
+        <legend data-i18n="mode.legend">Server</legend>
+        <div class="choice">
+          <input type="radio" name="mode" id="mode-fresh" value="fresh" checked aria-describedby="mode-fresh-hint">
+          <label for="mode-fresh" data-i18n="mode.fresh">A new server</label>
+          <p class="hint" id="mode-fresh-hint" data-i18n="mode.freshHint">A fresh server dedicated to xPanel.</p>
+        </div>
+        <div class="choice">
+          <input type="radio" name="mode" id="mode-convert" value="convert" aria-describedby="mode-convert-hint">
+          <label for="mode-convert" data-i18n="mode.convert">Convert this server in place</label>
+          <p class="hint" id="mode-convert-hint" data-i18n="mode.convertHint">A server running another panel, or none, becomes an xPanel server.</p>
+        </div>
+        <div class="nested" id="convert-options" hidden>
+          <div class="choice">
+            <input type="checkbox" id="cleanupAfterVerify">
+            <label for="cleanupAfterVerify" data-i18n="mode.cleanup">Remove the old panel after the checks pass</label>
+          </div>
+          <div class="choice">
+            <input type="checkbox" id="noAutoRollback" aria-describedby="noAutoRollback-hint">
+            <label for="noAutoRollback" data-i18n="mode.noRollback">Keep the result when a critical check fails</label>
+            <p class="hint" id="noAutoRollback-hint" data-i18n="mode.noRollbackHint">Without this, a failed critical check puts the server back.</p>
+          </div>
+        </div>
+        <div class="choice">
+          <input type="checkbox" id="dryRun" aria-describedby="dryRun-hint">
+          <label for="dryRun" data-i18n="mode.dryRun">Dry run</label>
+          <p class="hint" id="dryRun-hint" data-i18n="mode.dryRunHint">Shows the plan and changes nothing.</p>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend data-i18n="web.legend">Web server</legend>
+        <div class="grid grid-2">
+          <div class="field">
+            <label for="engine" data-i18n="web.engine">Web engine</label>
+            <select id="engine" aria-describedby="engine-hint"></select>
+            <p class="hint" id="engine-hint" data-i18n="web.engineHint">Switch to OpenLiteSpeed later in xWHM.</p>
+          </div>
+          <div class="field">
+            <label for="php" data-i18n="web.php">PHP version of the default pool</label>
+            <select id="php" aria-describedby="php-hint"></select>
+            <p class="hint" id="php-hint" data-i18n="web.phpHint">Add more versions later.</p>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend data-i18n="services.legend">Services</legend>
+        <div class="grid grid-2">
+          <div class="choice"><input type="checkbox" id="mail"><label for="mail" data-i18n="services.mail">Mail</label></div>
+          <div class="choice"><input type="checkbox" id="ftp"><label for="ftp" data-i18n="services.ftp">FTP</label></div>
+          <div class="choice"><input type="checkbox" id="mariadb"><label for="mariadb" data-i18n="services.mariadb">MariaDB</label></div>
+          <div class="choice"><input type="checkbox" id="modsecurity"><label for="modsecurity" data-i18n="services.modsecurity">ModSecurity</label></div>
+          <div class="choice"><input type="checkbox" id="dns"><label for="dns" data-i18n="services.dns">DNS</label></div>
+        </div>
+        <div class="field" id="dns-field" hidden>
+          <label for="dnsAddress" data-i18n="services.dnsAddress">DNS address</label>
+          <input type="text" id="dnsAddress" dir="ltr" inputmode="text" autocomplete="off" spellcheck="false" aria-describedby="dnsAddress-hint dnsAddress-error">
+          <p class="hint" id="dnsAddress-hint" data-i18n="services.dnsAddressHint" data-example="192.0.2.10">An address assigned to this server.</p>
+          <p class="error" id="dnsAddress-error" data-i18n="errors.dnsAddress" hidden>Enter an IPv4 or IPv6 address.</p>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend data-i18n="tls.legend">Management certificate</legend>
+        <div class="choice">
+          <input type="checkbox" id="tls" aria-describedby="tls-hint">
+          <label for="tls" data-i18n="tls.enable">Get a Let's Encrypt certificate for the panel</label>
+          <p class="hint" id="tls-hint" data-i18n="tls.enableHint">Point the three management names at the server first.</p>
+        </div>
+        <div class="grid grid-2" id="tls-fields" hidden>
+          <div class="field">
+            <label for="hostname" data-i18n="tls.hostname">Management host name</label>
+            <input type="text" id="hostname" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="hostname-hint hostname-error">
+            <p class="hint" id="hostname-hint" data-i18n="tls.hostnameHint" data-example="panel.example.com" data-whm="whm.panel.example.com" data-mail="mail.panel.example.com">Such as panel.example.com.</p>
+            <p class="error" id="hostname-error" data-i18n="errors.hostname" data-example="panel.example.com" hidden>Enter a host name.</p>
+          </div>
+          <div class="field">
+            <label for="addresses" data-i18n="tls.addresses">Management addresses</label>
+            <input type="text" id="addresses" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="addresses-hint addresses-error">
+            <p class="hint" id="addresses-hint" data-i18n="tls.addressesHint">One or more addresses, separated by spaces.</p>
+            <p class="error" id="addresses-error" data-i18n="errors.addresses" hidden>Enter one or more IPv4 or IPv6 addresses.</p>
+          </div>
+          <div class="field">
+            <label for="acmeEmail" data-i18n="tls.email">Certificate contact email</label>
+            <input type="text" id="acmeEmail" dir="ltr" inputmode="email" autocomplete="email" spellcheck="false" aria-describedby="acmeEmail-error">
+            <p class="error" id="acmeEmail-error" data-i18n="errors.acmeEmail" hidden>Enter an email address.</p>
+          </div>
+          <div class="field">
+            <div class="choice">
+              <input type="checkbox" id="acceptAcmeTerms" aria-describedby="acceptAcmeTerms-error">
+              <label for="acceptAcmeTerms" data-i18n="tls.accept">I accept the Let's Encrypt terms of service</label>
+            </div>
+            <p class="error" id="acceptAcmeTerms-error" data-i18n="errors.acceptAcmeTerms" hidden>Accept the terms to get the certificate.</p>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend data-i18n="release.legend">Release</legend>
+        <div class="grid grid-2">
+          <div class="field">
+            <label for="version" data-i18n="release.version">Release version</label>
+            <input type="text" id="version" dir="ltr" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="version-hint version-error">
+            <p class="hint" id="version-hint" data-i18n="release.versionHint">Empty for the latest release.</p>
+            <p class="error" id="version-error" data-i18n="errors.version" data-example="0.1.214" hidden>Enter a version.</p>
+          </div>
+          <div class="field">
+            <label for="archiveKey" data-i18n="release.archiveKey">Archive key file</label>
+            <input type="text" id="archiveKey" dir="ltr" autocomplete="off" spellcheck="false" aria-describedby="archiveKey-hint archiveKey-error">
+            <p class="hint" id="archiveKey-hint" data-i18n="release.archiveKeyHint">Only when the release publishes no archive key.</p>
+            <p class="error" id="archiveKey-error" data-i18n="errors.archiveKey" data-example="/root/xpanel-trust/archive.key" hidden>Enter an absolute path.</p>
+          </div>
+        </div>
+      </fieldset>
+    </form>
+    <section class="output card" aria-labelledby="output-title">
+      <h2 class="sr-only" id="output-title" data-i18n="output.title">Command</h2>
+      <p class="invalid" id="invalid" role="status" data-i18n="output.invalid" hidden>Fix the marked fields to get a command.</p>
+      <div class="block">
+        <h2 id="one-line-title" data-i18n="output.oneLineTitle">One-line command</h2>
+        <p class="hint" data-i18n="output.oneLineHint">Run it on the server as root, or with sudo.</p>
+        <div class="code" dir="ltr">
+          <div class="code-bar"><span lang="en">bash</span><button type="button" data-copy="one-line" aria-describedby="one-line-title" data-i18n="output.copy">Copy</button></div>
+          <pre id="one-line" tabindex="0" role="region" aria-labelledby="one-line-title"></pre>
+        </div>
+      </div>
+      <div class="block">
+        <h2 id="steps-title" data-i18n="output.stepsTitle">Download, verify, then run</h2>
+        <p class="hint" data-i18n="output.stepsHint" data-script="xpanel-install.sh" data-sums="SHA256SUMS">Checks the script against the release's SHA256SUMS.</p>
+        <div class="code" dir="ltr">
+          <div class="code-bar"><span lang="en">bash</span><button type="button" data-copy="steps" aria-describedby="steps-title" data-i18n="output.copy">Copy</button></div>
+          <pre id="steps" tabindex="0" role="region" aria-labelledby="steps-title"></pre>
+        </div>
+      </div>
+      <p class="sr-only" id="copy-status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+  <footer>
+    <p data-i18n="footer.note" data-script="xpanel-install.sh">The command runs xpanel-install.sh, which checks the release before it runs the installer.</p>
+    <p data-i18n="footer.source" data-source="scripts/install.sh">The options come from scripts/install.sh.</p>
+    <p><a href="https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md" data-i18n="footer.guide">Installation guide</a></p>
+  </footer>
+</div>
+<script>
+const PAGE = {"model":{"releasesUrl":"https://github.com/mahmoudps/xpanel/releases","phpVersions":[{"version":"5.6","ubuntuOnly":true},{"version":"7.0","ubuntuOnly":true},{"version":"7.1","ubuntuOnly":true},{"version":"7.2","ubuntuOnly":true},{"version":"7.3","ubuntuOnly":true},{"version":"7.4","ubuntuOnly":false},{"version":"8.0","ubuntuOnly":false},{"version":"8.1","ubuntuOnly":false},{"version":"8.2","ubuntuOnly":false},{"version":"8.3","ubuntuOnly":false},{"version":"8.4","ubuntuOnly":false},{"version":"8.5","ubuntuOnly":false},{"version":"8.6","ubuntuOnly":false}],"defaultPhp":"8.3","engines":[{"engine":"apache","mpm":"itk"}],"defaultEngine":"apache"},"defaults":{"mode":"fresh","cleanupAfterVerify":false,"noAutoRollback":false,"dryRun":false,"engine":"apache","php":"8.3","mail":false,"dns":false,"dnsAddress":"","ftp":false,"mariadb":false,"modsecurity":false,"tls":false,"hostname":"","addresses":"","acmeEmail":"","acceptAcmeTerms":false,"version":"","archiveKey":""},"messages":{"en":{"page":{"title":"Install xPanel","lead":"Choose how to install. The page builds the command you run as root on the server.","otherLanguage":"العربية"},"mode":{"legend":"Server","fresh":"A new server","freshHint":"A fresh server dedicated to xPanel.","convert":"Convert this server in place","convertHint":"A server running cPanel, DirectAdmin, Plesk, HestiaCP, CyberPanel or no panel becomes an xPanel server; its sites, mail and databases stay where they are. Start with a dry run.","cleanup":"Remove the old panel after the checks pass","noRollback":"Keep the result when a critical check fails","noRollbackHint":"Without this, a failed critical check puts the server back as it was.","dryRun":"Dry run","dryRunHint":"Shows the plan and changes nothing."},"web":{"legend":"Web server","engine":"Web engine","engineHint":"The installer sets up this engine. You can switch to OpenLiteSpeed later in xWHM, on the Web Server page.","engines":{"apache":"Apache with mpm-itk behind nginx"},"php":"PHP version of the default pool","phpHint":"Add more versions later in xWHM, under Software, PHP.","ubuntuOnly":"{version} (Ubuntu only)"},"services":{"legend":"Services","mail":"Mail: Postfix, Dovecot and OpenDKIM","ftp":"FTP: Pure-FTPd","mariadb":"MariaDB","modsecurity":"ModSecurity web application firewall","dns":"DNS: PowerDNS","dnsAddress":"DNS address","dnsAddressHint":"An address assigned to this server, such as {example}."},"tls":{"legend":"Management certificate","enable":"Get a Let's Encrypt certificate for the panel","enableHint":"Point the three management names at this server first.","hostname":"Management host name","hostnameHint":"Such as {example}. xWHM and xMail then answer at {whm} and {mail}.","addresses":"Management addresses","addressesHint":"The server's public addresses, separated by spaces.","email":"Certificate contact email","accept":"I accept the Let's Encrypt terms of service"},"release":{"legend":"Release","version":"Release version","versionHint":"Leave it empty to install the latest release.","archiveKey":"Archive key file","archiveKeyHint":"Only when the release publishes no archive key: the key file you received from the publisher, on the server."},"output":{"title":"Install command","invalid":"Correct the marked fields to get the command.","oneLineTitle":"One-line command","oneLineHint":"Run it on the server as root, or as a user with sudo.","stepsTitle":"Download, verify, then run","stepsHint":"Checks {script} against the release's {sums}. Read the script before you run the last line.","copy":"Copy","copied":"Copied","copyFailed":"Could not copy. Select the text and copy it manually."},"errors":{"dnsAddress":"Enter an IPv4 or IPv6 address.","hostname":"Enter a host name such as {example}.","addresses":"Enter one or more IPv4 or IPv6 addresses.","acmeEmail":"Enter an email address.","acceptAcmeTerms":"Accept the terms to get the certificate.","version":"Enter a version such as {example}.","archiveKey":"Enter a full path such as {example}."},"footer":{"note":"The command downloads {script}, which checks the release's SHA-256 and publisher signature before it runs the installer. xPanel is prelaunch: install it only on a server dedicated to it.","source":"The options and PHP versions are read from {source}.","guide":"Installation guide"}},"ar":{"page":{"title":"تثبيت xPanel","lead":"اختر طريقة التثبيت، وتبني لك الصفحة الأمر الذي تشغّله على الخادم بصلاحيات الجذر.","otherLanguage":"English"},"mode":{"legend":"الخادم","fresh":"خادم جديد","freshHint":"خادم جديد مخصّص لـ xPanel وحده.","convert":"تحويل هذا الخادم في مكانه","convertHint":"يصبح الخادم الذي يعمل عليه cPanel أو DirectAdmin أو Plesk أو HestiaCP أو CyberPanel، أو لا تعمل عليه أي لوحة، خادمَ xPanel، وتبقى مواقعه وبريده وقواعد بياناته في أماكنها. ابدأ بتشغيل تجريبي.","cleanup":"إزالة اللوحة القديمة بعد نجاح الفحوص","noRollback":"إبقاء النتيجة إذا فشل فحص أساسي","noRollbackHint":"من دون هذا الخيار يعود الخادم كما كان إذا فشل فحص أساسي.","dryRun":"تشغيل تجريبي","dryRunHint":"يعرض الخطة ولا يغيّر شيئًا."},"web":{"legend":"خادم الويب","engine":"محرّك الويب","engineHint":"يجهّز المثبّت هذا المحرّك، ويمكنك التبديل إلى OpenLiteSpeed لاحقًا من صفحة خادم الويب في xWHM.","engines":{"apache":"Apache مع mpm-itk خلف nginx"},"php":"إصدار PHP للمجموعة الافتراضية","phpHint":"أضف إصدارات أخرى لاحقًا في xWHM من البرمجيات ثم PHP.","ubuntuOnly":"{version} (على Ubuntu فقط)"},"services":{"legend":"الخدمات","mail":"البريد: Postfix وDovecot وOpenDKIM","ftp":"نقل الملفات FTP: Pure-FTPd","mariadb":"MariaDB","modsecurity":"جدار حماية تطبيقات الويب ModSecurity","dns":"خادم الأسماء DNS: PowerDNS","dnsAddress":"عنوان DNS","dnsAddressHint":"عنوان مُسنَد إلى هذا الخادم، مثل {example}."},"tls":{"legend":"شهادة الإدارة","enable":"الحصول على شهادة Let's Encrypt للوحة","enableHint":"وجّه أسماء الإدارة الثلاثة إلى هذا الخادم أولًا.","hostname":"اسم مضيف الإدارة","hostnameHint":"مثل {example}، ويعمل عندئذٍ xWHM على {whm} وxMail على {mail}.","addresses":"عناوين الإدارة","addressesHint":"العناوين العامة للخادم، تفصل بينها مسافات.","email":"بريد التواصل الخاص بالشهادة","accept":"أوافق على شروط خدمة Let's Encrypt"},"release":{"legend":"الإصدار","version":"رقم الإصدار","versionHint":"اتركه فارغًا لتثبيت أحدث إصدار.","archiveKey":"ملف مفتاح الأرشيف","archiveKeyHint":"فقط عندما لا ينشر الإصدار مفتاح الأرشيف: ملف المفتاح الذي تسلّمته من الناشر، على الخادم."},"output":{"title":"أمر التثبيت","invalid":"صحّح الحقول المعلَّمة ليظهر الأمر.","oneLineTitle":"أمر بسطر واحد","oneLineHint":"شغّله على الخادم بصلاحيات الجذر، أو بمستخدم يملك sudo.","stepsTitle":"التنزيل ثم التحقق ثم التشغيل","stepsHint":"يتحقق من {script} مقابل ملف {sums} للإصدار. اقرأ السكربت قبل أن تشغّل السطر الأخير.","copy":"نسخ","copied":"تم النسخ","copyFailed":"تعذّر النسخ. حدّد النص وانسخه يدويًا."},"errors":{"dnsAddress":"أدخل عنوان IPv4 أو IPv6.","hostname":"أدخل اسم مضيف مثل {example}.","addresses":"أدخل عنوان IPv4 أو IPv6 واحدًا أو أكثر.","acmeEmail":"أدخل عنوان بريد إلكتروني.","acceptAcmeTerms":"وافق على الشروط للحصول على الشهادة.","version":"أدخل إصدارًا مثل {example}.","archiveKey":"أدخل مسارًا كاملًا مثل {example}."},"footer":{"note":"ينزّل الأمر {script}، الذي يتحقق من بصمة SHA-256 للإصدار ومن توقيع الناشر قبل أن يشغّل المثبّت. ما زال xPanel قبل الإطلاق، فثبّته فقط على خادم مخصّص له.","source":"تُقرأ الخيارات وإصدارات PHP من {source}.","guide":"دليل التثبيت"}}}}
+const buildCommand = function buildCommand(model, choices) {
+  const hostname = /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9]$/
+  const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
+  const ipv6 = /^(?=.*:)[0-9A-Fa-f:]{2,39}$/
+  const email = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/
+  const path = /^\/[A-Za-z0-9._/-]{1,255}$/
+  const version = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/
+  const address = (value) => ipv4.test(value) || ipv6.test(value)
+  const args = []
+  const errors = []
+  if (choices.mode === 'convert') {
+    args.push('--migrate-in-place')
+    if (choices.cleanupAfterVerify) args.push('--cleanup-after-verify')
+    if (choices.noAutoRollback) args.push('--no-auto-rollback')
+  }
+  if (choices.dryRun) args.push('--dry-run')
+  if (!model.engines.some((e) => e.engine === choices.engine)) errors.push('engine')
+  else if (choices.engine !== model.defaultEngine) args.push(`--engine=${choices.engine}`)
+  if (!model.phpVersions.some((p) => p.version === choices.php)) errors.push('php')
+  else if (choices.php !== model.defaultPhp) args.push(`--php=${choices.php}`)
+  if (choices.mail) args.push('--with-mail')
+  if (choices.dns) {
+    args.push('--with-dns')
+    if (address(choices.dnsAddress.trim())) args.push(`--dns-address=${choices.dnsAddress.trim()}`)
+    else errors.push('dnsAddress')
+  }
+  if (choices.ftp) args.push('--with-ftp')
+  if (choices.mariadb) args.push('--with-mariadb')
+  if (choices.modsecurity) args.push('--with-modsecurity')
+  if (choices.tls) {
+    const addresses = choices.addresses.split(/[\s,]+/).filter(Boolean)
+    if (hostname.test(choices.hostname.trim())) args.push(`--management-hostname=${choices.hostname.trim()}`)
+    else errors.push('hostname')
+    if (addresses.length && addresses.every(address)) args.push(...addresses.map((a) => `--management-address=${a}`))
+    else errors.push('addresses')
+    if (email.test(choices.acmeEmail.trim())) args.push(`--acme-email=${choices.acmeEmail.trim()}`)
+    else errors.push('acmeEmail')
+    if (choices.acceptAcmeTerms) args.push('--accept-acme-terms')
+    else errors.push('acceptAcmeTerms')
+  }
+  const pinned = choices.version.trim()
+  if (pinned) {
+    if (version.test(pinned)) args.push(`--version=${pinned}`)
+    else errors.push('version')
+  }
+  const key = choices.archiveKey.trim()
+  if (key) {
+    if (path.test(key) && !key.split('/').includes('..')) args.push(`--archive-key=${key}`)
+    else errors.push('archiveKey')
+  }
+  const base = pinned && version.test(pinned) ? `${model.releasesUrl}/download/v${pinned}` : `${model.releasesUrl}/latest/download`
+  const options = args.length ? ` ${args.join(' ')}` : ''
+  return {
+    args,
+    errors,
+    oneLine: `curl -fsSL ${base}/xpanel-install.sh | sudo bash${args.length ? ` -s --${options}` : ''}`,
+    steps: [
+      `curl -fsSLO ${base}/xpanel-install.sh`,
+      `curl -fsSLO ${base}/SHA256SUMS`,
+      'sha256sum --check --ignore-missing SHA256SUMS',
+      `sudo bash xpanel-install.sh${options}`,
+    ],
+  }
+}
+// The browser half of docs/install/index.html. `PAGE` (the installer model, the default choices and
+// both catalogs) and `buildCommand` come before this script, from scripts/install-command.mjs.
+const CHECKBOXES = ['dryRun', 'cleanupAfterVerify', 'noAutoRollback', 'mail', 'dns', 'ftp', 'mariadb', 'modsecurity', 'tls', 'acceptAcmeTerms']
+const TEXTS = ['dnsAddress', 'hostname', 'addresses', 'acmeEmail', 'version', 'archiveKey']
+const SELECTS = ['engine', 'php']
+const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
+const DIRECTIONS = { en: 'ltr', ar: 'rtl' }
+const byId = (id) => document.getElementById(id)
+let locale = chooseLocale()
+let copyTimer = 0
+
+function chooseLocale() {
+  const supported = Object.keys(PAGE.messages)
+  let saved = null
+  try { saved = localStorage.getItem(LOCALE_STORAGE_KEY) } catch { /* storage refused */ }
+  const asked = new URLSearchParams(location.search).get('lang')
+  const browser = (navigator.language || '').split('-')[0]
+  return [asked, saved, browser].find((tag) => supported.includes(tag)) || 'en'
+}
+
+function message(key) {
+  const text = key.split('.').reduce((node, part) => node?.[part], PAGE.messages[locale])
+  return typeof text === 'string' ? text : key
+}
+
+// Writes the message into the element; each {name} becomes the element's data-name value, isolated as LTR.
+function render(element, key) {
+  const parts = message(key).split(/\{(\w+)\}/)
+  element.replaceChildren(...parts.map((part, index) => {
+    if (index % 2 === 0) return document.createTextNode(part)
+    const value = document.createElement('bdi')
+    value.dir = 'ltr'
+    value.textContent = element.dataset[part] ?? ''
+    return value
+  }))
+}
+
+function fillSelect(select, entries) {
+  const current = select.value
+  select.replaceChildren(...entries.map(([value, label]) => new Option(label, value)))
+  select.value = current || select.dataset.default
+}
+
+function applyLocale() {
+  const root = document.documentElement
+  root.lang = locale
+  root.dir = DIRECTIONS[locale]
+  document.title = message('page.title')
+  for (const element of document.querySelectorAll('[data-i18n]')) render(element, element.dataset.i18n)
+  byId('language').lang = locale === 'ar' ? 'en' : 'ar'
+  fillSelect(byId('engine'), PAGE.model.engines.map(({ engine }) => [engine, message(`web.engines.${engine}`)]))
+  fillSelect(byId('php'), PAGE.model.phpVersions.map(({ version, ubuntuOnly }) =>
+    [version, ubuntuOnly ? message('web.ubuntuOnly').replace('{version}', version) : version]))
+  update()
+}
+
+function readChoices() {
+  const choices = { mode: document.querySelector('input[name="mode"]:checked').value }
+  for (const id of CHECKBOXES) choices[id] = byId(id).checked
+  for (const id of [...TEXTS, ...SELECTS]) choices[id] = byId(id).value
+  return choices
+}
+
+function update() {
+  const choices = readChoices()
+  byId('convert-options').hidden = choices.mode !== 'convert'
+  byId('dns-field').hidden = !choices.dns
+  byId('tls-fields').hidden = !choices.tls
+  const { errors, oneLine, steps } = buildCommand(PAGE.model, choices)
+  for (const id of [...TEXTS, 'acceptAcmeTerms']) {
+    const invalid = errors.includes(id)
+    byId(id).setAttribute('aria-invalid', String(invalid))
+    byId(`${id}-error`).hidden = !invalid
+  }
+  byId('invalid').hidden = errors.length === 0
+  byId('one-line').textContent = errors.length ? '' : oneLine
+  byId('steps').textContent = errors.length ? '' : steps.join('\n')
+  for (const button of document.querySelectorAll('[data-copy]')) button.disabled = errors.length > 0
+}
+
+async function copy(button) {
+  const status = byId('copy-status')
+  try {
+    await navigator.clipboard.writeText(byId(button.dataset.copy).textContent)
+    status.textContent = message('output.copied')
+    render(button, 'output.copied')
+    clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      for (const each of document.querySelectorAll('[data-copy]')) render(each, 'output.copy')
+      status.textContent = ''
+    }, 2400)
+  } catch {
+    status.textContent = message('output.copyFailed')
+  }
+}
+
+byId('engine').dataset.default = PAGE.defaults.engine
+byId('php').dataset.default = PAGE.defaults.php
+byId('options').addEventListener('input', update)
+byId('options').addEventListener('change', update)
+byId('options').addEventListener('submit', (event) => event.preventDefault())
+for (const button of document.querySelectorAll('[data-copy]')) button.addEventListener('click', () => copy(button))
+byId('language').addEventListener('click', () => {
+  locale = locale === 'ar' ? 'en' : 'ar'
+  try { localStorage.setItem(LOCALE_STORAGE_KEY, locale) } catch { /* storage refused */ }
+  applyLocale()
+})
+applyLocale()
+</script>
+</body>
+</html>

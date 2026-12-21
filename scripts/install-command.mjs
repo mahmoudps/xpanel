@@ -1,0 +1,248 @@
+#!/usr/bin/env node
+// The install command generator. It reads the options of scripts/install.sh and scripts/xpanel-install.sh
+// from their option parsers, builds the one-line install command from chosen options, and writes the
+// static page docs/install/index.html that does the same in a browser.
+//
+//   node scripts/install-command.mjs print [options]   print the one-line command and the two-step form
+//   node scripts/install-command.mjs page              write docs/install/index.html
+//   node scripts/install-command.mjs check             fail when docs/install/index.html is not what `page` writes
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const PAGE_SOURCE = join(ROOT, 'scripts/install-command')
+export const PAGE_PATH = join(ROOT, 'docs/install/index.html')
+export const RELEASES_URL = 'https://github.com/mahmoudps/xpanel/releases'
+
+/** Options the generator offers; every one is a field of `buildCommand`'s choices. */
+export const OFFERED = [
+  '--migrate-in-place', '--cleanup-after-verify', '--no-auto-rollback', '--dry-run', '--engine=', '--php=',
+  '--with-mail', '--with-dns', '--dns-address=', '--with-ftp', '--with-mariadb', '--with-modsecurity',
+  '--management-hostname=', '--management-address=', '--acme-email=', '--accept-acme-terms',
+]
+/** Options xpanel-install.sh supplies itself from the release it verified, and refuses from the operator. */
+export const SUPPLIED = [
+  '--new-install', '--artifact=', '--artifact-sha256=', '--sha256=', '--release-trust-file=', '--release-keys-file=',
+  '--signing-key=', '--key-id=',
+]
+/** Real installer options the generator leaves to docs/INSTALL.md, each with the reason. */
+export const LEFT_OUT = {
+  '--resume-prepared': 'resumes a stopped run with the same release inputs',
+  '--kernel-snapshot=': 'takes Ubuntu kernel modules from a dated archive snapshot',
+  '--os-release=': 'reads another os-release file, for tests',
+  '--el-source-build=': 'is run by the package job of an upgrade',
+  '--apache-mpm=': 'has one value, the default',
+  '--without-mail': 'is the default',
+  '--without-dns': 'is the default',
+  '--without-ftp': 'is the default',
+  '--without-mariadb': 'is the default',
+  '--help': 'prints the usage',
+}
+/** Options of xpanel-install.sh itself that the generator offers. */
+export const BOOTSTRAP_OFFERED = ['--version=', '--archive-key=']
+
+/** The option names a script's first `for arg in "$@"` loop matches: `--php=` for `--php=*`. */
+export function parserOptions(source) {
+  const start = source.indexOf('for arg in "$@"; do')
+  const length = start < 0 ? -1 : source.slice(start).search(/^\s*done$/m)
+  if (length < 0) throw new Error('no option loop found')
+  const end = start + length
+  const options = new Set()
+  for (const [, patterns] of source.slice(start, end).matchAll(/^\s+((?:--?[a-z0-9-]+=?\*?\|?)+)\)/gm)) {
+    for (const pattern of patterns.split('|')) {
+      if (pattern.startsWith('--')) options.add(pattern.replace(/\*$/, ''))
+    }
+  }
+  return [...options].sort()
+}
+
+/** What install.sh accepts, read from its source: PHP versions, the default ones and the web engine. */
+export function readInstallerModel(root = ROOT) {
+  const installer = readFileSync(join(root, 'scripts/install.sh'), 'utf8')
+  const bootstrap = readFileSync(join(root, 'scripts/xpanel-install.sh'), 'utf8')
+  const php = installer.match(/case "\$PHP_VERSION" in\n\s+([\d.|]+)\)\n\s+if \[\[ "\$OS_FAMILY" != "debian" \]\]; then[\s\S]*?\n\s+([\d.|]+)\) ;;/)
+  const engine = installer.match(/\[\[ "\$ENGINE" == "([a-z]+)" && "\$APACHE_MPM" == "([a-z]+)" \]\] \|\| die/)
+  const defaultPhp = installer.match(/^PHP_VERSION="([\d.]+)"$/m)
+  const defaultEngine = installer.match(/^ENGINE="([a-z]+)"$/m)
+  if (!php || !engine || !defaultPhp || !defaultEngine) throw new Error('scripts/install.sh no longer reads as the generator expects')
+  const ubuntuOnly = php[1].split('|')
+  return {
+    releasesUrl: RELEASES_URL,
+    installerOptions: parserOptions(installer),
+    bootstrapOptions: parserOptions(bootstrap),
+    phpVersions: [...ubuntuOnly, ...php[2].split('|')].map((version) => ({ version, ubuntuOnly: ubuntuOnly.includes(version) })),
+    defaultPhp: defaultPhp[1],
+    engines: [{ engine: engine[1], mpm: engine[2] }],
+    defaultEngine: defaultEngine[1],
+  }
+}
+
+export function defaultChoices(model) {
+  return {
+    mode: 'fresh', cleanupAfterVerify: false, noAutoRollback: false, dryRun: false,
+    engine: model.defaultEngine, php: model.defaultPhp,
+    mail: false, dns: false, dnsAddress: '', ftp: false, mariadb: false, modsecurity: false,
+    tls: false, hostname: '', addresses: '', acmeEmail: '', acceptAcmeTerms: false,
+    version: '', archiveKey: '',
+  }
+}
+
+/**
+ * The command for the choices: the arguments, the one-line command, the two-step form and the names
+ * of the fields that hold an invalid value. Self-contained, because the page carries its source.
+ */
+export function buildCommand(model, choices) {
+  const hostname = /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9]$/
+  const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
+  const ipv6 = /^(?=.*:)[0-9A-Fa-f:]{2,39}$/
+  const email = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/
+  const path = /^\/[A-Za-z0-9._/-]{1,255}$/
+  const version = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/
+  const address = (value) => ipv4.test(value) || ipv6.test(value)
+  const args = []
+  const errors = []
+  if (choices.mode === 'convert') {
+    args.push('--migrate-in-place')
+    if (choices.cleanupAfterVerify) args.push('--cleanup-after-verify')
+    if (choices.noAutoRollback) args.push('--no-auto-rollback')
+  }
+  if (choices.dryRun) args.push('--dry-run')
+  if (!model.engines.some((e) => e.engine === choices.engine)) errors.push('engine')
+  else if (choices.engine !== model.defaultEngine) args.push(`--engine=${choices.engine}`)
+  if (!model.phpVersions.some((p) => p.version === choices.php)) errors.push('php')
+  else if (choices.php !== model.defaultPhp) args.push(`--php=${choices.php}`)
+  if (choices.mail) args.push('--with-mail')
+  if (choices.dns) {
+    args.push('--with-dns')
+    if (address(choices.dnsAddress.trim())) args.push(`--dns-address=${choices.dnsAddress.trim()}`)
+    else errors.push('dnsAddress')
+  }
+  if (choices.ftp) args.push('--with-ftp')
+  if (choices.mariadb) args.push('--with-mariadb')
+  if (choices.modsecurity) args.push('--with-modsecurity')
+  if (choices.tls) {
+    const addresses = choices.addresses.split(/[\s,]+/).filter(Boolean)
+    if (hostname.test(choices.hostname.trim())) args.push(`--management-hostname=${choices.hostname.trim()}`)
+    else errors.push('hostname')
+    if (addresses.length && addresses.every(address)) args.push(...addresses.map((a) => `--management-address=${a}`))
+    else errors.push('addresses')
+    if (email.test(choices.acmeEmail.trim())) args.push(`--acme-email=${choices.acmeEmail.trim()}`)
+    else errors.push('acmeEmail')
+    if (choices.acceptAcmeTerms) args.push('--accept-acme-terms')
+    else errors.push('acceptAcmeTerms')
+  }
+  const pinned = choices.version.trim()
+  if (pinned) {
+    if (version.test(pinned)) args.push(`--version=${pinned}`)
+    else errors.push('version')
+  }
+  const key = choices.archiveKey.trim()
+  if (key) {
+    if (path.test(key) && !key.split('/').includes('..')) args.push(`--archive-key=${key}`)
+    else errors.push('archiveKey')
+  }
+  const base = pinned && version.test(pinned) ? `${model.releasesUrl}/download/v${pinned}` : `${model.releasesUrl}/latest/download`
+  const options = args.length ? ` ${args.join(' ')}` : ''
+  return {
+    args,
+    errors,
+    oneLine: `curl -fsSL ${base}/xpanel-install.sh | sudo bash${args.length ? ` -s --${options}` : ''}`,
+    steps: [
+      `curl -fsSLO ${base}/xpanel-install.sh`,
+      `curl -fsSLO ${base}/SHA256SUMS`,
+      'sha256sum --check --ignore-missing SHA256SUMS',
+      `sudo bash xpanel-install.sh${options}`,
+    ],
+  }
+}
+
+/** The choices that `args`, options as the page prints them, stand for. */
+export function choicesFromArgs(model, args) {
+  const choices = defaultChoices(model)
+  const addresses = []
+  for (const arg of args) {
+    const cut = arg.indexOf('=')
+    const [flag, value] = cut < 0 ? [arg, ''] : [arg.slice(0, cut + 1), arg.slice(cut + 1)]
+    switch (flag) {
+      case '--migrate-in-place': choices.mode = 'convert'; break
+      case '--cleanup-after-verify': choices.cleanupAfterVerify = true; break
+      case '--no-auto-rollback': choices.noAutoRollback = true; break
+      case '--dry-run': choices.dryRun = true; break
+      case '--engine=': choices.engine = value; break
+      case '--php=': choices.php = value; break
+      case '--with-mail': choices.mail = true; break
+      case '--with-dns': choices.dns = true; break
+      case '--dns-address=': choices.dnsAddress = value; break
+      case '--with-ftp': choices.ftp = true; break
+      case '--with-mariadb': choices.mariadb = true; break
+      case '--with-modsecurity': choices.modsecurity = true; break
+      case '--management-hostname=': choices.tls = true; choices.hostname = value; break
+      case '--management-address=': choices.tls = true; addresses.push(value); break
+      case '--acme-email=': choices.tls = true; choices.acmeEmail = value; break
+      case '--accept-acme-terms': choices.tls = true; choices.acceptAcmeTerms = true; break
+      case '--version=': choices.version = value; break
+      case '--archive-key=': choices.archiveKey = value; break
+      default: throw new Error(`${arg} is not an option of the install command`)
+    }
+  }
+  choices.addresses = addresses.join(' ')
+  return choices
+}
+
+function tokenCss() {
+  const tokens = JSON.parse(readFileSync(join(ROOT, 'apps/ui/src/tokens/tokens.json'), 'utf8'))
+  const kebab = (name) => name.replace(/[A-Z0-9]+/g, (m) => `-${m.toLowerCase()}`)
+  const block = (colors) => Object.entries(colors).map(([name, value]) => `  --${kebab(name)}: ${value};`).join('\n')
+  const fonts = tokens.typography.fonts
+  return [
+    `:root {\n  color-scheme: light dark;\n${block(tokens.colors.light)}\n  --font-en: ${fonts.sansEn};\n  --font-ar: ${fonts.sansAr};\n  --font-mono: ${fonts.mono};\n  --radius-control: ${tokens.radii.control};\n  --radius-card: ${tokens.radii.card};\n  --target: ${tokens.layout.touchTargetMin};\n}`,
+    `@media (prefers-color-scheme: dark) {\n  :root {\n${block(tokens.colors.dark).replace(/^/gm, '  ')}\n  }\n}`,
+  ].join('\n')
+}
+
+/** The page, built from its template, its script, its two catalogs, the design tokens and install.sh. */
+export function renderPage(root = ROOT) {
+  // The option lists stay out of the page; it needs only what the choices take.
+  const { installerOptions, bootstrapOptions, ...model } = readInstallerModel(root)
+  const read = (name) => readFileSync(join(PAGE_SOURCE, name), 'utf8')
+  const data = {
+    model,
+    defaults: defaultChoices(model),
+    messages: { en: JSON.parse(read('en.json')), ar: JSON.parse(read('ar.json')) },
+  }
+  const script = [
+    `const PAGE = ${JSON.stringify(data).replaceAll('<', '\\u003c')}`,
+    `const buildCommand = ${buildCommand.toString()}`,
+    read('page.js').trim(),
+  ].join('\n')
+  return read('template.html')
+    .replace('/* TOKENS */', () => tokenCss())
+    .replace('/* SCRIPT */', () => script)
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isMain) {
+  const [command, ...rest] = process.argv.slice(2)
+  if (command === 'print') {
+    const model = readInstallerModel()
+    const { errors, oneLine, steps } = buildCommand(model, choicesFromArgs(model, rest))
+    if (errors.length) {
+      console.error(`Invalid or missing: ${errors.join(', ')}`)
+      process.exitCode = 1
+    } else {
+      console.log(`${oneLine}\n\nDownload, verify, then run:\n${steps.join('\n')}`)
+    }
+  } else if (command === 'page') {
+    writeFileSync(PAGE_PATH, renderPage())
+  } else if (command === 'check') {
+    const current = readFileSync(PAGE_PATH, 'utf8')
+    if (current !== renderPage()) {
+      console.error('docs/install/index.html is out of date: run node scripts/install-command.mjs page')
+      process.exitCode = 1
+    }
+  } else {
+    console.error('usage: node scripts/install-command.mjs print [options] | page | check')
+    process.exitCode = 2
+  }
+}
