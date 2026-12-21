@@ -762,6 +762,10 @@ fn cpanel(host: &dyn Host, user: &str) -> Result<Layout> {
     let userdata = format!("/var/cpanel/userdata/{user}");
     for name in names(host, &userdata) {
         let lower = name.to_ascii_lowercase();
+        // `<record>.cache` is cPanel's own cache of a record, which pkgacct leaves out.
+        if lower.ends_with(".cache") {
+            continue;
+        }
         if name == "main"
             || is_domain(&lower)
             || lower.strip_prefix("_wildcard_.").is_some_and(is_domain)

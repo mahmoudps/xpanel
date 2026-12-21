@@ -331,6 +331,8 @@ fn cpanel_server() -> Server {
         .file("/var/cpanel/userdata/bob/shop.bob.example", SHOP.as_bytes())
         .file("/var/cpanel/userdata/bob/blog.bob.example", BLOG.as_bytes())
         .file("/var/cpanel/userdata/bob/cache", b"not a record")
+        .file("/var/cpanel/userdata/bob/main.cache", b"\x04\x0b")
+        .file("/var/cpanel/userdata/bob/bob.example.cache", b"\x04\x0b")
         .file(
             "/var/cpanel/databases/bob.json",
             br#"{"MYSQL":{"dbs":{"bob_wp":"bob"}}}"#,
@@ -438,6 +440,14 @@ fn a_live_cpanel_account_reads_as_its_archive_and_the_server_stays_as_it_was() {
     ] {
         assert_eq!(plan[part], expected[part], "{part}");
     }
+    // cPanel's caches beside each record are not read as records.
+    let codes: Vec<&str> = plan["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w["code"].as_str())
+        .collect();
+    assert!(!codes.contains(&"userdata-unreadable"), "{codes:?}");
     for key in [
         "username",
         "suspended",
