@@ -1686,9 +1686,11 @@ fn backups(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()
 
 /// The account's web logs outside its home renamed below `/var/log/xpanel/accounts/<user>/`.
 fn logs(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()> {
-    let folder = Path::new("/var/log/xpanel/accounts")
-        .join(&ctx.job.user)
-        .join("nginx/previous");
+    let folder = Path::new(&xpanel_os::account_logs::part_dir(
+        &ctx.job.user,
+        xpanel_os::account_logs::Part::Nginx,
+    ))
+    .join("previous");
     let mut moves = Vec::new();
     for log in &ctx.adopt.logs {
         plain_absolute(log)?;
