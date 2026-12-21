@@ -38,7 +38,7 @@ Steps 3 to 5 below describe the same installation by hand, from release files yo
 
 | Requirement | Detail |
 |---|---|
-| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9. These are the five qualification profiles. The installer also accepts Ubuntu 26.04 LTS, Debian 12, Debian 13 and the Enterprise Linux 10 package plans. They are not qualification profiles until a real install on a lab guest proves them. Their package names were checked against each release's package index on 2026-12-21. |
+| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12, Debian 13, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9. These are the qualification profiles. Ubuntu 26.04, Debian 12 and Debian 13 joined them on 2026-12-21: release 0.1.902 installed on a fresh lab guest of each and passed the release probes, with mail on Debian 12. Mail on Ubuntu 26.04 and Debian 13 uses the Dovecot 2.4 configuration xPanel now writes, which no lab install has proved yet. The installer also accepts the Enterprise Linux 10 package plans, which are not qualification profiles until a real install on a lab guest proves them. |
 | Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP or CyberPanel is converted with [CONVERT.md](CONVERT.md) instead. |
 | cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |

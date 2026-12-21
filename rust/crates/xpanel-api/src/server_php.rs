@@ -99,6 +99,17 @@ fn fpm_versions(observed: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|r| r["version"].as_str())
 }
 
+/// The default for settings that name none: the release default where this host runs it, else
+/// the installed version nearest to it, as the installer's `--php` set up (Ubuntu 26.04 has only
+/// its own PHP 8.5). `None` while the host is unread.
+pub(crate) fn host_default_version(installed: &[String]) -> Option<String> {
+    xpanel_os::validate::nearest_php_version(
+        RELEASE_DEFAULT_VERSION,
+        installed.iter().map(String::as_str),
+    )
+    .map(str::to_owned)
+}
+
 /// The installed version a site that asks for `wanted` runs on here: `wanted` itself, else the
 /// nearest one above it, else the highest one below it. `None` while the host is unread or has
 /// no PHP-FPM at all.
