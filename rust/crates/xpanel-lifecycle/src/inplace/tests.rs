@@ -1713,3 +1713,26 @@ fn the_account_goes_into_state_once_after_its_services_start_and_its_rows_join_t
     assert_eq!(owner.len(), 1, "{rows:?}");
     assert_eq!(owner[0].state, MappingState::Same);
 }
+
+#[test]
+fn a_source_user_the_old_panel_allows_but_xpanel_names_otherwise_passes_the_checks() {
+    // HestiaCP lets an account be `hEdge-Long_Login-0123456789-Zz`; xPanel gives it another name,
+    // and the run still moves the source user's own paths.
+    let host = Fixture::new();
+    let mut p = plan();
+    p.inventory.accounts[0].user = "hEdge-Long_Login-0123456789-Zz".into();
+    let parts = Fake::new(p);
+    let req = ApplyRequest {
+        dry_run: true,
+        ..request()
+    };
+    assert!(matches!(apply(&host, &parts, &req), Ok(Applied::DryRun(_))));
+    for bad in ["../etc", "a/b", "-x", ""] {
+        let mut p = plan();
+        p.inventory.accounts[0].user = bad.into();
+        let Err(err) = apply(&host, &Fake::new(p), &req) else {
+            panic!("{bad:?} passed");
+        };
+        assert_eq!(err.code(), "INPLACE_INVALID_USER", "{bad}");
+    }
+}

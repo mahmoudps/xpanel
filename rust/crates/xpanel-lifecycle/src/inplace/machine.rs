@@ -12,6 +12,7 @@ use super::model::{
     Account, Check, CheckState, Host, Mapping, MappingState, PanelFacts, Phase, Plan, RunState,
     StepState, Undo,
 };
+use super::panels::valid_user;
 use super::parts::{Adoption, AdoptionList, Parts, RunCtx};
 use super::system::{
     CRON_SPOOL, DATA_PATHS, DNS_UNITS, FTP_UNITS, IDENTITY_FILES, JOURNAL_DIR, JOURNAL_FILE,
@@ -68,16 +69,6 @@ fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
 fn from_json<T: serde::de::DeserializeOwned>(text: Option<&str>) -> Result<T> {
     serde_json::from_str(text.unwrap_or("null"))
         .map_err(LifecycleError::json_with("read a step's detail"))
-}
-
-fn valid_user(name: &str) -> bool {
-    let b = name.as_bytes();
-    !b.is_empty()
-        && b.len() <= 32
-        && (b[0].is_ascii_lowercase() || b[0] == b'_')
-        && b.iter().all(|c| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-')
-        })
 }
 
 fn push_unique(list: &mut Vec<String>, name: &str) {
