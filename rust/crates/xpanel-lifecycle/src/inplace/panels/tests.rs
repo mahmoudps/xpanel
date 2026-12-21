@@ -508,6 +508,16 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
         || p == Path::new("/var/lib/mysql")));
     assert_eq!(r.system_users, ["cpanelphpmyadmin", "mailnull"]);
     assert_eq!(r.databases, ["cphulkd"]);
+    assert!(r.customer_databases.is_empty());
+    // What the cleanup must keep: the server's backup folder and bob's archive in it.
+    assert_eq!(
+        plan.backups,
+        [
+            PathBuf::from("/backup"),
+            PathBuf::from("/backup/2026-12-01/accounts/bob.tar.gz")
+        ]
+    );
+    assert!(plan.mail_roots.is_empty());
     assert_eq!(r.cron_mark.as_deref(), Some("/usr/local/cpanel/"));
     assert_eq!(plan.inventory.packages.len(), 1);
     assert_eq!(

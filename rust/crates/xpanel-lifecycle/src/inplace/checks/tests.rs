@@ -96,6 +96,8 @@ fn plan_of(accounts: Vec<Account>, notices: Vec<Notice>) -> Plan {
         notices,
         refusals: Vec::new(),
         needed_bytes: 0,
+        mail_roots: Vec::new(),
+        backups: Vec::new(),
     }
 }
 

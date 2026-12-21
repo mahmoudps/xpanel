@@ -1,0 +1,1300 @@
+//! The phases of a run in order, each a journal step with its undo (section 18.3): preflight,
+//! snapshot, stage, cutover, verify. A resumed run walks the same steps and skips each one done; a
+//! dry run walks the same plan and prints each action instead of taking it.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::journal::{Journal, RunOptions, RunRow, plan_json};
+use super::model::{
+    Account, Check, CheckState, Host, MappingState, PanelFacts, Phase, Plan, RunState, StepState,
+    Undo,
+};
+use super::parts::{Adoption, Parts, Pass, RunCtx};
+use super::system::{
+    CRON_SPOOL, DATA_PATHS, DNS_UNITS, FTP_UNITS, IDENTITY_FILES, JOURNAL_DIR, JOURNAL_FILE,
+    MAIL_UNITS, Packager, QUARANTINE_BASE, SCHEDULER_UNITS, SERVICE_SETTINGS, SNAPSHOT_BASE,
+    START_SERVERS, START_SITES, UnitState, WEB_UNITS, WORK_BASE, XPANEL_PATHS, XPANEL_START,
+    exists, expand, guard, is_database_server_package, move_path, now, php_units, private_dir,
+    quarantine_target, run_ok, same_filesystem, server_path, unit_state, valid_database,
+    valid_package, valid_unit, xpanel_php_units,
+};
+use super::{cleanup, lock, rollback, snapshot};
+use crate::error::{LifecycleError, Result};
+
+/// What `apply` was asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApplyRequest {
+    pub run_id: Option<String>,
+    pub dry_run: bool,
+    pub cleanup_after_verify: bool,
+    pub no_auto_rollback: bool,
+    pub installer_args: Vec<String>,
+}
+
+pub enum Applied {
+    /// What a run would do, in order; nothing changed.
+    DryRun(Value),
+    /// The run's id; the journal holds where it stands.
+    Run(String),
+}
+
+pub fn run_ctx(id: &str, dry_run: bool) -> RunCtx {
+    RunCtx {
+        id: id.to_owned(),
+        snapshot: Path::new(SNAPSHOT_BASE).join(id),
+        quarantine: Path::new(QUARANTINE_BASE).join(id),
+        work: Path::new(WORK_BASE).join(id),
+        dry_run,
+    }
+}
+
+/// A run id given on the command line: a UUID, as the engine names its runs.
+pub fn valid_run_id(id: &str) -> Result<()> {
+    uuid::Uuid::parse_str(id).map(|_| ()).map_err(|_| {
+        LifecycleError::usage(
+            "INPLACE_INVALID_RUN_ID",
+            format!("{id} is not the id of an in-place run"),
+        )
+    })
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(LifecycleError::json_with("write a step's detail"))
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(text: Option<&str>) -> Result<T> {
+    serde_json::from_str(text.unwrap_or("null"))
+        .map_err(LifecycleError::json_with("read a step's detail"))
+}
+
+fn valid_user(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 32
+        && (b[0].is_ascii_lowercase() || b[0] == b'_')
+        && b.iter().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-')
+        })
+}
+
+fn push_unique(list: &mut Vec<String>, name: &str) {
+    if !list.iter().any(|u| u == name) {
+        list.push(name.to_owned());
+    }
+}
+
+/// The units the cutover touches: the panel's monitor, its own daemons and the shared servers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitGroups {
+    pub monitor: Vec<String>,
+    pub panel: Vec<String>,
+    /// The shared servers the cutover stops, in its order (after the scheduler and the panel's
+    /// daemons): mail, web, PHP-FPM, FTP, DNS.
+    pub frozen: Vec<String>,
+    /// Every shared server whose state the snapshot records: the scheduler, `frozen`, and the
+    /// servers xPanel starts.
+    pub shared: Vec<String>,
+}
+
+impl UnitGroups {
+    /// Every one, in the order a rollback sets them back: the shared servers, then the panel's
+    /// daemons, and its monitor last.
+    pub fn restore_order(&self) -> Vec<String> {
+        let mut all = Vec::new();
+        for u in self.shared.iter().chain(&self.panel).chain(&self.monitor) {
+            push_unique(&mut all, u);
+        }
+        all
+    }
+}
+
+/// The packages the cutover removes and those the snapshot holds again (`name=version`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Packages {
+    pub remove: Vec<String>,
+    pub cached: Vec<String>,
+}
+
+/// One step of the cutover with its undo, decided before it runs.
+pub struct Planned<'p> {
+    pub name: String,
+    pub undo: Undo,
+    pub act: Act<'p>,
+}
+
+pub enum Act<'p> {
+    ProbeBefore,
+    /// Each unit in order; the scheduler is only stopped, every other one also disabled.
+    StopUnits(Vec<(UnitState, bool)>),
+    Quarantine {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Settings,
+    RemovePackages(Vec<String>),
+    Install,
+    Adopt(&'p Account, Adoption),
+    StartUnits,
+}
+
+/// What the plan says the run does, read the same way by a run, its resume and a dry run.
+pub struct Planner<'a> {
+    pub host: &'a dyn Host,
+    pub parts: &'a dyn Parts,
+    pub plan: &'a Plan,
+    pub id: &'a str,
+}
+
+impl Planner<'_> {
+    pub fn facts(&self) -> Result<&'static PanelFacts> {
+        self.parts.facts(self.plan.detection.panel)
+    }
+
+    pub fn packager(&self) -> Result<Packager> {
+        Packager::of(&self.plan.detection.os.id)
+    }
+
+    /// What the run never moves or removes: homes, mail folders, adopted trees, databases' data,
+    /// xPanel's own files, and the engine's own journal (and, at the cutover, its snapshot).
+    pub fn protected(&self, cleanup: bool) -> Vec<PathBuf> {
+        let mut kept: Vec<PathBuf> = Vec::new();
+        for a in &self.plan.inventory.accounts {
+            kept.push(a.home.clone());
+            if valid_user(&a.user) {
+                kept.push(Path::new("/home").join(&a.user));
+            }
+            kept.extend(a.mailboxes.iter().map(|m| m.maildir.clone()));
+        }
+        kept.extend(self.plan.adopted.iter().filter_map(|i| i.path.clone()));
+        kept.extend(self.plan.backups.iter().cloned());
+        if !cleanup {
+            // A mail store outside the homes is kept until the verification passed (G1).
+            kept.extend(self.plan.mail_roots.iter().cloned());
+        }
+        kept.extend(DATA_PATHS.iter().chain(XPANEL_PATHS).map(PathBuf::from));
+        kept.push(PathBuf::from("/etc/letsencrypt"));
+        if cleanup {
+            kept.push(PathBuf::from(JOURNAL_FILE));
+            let retired = &self.plan.retired.paths;
+            // A certificate that stays where it lies is one the sites may still serve.
+            for a in &self.plan.inventory.accounts {
+                for c in &a.certificates {
+                    if !retired.iter().any(|r| c.path.starts_with(r)) {
+                        kept.push(c.path.clone());
+                    }
+                }
+            }
+        } else {
+            kept.push(PathBuf::from(JOURNAL_DIR));
+            kept.push(PathBuf::from(SNAPSHOT_BASE));
+        }
+        kept
+    }
+
+    /// The engine's own checks of the plan, before anything is written.
+    pub fn check_plan(&self) -> Result<()> {
+        if !self.plan.refusals.is_empty() {
+            let codes: Vec<&str> = self.plan.refusals.iter().map(|n| n.code.as_str()).collect();
+            return Err(LifecycleError::prerequisite(
+                "INPLACE_REFUSED",
+                format!(
+                    "this server cannot be migrated in place: {}",
+                    codes.join(", ")
+                ),
+            ));
+        }
+        self.packager()?;
+        let groups = self.unit_groups()?;
+        for u in groups.restore_order() {
+            valid_unit(&u)?;
+        }
+        for p in &self.plan.retired.packages {
+            valid_package(p)?;
+            if is_database_server_package(p) {
+                return Err(LifecycleError::prerequisite(
+                    "INPLACE_PROTECTED_PACKAGE",
+                    format!("{p} is the database server's: the migration keeps it"),
+                ));
+            }
+        }
+        for db in &self.plan.retired.databases {
+            if !valid_database(db) {
+                return Err(LifecycleError::prerequisite(
+                    "INPLACE_INVALID_DATABASE",
+                    format!("{db} is not a valid database name"),
+                ));
+            }
+        }
+        let protected = self.protected(false);
+        for p in self.quarantine_paths()? {
+            guard(&p, &protected)?;
+        }
+        for a in &self.plan.inventory.accounts {
+            if !valid_user(&a.user) {
+                return Err(LifecycleError::prerequisite(
+                    "INPLACE_INVALID_USER",
+                    format!("{} is not a valid account name", a.user),
+                ));
+            }
+            server_path(&a.home)?;
+        }
+        for item in &self.plan.adopted {
+            if let Some(p) = &item.path {
+                server_path(p)?;
+            }
+        }
+        for p in self.plan.mail_roots.iter().chain(&self.plan.backups) {
+            server_path(p)?;
+        }
+        Ok(())
+    }
+
+    pub fn unit_groups(&self) -> Result<UnitGroups> {
+        let facts = self.facts()?;
+        let mut g = UnitGroups::default();
+        for u in facts.monitor_units {
+            push_unique(&mut g.monitor, u);
+        }
+        for u in facts
+            .units
+            .iter()
+            .copied()
+            .chain(self.plan.retired.units.iter().map(String::as_str))
+        {
+            if !g.monitor.iter().any(|m| m == u) {
+                push_unique(&mut g.panel, u);
+            }
+        }
+        let php = php_units(self.host);
+        let mine = |u: &str| g.monitor.iter().chain(&g.panel).any(|m| m == u);
+        let mut frozen = Vec::new();
+        for u in MAIL_UNITS
+            .iter()
+            .chain(WEB_UNITS)
+            .copied()
+            .chain(php.iter().map(String::as_str))
+            .chain(FTP_UNITS.iter().copied())
+            .chain(DNS_UNITS.iter().copied())
+        {
+            if !mine(u) {
+                push_unique(&mut frozen, u);
+            }
+        }
+        let mut shared = Vec::new();
+        for u in SCHEDULER_UNITS
+            .iter()
+            .copied()
+            .chain(frozen.iter().map(String::as_str))
+            .chain(START_SERVERS.iter().copied())
+            .chain(START_SITES.iter().copied())
+        {
+            if !mine(u) {
+                push_unique(&mut shared, u);
+            }
+        }
+        g.frozen = frozen;
+        g.shared = shared;
+        Ok(g)
+    }
+
+    /// The accounts' own crontabs, moved aside at the cutover so no job runs twice: from cron and
+    /// from xPanel's units (O5).
+    pub fn account_crontabs(&self) -> Vec<PathBuf> {
+        self.plan
+            .inventory
+            .accounts
+            .iter()
+            .filter(|a| valid_user(&a.user))
+            .flat_map(|a| {
+                [
+                    Path::new(CRON_SPOOL).join("crontabs").join(&a.user),
+                    Path::new(CRON_SPOOL).join(&a.user),
+                ]
+            })
+            .filter(|p| exists(self.host, p))
+            .collect()
+    }
+
+    /// Every settings path the snapshot's archive keeps, without one inside another.
+    pub fn archive_paths(&self) -> Result<Vec<PathBuf>> {
+        let facts = self.facts()?;
+        let mut paths = Vec::new();
+        for s in facts.settings {
+            paths.extend(expand(self.host, Path::new(s))?);
+        }
+        let listed = self
+            .plan
+            .inventory
+            .settings_files
+            .iter()
+            .cloned()
+            .chain(
+                SERVICE_SETTINGS
+                    .iter()
+                    .chain(IDENTITY_FILES)
+                    .map(PathBuf::from),
+            )
+            .chain([PathBuf::from(CRON_SPOOL)])
+            .chain(
+                self.plan
+                    .inventory
+                    .accounts
+                    .iter()
+                    .flat_map(|a| a.certificates.iter().map(|c| c.path.clone())),
+            );
+        for p in listed {
+            server_path(&p)?;
+            paths.push(p);
+        }
+        Ok(outermost(paths))
+    }
+
+    /// The trees whose owners the snapshot records: what the plan adopts where it lies.
+    pub fn adopted_trees(&self) -> Vec<PathBuf> {
+        let mut trees: Vec<PathBuf> = self
+            .plan
+            .adopted
+            .iter()
+            .filter_map(|i| i.path.clone())
+            .filter(|p| exists(self.host, p))
+            .collect();
+        trees.sort();
+        trees.dedup();
+        trees
+    }
+
+    /// The old panel's folders the cutover moves, without one inside another.
+    pub fn quarantine_paths(&self) -> Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        for p in &self.plan.retired.paths {
+            server_path(p)?;
+            paths.push(p.clone());
+        }
+        Ok(outermost(paths))
+    }
+
+    /// The settings a rollback restores from the archive: what it holds, except what comes back
+    /// with the quarantine's renames.
+    pub fn restore_paths(&self, archived: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        let moved = self.quarantine_paths()?;
+        Ok(archived
+            .iter()
+            .filter(|a| !moved.iter().any(|m| a.starts_with(m)))
+            .cloned()
+            .collect())
+    }
+
+    pub fn packages(&self) -> Result<Packages> {
+        let packager = self.packager()?;
+        let installed = packager.installed(self.host, &self.plan.retired.packages)?;
+        Ok(Packages {
+            remove: installed.iter().map(|(n, _)| n.clone()).collect(),
+            cached: installed.iter().map(|(n, v)| format!("{n}={v}")).collect(),
+        })
+    }
+
+    /// The cutover's steps. `known` gives the undo a journaled step already holds, so a resumed
+    /// run keeps the quarantine targets it wrote.
+    pub fn cutover<'p>(
+        &self,
+        units: &[UnitState],
+        packages: &Packages,
+        archived: &[PathBuf],
+        adoptions: &'p [(&'p Account, Vec<Adoption>)],
+        known: &dyn Fn(&str) -> Result<Option<Undo>>,
+    ) -> Result<Vec<Planned<'p>>> {
+        let groups = self.unit_groups()?;
+        let state = |u: &String| units.iter().find(|s| &s.unit == u && s.loaded()).cloned();
+        let scheduler: Vec<String> = SCHEDULER_UNITS
+            .iter()
+            .filter(|u| groups.shared.iter().any(|s| s == *u))
+            .map(|u| (*u).to_owned())
+            .collect();
+        let stop: Vec<(UnitState, bool)> = groups
+            .monitor
+            .iter()
+            .map(|u| (u, true))
+            .chain(scheduler.iter().map(|u| (u, false)))
+            .chain(groups.panel.iter().map(|u| (u, true)))
+            .chain(groups.frozen.iter().map(|u| (u, true)))
+            .filter_map(|(u, disable)| state(u).map(|s| (s, disable)))
+            .collect();
+        let mut steps = vec![
+            Planned {
+                name: "probe-before".into(),
+                undo: Undo::None,
+                act: Act::ProbeBefore,
+            },
+            Planned {
+                name: "stop-units".into(),
+                undo: Undo::Units {
+                    units: groups.restore_order(),
+                },
+                act: Act::StopUnits(stop),
+            },
+        ];
+        let moved = self
+            .account_crontabs()
+            .into_iter()
+            .chain(self.quarantine_paths()?);
+        for from in moved {
+            let name = format!("quarantine {}", from.display());
+            let undo = match known(&name)? {
+                Some(undo) => undo,
+                None if exists(self.host, &from) => Undo::Rename {
+                    to: quarantine_target(self.host, self.id, &from)?,
+                    from: from.clone(),
+                },
+                None => continue,
+            };
+            let Undo::Rename { from, to } = undo.clone() else {
+                continue;
+            };
+            steps.push(Planned {
+                name,
+                undo,
+                act: Act::Quarantine { from, to },
+            });
+        }
+        let restore: Vec<PathBuf> = match known("settings")? {
+            Some(Undo::Restore { paths }) => paths,
+            _ => self.restore_paths(archived)?,
+        };
+        steps.push(Planned {
+            name: "settings".into(),
+            undo: Undo::Restore { paths: restore },
+            act: Act::Settings,
+        });
+        steps.push(Planned {
+            name: "remove-packages".into(),
+            undo: Undo::Packages {
+                packages: packages
+                    .cached
+                    .iter()
+                    .map(|c| c.split_once('=').map_or(c.as_str(), |(n, _)| n).to_owned())
+                    .collect(),
+            },
+            act: Act::RemovePackages(packages.remove.clone()),
+        });
+        steps.push(Planned {
+            name: "install".into(),
+            undo: Undo::Install,
+            act: Act::Install,
+        });
+        for (account, changes) in adoptions {
+            for change in changes {
+                steps.push(Planned {
+                    name: format!("adopt {} {}", account.user, change.name),
+                    undo: change.undo.clone(),
+                    act: Act::Adopt(account, change.clone()),
+                });
+            }
+        }
+        steps.push(Planned {
+            name: "start-units".into(),
+            undo: Undo::None,
+            act: Act::StartUnits,
+        });
+        Ok(steps)
+    }
+
+    /// The settings paths the archive would hold now, as a dry run shows them.
+    fn archived(&self) -> Result<Vec<PathBuf>> {
+        Ok(self
+            .archive_paths()?
+            .into_iter()
+            .filter(|p| exists(self.host, p))
+            .collect())
+    }
+}
+
+/// Keeps each path that is not inside another of the list, sorted.
+fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.sort();
+    paths.dedup();
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for p in paths {
+        if !kept.iter().any(|k| p.starts_with(k)) {
+            kept.push(p);
+        }
+    }
+    kept
+}
+
+fn check_change(host: &dyn Host, account: &Account, changes: &[Adoption]) -> Result<()> {
+    let invalid = || {
+        LifecycleError::prerequisite(
+            "INPLACE_INVALID_ADOPTION",
+            format!("the adoption of {} lists an invalid change", account.user),
+        )
+    };
+    for (i, c) in changes.iter().enumerate() {
+        let named = !c.name.is_empty()
+            && c.name.len() <= 200
+            && !c.name.chars().any(char::is_control)
+            && !changes[..i].iter().any(|o| o.name == c.name);
+        if !named {
+            return Err(invalid());
+        }
+        match &c.undo {
+            Undo::None => {}
+            Undo::Rename { from, to } => {
+                server_path(from)?;
+                server_path(to)?;
+                // A rename across filesystems would be a copy: stop before anything changes.
+                if !same_filesystem(host, from, to)? {
+                    return Err(LifecycleError::prerequisite(
+                        "INPLACE_CROSS_FILESYSTEM",
+                        format!(
+                            "{} and {} are on different filesystems",
+                            from.display(),
+                            to.display()
+                        ),
+                    ));
+                }
+            }
+            Undo::Restore { paths } | Undo::Owners { paths } => {
+                for p in paths {
+                    server_path(p)?;
+                }
+            }
+            Undo::Units { units } => {
+                for u in units {
+                    valid_unit(u)?;
+                }
+            }
+            Undo::Packages { packages } => {
+                for p in packages {
+                    valid_package(p)?;
+                }
+            }
+            Undo::Adoption { account: a, change } => {
+                if a != &account.user || change != &c.name {
+                    return Err(invalid());
+                }
+            }
+            Undo::Database {
+                from,
+                to,
+                tables,
+                definitions,
+                grants,
+            } => {
+                let table = |t: &String| !t.is_empty() && t.len() <= 64 && !t.contains('\0');
+                let statement = |text: &str, head: &str| {
+                    text.get(..head.len())
+                        .is_some_and(|h| h.eq_ignore_ascii_case(head))
+                        && !text.contains(rollback::DELIMITER)
+                };
+                // A grant names no password or hash, and is one statement.
+                let plain = |g: &String| {
+                    let g = g.to_ascii_uppercase();
+                    !g.contains("IDENTIFIED") && !g.contains("PASSWORD") && !g.contains(';')
+                };
+                let ok = valid_database(from)
+                    && valid_database(to)
+                    && from != to
+                    && tables.iter().all(table)
+                    && definitions.iter().all(|d| statement(d, "CREATE "))
+                    && grants.iter().all(|g| statement(g, "GRANT ") && plain(g));
+                if !ok {
+                    return Err(invalid());
+                }
+            }
+            Undo::Install => return Err(invalid()),
+        }
+    }
+    Ok(())
+}
+
+/// The checks of a pass against the `before` pass: an answer that differs fails, a check that was
+/// not probed before is never passed, and a check that gives no answer now fails.
+pub fn compare(before: &[Check], now: Vec<Check>) -> Vec<Check> {
+    let same = |a: &Check, b: &Check| a.kind == b.kind && a.subject == b.subject;
+    let mut out: Vec<Check> = Vec::with_capacity(now.len());
+    for mut c in now {
+        if let Some(b) = before.iter().find(|b| same(b, &c)) {
+            c.before = b.before.clone();
+            c.critical |= b.critical;
+            if b.state == CheckState::NotProbed {
+                c.state = CheckState::NotProbed;
+                c.detail
+                    .get_or_insert_with(|| "not probed before the cutover".to_owned());
+            } else if c.state == CheckState::Passed && c.before != c.after {
+                c.state = CheckState::Failed;
+                c.detail = Some("the answer differs from before the cutover".to_owned());
+            }
+        }
+        out.push(c);
+    }
+    for b in before {
+        if !out.iter().any(|c| same(c, b)) {
+            out.push(Check {
+                state: if b.state == CheckState::NotProbed {
+                    CheckState::NotProbed
+                } else {
+                    CheckState::Failed
+                },
+                after: None,
+                detail: Some("no answer after the cutover".to_owned()),
+                ..b.clone()
+            });
+        }
+    }
+    out
+}
+
+/// The mapping rows whose loss fails the verification (18.3).
+const CRITICAL_MAPPING: &[&str] = &[
+    "mailbox",
+    "database",
+    "database-user",
+    "grant",
+    "domain",
+    "limit",
+    "webmail",
+    "dav",
+    "mailing-list",
+    "backup",
+];
+
+/// A run with its journal.
+pub struct Engine<'a> {
+    pub host: &'a dyn Host,
+    pub parts: &'a dyn Parts,
+    pub journal: &'a Journal,
+    pub run: RunRow,
+    pub ctx: RunCtx,
+}
+
+impl<'a> Engine<'a> {
+    pub fn load(
+        host: &'a dyn Host,
+        parts: &'a dyn Parts,
+        journal: &'a Journal,
+        id: &str,
+    ) -> Result<Self> {
+        let run = journal.run(id)?;
+        Ok(Engine {
+            host,
+            parts,
+            journal,
+            ctx: run_ctx(&run.id, false),
+            run,
+        })
+    }
+
+    pub fn planner(&self) -> Planner<'_> {
+        Planner {
+            host: self.host,
+            parts: self.parts,
+            plan: &self.run.plan,
+            id: &self.run.id,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.run.id
+    }
+
+    /// Runs one step: skipped when done; written as started with its undo before it acts; done
+    /// with its detail, or failed with its error. Returns the step's detail.
+    pub fn step(
+        &self,
+        phase: Phase,
+        name: &str,
+        undo: &Undo,
+        act: impl FnOnce() -> Result<Option<String>>,
+    ) -> Result<Option<String>> {
+        if let Some(row) = self.journal.step(self.id(), name)?
+            && row.state == StepState::Done
+        {
+            return Ok(row.detail);
+        }
+        self.journal.begin(self.id(), phase, name, undo)?;
+        match act() {
+            Ok(detail) => {
+                self.journal.finish(self.id(), name, detail.as_deref())?;
+                Ok(detail)
+            }
+            Err(e) => {
+                self.journal.fail(self.id(), name, &e.to_string())?;
+                Err(e)
+            }
+        }
+    }
+
+    fn known(&self, name: &str) -> Result<Option<Undo>> {
+        Ok(self.journal.step(self.id(), name)?.map(|s| s.undo))
+    }
+
+    fn enter(&self, phase: Phase) -> Result<()> {
+        if self.journal.run(self.id())?.phase < phase {
+            self.journal.set_phase(self.id(), phase)?;
+        }
+        Ok(())
+    }
+
+    /// Goes on from where the run stands to its end: verified, failed before the cutover, rolled
+    /// back, or stopped for the operator (`--no-auto-rollback`).
+    pub fn drive(&self) -> Result<RunState> {
+        let mut state = self.journal.run(self.id())?.state;
+        if state == RunState::Running {
+            let ready = self
+                .preflight()
+                .and_then(|_| self.snapshot())
+                .and_then(|_| self.stage());
+            if ready.is_err() {
+                self.journal.set_state(self.id(), RunState::Failed)?;
+                return Ok(RunState::Failed);
+            }
+            state = match self.cutover().and_then(|_| self.verify()) {
+                Ok(()) => {
+                    self.journal.set_state(self.id(), RunState::Verified)?;
+                    RunState::Verified
+                }
+                Err(_) if self.run.options.no_auto_rollback => RunState::Running,
+                Err(_) => rollback::roll_back(self)?,
+            };
+        }
+        if state == RunState::Verified && self.run.options.cleanup_after_verify {
+            state = cleanup::clean(self, false)?.0;
+        }
+        Ok(state)
+    }
+
+    fn preflight(&self) -> Result<()> {
+        self.enter(Phase::Preflight)?;
+        self.step(Phase::Preflight, "preflight", &Undo::None, || {
+            self.planner().check_plan().map(|_| None)
+        })
+        .map(|_| ())
+    }
+
+    fn snapshot(&self) -> Result<()> {
+        self.enter(Phase::Snapshot)?;
+        let (host, dir, planner) = (self.host, &self.ctx.snapshot, self.planner());
+        let none = Undo::None;
+        self.step(Phase::Snapshot, "snapshot-space", &none, || {
+            private_dir(host, Path::new(SNAPSHOT_BASE))?;
+            private_dir(host, dir)?;
+            snapshot::check_space(host, dir, self.run.plan.needed_bytes)?;
+            Ok(None)
+        })?;
+        self.step(Phase::Snapshot, "snapshot-archive", &none, || {
+            let held = snapshot::archive(host, dir, &planner.archive_paths()?)?;
+            to_json(&held).map(Some)
+        })?;
+        self.step(Phase::Snapshot, "snapshot-units", &none, || {
+            let states =
+                snapshot::record_units(host, dir, &planner.unit_groups()?.restore_order())?;
+            Ok(Some(format!("{} units", states.len())))
+        })?;
+        self.step(Phase::Snapshot, "snapshot-packages", &none, || {
+            let packages = planner.packages()?;
+            let cached: Vec<(String, String)> = packages
+                .cached
+                .iter()
+                .filter_map(|c| c.split_once('='))
+                .map(|(n, v)| (n.to_owned(), v.to_owned()))
+                .collect();
+            snapshot::fetch_packages(host, dir, planner.packager()?, &cached)?;
+            to_json(&packages).map(Some)
+        })?;
+        self.step(Phase::Snapshot, "snapshot-owners", &none, || {
+            let users: Vec<&str> = (self.run.plan.inventory.accounts.iter())
+                .map(|a| a.user.as_str())
+                .collect();
+            let uids = snapshot::account_uids(host, &users)?;
+            let own = [PathBuf::from(JOURNAL_DIR), PathBuf::from(SNAPSHOT_BASE)];
+            let files = snapshot::record_owners(host, dir, &planner.adopted_trees(), &uids, &own)?;
+            Ok(Some(format!("{files} files outside the adopted trees")))
+        })?;
+        self.step(Phase::Snapshot, "snapshot-manifest", &none, || {
+            let files = snapshot::seal(host, dir)?;
+            self.journal.save_snapshot_files(self.id(), &files)?;
+            Ok(Some(format!("{} files", files.len())))
+        })?;
+        Ok(())
+    }
+
+    fn stage(&self) -> Result<()> {
+        self.enter(Phase::Stage)?;
+        self.step(Phase::Stage, "stage", &Undo::None, || {
+            private_dir(self.host, &self.ctx.work)?;
+            let notices = self.parts.stage(self.host, &self.ctx, &self.run.plan)?;
+            to_json(&notices).map(Some)
+        })?;
+        for account in &self.run.plan.inventory.accounts {
+            self.adoption(account)?;
+        }
+        Ok(())
+    }
+
+    /// The changes adopting an account makes, decided in the stage and kept by the journal.
+    fn adoption(&self, account: &Account) -> Result<Vec<Adoption>> {
+        let name = format!("adoption {}", account.user);
+        let detail = self.step(Phase::Stage, &name, &Undo::None, || {
+            let changes = self
+                .parts
+                .adoption(self.host, &self.ctx, &self.run.plan, account)?;
+            check_change(self.host, account, &changes)?;
+            to_json(&changes).map(Some)
+        })?;
+        from_json(detail.as_deref())
+    }
+
+    fn cutover(&self) -> Result<()> {
+        self.enter(Phase::Cutover)?;
+        let planner = self.planner();
+        let units = snapshot::units(self.host, &self.ctx.snapshot)?;
+        let packages: Packages = from_json(
+            self.journal
+                .step(self.id(), "snapshot-packages")?
+                .and_then(|s| s.detail)
+                .as_deref(),
+        )?;
+        let adoptions = self
+            .run
+            .plan
+            .inventory
+            .accounts
+            .iter()
+            .map(|a| Ok((a, self.adoption(a)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let archived: Vec<PathBuf> = from_json(
+            self.journal
+                .step(self.id(), "snapshot-archive")?
+                .and_then(|s| s.detail)
+                .as_deref(),
+        )?;
+        let steps =
+            planner.cutover(&units, &packages, &archived, &adoptions, &|n| self.known(n))?;
+        for planned in steps {
+            self.step(Phase::Cutover, &planned.name, &planned.undo, || {
+                self.act(&planned.act)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn act(&self, act: &Act<'_>) -> Result<Option<String>> {
+        let host = self.host;
+        match act {
+            Act::ProbeBefore => {
+                let checks = self.parts.probe(host, &self.run.plan, Pass::Before)?;
+                self.journal.save_checks(self.id(), Pass::Before, &checks)?;
+                Ok(Some(format!("{} checks", checks.len())))
+            }
+            Act::StopUnits(units) => {
+                for (u, disable) in units {
+                    run_ok(host, &["systemctl", "stop", &u.unit])?;
+                    if *disable && u.is_enabled() {
+                        run_ok(host, &["systemctl", "disable", &u.unit])?;
+                    }
+                }
+                Ok(None)
+            }
+            Act::Quarantine { from, to } => {
+                if !exists(host, from) && exists(host, to) {
+                    return Ok(None);
+                }
+                guard(from, &self.planner().protected(false))?;
+                move_path(host, from, to)?;
+                Ok(None)
+            }
+            Act::Settings => Ok(None),
+            Act::RemovePackages(names) => {
+                let packager = self.planner().packager()?;
+                let left: Vec<String> = packager
+                    .installed(host, names)?
+                    .into_iter()
+                    .map(|(n, _)| n)
+                    .collect();
+                packager.remove(host, &left)?;
+                Ok(Some(format!("{} packages", left.len())))
+            }
+            Act::Install => {
+                self.parts.install(
+                    host,
+                    &self.ctx,
+                    &self.run.plan,
+                    &self.run.options.installer_args,
+                )?;
+                Ok(None)
+            }
+            Act::Adopt(account, change) => {
+                let notices = self
+                    .parts
+                    .adopt(host, &self.ctx, &self.run.plan, account, change)?;
+                to_json(&notices).map(Some)
+            }
+            Act::StartUnits => {
+                run_ok(host, &["systemctl", "daemon-reload"])?;
+                let php = xpanel_php_units(host);
+                let order = START_SERVERS
+                    .iter()
+                    .copied()
+                    .chain(php.iter().map(String::as_str))
+                    .chain(START_SITES.iter().copied());
+                for u in order {
+                    let s = unit_state(host, u)?;
+                    if s.loaded() && s.is_enabled() && !s.running() {
+                        run_ok(host, &["systemctl", "start", u])?;
+                    }
+                }
+                for u in XPANEL_START {
+                    if unit_state(host, u)?.loaded() {
+                        run_ok(host, &["systemctl", "start", u])?;
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn verify(&self) -> Result<()> {
+        self.enter(Phase::Verify)?;
+        self.step(Phase::Verify, "verify", &Undo::None, || {
+            let failures = self.check(Pass::After)?;
+            if failures.is_empty() {
+                Ok(Some("every critical check passed".to_owned()))
+            } else {
+                Err(LifecycleError::attention(
+                    "INPLACE_VERIFY_FAILED",
+                    format!("critical checks failed: {}", failures.join(", ")),
+                ))
+            }
+        })
+        .map(|_| ())
+    }
+
+    /// Takes a pass of the checks, compares it with the `before` pass and records both it and the
+    /// mapping report. Returns each critical failure by name.
+    pub fn check(&self, pass: Pass) -> Result<Vec<String>> {
+        let before = self.journal.checks_of(self.id(), Pass::Before)?;
+        let now = self.parts.probe(self.host, &self.run.plan, pass)?;
+        let compared = compare(&before, now);
+        self.journal.save_checks(self.id(), pass, &compared)?;
+        let mut failures: Vec<String> = compared
+            .iter()
+            .filter(|c| c.critical && c.state == CheckState::Failed)
+            .map(|c| format!("{} {}", c.kind, c.subject))
+            .collect();
+        if pass != Pass::BeforeAgain {
+            let rows = self.parts.mapping(self.host, &self.run.plan)?;
+            self.journal.save_mapping(self.id(), pass, &rows)?;
+            failures.extend(
+                rows.iter()
+                    .filter(|m| {
+                        m.state == MappingState::NotCarried
+                            && CRITICAL_MAPPING.contains(&m.kind.as_str())
+                    })
+                    .map(|m| format!("{} {} of {}", m.kind, m.subject, m.account)),
+            );
+        }
+        Ok(failures)
+    }
+
+    /// The quarantine folders the run's renames wrote into.
+    pub fn quarantine_folders(&self) -> Result<Vec<PathBuf>> {
+        let mut folders = Vec::new();
+        for s in self.journal.steps(self.id())? {
+            if let (true, Undo::Rename { to, .. }) = (s.name.starts_with("quarantine "), &s.undo) {
+                folders.push(quarantine_folder(to, self.id()));
+            }
+        }
+        folders.sort();
+        folders.dedup();
+        Ok(folders)
+    }
+}
+
+/// The run's own quarantine folder (named by its id) that holds a quarantine target.
+pub fn quarantine_folder(to: &Path, id: &str) -> PathBuf {
+    to.ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == id))
+        .map_or_else(|| Path::new(QUARANTINE_BASE).join(id), Path::to_path_buf)
+}
+
+pub fn apply(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Applied> {
+    if req.dry_run {
+        return dry_run(host, parts, req).map(Applied::DryRun);
+    }
+    let _lock = lock::acquire(host)?;
+    let journal = Journal::open(host)?;
+    let id = match &req.run_id {
+        Some(id) => resume(&journal, id, req)?,
+        None => start(host, parts, &journal, req)?,
+    };
+    Engine::load(host, parts, &journal, &id)?.drive()?;
+    Ok(Applied::Run(id))
+}
+
+fn start(
+    host: &dyn Host,
+    parts: &dyn Parts,
+    journal: &Journal,
+    req: &ApplyRequest,
+) -> Result<String> {
+    if let Some(open) = journal
+        .runs()?
+        .into_iter()
+        .find(|r| matches!(r.state, RunState::Running | RunState::RollbackFailed))
+    {
+        return Err(LifecycleError::attention(
+            "INPLACE_RUN_OPEN",
+            format!(
+                "run {id} is not finished: go on with apply --run-id {id} or roll it back",
+                id = open.id
+            ),
+        ));
+    }
+    let detection = parts.detect(host)?;
+    let plan = parts.plan(host, &detection)?;
+    let (_, digest) = plan_json(&plan)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let at = now();
+    journal.create_run(&RunRow {
+        id: id.clone(),
+        created: at.clone(),
+        updated: at,
+        panel: plan.detection.panel,
+        panel_version: plan.detection.panel_version.clone(),
+        system: format!("{} {}", plan.detection.os.id, plan.detection.os.version_id),
+        options: RunOptions {
+            cleanup_after_verify: req.cleanup_after_verify,
+            no_auto_rollback: req.no_auto_rollback,
+            installer_args: req.installer_args.clone(),
+        },
+        plan,
+        plan_sha256: digest,
+        phase: Phase::Preflight,
+        state: RunState::Running,
+    })?;
+    Ok(id)
+}
+
+/// A resumed run keeps its plan and installer options; an option given again is added.
+fn resume(journal: &Journal, id: &str, req: &ApplyRequest) -> Result<String> {
+    valid_run_id(id)?;
+    let run = journal.run(id)?;
+    match run.state {
+        RunState::Running | RunState::Verified => {}
+        RunState::RollbackFailed => {
+            return Err(LifecycleError::attention(
+                "INPLACE_ROLLBACK_OPEN",
+                format!("run {id} stopped in its rollback: finish it with rollback {id}"),
+            ));
+        }
+        _ => {
+            return Err(LifecycleError::previous_failure(
+                "INPLACE_RUN_ENDED",
+                format!("run {id} has ended; start a new run"),
+            ));
+        }
+    }
+    if !req.installer_args.is_empty() && req.installer_args != run.options.installer_args {
+        return Err(LifecycleError::usage(
+            "INPLACE_INSTALLER_OPTIONS_FIXED",
+            "a resumed run keeps the installer options it started with",
+        ));
+    }
+    let options = RunOptions {
+        cleanup_after_verify: run.options.cleanup_after_verify || req.cleanup_after_verify,
+        no_auto_rollback: run.options.no_auto_rollback || req.no_auto_rollback,
+        installer_args: run.options.installer_args.clone(),
+    };
+    if options != run.options {
+        journal.set_options(id, &options)?;
+    }
+    Ok(id.to_owned())
+}
+
+/// Removes a dry run's own folder when it ends.
+struct DryWork(PathBuf);
+
+impl Drop for DryWork {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Value> {
+    if req.run_id.is_some() {
+        return Err(LifecycleError::usage(
+            "INPLACE_DRY_RUN_NEW",
+            "a dry run plans a new run and takes no run id",
+        ));
+    }
+    let detection = parts.detect(host)?;
+    let plan = parts.plan(host, &detection)?;
+    if !plan.refusals.is_empty() {
+        return Ok(json!({ "plan": plan, "refused": true, "actions": [] }));
+    }
+    let id = format!("dry-run-{}", uuid::Uuid::new_v4());
+    let planner = Planner {
+        host,
+        parts,
+        plan: &plan,
+        id: &id,
+    };
+    planner.check_plan()?;
+    let ctx = run_ctx(&id, true);
+    snapshot::check_space(host, &ctx.snapshot, plan.needed_bytes)?;
+    private_dir(host, Path::new(JOURNAL_DIR))?;
+    private_dir(host, &ctx.work)?;
+    let _work = DryWork(host.path(&ctx.work));
+    let notices = parts.stage(host, &ctx, &plan)?;
+    let adoptions = plan
+        .inventory
+        .accounts
+        .iter()
+        .map(|a| {
+            let changes = parts.adoption(host, &ctx, &plan, a)?;
+            check_change(host, a, &changes)?;
+            Ok((a, changes))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let before = parts.probe(host, &plan, Pass::Before)?;
+    let groups = planner.unit_groups()?;
+    let units = groups
+        .restore_order()
+        .iter()
+        .map(|u| unit_state(host, u))
+        .collect::<Result<Vec<_>>>()?;
+    let packages = planner.packages()?;
+    let archived = planner.archived()?;
+    let mut actions = vec![
+        json!({ "phase": "snapshot", "step": "snapshot-archive", "paths": archived }),
+        json!({ "phase": "snapshot", "step": "snapshot-units", "units": groups.restore_order() }),
+        json!({ "phase": "snapshot", "step": "snapshot-packages", "packages": packages }),
+        json!({ "phase": "snapshot", "step": "snapshot-owners", "paths": planner.adopted_trees() }),
+        json!({ "phase": "snapshot", "step": "snapshot-manifest" }),
+        json!({ "phase": "stage", "step": "stage" }),
+    ];
+    let steps = planner.cutover(&units, &packages, &archived, &adoptions, &|_| Ok(None))?;
+    let mut quarantine = Vec::new();
+    for planned in &steps {
+        let mut action = json!({ "phase": "cutover", "step": planned.name, "undo": planned.undo });
+        match &planned.act {
+            Act::StopUnits(units) => {
+                action["stop"] = json!(units.iter().map(|(u, _)| &u.unit).collect::<Vec<_>>());
+                action["pause"] = json!(
+                    units
+                        .iter()
+                        .filter(|(_, disable)| !disable)
+                        .map(|(u, _)| &u.unit)
+                        .collect::<Vec<_>>()
+                );
+            }
+            Act::Quarantine { to, .. } => quarantine.push(quarantine_folder(to, &id)),
+            Act::RemovePackages(names) => action["packages"] = json!(names),
+            Act::Install => action["installerArgs"] = json!(req.installer_args),
+            _ => {}
+        }
+        actions.push(action);
+    }
+    actions.push(json!({ "phase": "verify", "step": "verify" }));
+    if req.cleanup_after_verify {
+        quarantine.sort();
+        quarantine.dedup();
+        let lists = cleanup::removals(&planner, &ctx, &quarantine, true, &[])?;
+        for r in lists.removals {
+            actions.push(json!({ "phase": "cleanup", "step": "remove", "removal": r }));
+        }
+        for r in lists.kept {
+            actions.push(json!({ "phase": "cleanup", "step": "keep", "kept": r }));
+        }
+        actions.push(json!({ "phase": "cleanup", "step": "verify-final" }));
+    }
+    Ok(json!({
+        "plan": plan,
+        "refused": false,
+        "notices": notices,
+        "checks": before,
+        "actions": actions,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(subject: &str, state: CheckState, before: Option<&str>, after: Option<&str>) -> Check {
+        Check {
+            kind: "site".into(),
+            subject: subject.into(),
+            state,
+            critical: true,
+            before: before.map(Into::into),
+            after: after.map(Into::into),
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn a_pass_is_judged_against_the_answers_before_the_cutover() {
+        let before = vec![
+            check("same.test", CheckState::Passed, Some("200"), None),
+            check("moved.test", CheckState::Passed, Some("200"), None),
+            check("gone.test", CheckState::Passed, Some("200"), None),
+            check("unknown.test", CheckState::NotProbed, None, None),
+        ];
+        let now = vec![
+            check("same.test", CheckState::Passed, None, Some("200")),
+            check("moved.test", CheckState::Passed, None, Some("500")),
+            check("unknown.test", CheckState::Passed, None, Some("200")),
+            check("portal", CheckState::Passed, None, Some("200")),
+        ];
+        let out = compare(&before, now);
+        let state = |s: &str| out.iter().find(|c| c.subject == s).unwrap().state;
+        assert_eq!(state("same.test"), CheckState::Passed);
+        assert_eq!(state("moved.test"), CheckState::Failed);
+        assert_eq!(state("gone.test"), CheckState::Failed);
+        assert_eq!(state("unknown.test"), CheckState::NotProbed);
+        assert_eq!(state("portal"), CheckState::Passed);
+        let same = out.iter().find(|c| c.subject == "same.test").unwrap();
+        assert_eq!(same.before.as_deref(), Some("200"));
+    }
+
+    #[test]
+    fn nested_paths_collapse_to_the_outermost() {
+        let kept = outermost(vec![
+            "/etc/nginx/conf.d".into(),
+            "/etc/nginx".into(),
+            "/etc/passwd".into(),
+            "/etc/nginx".into(),
+        ]);
+        assert_eq!(
+            kept,
+            vec![PathBuf::from("/etc/nginx"), PathBuf::from("/etc/passwd")]
+        );
+    }
+
+    #[test]
+    fn a_quarantine_folder_is_found_from_its_rename() {
+        let id = "0b9e0d3c-2f57-4c7e-9d4e-6f2f1c1b1a10";
+        assert_eq!(
+            quarantine_folder(
+                &Path::new(QUARANTINE_BASE).join(id).join("usr/local/cpanel"),
+                id
+            ),
+            Path::new(QUARANTINE_BASE).join(id)
+        );
+        assert_eq!(
+            quarantine_folder(
+                &Path::new("/data/.xpanel-inplace-quarantine")
+                    .join(id)
+                    .join("panel/x"),
+                id
+            ),
+            Path::new("/data/.xpanel-inplace-quarantine").join(id)
+        );
+        assert!(valid_run_id(id).is_ok());
+        assert!(valid_run_id("../etc").is_err());
+    }
+}

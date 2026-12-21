@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use nix::unistd::geteuid;
 use xpanel_core::ApacheMpm;
 use xpanel_lifecycle::error::{EXIT_OK, LifecycleError, Result};
+use xpanel_lifecycle::inplace;
 use xpanel_lifecycle::kernel_quota;
 use xpanel_lifecycle::release;
 use xpanel_lifecycle::tls;
@@ -38,6 +39,7 @@ Commands:
   kernel-package <args...>   Ubuntu kernel quota package helper (verify-deb|plan|apply-plan)
   quota-setup [path]         Verify and enable user disk quota on /home
   db migrate [--check]       Verify or apply SQLite operational migrations
+  inplace <command...>       Turn this server and its panel into xPanel in place (inplace help)
 
 Options:
   --plan                     Dry-run plan without mutating host state (default for change commands)
@@ -585,8 +587,47 @@ pub fn dispatch(
     Ok((outcome, json, false))
 }
 
+/// `xpanel-ctl inplace ...`: every command but `help` needs root on Linux.
+fn inplace_command(args: &[String]) -> Result<(LifecycleOutcome, String)> {
+    if inplace::cli::needs_root(args) && (!cfg!(target_os = "linux") || !geteuid().is_root()) {
+        return Err(LifecycleError::prerequisite(
+            "ROOT_LINUX_REQUIRED",
+            "xpanel-ctl inplace requires root on Linux",
+        ));
+    }
+    let parts = inplace::parts::live_parts();
+    inplace::cli::run(args, &inplace::system::SystemHost, parts.as_ref())
+}
+
+/// Prints an in-place command's answer and ends with its exit code.
+fn inplace_main(args: &[String]) -> ! {
+    let json = args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--json");
+    let (outcome, text) = match inplace_command(args) {
+        Ok(answer) => answer,
+        Err(err) => {
+            let outcome = LifecycleOutcome::from_error(&err);
+            let text = format!("{}: {}\n", outcome.code, outcome.message);
+            (outcome, text)
+        }
+    };
+    if json {
+        println!("{}", serde_json::to_string(&outcome).unwrap_or_default());
+    } else if outcome.exit_code == EXIT_OK {
+        print!("{text}");
+    } else {
+        eprint!("{text}");
+    }
+    std::process::exit(outcome.exit_code);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "inplace") {
+        inplace_main(&args[1..]);
+    }
     match dispatch(&args) {
         Ok((outcome, json, is_help)) => {
             if is_help {
@@ -646,6 +687,15 @@ mod tests {
         assert_eq!(ver.exit_code, 0);
         assert!(json);
         assert_eq!(ver.details["runtimeMode"], "rust-native");
+    }
+
+    #[test]
+    fn inplace_help_needs_no_root_and_a_wrong_command_is_a_usage_error() {
+        let (help, text) = inplace_command(&["help".to_string()]).unwrap();
+        assert_eq!(help.code, "HELP");
+        assert!(text.contains("inplace <command>"));
+        let err = inplace_command(&["remove".to_string()]).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
     }
 
     #[test]

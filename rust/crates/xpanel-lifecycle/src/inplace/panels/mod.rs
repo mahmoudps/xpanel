@@ -252,6 +252,26 @@ pub fn plan(host: &dyn Host, detection: &Detection) -> Result<Plan> {
         &mut refusals,
     )?;
     let adopted = adopted(host, f, &accounts, &database)?;
+    let mail_roots: Vec<PathBuf> = f
+        .mail_roots
+        .iter()
+        .filter(|r| exists(host, r))
+        .map(PathBuf::from)
+        .collect();
+    let mut backups: Vec<PathBuf> = f
+        .backups
+        .iter()
+        .filter(|r| exists(host, r))
+        .map(PathBuf::from)
+        .collect();
+    for a in &accounts {
+        backups.extend(
+            a.backups
+                .iter()
+                .filter(|b| !b.starts_with(&a.home))
+                .cloned(),
+        );
+    }
     let converted = converted(&accounts);
     pair_refusals(host, &mounts, f, &accounts, &retired, &mut refusals);
     account_notices_of_plan(host, panel, &accounts, &mut notices);
@@ -317,6 +337,8 @@ pub fn plan(host: &dyn Host, detection: &Detection) -> Result<Plan> {
         notices,
         refusals,
         needed_bytes,
+        mail_roots,
+        backups,
     })
 }
 
@@ -878,7 +900,7 @@ fn retired(
         .filter(|u| users.get(**u).is_some_and(|e| e.uid != 0))
         .map(|u| (*u).to_owned())
         .collect();
-    let databases = f
+    let databases: Vec<String> = f
         .databases
         .iter()
         .filter(|db| {
@@ -899,6 +921,11 @@ fn retired(
         package_sources,
         paths,
         system_users,
+        customer_databases: databases
+            .iter()
+            .filter(|d| stack::WEBMAIL_DATABASES.contains(&d.as_str()))
+            .cloned()
+            .collect(),
         databases,
         cron_mark: f.cron_mark.map(str::to_owned),
     })

@@ -212,6 +212,15 @@ pub const SYSTEM_SCHEMAS: &[&str] = &[
     "da_roundcube",
 ];
 
+/// Panel databases that also hold customers' rows (webmail contacts, identities, settings): the
+/// cleanup drops one only once the mapping report shows its rows carried.
+pub const WEBMAIL_DATABASES: &[&str] = &[
+    "roundcube",
+    "roundcubemail",
+    "da_roundcube",
+    "cpanelroundcube",
+];
+
 /// The stack as its installed packages and running units name it.
 pub(super) fn read(installed: &[Installed], active: &[String], php: Option<String>) -> Stack {
     let has = |patterns: &[&str]| {

@@ -2656,6 +2656,7 @@ dependencies = [
  "xpanel-os",
  "xpanel-peer-identity",
  "xpanel-state",
+ "zstd 0.13.6",
 ]
 
 [[package]]
