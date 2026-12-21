@@ -224,12 +224,27 @@ if [[ -n "$KERNEL_SNAPSHOT" && "$OS_ID" != ubuntu ]]; then
   exit 1
 fi
 
+# The versions each package source builds and the modules a version builds in follow
+# `XpanelOsProfile::php_versions` and `php_packages` in rust/crates/xpanel-os.
+php_at_least() { [[ "$(printf '%s\n' "$1" "$PHP_VERSION" | sort -V | head -n 1)" == "$1" ]]; }
+case "$PHP_VERSION" in
+  5.6|7.0|7.1|7.2|7.3)
+    if [[ "$OS_FAMILY" != "debian" ]]; then
+      echo "ERROR: PHP $PHP_VERSION is not built for this system: its package source builds PHP 7.4 to 8.6." >&2
+      exit 1
+    fi
+    ;;
+  7.4|8.0|8.1|8.2|8.3|8.4|8.5|8.6) ;;
+  *)
+    echo "ERROR: --php takes a version from 5.6 to 8.6, such as --php=8.3." >&2
+    exit 1
+    ;;
+esac
 PHP_COMPACT="${PHP_VERSION//./}"
 if [[ "$OS_FAMILY" == "debian" ]]; then
   BOOTSTRAP_PACKAGES=(software-properties-common ca-certificates curl gnupg adduser acl openssl zstd logrotate)
   REPOSITORY_SOURCES=(universe ppa:ondrej/php)
   REPOSITORY_PACKAGES=()
-  PHP_JSON_PACKAGE="php7.4-json"
   PACKAGES=(
     nginx
     acl
@@ -260,7 +275,6 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
     "php${PHP_VERSION}-intl"
     "php${PHP_VERSION}-bcmath"
     "php${PHP_VERSION}-soap"
-    "php${PHP_VERSION}-opcache"
     "php${PHP_VERSION}-zip"
     "php${PHP_VERSION}-readline"
     "php${PHP_VERSION}-sqlite3"
@@ -284,7 +298,6 @@ else
   fi
   REMI_RELEASE_PACKAGE="https://rpms.remirepo.net/enterprise/remi-release-${OS_MAJOR}.rpm"
   REPOSITORY_PACKAGES=("${EPEL_PACKAGES[@]}" "$REMI_RELEASE_PACKAGE")
-  PHP_JSON_PACKAGE="php74-php-json"
   REDIS_PKG="redis"
   if [[ "$OS_MAJOR" -ge 10 ]]; then
     REDIS_PKG="valkey"
@@ -307,9 +320,7 @@ else
     "php${PHP_COMPACT}-php-intl"
     "php${PHP_COMPACT}-php-bcmath"
     "php${PHP_COMPACT}-php-soap"
-    "php${PHP_COMPACT}-php-opcache"
     "php${PHP_COMPACT}-php-process"
-    "php${PHP_COMPACT}-php-pecl-zip"
     "php${PHP_COMPACT}-php-sodium"
     "php${PHP_COMPACT}-php-pear"
     postgresql-server
@@ -337,7 +348,14 @@ else
   [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(nginx-mod-modsecurity)
 fi
 
-[[ "$PHP_VERSION" == "7.4" ]] && PACKAGES+=("$PHP_JSON_PACKAGE")
+if [[ "$OS_FAMILY" == "debian" ]]; then
+  php_at_least 8.0 || PACKAGES+=("php${PHP_VERSION}-json")
+  php_at_least 8.5 || PACKAGES+=("php${PHP_VERSION}-opcache")
+else
+  php_at_least 8.0 || PACKAGES+=("php${PHP_COMPACT}-php-json")
+  php_at_least 8.5 || PACKAGES+=("php${PHP_COMPACT}-php-opcache")
+  if php_at_least 8.6; then PACKAGES+=("php${PHP_COMPACT}-php-zip"); else PACKAGES+=("php${PHP_COMPACT}-php-pecl-zip"); fi
+fi
 
 if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then
   PACKAGES+=(httpd-devel libcap-devel redhat-rpm-config make)

@@ -884,36 +884,69 @@ fn render_logrotate_file(
     root_file("/etc/logrotate.d/xpanel", content, 0o644)
 }
 
-fn render_hosts_content(hostname: &str, ip_pool: &[IpPoolEntry]) -> String {
+/// The server's own line of the hosts file: its primary address, its name and the short name.
+fn hosts_line(hostname: &str, ip_pool: &[IpPoolEntry]) -> String {
     let primary_ipv4 = ip_pool
         .iter()
         .find(|e| e.version == 4 && e.is_primary)
         .map(|e| e.address.as_str())
         .unwrap_or("127.0.1.1");
     let short = hostname.split('.').next().unwrap_or(hostname);
-    let desired_line = format!("{primary_ipv4} {hostname} {short}");
+    format!("{primary_ipv4} {hostname} {short}")
+}
 
-    if let Ok(existing) = fs::read_to_string("/etc/hosts") {
-        let has_entry = existing.lines().any(|l| {
-            let t = l.trim();
-            !t.starts_with('#') && t.split_whitespace().any(|tok| tok == hostname)
-        });
-        if has_entry {
-            return existing;
-        }
-        let mut out = existing.trim_end().to_string();
-        out.push('\n');
-        out.push_str(&desired_line);
-        out.push('\n');
-        return out;
+/// A hosts file with the server's line: kept as it is when a line already names the server.
+fn with_hosts_line(existing: &str, hostname: &str, line: &str) -> String {
+    let has_entry = existing.lines().any(|l| {
+        let t = l.trim();
+        !t.starts_with('#') && t.split_whitespace().any(|tok| tok == hostname)
+    });
+    if has_entry {
+        return existing.to_owned();
     }
+    format!("{}\n{line}\n", existing.trim_end())
+}
 
-    format!(
-        "# Managed by xPanel\n\
+fn render_hosts_content(existing: Option<&str>, hostname: &str, line: &str) -> String {
+    match existing {
+        Some(existing) => with_hosts_line(existing, hostname, line),
+        None => format!(
+            "# Managed by xPanel\n\
 127.0.0.1 localhost\n\
 ::1 localhost ip6-localhost ip6-loopback\n\
-{desired_line}\n"
-    )
+{line}\n"
+        ),
+    }
+}
+
+/// The template with the server's line, when the hosts file has that line. Where cloud-init
+/// already names the server in a line of its own, the file has no such line and neither does
+/// the template, so the file a reboot writes is the file as it is now.
+fn hosts_template_content(template: &str, hosts: &str, hostname: &str, line: &str) -> String {
+    if hosts.lines().any(|l| l.trim() == line) {
+        with_hosts_line(template, hostname, line)
+    } else {
+        template.to_owned()
+    }
+}
+
+/// Where cloud-init manages the hosts file it writes it again from a template at every boot,
+/// and says so in the file's first comment lines, naming the template. The server's line goes
+/// into that template too, or a reboot drops it.
+fn cloud_init_hosts_template(hosts: &str) -> Option<&str> {
+    const DIR: &str = "/etc/cloud/templates/";
+    hosts
+        .lines()
+        .take_while(|l| l.starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .find(|t| {
+            t.strip_prefix(DIR)
+                .and_then(|name| name.strip_suffix(".tmpl"))
+                .and_then(|name| name.strip_prefix("hosts."))
+                .is_some_and(|variant| {
+                    !variant.is_empty() && variant.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+        })
 }
 
 /// The SSH port, then the old one while a port move proves the new port.
@@ -4380,11 +4413,35 @@ kernel.kptr_restrict = 2\n",
             format!("{}\n", settings.hostname),
             0o644,
         ));
+        let hosts_line = hosts_line(&settings.hostname, &snapshot.ip_pool);
+        let hosts_now = fs::read_to_string("/etc/hosts").ok();
+        let hosts = render_hosts_content(hosts_now.as_deref(), &settings.hostname, &hosts_line);
         files.push(root_file(
             "/etc/hosts",
-            render_hosts_content(&settings.hostname, &snapshot.ip_pool),
+            crate::linux_tools::with_saved_hosts(state_root, &hosts)?,
             0o644,
         ));
+        if let Some(template) = hosts_now.as_deref().and_then(cloud_init_hosts_template)
+            && let Ok(text) = fs::read_to_string(template)
+        {
+            let kept = hosts_template_content(&text, &hosts, &settings.hostname, &hosts_line);
+            files.push(root_file(
+                template,
+                crate::linux_tools::with_saved_hosts(state_root, &kept)?,
+                0o644,
+            ));
+        }
+        if Path::new("/usr/sbin/restorecon").exists()
+            && Path::new("/sys/fs/selinux/enforce").exists()
+        {
+            // EL labels these two net_conf_t and hostname_etc_t; a rename into /etc leaves etc_t.
+            post_actions.push(HostAction::Exec {
+                argv: ["/usr/sbin/restorecon", "--", "/etc/hosts", "/etc/hostname"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                run_as_user: None,
+            });
+        }
 
         // Account probe asset
         if any_probe_account {
@@ -4543,6 +4600,9 @@ server {{\n\
             }
             if let Ok(base) = render_apache_base(settings, &os_prof) {
                 push_rendered(&mut files, base, "root", "root");
+            }
+            if let Some(userdir) = xpanel_os::apache_userdir_file(&os_prof)? {
+                push_rendered(&mut files, userdir, "root", "root");
             }
             push_rendered(
                 &mut files,
@@ -5551,7 +5611,10 @@ mod moved_tests {
 
 #[cfg(test)]
 mod log_and_itk_tests {
-    use super::{itk_mpm_options, render_logrotate_file};
+    use super::{
+        cloud_init_hosts_template, hosts_template_content, itk_mpm_options, render_hosts_content,
+        render_logrotate_file, with_hosts_line,
+    };
     use xpanel_core::Engine;
 
     #[test]
@@ -5595,6 +5658,72 @@ mod log_and_itk_tests {
                 format!("/usr/bin/systemctl reload {unit}.service >/dev/null 2>&1 || true\n");
             assert!(file.content.contains(&reload), "{}", file.content);
         }
+    }
+
+    #[test]
+    fn the_servers_hosts_line_also_goes_into_the_template_cloud_init_rewrites_the_file_from() {
+        let line = "203.0.113.7 panel.example.test panel";
+        let written = "# Your system has configured 'manage_etc_hosts' as True.\n\
+# a.) make changes to the master file in /etc/cloud/templates/hosts.redhat.tmpl\n\
+# b.) change or remove the value of 'manage_etc_hosts' in\n\
+#     /etc/cloud/cloud.cfg or cloud-config from user-data\n\
+#\n\
+127.0.0.1 vm-1 vm-1\n\
+::1 localhost6\n\n";
+        assert_eq!(
+            cloud_init_hosts_template(written),
+            Some("/etc/cloud/templates/hosts.redhat.tmpl")
+        );
+        // A path anywhere else, or a line that is not part of the opening comment, names nothing.
+        assert_eq!(cloud_init_hosts_template("127.0.0.1 localhost\n"), None);
+        assert_eq!(
+            cloud_init_hosts_template("# see /etc/cloud/templates/../hosts.redhat.tmpl\n"),
+            None
+        );
+        assert_eq!(
+            cloud_init_hosts_template(
+                "127.0.0.1 localhost\n# /etc/cloud/templates/hosts.redhat.tmpl\n"
+            ),
+            None
+        );
+
+        let template = "## template:jinja\n127.0.0.1 {{fqdn}} {{hostname}}\n::1 localhost6\n\n";
+        let kept = with_hosts_line(template, "panel.example.test", line);
+        assert_eq!(
+            kept,
+            format!(
+                "## template:jinja\n127.0.0.1 {{{{fqdn}}}} {{{{hostname}}}}\n::1 localhost6\n{line}\n"
+            )
+        );
+        // Written once: the file and the template stay as they are afterwards.
+        assert_eq!(with_hosts_line(&kept, "panel.example.test", line), kept);
+        // The template follows the file: no line where cloud-init's own line names the server.
+        let named = "127.0.0.1 panel.example.test panel\n";
+        assert_eq!(
+            hosts_template_content(template, named, "panel.example.test", line),
+            template
+        );
+        assert_eq!(
+            hosts_template_content(
+                template,
+                &format!("{named}{line}\n"),
+                "panel.example.test",
+                line
+            ),
+            kept
+        );
+        let hosts = render_hosts_content(Some(written), "panel.example.test", line);
+        assert!(
+            hosts.ends_with(&format!("::1 localhost6\n{line}\n")),
+            "{hosts}"
+        );
+        assert_eq!(
+            render_hosts_content(Some(&hosts), "panel.example.test", line),
+            hosts
+        );
+        assert!(
+            render_hosts_content(None, "panel.example.test", line).ends_with(&format!("{line}\n"))
+        );
     }
 
     #[test]

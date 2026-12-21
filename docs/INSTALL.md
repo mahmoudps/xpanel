@@ -147,7 +147,7 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 |---|---|
 | `--new-install` | Required for live provisioning: an authenticated, versioned release under `/opt/xpanel/releases/<version>` with the `/opt/xpanel/current` link |
 | `--artifact`, `--artifact-sha256`, `--release-trust-file`, `--release-keys-file` | The authenticated release inputs from [step 3](#3-prepare-the-release-inputs) |
-| `--php=8.3` | PHP version for the default pool (default `8.3`) |
+| `--php=8.3` | PHP version for the default pool (default `8.3`): any version this system builds, see [PHP versions](#php-versions); another is refused before anything is installed |
 | `--with-mail` | Postfix, Dovecot with LMTP, Sieve and full-text search, and OpenDKIM |
 | `--with-dns --dns-address=IP` | PowerDNS with the BIND backend on an address assigned to this host |
 | `--with-ftp` | Pure-FTPd |

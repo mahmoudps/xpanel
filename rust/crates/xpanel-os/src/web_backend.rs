@@ -788,6 +788,25 @@ fn server_name_lines(g: &SiteGroup) -> Vec<String> {
     lines
 }
 
+/// The account's home takes `.htaccess` in every folder, as Apache does on the panels sites come
+/// from. A site whose folder lies in another site's folder then keeps what the outer folder's
+/// file sets for it: its password, its refused addresses, its headers. It grants nothing the
+/// site's own file could not ask for.
+fn home_overrides(account: &Account, doc_root: &str) -> Result<Vec<String>> {
+    let home = account.home.trim_end_matches('/');
+    let below = doc_root
+        .strip_prefix(home)
+        .is_some_and(|rest| rest.starts_with('/'));
+    if home.is_empty() || !below {
+        return Ok(Vec::new());
+    }
+    Ok(apache_section(
+        &format!("Directory {}", apache_quote(home, "Apache value")?),
+        "Directory",
+        &["AllowOverride All".to_string()],
+    ))
+}
+
 fn doc_directory(
     doc_root: &str,
     extra: &[String],
@@ -977,6 +996,7 @@ fn apache_vhost_body(
         } else {
             page_index.as_deref()
         };
+        head.extend(home_overrides(account, &d.doc_root)?);
         head.extend(doc_directory(&d.doc_root, &[], false, dir_idx)?);
         head.extend(apache_section(
             "FilesMatch \"\\.(php|phtml|phar|phps)$\"",
@@ -986,6 +1006,7 @@ fn apache_vhost_body(
         return Ok(head);
     }
 
+    head.extend(home_overrides(account, &d.doc_root)?);
     head.extend(doc_directory(
         &d.doc_root,
         &[],

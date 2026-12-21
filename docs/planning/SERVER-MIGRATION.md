@@ -703,8 +703,13 @@ then backed up with the panel's own tool and imported. What the readers and the 
   probe then measures the home itself. A cPanel server whose licence lapsed refuses `whmapi1` while `pkgacct` goes on
   working: its accounts are then listed from `/var/cpanel/users/*` (domain, plan, suspended) with the home measured.
 - **A site in another site's folder.** On EL the stock `conf.d/userdir.conf` limits `.htaccess` under every
-  `/home/*/public_html`, and a nested site answered 500 on the outer file's `Options` line. The file is now a managed
-  stub like `ssl.conf` and `welcome.conf`, so each site's own rules decide.
+  `/home/*/public_html`, and a nested site answered 500 on the outer file's `Options` line. The file is a managed
+  stub, written by the agent with the rest of the Apache base: an install-only file never reached a server installed
+  before the stub existed, which is how the lab server still answered 500 after its upgrade. Each site's file also
+  lets every folder of the account's home take `.htaccess` (`<Directory "<home>">` with `AllowOverride All`), as
+  Apache does on cPanel and DirectAdmin: a site nested in another site's folder keeps the password, the refused
+  addresses and the headers the outer folder's file set for it on the source. It grants nothing the site's own file
+  could not ask for. OpenLiteSpeed reads `.htaccess` from a site's own folder down, on the source and here.
 - **What the API says.** A record fetched with another panel's own backup is named `<panel>-<user>.tar`; Sync changes
   refuses it with its real reason (that backup has no "changed since"; 14.5 removes the limit); `importMailRouting`
   sent as true for an archive without mail routing is refused in those words.

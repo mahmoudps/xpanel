@@ -3806,6 +3806,12 @@ mod tests {
         assert!(
             content("/etc/apache2/sites-enabled/000-xpanel-base.conf").contains("<VirtualHost ")
         );
+        // The folders above a site's document root take .htaccess too, as on Apache elsewhere.
+        let alice_site = content("/etc/xpanel/accounts/alice/apache/site-alice.example.test.conf");
+        let home = alice_site
+            .find("<Directory \"/home/alice\">\n        AllowOverride All\n    </Directory>")
+            .unwrap_or_else(|| panic!("{alice_site}"));
+        assert!(home < alice_site.find("<Directory \"/home/alice/").unwrap());
         let mut load_order: Vec<&str> = compiled
             .files
             .iter()
