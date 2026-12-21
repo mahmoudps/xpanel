@@ -710,6 +710,16 @@ then backed up with the panel's own tool and imported. What the readers and the 
   Apache does on cPanel and DirectAdmin: a site nested in another site's folder keeps the password, the refused
   addresses and the headers the outer folder's file set for it on the source. It grants nothing the site's own file
   could not ask for. OpenLiteSpeed reads `.htaccess` from a site's own folder down, on the source and here.
+- **A home of many files.** The restore extracts the home as the account and has GNU tar compare it with the
+  archive. tar names every file whose owner is not the archive's, two lines a file, and here that is every file: a
+  home of 20,000 files printed 2.8 MB, past the 2 MiB of output a command's result keeps. The pipe closed there, tar
+  ended by a signal, and the import failed with "could not be compared" (HestiaCP and Plesk, 1.2 GB each). The
+  comparison's lines are now read as they are printed and only those that tell of another file are kept, so the
+  number of files no longer matters; the failure names what tar said first, or how it ended.
+- **A large home.** Each command of a restore ran under the 30 seconds meant for commands that answer at once. The
+  lab server extracts 1.2 GB in 8 to 14 seconds, so a home of a few gigabytes would have failed. An import and a
+  server transfer now give each command two hours, the bound a source's own step already had, and a database load
+  inside them keeps that bound instead of the 280 seconds of a request the management proxy waits on.
 - **What the API says.** A record fetched with another panel's own backup is named `<panel>-<user>.tar`; Sync changes
   refuses it with its real reason (that backup has no "changed since"; 14.5 removes the limit); `importMailRouting`
   sent as true for an archive without mail routing is refused in those words.

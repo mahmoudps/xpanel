@@ -3328,10 +3328,11 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     )
 }
 
-/// Whether GNU tar `--compare`, run as the account, compared the restored `home`. A file its own
-/// owner may not read (no owner read bit, or below a folder the owner may not enter) cannot be
-/// opened as that owner: tar names it and exits 2, and that alone does not fail the comparison.
-pub fn tar_compared(result: &crate::executor::CommandResult, home: &Path) -> bool {
+/// Why GNU tar `--compare`, run as the account, did not compare the restored `home`: what tar
+/// said first, or how it ended. `None` when it compared. A file its own owner may not read (no
+/// owner read bit, or below a folder the owner may not enter) cannot be opened as that owner:
+/// tar names it and exits 2, and that alone does not fail the comparison.
+pub fn tar_compare_refusal(result: &crate::executor::CommandResult, home: &Path) -> Option<String> {
     const END: &str = "tar: Exiting with failure status due to previous errors";
     const DENIED: &[&str] = &[
         ": Cannot open: Permission denied",
@@ -3350,11 +3351,17 @@ pub fn tar_compared(result: &crate::executor::CommandResult, home: &Path) -> boo
             .and_then(|l| l.strip_prefix("tar: "))
             .is_some_and(|rel| owner_cannot_read(home, rel))
     };
-    match result.code {
+    let compared = match result.code {
         0 | 1 => true,
         2 => !errors.is_empty() && errors.iter().all(excused),
         _ => false,
-    }
+    };
+    (!compared).then(|| {
+        errors.iter().find(|l| !excused(l)).map_or_else(
+            || format!("tar ended with status {}", result.code),
+            |l| l.chars().take(200).collect(),
+        )
+    })
 }
 
 /// Whether `rel` below `home` is closed to its own owner: a folder on the way without the owner's
@@ -3690,8 +3697,10 @@ async fn restore_in(
         Some(&user),
     )
     .await?;
+    // tar names every file whose owner is not the archive's, which is every file here.
+    let mut problems = Vec::new();
     let compared = executor
-        .run_command_as(
+        .run_command_lines_as(
             &owned(&[
                 "/usr/bin/tar",
                 "--compare",
@@ -3700,15 +3709,19 @@ async fn restore_in(
                 &format!("--directory={}", acc.home),
             ]),
             Some(&user),
+            &mut |line| {
+                if problems.len() < 20 {
+                    problems.extend(tar_compare_problems(line));
+                }
+            },
         )
         .await?;
-    if !tar_compared(&compared, Path::new(&acc.home)) {
+    if let Some(reason) = tar_compare_refusal(&compared, Path::new(&acc.home)) {
         return Err(xpanel_err(
             ErrorCode::ConfigTestFailed,
-            "the restored home could not be compared with the archive",
+            format!("the restored home could not be compared with the archive: {reason}"),
         ));
     }
-    let problems = tar_compare_problems(&compared.stdout);
     if !problems.is_empty() {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
@@ -4940,10 +4953,13 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             stderr,
         };
         let denied = |rel: &str| format!("tar: ./{rel}: Cannot open: Permission denied\n{end}");
-        assert!(tar_compared(&run(0, String::new()), &home));
-        assert!(tar_compared(&run(1, String::new()), &home));
-        assert!(tar_compared(&run(2, denied("modes/closed.txt")), &home));
-        assert!(tar_compared(
+        let compared = |r: &crate::executor::CommandResult, home: &Path| {
+            tar_compare_refusal(r, home).is_none()
+        };
+        assert!(compared(&run(0, String::new()), &home));
+        assert!(compared(&run(1, String::new()), &home));
+        assert!(compared(&run(2, denied("modes/closed.txt")), &home));
+        assert!(compared(
             &run(
                 2,
                 format!(
@@ -4953,13 +4969,32 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             &home
         ));
         // A file its owner may read, an error of another kind, and a failure tar gave no reason for.
-        assert!(!tar_compared(&run(2, denied("modes/open.txt")), &home));
-        assert!(!tar_compared(&run(2, denied("modes/gone.txt")), &home));
-        assert!(!tar_compared(
+        assert!(!compared(&run(2, denied("modes/open.txt")), &home));
+        assert!(!compared(&run(2, denied("modes/gone.txt")), &home));
+        assert!(!compared(
             &run(2, format!("tar: Unexpected EOF in archive\n{end}")),
             &home
         ));
-        assert!(!tar_compared(&run(2, end.to_owned()), &home));
+        assert!(!compared(&run(2, end.to_owned()), &home));
+        // The reason is what tar said first that is not excused, or how it ended.
+        assert_eq!(
+            tar_compare_refusal(
+                &run(
+                    2,
+                    format!(
+                        "{}tar: Unexpected EOF in archive\n{end}",
+                        denied("modes/closed.txt")
+                    )
+                ),
+                &home
+            )
+            .as_deref(),
+            Some("tar: Unexpected EOF in archive")
+        );
+        assert_eq!(
+            tar_compare_refusal(&run(-1, String::new()), &home).as_deref(),
+            Some("tar ended with status -1")
+        );
         mode("modes/shut", 0o700);
         std::fs::remove_dir_all(&home).unwrap();
     }

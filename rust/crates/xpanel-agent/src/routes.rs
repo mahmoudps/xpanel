@@ -10939,8 +10939,9 @@ async fn transfers_cpanel_restore_handler(
             account: &acc,
             disk_quota_mb: acc.effective_resources(plan).disk_mb,
         });
+    // The home and the databases of the account are extracted, compared and loaded here.
     let out = crate::cpanel_import::restore(
-        &state.executor,
+        &LinuxHostExecutor::for_account_data(),
         &state.store,
         &id,
         &acc,
@@ -11086,7 +11087,7 @@ async fn transfers_task_start_handler(
                 let databases = st.store.list_databases(&acc.account.id)?;
                 let root = crate::transfer_tasks::default_root();
                 crate::transfer_tasks::restore(
-                    &st.executor,
+                    &LinuxHostExecutor::for_account_data(),
                     &root,
                     &acc,
                     &databases,

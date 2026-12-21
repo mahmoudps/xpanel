@@ -45,7 +45,7 @@ const LIST_TIMEOUT_MS: u64 = 120_000;
 /// The most accounts a listing returns; a transfer session holds at most this many.
 const MAX_LISTED_ACCOUNTS: usize = 5000;
 /// pkgacct of a large account and its copy may take long; each SSH command has this bound.
-const STEP_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
+const STEP_TIMEOUT: Duration = crate::executor::ACCOUNT_DATA_TIMEOUT;
 const KEYSCAN_TIMEOUT_MS: u64 = 30_000;
 /// Host keys a scan may report; more means the answer is not an SSH server's.
 const MAX_HOST_KEYS: usize = 16;

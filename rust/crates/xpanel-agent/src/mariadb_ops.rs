@@ -199,6 +199,12 @@ const ADMIN_CNF: &str = "/etc/xpanel/mariadb-admin.cnf";
 /// management proxy (300 s) gives up on the request.
 const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(280);
 
+/// The bound of one dump or load. A restore that came with a longer bound for its commands (an
+/// import or a server transfer, which no request waits on) keeps it for its databases too.
+fn transfer_timeout(exec: &LinuxHostExecutor) -> std::time::Duration {
+    exec.timeout.max(TRANSFER_TIMEOUT)
+}
+
 pub(crate) fn client_bin(names: &[&'static str]) -> Result<&'static str> {
     names
         .iter()
@@ -326,7 +332,7 @@ pub async fn copy_database(
         );
     }
     if let Err(e) = exec
-        .run_pipeline(&dump, None, &load, None, TRANSFER_TIMEOUT)
+        .run_pipeline(&dump, None, &load, None, transfer_timeout(exec))
         .await
     {
         // Leave nothing half-copied behind.
@@ -535,7 +541,7 @@ pub async fn load_into_database(
             reader_user,
             &load,
             None,
-            TRANSFER_TIMEOUT,
+            transfer_timeout(exec),
         )
         .await
     }
@@ -576,6 +582,22 @@ async fn retire_definer(exec: &LinuxHostExecutor, db: &str, target: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::table_results;
+
+    #[test]
+    fn a_database_load_keeps_the_longer_bound_of_a_restore_from_another_server() {
+        use crate::executor::{ACCOUNT_DATA_TIMEOUT, LinuxHostExecutor};
+        // A request the management proxy waits on ends before the proxy gives up.
+        assert_eq!(
+            super::transfer_timeout(&LinuxHostExecutor::default()),
+            super::TRANSFER_TIMEOUT
+        );
+        // An import or a server transfer loads databases of any size.
+        assert_eq!(
+            super::transfer_timeout(&LinuxHostExecutor::for_account_data()),
+            ACCOUNT_DATA_TIMEOUT
+        );
+        assert!(ACCOUNT_DATA_TIMEOUT > super::TRANSFER_TIMEOUT);
+    }
 
     #[test]
     fn a_dump_of_another_server_loses_its_definers_and_unknown_collations_but_no_data() {

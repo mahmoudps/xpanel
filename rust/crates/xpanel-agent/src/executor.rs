@@ -20,11 +20,15 @@ use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use xpanel_core::{ErrorCode, Result};
 
 pub const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000;
+/// The bound of one command whose time grows with an account's data: packing, copying,
+/// extracting or comparing a home, loading a database. The default bound is for commands that
+/// answer at once.
+pub const ACCOUNT_DATA_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -289,6 +293,15 @@ impl Default for LinuxHostExecutor {
 }
 
 impl LinuxHostExecutor {
+    /// For the restore of an account that came from another server: its commands read and write
+    /// the whole home and its databases.
+    pub fn for_account_data() -> Self {
+        Self::with_limits(
+            ACCOUNT_DATA_TIMEOUT.as_millis() as u64,
+            DEFAULT_MAX_OUTPUT_BYTES,
+        )
+    }
+
     pub fn with_limits(timeout_ms: u64, max_output_bytes: usize) -> Self {
         Self {
             timeout: Duration::from_millis(timeout_ms),
@@ -518,6 +531,29 @@ impl LinuxHostExecutor {
         run_as_user: Option<&str>,
         input: Option<&[u8]>,
     ) -> Result<CommandResult> {
+        self.run(argv, run_as_user, input, None).await
+    }
+
+    /// `run_command_as` for a command that prints as much as the data it reads, such as a
+    /// comparison that names every file. Each line of its standard output goes to `line` as it
+    /// is printed and none is kept. Kept output stops at the bound and its pipe closes there,
+    /// which ends a command that still prints by a signal, whatever it had found.
+    pub async fn run_command_lines_as(
+        &self,
+        argv: &[String],
+        run_as_user: Option<&str>,
+        line: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<CommandResult> {
+        self.run(argv, run_as_user, None, Some(line)).await
+    }
+
+    async fn run(
+        &self,
+        argv: &[String],
+        run_as_user: Option<&str>,
+        input: Option<&[u8]>,
+        lines: Option<&mut (dyn FnMut(&str) + Send)>,
+    ) -> Result<CommandResult> {
         Self::validate_argv(argv)?;
         let actual_argv: Vec<String> = if let Some(user) = run_as_user {
             if !is_valid_username(user) {
@@ -592,6 +628,22 @@ impl LinuxHostExecutor {
                 return Vec::new();
             };
             let mut out = Vec::new();
+            if let Some(line) = lines {
+                let mut reader = tokio::io::BufReader::new(p);
+                // A line longer than the bound is handed on in pieces.
+                while let Ok(n) = (&mut reader)
+                    .take(max_bytes as u64)
+                    .read_until(b'\n', &mut out)
+                    .await
+                {
+                    if n == 0 {
+                        break;
+                    }
+                    line(String::from_utf8_lossy(&out).trim_end_matches('\n'));
+                    out.clear();
+                }
+                return out;
+            }
             let mut chunk = [0u8; 8192];
             while out.len() < max_bytes {
                 match p.read(&mut chunk).await {
@@ -1454,6 +1506,36 @@ mod tests {
         assert_eq!(super::slice_usage("524288\n", "3"), Some((524288, 3)));
         assert_eq!(super::slice_usage("", "2"), None);
         assert_eq!(super::slice_usage("1024", "max"), None);
+    }
+
+    #[tokio::test]
+    async fn a_command_that_prints_past_the_bound_ends_by_itself_when_its_lines_are_handed_on() {
+        let executor = LinuxHostExecutor::with_limits(30_000, 4096);
+        // 20,000 lines, as a comparison of 20,000 files prints: far past the bound.
+        let argv = vec![
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "i=0; while [ $i -lt 20000 ]; do echo \"./tree/f$i.txt: Uid differs\"; i=$((i+1)); done; \
+             echo './tree/last.txt: Contents differ'; exit 1"
+                .to_owned(),
+        ];
+        // Kept output closes the pipe at the bound: the command dies by a signal.
+        let kept = executor.run_command_as(&argv, None).await.unwrap();
+        assert_eq!((kept.code, kept.stdout.len()), (-1, 4096));
+
+        let (mut count, mut last) = (0, String::new());
+        let handed = executor
+            .run_command_lines_as(&argv, None, &mut |line| {
+                count += 1;
+                last = line.to_owned();
+            })
+            .await
+            .unwrap();
+        assert_eq!((handed.code, handed.stdout.as_str()), (1, ""));
+        assert_eq!(
+            (count, last.as_str()),
+            (20001, "./tree/last.txt: Contents differ")
+        );
     }
 
     #[tokio::test]

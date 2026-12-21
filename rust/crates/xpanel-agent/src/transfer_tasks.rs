@@ -709,19 +709,34 @@ pub async fn restore(
         .await?;
         // A final archive covers only the changed members. Compare those too, before
         // releasing the archive, without claiming that the whole home was read again.
+        // tar names every file whose owner is not the archive's: only the lines that tell of
+        // another file are kept.
+        let (mut named, mut differing) = (false, String::new());
         let compared = executor
-            .run_command_as(&compare_argv(&staged, &acc.home), Some(user))
+            .run_command_lines_as(&compare_argv(&staged, &acc.home), Some(user), &mut |line| {
+                named |= !line.trim().is_empty();
+                if !crate::cpanel_import::tar_compare_problems(line).is_empty() {
+                    differing.push_str(line);
+                    differing.push('\n');
+                }
+            })
             .await?;
-        if !crate::cpanel_import::tar_compared(&compared, Path::new(&acc.home))
-            || (compared.code < 2 && !compared.stderr.trim().is_empty())
-            || (compared.code == 1 && compared.stdout.trim().is_empty())
-        {
+        let refusal = crate::cpanel_import::tar_compare_refusal(&compared, Path::new(&acc.home))
+            .or_else(|| {
+                let said = compared.stderr.trim().lines().next()?;
+                (compared.code < 2).then(|| said.chars().take(200).collect())
+            })
+            .or_else(|| {
+                (compared.code == 1 && !named)
+                    .then(|| "tar found differences and named none".to_owned())
+            });
+        if let Some(reason) = refusal {
             return Err(xpanel_err(
                 ErrorCode::ConfigTestFailed,
-                "the restored home could not be compared with the archive",
+                format!("the restored home could not be compared with the archive: {reason}"),
             ));
         }
-        let problems = compare_problems(&compared.stdout, &members);
+        let problems = compare_problems(&differing, &members);
         if !problems.is_empty() {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
