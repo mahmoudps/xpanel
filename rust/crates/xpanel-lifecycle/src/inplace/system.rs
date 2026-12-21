@@ -187,6 +187,23 @@ pub const SERVICE_SETTINGS: &[&str] = &[
     "/etc/sysconfig/iptables",
 ];
 
+/// The system files xPanel's installer and agent change (disk quotas, the jail shell, kernel
+/// settings, package sources), kept in the snapshot's archive too.
+pub const SYSTEM_SETTINGS: &[&str] = &[
+    "/etc/fstab",
+    "/etc/shells",
+    "/etc/sysctl.d",
+    "/etc/apt/sources.list.d",
+    "/etc/apt/trusted.gpg.d",
+];
+
+/// Units the installer enables that the cutover neither stops nor starts: their states are
+/// recorded, so the rollback sets them back.
+pub const SYSTEM_UNITS: &[&str] = &["nftables.service"];
+
+/// Folders whose mode the installer sets (`/home` 0711): recorded, so the rollback sets each back.
+pub const RECORDED_MODES: &[&str] = &["/home"];
+
 pub const IDENTITY_FILES: &[&str] = &["/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"];
 pub const CRON_SPOOL: &str = "/var/spool/cron";
 /// Root's schedule on EL and on Debian.
@@ -755,6 +772,10 @@ impl Packager {
         if names.is_empty() {
             return Ok(());
         }
+        self.without_services(host, || self.take_away_now(host, names, verb))
+    }
+
+    fn take_away_now(self, host: &dyn Host, names: &[String], verb: &'static str) -> Result<()> {
         let mut argv: Vec<&str> = match self {
             Packager::Apt => vec![
                 "env",
@@ -849,9 +870,40 @@ impl Packager {
             Packager::Dnf => vec!["rpm", "-Uvh", "--replacepkgs", "--oldpackage"],
         };
         argv.extend(real.iter().map(String::as_str));
-        run_ok(host, &argv).map(|_| ())
+        self.without_services(host, || run_ok(host, &argv).map(|_| ()))
+    }
+
+    /// Runs `f` while Debian's package scripts start, stop and restart no service: a
+    /// `policy-rc.d` of the engine's answers 101. The units are the engine's to set (stop-units,
+    /// start-units, the rollback's), and a script that restarted a server would read settings the
+    /// quarantine still holds. An administrator's own `policy-rc.d` stays as it is.
+    fn without_services<T>(self, host: &dyn Host, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        if self != Packager::Apt {
+            return f();
+        }
+        let real = host.path(Path::new(POLICY_RC));
+        let context = || format!("write {POLICY_RC}");
+        match fs::read(&real) {
+            Ok(body) if body != POLICY_RC_BODY.as_bytes() => return f(),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::write(&real, POLICY_RC_BODY)
+                    .and_then(|_| fs::set_permissions(&real, fs::Permissions::from_mode(0o755)))
+                    .map_err(|e| LifecycleError::io(context(), e))?;
+            }
+            Err(e) => return Err(LifecycleError::io(format!("read {POLICY_RC}"), e)),
+        }
+        let done = f();
+        let removed = fs::remove_file(&real)
+            .map_err(|e| LifecycleError::io(format!("remove {POLICY_RC}"), e));
+        let value = done?;
+        removed.map(|_| value)
     }
 }
+
+const POLICY_RC: &str = "/usr/sbin/policy-rc.d";
+/// Written whole and compared whole, so a file left by a stopped run is known for the engine's.
+const POLICY_RC_BODY: &str = "#!/bin/sh\n# xPanel in-place: package scripts change no service while the engine changes packages.\nexit 101\n";
 
 /// Creates a folder of the engine's own with mode 0700; missing folders above it are made as the
 /// system makes them.

@@ -888,7 +888,25 @@ render_map_header() {
   printf '# managed by xPanel: %s\n' "$MAP_WHAT"
 }
 
+# A server converted in place keeps its Dovecot package while the old panel's settings of it are
+# in the quarantine: the package lays its own files back, as on a new install.
+restore_dovecot_settings() {
+  [[ -e /etc/dovecot/dovecot.conf ]] && return 0
+  if [[ "$OS_FAMILY" == debian ]]; then
+    UCF_FORCE_CONFFMISS=1 DEBIAN_FRONTEND=noninteractive dpkg-reconfigure --frontend=noninteractive dovecot-core
+    install -d -o root -g root -m 0700 /etc/dovecot/private
+    if [[ ! -e /etc/dovecot/private/dovecot.pem && ! -e /etc/dovecot/private/dovecot.key ]]; then
+      ln -s /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/dovecot/private/dovecot.pem
+      ln -s /etc/ssl/private/ssl-cert-snakeoil.key /etc/dovecot/private/dovecot.key
+    fi
+  else
+    dnf reinstall -y dovecot
+  fi
+  [[ -e /etc/dovecot/dovecot.conf ]] || die "Dovecot's package laid no dovecot.conf back."
+}
+
 install_local_mail() {
+  restore_dovecot_settings
   install -d -o root -g root -m 0755 /etc/dovecot/conf.d /etc/dovecot/xpanel /etc/postfix/xpanel
   install -d -o postfix -g root -m 0700 /var/spool/postfix/private
   install -d -o root -g dovecot -m 0750 /etc/dovecot/xpanel/domains

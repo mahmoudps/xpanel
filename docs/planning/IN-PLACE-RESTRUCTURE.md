@@ -183,7 +183,9 @@ MariaDB 12.3.4, bind9, vsftpd, Roundcube, AWStats.
 Retired at cleanup: `/usr/local/hestia`; units `hestia`, `hestia-iptables`, `exim4` (and `exim4-base.timer`), `named`,
 `vsftpd`, `php8.5-fpm` pools of the sites; `/etc/exim4/domains`, everything in `/etc/nginx/conf.d` (the sites, the
 server IP's own site with its certificate in `/usr/local/hestia/ssl`, `main/`, the `.inc` files: xPanel's nginx reads
-every `conf.d/*.conf`), `/etc/apache2/conf.d` and the `hestia-*` Apache modules, `/etc/php/*/fpm/pool.d/<d>.conf`,
+every `conf.d/*.conf`), `/etc/apache2/conf.d` and the `hestia-*` Apache modules, `/etc/dovecot` (every file its own,
+its certificate in `/usr/local/hestia/ssl` and its passwd files in `/etc/exim4` named; the installer has Dovecot's
+package lay its own back), `/etc/php/*/fpm/pool.d/<d>.conf`,
 `/etc/roundcube` (after HC-58); package sources
 `hestia.list`, `nginx.list`, `apache2.list`. Kept: `mariadb.list` (F7) and `php.list` (the same `ppa:ondrej/php`
 xPanel uses, `install.sh:246`). HestiaCP's own `apache2.conf` reads `conf.d` and no `sites-enabled`; xPanel writes

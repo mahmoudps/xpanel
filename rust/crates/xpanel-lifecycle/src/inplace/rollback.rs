@@ -228,7 +228,8 @@ fn restore_units(engine: &Engine<'_>, units: &[String]) -> Result<()> {
 }
 
 /// Stops and disables xPanel's units, then sets aside its unit files, its links in
-/// `/usr/local/bin` and the folders its installer made.
+/// `/usr/local/bin` and the folders its installer made, takes away the packages it installed and
+/// sets the folders whose mode it changed back.
 fn remove_install(engine: &Engine<'_>) -> Result<()> {
     let host = engine.host;
     let unit_dir = Path::new("/etc/systemd/system");
@@ -285,7 +286,8 @@ fn remove_install(engine: &Engine<'_>) -> Result<()> {
         }
     }
     run_ok(host, &["systemctl", "daemon-reload"])?;
-    remove_installed(engine)
+    remove_installed(engine)?;
+    snapshot::restore_modes(host, &engine.ctx.snapshot)
 }
 
 /// Takes away each package the run installed, as the snapshot's package list shows: with its

@@ -17,10 +17,10 @@ use super::parts::{Adoption, AdoptionList, Parts, RunCtx};
 use super::system::{
     CRON_SPOOL, DATA_PATHS, DNS_UNITS, FTP_UNITS, IDENTITY_FILES, JOURNAL_DIR, JOURNAL_FILE,
     MAIL_UNITS, Packager, QUARANTINE_BASE, SCHEDULER_UNITS, SERVICE_SETTINGS, SNAPSHOT_BASE,
-    START_SERVERS, START_SITES, UnitState, WEB_UNITS, WORK_BASE, XPANEL_PATHS, XPANEL_START,
-    exists, expand, guard, is_database_server_package, move_path, now, outermost, php_units,
-    private_dir, quarantine_target, run_ok, same_filesystem, server_path, unit_state,
-    valid_database, valid_package, valid_unit, xpanel_php_units,
+    START_SERVERS, START_SITES, SYSTEM_SETTINGS, SYSTEM_UNITS, UnitState, WEB_UNITS, WORK_BASE,
+    XPANEL_PATHS, XPANEL_START, exists, expand, guard, is_database_server_package, move_path, now,
+    outermost, php_units, private_dir, quarantine_target, run_ok, same_filesystem, server_path,
+    unit_state, valid_database, valid_package, valid_unit, xpanel_php_units,
 };
 use super::{cleanup, database, lock, rollback, snapshot};
 use crate::error::{LifecycleError, Result};
@@ -298,6 +298,7 @@ impl Planner<'_> {
             .chain(frozen.iter().map(String::as_str))
             .chain(START_SERVERS.iter().copied())
             .chain(START_SITES.iter().copied())
+            .chain(SYSTEM_UNITS.iter().copied())
         {
             if !mine(u) {
                 push_unique(&mut shared, u);
@@ -342,6 +343,7 @@ impl Planner<'_> {
             .chain(
                 SERVICE_SETTINGS
                     .iter()
+                    .chain(SYSTEM_SETTINGS)
                     .chain(IDENTITY_FILES)
                     .map(PathBuf::from),
             )
@@ -833,6 +835,7 @@ impl<'a> Engine<'a> {
             let uids = snapshot::account_uids(host, &users)?;
             let own = [PathBuf::from(JOURNAL_DIR), PathBuf::from(SNAPSHOT_BASE)];
             let files = snapshot::record_owners(host, dir, &planner.adopted_trees(), &uids, &own)?;
+            snapshot::record_modes(host, dir)?;
             Ok(Some(format!("{files} files outside the adopted trees")))
         })?;
         self.step(Phase::Snapshot, "snapshot-manifest", &none, || {

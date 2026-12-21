@@ -1266,9 +1266,11 @@ once. `status`, `plan` and `detect` take no lock.
    retired, each notice and each refusal. A refusal (unsupported system, two panels, a container, too little space,
    a mount point among the folders that move, no way to sign in afterwards) ends `apply` before phase 1.
 1. **Snapshot** in `/var/backups/xpanel-inplace/<run>/` (0700, files 0600): an archive of the panel's settings and
-   records, the web, PHP, mail, DNS and firewall settings, `/etc/passwd`, `group`, `shadow` and `gshadow`, the cron
-   spools, the certificates and the list of enabled and active units (an alias such as `bind9.service` of
-   `named.service` is left out: it follows its unit); the list of the packages the server holds (`installed.tsv`),
+   records, the web, PHP, mail, DNS and firewall settings, `/etc/passwd`, `group`, `shadow` and `gshadow`, the
+   system files xPanel's installer and agent change (`/etc/fstab`, `/etc/shells`, `/etc/sysctl.d`, apt's sources and
+   keys), the cron spools, the certificates and the list of enabled and active units, `nftables.service` among them
+   (an alias such as `bind9.service` of `named.service` is left out: it follows its unit); the mode of `/home`
+   (`modes.tsv`, the installer sets 0711); the list of the packages the server holds (`installed.tsv`),
    which the rollback reads to take away what the run installed; a dump of the panel's own database (`psa`,
    `cyberpanel`, DirectAdmin's and cPanel's records are files); the package files of every package the cutover
    removes, fetched from the system's sources (`apt-get download`, `dnf download`), so a rollback reinstalls them
@@ -1487,14 +1489,17 @@ refused, and it is left out of the public API contract.
 
 `rollback` (and the automatic one) reads the run's steps newest first and runs each `Undo`: each adopted account
 leaves xPanel's state (18.4.2); xPanel's units stop and
-are disabled and what its installer added is removed, its packages too: each package `installed.tsv` lacks is purged,
+are disabled and what its installer added is removed, its packages too (while the engine changes packages a
+`policy-rc.d` of its own keeps Debian's package scripts from starting or restarting a server whose settings the
+quarantine still holds; an administrator's own stays as it is): each package `installed.tsv` lacks is purged,
 one it lists with only its settings files is removed, and the database server's packages stay, so the old panel's
 servers install again where xPanel's held their place (Exim after Postfix, vsftpd after Pure-FTPd); the cached
 packages are installed again (`dpkg -i --force-confold --force-confmiss`: a settings file the quarantine still holds
 comes from the package, and the quarantine's put-back sets it aside for the panel's own); settings and
 identity files come back from the snapshot archive only then, after the packages (the database server's packages stay,
 18.4): a package's removal needs the system users its install made, and dpkg refuses every package while a stat
-override names a user the identity files lack; renamed trees are renamed back and given back to their owners;
+override names a user the identity files lack; renamed trees are renamed back and given back to their owners
+(a set-user-ID or set-group-ID bit the change of owner clears is set again);
 the old panel's units are enabled and started as the snapshot recorded them. The `before` probes are then taken
 again and compared, and the run ends `rolled-back`, or `rollback-failed` naming each step left with its error.
 Rollback is possible until `cleanup` removed the quarantine; after that the snapshot's packages and archive are

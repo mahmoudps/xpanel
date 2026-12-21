@@ -37,6 +37,9 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/etc/apache2/conf.d",
         "/etc/apache2/mods-enabled/hestia-*",
         "/etc/apache2/mods-available/hestia-*",
+        // Its Dovecot settings, every file of them its own (its certificate, its passwd files
+        // in /etc/exim4): the installer lays the package's own back.
+        "/etc/dovecot",
         "/etc/fail2ban",
         "/etc/profile.d/hestia.sh",
         "/etc/profile.d/vesta.sh",

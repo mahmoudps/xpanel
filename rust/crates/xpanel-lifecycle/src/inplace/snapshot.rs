@@ -14,9 +14,9 @@ use std::path::{Component, Path, PathBuf};
 use super::journal::SnapshotFile;
 use super::model::Host;
 use super::system::{
-    IDENTITY_FILES, Packager, UnitState, exists, local_mounts, move_path, outermost, private_dir,
-    quarantine_target, run_ok, sha256_file, unique, unit_id, unit_state, walk, walk_pruned,
-    write_private,
+    IDENTITY_FILES, Packager, RECORDED_MODES, UnitState, exists, local_mounts, move_path,
+    outermost, private_dir, quarantine_target, run_ok, sha256_file, unique, unit_id, unit_state,
+    walk, walk_pruned, write_private,
 };
 use crate::error::{LifecycleError, Result};
 
@@ -24,6 +24,7 @@ pub const ARCHIVE: &str = "config.tar.zst";
 pub const UNITS: &str = "units.json";
 pub const PACKAGES: &str = "packages";
 pub const INSTALLED: &str = "installed.tsv";
+pub const MODES: &str = "modes.tsv";
 pub const OWNERS: &str = "owners.tsv";
 pub const MANIFEST: &str = "manifest.sha256";
 
@@ -529,6 +530,13 @@ pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -
         if (meta.uid(), meta.gid()) != want {
             std::os::unix::fs::lchown(real, Some(want.0), Some(want.1))
                 .map_err(io(format!("give {} back to its owner", at.display())))?;
+            // The kernel clears a file's set-user-ID and set-group-ID bits when its owner
+            // changes: the mode the rollback put back before keeps them.
+            let mode = meta.mode() & 0o7777;
+            if !meta.file_type().is_symlink() && mode & 0o6000 != 0 {
+                fs::set_permissions(real, fs::Permissions::from_mode(mode))
+                    .map_err(io(format!("give {} its mode back", at.display())))?;
+            }
         }
         Ok(())
     };
@@ -546,6 +554,40 @@ pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -
         if let Ok(meta) = fs::symlink_metadata(&file) {
             give(&file, &meta, *want)?;
         }
+    }
+    Ok(())
+}
+
+/// Records the mode of each of [`RECORDED_MODES`] the server holds: `<octal mode>\t<path>` lines.
+pub fn record_modes(host: &dyn Host, dir: &Path) -> Result<()> {
+    let mut out = String::new();
+    for path in RECORDED_MODES {
+        if let Ok(meta) = fs::symlink_metadata(host.path(Path::new(path)))
+            && meta.is_dir()
+        {
+            out.push_str(&format!("{:o}\t{path}\n", meta.mode() & 0o7777));
+        }
+    }
+    write_private(&host.path(&dir.join(MODES)), out.as_bytes())
+}
+
+/// Sets each folder [`record_modes`] recorded back to its mode.
+pub fn restore_modes(host: &dyn Host, dir: &Path) -> Result<()> {
+    let text =
+        fs::read_to_string(host.path(&dir.join(MODES))).map_err(io(format!("read {MODES}")))?;
+    for line in text.lines() {
+        let recorded = line
+            .split_once('\t')
+            .filter(|(_, p)| RECORDED_MODES.contains(p))
+            .and_then(|(m, p)| Some((u32::from_str_radix(m, 8).ok()?, p)));
+        let Some((mode, path)) = recorded.filter(|(m, _)| *m <= 0o7777) else {
+            return Err(LifecycleError::attention(
+                "INPLACE_SNAPSHOT_DAMAGED",
+                format!("{MODES} holds a damaged line"),
+            ));
+        };
+        fs::set_permissions(host.path(Path::new(path)), fs::Permissions::from_mode(mode))
+            .map_err(io(format!("set {path} back to its mode")))?;
     }
     Ok(())
 }

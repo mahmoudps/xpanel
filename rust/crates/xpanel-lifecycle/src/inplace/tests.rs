@@ -58,6 +58,12 @@ impl Host for Fixture {
 }
 
 impl Fixture {
+    /// Debian's package scripts must find a `policy-rc.d` while the engine changes packages.
+    fn assert_no_service_changes(&self) {
+        let policy = fs::read_to_string(self.root.join("usr/sbin/policy-rc.d")).unwrap_or_default();
+        assert!(policy.ends_with("exit 101\n"), "no policy-rc.d: {policy:?}");
+    }
+
     fn new() -> Fixture {
         let f = Fixture {
             root: TestDir::new("xpanel-inplace"),
@@ -66,6 +72,7 @@ impl Fixture {
             installed: RefCell::new(BTreeMap::new()),
             adoption_stops_at: RefCell::new(None),
         };
+        fs::create_dir_all(f.root.join("usr/sbin")).unwrap();
         // bob is the user that runs the tests, so the files of the fixture are his.
         let uid = fs::metadata(&*f.root).unwrap().uid();
         f.write(
@@ -152,6 +159,21 @@ impl Fixture {
                 },
             );
         }
+        f.units.borrow_mut().insert(
+            "nftables.service".into(),
+            Unit {
+                loaded: true,
+                active: false,
+                enabled: false,
+            },
+        );
+        f.write("etc/fstab", "/dev/md2 / ext4 defaults 0 1\n");
+        f.write("etc/shells", "/bin/sh\n/bin/bash\n");
+        f.write(
+            "etc/sysctl.d/10-network-security.conf",
+            "net.ipv4.tcp_syncookies=1\n",
+        );
+        fs::set_permissions(f.root.join("home"), fs::Permissions::from_mode(0o755)).unwrap();
         f.installed.borrow_mut().extend([
             ("cpanel-perl".to_owned(), "5.36-1".to_owned()),
             ("MariaDB-server".to_owned(), "11.4.4-1".to_owned()),
@@ -292,6 +314,7 @@ impl Fixture {
                 "remove" | "purge",
                 names @ ..,
             ] => {
+                self.assert_no_service_changes();
                 for n in names {
                     self.installed.borrow_mut().remove(*n);
                 }
@@ -306,6 +329,7 @@ impl Fixture {
                 "--force-confmiss",
                 files @ ..,
             ] => {
+                self.assert_no_service_changes();
                 for f in files {
                     let name = Path::new(f)
                         .file_name()
@@ -686,6 +710,28 @@ impl Parts for Fake {
         );
         w("etc/nginx/conf.d/xpanel.conf", "server { listen 2083; }\n");
         w("etc/nginx/nginx.conf", "events {} # xpanel\n");
+        // What the installer and the agent change beyond their own folders.
+        w(
+            "etc/fstab",
+            "/dev/md2 / ext4 defaults,usrjquota=aquota.user,jqfmt=vfsv1 0 1\n",
+        );
+        w(
+            "etc/shells",
+            "/bin/sh\n/bin/bash\n/usr/local/bin/xpanel-jailshell\n",
+        );
+        w(
+            "etc/sysctl.d/99-xpanel-symlink-protection.conf",
+            "fs.protected_symlinks=1\n",
+        );
+        w(
+            "etc/apt/sources.list.d/ondrej-ubuntu-php-jammy.list",
+            "deb http://ppa\n",
+        );
+        fs::set_permissions(root.join("home"), fs::Permissions::from_mode(0o711)).unwrap();
+        host.run(&["systemctl", "enable", "nftables.service"], None)
+            .unwrap();
+        host.run(&["systemctl", "start", "nftables.service"], None)
+            .unwrap();
         crate::inplace::system::run_ok(host, &["apt-get", "-y", "-q", "install", "postfix"])?;
         let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap();
         w(
@@ -1008,6 +1054,7 @@ fn a_run_ends_verified_with_its_commands_in_order() {
     ];
     let at: Vec<usize> = order.iter().map(|argv| host.index(argv)).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
+    assert!(!host.root.join("usr/sbin/policy-rc.d").exists());
     assert_eq!(host.count(&["systemctl", "disable", "cron.service"]), 0);
     for verb in ["stop", "start", "restart"] {
         assert_eq!(
@@ -1256,6 +1303,7 @@ fn a_failed_critical_check_rolls_the_server_back_by_itself() {
         "opendkim.service",
         "xpanel-api.service",
         "xpanel-php-fpm-bob-8.3.service",
+        "nftables.service",
     ] {
         assert_eq!(host.unit(unit), (false, false), "{unit}");
     }
@@ -1836,4 +1884,51 @@ fn a_source_user_the_old_panel_allows_but_xpanel_names_otherwise_passes_the_chec
         };
         assert_eq!(err.code(), "INPLACE_INVALID_USER", "{bad}");
     }
+}
+
+#[test]
+fn an_administrator_s_own_policy_rc_d_stays_as_it_is() {
+    let host = Fixture::new();
+    let own = "#!/bin/sh\n# The administrator's.\nexit 101\n";
+    host.write("usr/sbin/policy-rc.d", own);
+    let parts = Fake::new(plan());
+    parts.after.set("500");
+    let id = run_id(apply(&host, &parts, &request()).unwrap());
+    assert_eq!(state(&host, &id), RunState::RolledBack);
+    let left = fs::read_to_string(host.root.join("usr/sbin/policy-rc.d")).unwrap();
+    assert_eq!(left, own);
+}
+
+#[test]
+fn a_file_given_back_to_its_owner_keeps_its_set_user_id_bit() {
+    let host = Fixture::new();
+    let gid = nix::unistd::getgid().as_raw();
+    // An unprivileged chown changes only the group, to one of the runner's own groups.
+    let Some(other) = nix::unistd::getgroups()
+        .unwrap()
+        .into_iter()
+        .map(|g| g.as_raw())
+        .find(|g| *g != gid)
+    else {
+        eprintln!("the runner belongs to one group only: nothing to change the group to");
+        return;
+    };
+    let uid = nix::unistd::getuid().as_raw();
+    host.write("home/bob/bin/run.sh", "#!/bin/sh\n");
+    let file = host.root.join("home/bob/bin/run.sh");
+    std::os::unix::fs::lchown(&file, None, Some(other)).unwrap();
+    // As the rollback leaves it: the mode put back, the owner not yet.
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o4755)).unwrap();
+    let dir = Path::new("/var/backups/xpanel-inplace/run");
+    host.write(
+        "var/backups/xpanel-inplace/run/owners.tsv",
+        &format!("U\t{uid}\t{gid}\t/home/bob/bin/run.sh\n"),
+    );
+
+    let bin = Path::new("/home/bob/bin");
+    super::snapshot::restore_owners(&host, dir, bin, bin).unwrap();
+
+    let meta = fs::metadata(&file).unwrap();
+    assert_eq!((meta.uid(), meta.gid()), (uid, gid));
+    assert_eq!(meta.mode() & 0o7777, 0o4755);
 }
