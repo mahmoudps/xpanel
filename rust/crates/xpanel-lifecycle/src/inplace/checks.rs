@@ -37,7 +37,7 @@ const PORTALS: [(u16, &str); 3] = [(2083, "xPanel"), (2087, "xWHM"), (2096, "xMa
 pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
     let addresses = server_addresses(host);
     let client = match pass {
-        Pass::Before => db_client(host, plan.detection.panel),
+        Pass::Before | Pass::BeforeAgain => db_client(host, plan.detection.panel),
         Pass::After | Pass::Final => vec![mysql_program(host), XPANEL_DB_SIGN_IN.to_owned()],
     };
     let contacts = webmail_contacts(host, &client);
@@ -45,7 +45,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
     let mut out = Vec::new();
     for a in &plan.inventory.accounts {
         let principals = match pass {
-            Pass::Before => BTreeMap::new(),
+            Pass::Before | Pass::BeforeAgain => BTreeMap::new(),
             Pass::After | Pass::Final => principals_of(&account_service_users(host, a)),
         };
         for d in a.domains.iter().filter(|d| !d.name.starts_with("*.")) {
@@ -59,14 +59,14 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
         }
         for m in &a.mailboxes {
             let dir = match pass {
-                Pass::Before => m.maildir.clone(),
+                Pass::Before | Pass::BeforeAgain => m.maildir.clone(),
                 Pass::After | Pass::Final => xpanel_maildir(a, &m.address),
             };
             let count = count_messages(&host.path(&dir)).map(|n| format!("{n} messages"));
             out.push(answered(pass, "mailbox", &m.address, true, count));
             if let Some(was) = contacts.get(&m.address) {
                 let n = match pass {
-                    Pass::Before => Some(*was),
+                    Pass::Before | Pass::BeforeAgain => Some(*was),
                     Pass::After | Pass::Final => {
                         principals.get(&m.address).and_then(|p| vcards(host, a, p))
                     }
@@ -82,7 +82,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
         }
         if !a.backups.is_empty() {
             let found = a.backups.iter().filter(|b| match pass {
-                Pass::Before => present(host, b),
+                Pass::Before | Pass::BeforeAgain => present(host, b),
                 Pass::After | Pass::Final => backup_here(host, a, panel, b).is_some(),
             });
             out.push(answered(
@@ -102,7 +102,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
         .filter(|d| d.engine != "postgresql")
         .map(|d| {
             let here = match pass {
-                Pass::Before => d.name.clone(),
+                Pass::Before | Pass::BeforeAgain => d.name.clone(),
                 Pass::After | Pass::Final => {
                     d.xpanel_name.clone().unwrap_or_else(|| d.name.clone())
                 }
@@ -121,7 +121,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
             counts.get(here).cloned(),
         ));
     }
-    if pass != Pass::Before {
+    if matches!(pass, Pass::After | Pass::Final) {
         out.extend(after_checks(host, plan, &addresses, &client));
     }
     Ok(out)
@@ -304,7 +304,7 @@ fn answered(
     };
     let (before, after) = match pass {
         Pass::Before => (answer, None),
-        Pass::After | Pass::Final => (None, answer),
+        Pass::After | Pass::Final | Pass::BeforeAgain => (None, answer),
     };
     check(kind, subject, state, critical, before, after, None)
 }

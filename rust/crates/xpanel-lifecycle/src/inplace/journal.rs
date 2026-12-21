@@ -10,8 +10,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::model::Pass;
 use super::model::{Check, CheckState, Mapping, Panel, Phase, Plan, RunState, StepState, Undo};
-use super::parts::Pass;
 use super::system::{JOURNAL_DIR, JOURNAL_FILE, now, private_dir};
 use crate::error::{LifecycleError, Result};
 

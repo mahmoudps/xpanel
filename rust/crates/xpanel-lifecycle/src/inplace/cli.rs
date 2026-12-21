@@ -482,8 +482,8 @@ pub fn run(
                 .iter()
                 .any(|s| s.undo != Undo::None && s.state != StepState::Undone);
             let pass = match run.state {
-                RunState::Cleaned => super::parts::Pass::Final,
-                RunState::Verified | RunState::Running if cut_over => super::parts::Pass::After,
+                RunState::Cleaned => super::model::Pass::Final,
+                RunState::Verified | RunState::Running if cut_over => super::model::Pass::After,
                 _ => {
                     return Err(LifecycleError::attention(
                         "INPLACE_NOTHING_TO_VERIFY",

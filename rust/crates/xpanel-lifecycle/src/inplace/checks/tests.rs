@@ -729,6 +729,31 @@ fn find<'a>(checks: &'a [Check], kind: &str, subject: &str) -> &'a Check {
 }
 
 #[test]
+fn after_a_rollback_the_old_server_is_probed_again_into_after() {
+    let mut fx = Fixture::new();
+    fx.file("/usr/bin/mariadb", "")
+        .file("/var/mail/old/info/cur/1", "")
+        .file("/var/mail/old/info/new/2", "");
+    probed_server(&mut fx, false);
+    let again = probe(&fx, &probed_plan(), Pass::BeforeAgain).expect("probe");
+    let mailbox = find(&again, "mailbox", "info@example.test");
+    assert_eq!(
+        (mailbox.before.as_deref(), mailbox.after.as_deref()),
+        (None, Some("2 messages")),
+        "the old Maildir is read and the answer is compared with before"
+    );
+    assert_eq!(
+        find(&again, "site", "down.test").state,
+        CheckState::Failed,
+        "a site that answered before must answer again"
+    );
+    assert!(
+        !again.iter().any(|c| c.kind == "portal"),
+        "xPanel's portals are not asked once the old panel is back"
+    );
+}
+
+#[test]
 fn before_the_cutover_each_site_mailbox_and_database_is_probed_as_the_old_panel_serves_it() {
     let mut fx = Fixture::new();
     fx.file("/usr/bin/mariadb", "")

@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::journal::{Journal, RunOptions, RunRow, plan_json};
+use super::model::Pass;
 use super::model::{
     Account, Check, CheckState, Host, MappingState, PanelFacts, Phase, Plan, RunState, StepState,
     Undo,
 };
-use super::parts::{Adoption, Parts, Pass, RunCtx};
+use super::parts::{Adoption, Parts, RunCtx};
 use super::system::{
     CRON_SPOOL, DATA_PATHS, DNS_UNITS, FTP_UNITS, IDENTITY_FILES, JOURNAL_DIR, JOURNAL_FILE,
     MAIL_UNITS, Packager, QUARANTINE_BASE, SCHEDULER_UNITS, SERVICE_SETTINGS, SNAPSHOT_BASE,

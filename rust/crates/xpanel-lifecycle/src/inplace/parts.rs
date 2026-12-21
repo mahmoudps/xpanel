@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    Account, Check, Detection, Host, Mapping, Notice, Panel, PanelFacts, Plan, Undo,
+    Account, Check, Detection, Host, Mapping, Notice, Panel, PanelFacts, Pass, Plan, Undo,
 };
 use crate::error::{LifecycleError, Result};
 
@@ -24,28 +24,6 @@ pub struct RunCtx {
     pub work: PathBuf,
     /// A dry run: the parts read and check, and change nothing outside `work`.
     pub dry_run: bool,
-}
-
-/// The pass of the checks: before the cutover, after it, after the cleanup, and after a rollback
-/// (compared with `before`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Pass {
-    Before,
-    After,
-    Final,
-    BeforeAgain,
-}
-
-impl Pass {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Pass::Before => "before",
-            Pass::After => "after",
-            Pass::Final => "final",
-            Pass::BeforeAgain => "before-again",
-        }
-    }
 }
 
 /// One change the adoption of an account makes, with what undoes it, decided before any change is

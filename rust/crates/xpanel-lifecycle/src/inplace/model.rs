@@ -471,13 +471,26 @@ pub enum Undo {
     },
 }
 
-/// When a check is taken: before the cutover, after it, and after `cleanup`.
+/// When a check is taken: before the cutover, after it, after `cleanup`, and after a rollback
+/// (the old server probed again, compared with `before`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Pass {
     Before,
     After,
     Final,
+    BeforeAgain,
+}
+
+impl Pass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Pass::Before => "before",
+            Pass::After => "after",
+            Pass::Final => "final",
+            Pass::BeforeAgain => "before-again",
+        }
+    }
 }
 
 /// One check of the server, before or after the cutover.

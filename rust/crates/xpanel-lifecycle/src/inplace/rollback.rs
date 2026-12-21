@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::machine::Engine;
+use super::model::Pass;
 use super::model::{Phase, RunState, StepState, Undo};
-use super::parts::Pass;
 use super::snapshot;
 use super::system::{
     XPANEL_PATHS, XPANEL_START, exists, ident, is_database_unit, literal, move_path,
