@@ -288,9 +288,10 @@ const refused = (t, change, reasons, options) => {
 }
 
 test('the survey refuses a system xPanel does not install on, in plain words', linux, t => {
-  refused(t, () => {}, [/xPanel does not install on Debian GNU\/Linux 12/], { os: 'ID=debian\nVERSION_ID="12"\nPRETTY_NAME="Debian GNU/Linux 12"\n' })
+  refused(t, () => {}, [/xPanel installs on Debian 12 and 13, not on Debian GNU\/Linux 11/], { os: 'ID=debian\nVERSION_ID="11"\nPRETTY_NAME="Debian GNU/Linux 11"\n' })
+  refused(t, () => {}, [/xPanel does not install on Fedora Linux 41/], { os: 'ID=fedora\nVERSION_ID="41"\nPRETTY_NAME="Fedora Linux 41"\n' })
   refused(t, root => put(root, 'opt/xpanel/current/version'),
-    [/xPanel installs on Ubuntu 22\.04 and 24\.04, not on Ubuntu 20\.04/, /this is a container \(lxc\)/, /xPanel is already installed/],
+    [/xPanel installs on Ubuntu 22\.04, 24\.04 and 26\.04, not on Ubuntu 20\.04/, /this is a container \(lxc\)/, /xPanel is already installed/],
     { os: 'ID=ubuntu\nVERSION_ID="20.04"\nPRETTY_NAME="Ubuntu 20.04"\n', virt: 'lxc' })
   const none = server(t).run('survey')
   assert.equal(none.status, 2)

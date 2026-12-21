@@ -18,7 +18,16 @@ pub fn supported_os_matrix() -> Vec<SupportedOsEntry> {
         SupportedOsEntry {
             id: SupportedOsId::Ubuntu,
             name: "Ubuntu LTS".to_string(),
-            versions: vec!["22.04".to_string(), "24.04".to_string()],
+            versions: vec![
+                "22.04".to_string(),
+                "24.04".to_string(),
+                "26.04".to_string(),
+            ],
+        },
+        SupportedOsEntry {
+            id: SupportedOsId::Debian,
+            name: "Debian".to_string(),
+            versions: vec!["12".to_string(), "13".to_string()],
         },
         SupportedOsEntry {
             id: SupportedOsId::Centos,
@@ -191,10 +200,11 @@ fn classify_ubuntu(r: &OsRelease) -> Result<SupportedOs> {
     let codename = match r.version_id.as_str() {
         "22.04" => "jammy",
         "24.04" => "noble",
+        "26.04" => "resolute",
         _ => {
             return Err(unsupported(
                 r,
-                "only Ubuntu 22.04 and 24.04 LTS are supported",
+                "only Ubuntu 22.04, 24.04 and 26.04 LTS are supported",
             ));
         }
     };
@@ -207,6 +217,26 @@ fn classify_ubuntu(r: &OsRelease) -> Result<SupportedOs> {
         id: SupportedOsId::Ubuntu,
         version_id: r.version_id.clone(),
         major,
+        codename: codename.to_string(),
+    })
+}
+
+/// Debian's stable releases name only the major version: `VERSION_ID="13"`. Testing and sid carry
+/// no `VERSION_ID` and are refused.
+fn classify_debian(r: &OsRelease) -> Result<SupportedOs> {
+    let codename = match r.version_id.as_str() {
+        "12" => "bookworm",
+        "13" => "trixie",
+        _ => return Err(unsupported(r, "only Debian 12 and 13 are supported")),
+    };
+    if !r.version_codename.is_empty() && r.version_codename != codename {
+        return Err(unsupported(r, "Debian codename does not match VERSION_ID"));
+    }
+    Ok(SupportedOs {
+        family: OsFamily::Debian,
+        id: SupportedOsId::Debian,
+        version_id: r.version_id.clone(),
+        major: r.version_id.parse().unwrap_or(0),
         codename: codename.to_string(),
     })
 }
@@ -227,7 +257,7 @@ fn classify_enterprise(r: &OsRelease, id: SupportedOsId) -> Result<SupportedOs> 
             SupportedOsId::Centos => "only CentOS Stream 9 and 10 are supported".to_string(),
             SupportedOsId::Almalinux => "only almalinux 9 and 10 are supported".to_string(),
             SupportedOsId::Rocky => "only rocky 9 and 10 are supported".to_string(),
-            SupportedOsId::Ubuntu => unreachable!(),
+            SupportedOsId::Ubuntu | SupportedOsId::Debian => unreachable!(),
         };
         return Err(unsupported(r, &msg));
     };
@@ -251,10 +281,7 @@ pub fn classify_release(r: &OsRelease) -> Result<SupportedOs> {
         "centos" => classify_enterprise(r, SupportedOsId::Centos),
         "almalinux" => classify_enterprise(r, SupportedOsId::Almalinux),
         "rocky" => classify_enterprise(r, SupportedOsId::Rocky),
-        "debian" => Err(unsupported(
-            r,
-            "Debian is not supported, use Ubuntu 22.04 or 24.04",
-        )),
+        "debian" => classify_debian(r),
         _ => Err(unsupported(r, "unknown distribution")),
     }
 }

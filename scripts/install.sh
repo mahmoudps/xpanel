@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # xPanel Pure-Rust Bootstrap Installer & Dry-Run Verifier
 # Distribution package plans (live installation qualification is still required):
-#   - Ubuntu 22.04 LTS (jammy) & Ubuntu 24.04 LTS (noble) via apt-get
+#   - Ubuntu 22.04 LTS (jammy), 24.04 LTS (noble) & 26.04 LTS (resolute) via apt-get
+#   - Debian 12 (bookworm) & Debian 13 (trixie) via apt-get
 #   - CentOS Stream 9/10, AlmaLinux 9/10, Rocky Linux 9/10 via dnf
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -10,7 +11,7 @@ DRY_RUN=0
 EL_SOURCE_BUILD=""
 OS_RELEASE_FILE="${XPANEL_OS_RELEASE:-/etc/os-release}"
 ENGINE="apache"
-PHP_VERSION="8.3"
+PHP_VERSION=""
 APACHE_MPM=""
 WITH_MAIL=0
 WITH_DNS=0
@@ -224,13 +225,47 @@ done < <(grep -E '^(ID|VERSION_ID|PRETTY_NAME|VERSION_CODENAME)=' "$OS_RELEASE_F
 OS_FAMILY=""
 PKG_MGR=""
 OS_MAJOR="${OS_VERSION_ID%%.*}"
+# What each system's archives hold, as `apt_profile_for_os` in rust/crates/xpanel-os reads it:
+# PHP_SOURCE is where PHP comes from (the Ubuntu PPA, Sury on Debian, Remi on Enterprise Linux, or
+# the system's own PHP where no source builds for it); Ubuntu 26.04 and Debian 13 ship Dovecot 2.4,
+# whose configuration xPanel does not write yet, and no Webalizer; only Ubuntu 22.04 and 24.04 keep
+# the quota modules in linux-modules-extra.
+PHP_SOURCE=""
+PHP_DEFAULT="8.3"
+MAIL_PACKAGED=1
+WEBALIZER_PACKAGED=1
+QUOTA_EXTRA_MODULES=0
 
 case "$OS_ID" in
   ubuntu)
-    if [[ "$OS_VERSION_ID" != "22.04" && "$OS_VERSION_ID" != "24.04" ]]; then
-      echo "ERROR: Unsupported Ubuntu version '$OS_VERSION_ID' (supported: 22.04, 24.04)" >&2
+    case "$OS_VERSION_ID" in
+      22.04|24.04) PHP_SOURCE=ppa QUOTA_EXTRA_MODULES=1 ;;
+      # shortcut: the PPA's resolute index was empty on 2026-12-21; add it here once it builds there.
+      26.04) PHP_SOURCE=distribution PHP_DEFAULT=8.5 MAIL_PACKAGED=0 WEBALIZER_PACKAGED=0 ;;
+      *)
+        echo "ERROR: Unsupported Ubuntu version '$OS_VERSION_ID' (supported: 22.04, 24.04, 26.04)" >&2
+        exit 1
+        ;;
+    esac
+    OS_FAMILY="debian"
+    PKG_MGR="apt-get"
+    [[ -z "$APACHE_MPM" ]] && APACHE_MPM="itk"
+    ;;
+  debian)
+    case "$OS_VERSION_ID" in
+      12) debian_codename=bookworm ;;
+      13) debian_codename=trixie MAIL_PACKAGED=0 WEBALIZER_PACKAGED=0 ;;
+      *)
+        echo "ERROR: Unsupported Debian version '$OS_VERSION_ID' (supported: 12, 13)" >&2
+        exit 1
+        ;;
+    esac
+    if [[ -n "$OS_CODENAME" && "$OS_CODENAME" != "$debian_codename" ]]; then
+      echo "ERROR: Debian codename '$OS_CODENAME' does not match VERSION_ID '$OS_VERSION_ID'" >&2
       exit 1
     fi
+    OS_CODENAME="$debian_codename"
+    PHP_SOURCE=sury
     OS_FAMILY="debian"
     PKG_MGR="apt-get"
     [[ -z "$APACHE_MPM" ]] && APACHE_MPM="itk"
@@ -240,6 +275,7 @@ case "$OS_ID" in
       echo "ERROR: Unsupported Enterprise Linux version '$OS_VERSION_ID' for '$OS_ID' (supported: 9, 10)" >&2
       exit 1
     fi
+    PHP_SOURCE=remi
     OS_FAMILY="rhel"
     PKG_MGR="dnf"
     [[ -z "$APACHE_MPM" ]] && APACHE_MPM="itk"
@@ -250,32 +286,59 @@ case "$OS_ID" in
     ;;
 esac
 
-if [[ -n "$KERNEL_SNAPSHOT" && "$OS_ID" != ubuntu ]]; then
-  echo "ERROR: Historical kernel snapshots are supported only for Ubuntu." >&2
+if [[ -n "$KERNEL_SNAPSHOT" && "$QUOTA_EXTRA_MODULES" -ne 1 ]]; then
+  echo "ERROR: Historical kernel snapshots are supported only for Ubuntu 22.04 and 24.04." >&2
+  exit 1
+fi
+
+if [[ "$WITH_MAIL" -eq 1 && "$MAIL_PACKAGED" -ne 1 ]]; then
+  echo "ERROR: --with-mail is not available on ${OS_PRETTY_NAME:-$OS_ID $OS_VERSION_ID}: it ships Dovecot 2.4, whose configuration xPanel does not write yet." >&2
   exit 1
 fi
 
 # The versions each package source builds and the modules a version builds in follow
 # `XpanelOsProfile::php_versions` and `php_packages` in rust/crates/xpanel-os.
+[[ -n "$PHP_VERSION" ]] || PHP_VERSION="$PHP_DEFAULT"
 php_at_least() { [[ "$(printf '%s\n' "$1" "$PHP_VERSION" | sort -V | head -n 1)" == "$1" ]]; }
+case "$PHP_SOURCE" in
+  remi) PHP_BUILT=(7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6) ;;
+  distribution) PHP_BUILT=("$PHP_DEFAULT") ;;
+  *) PHP_BUILT=(5.6 7.0 7.1 7.2 7.3 7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6) ;;
+esac
 case "$PHP_VERSION" in
-  5.6|7.0|7.1|7.2|7.3)
-    if [[ "$OS_FAMILY" != "debian" ]]; then
-      echo "ERROR: PHP $PHP_VERSION is not built for this system: its package source builds PHP 7.4 to 8.6." >&2
+  5.6|7.0|7.1|7.2|7.3|7.4|8.0|8.1|8.2|8.3|8.4|8.5|8.6)
+    if [[ " ${PHP_BUILT[*]} " != *" $PHP_VERSION "* ]]; then
+      if ((${#PHP_BUILT[@]} == 1)); then
+        echo "ERROR: PHP $PHP_VERSION is not built for this system: it has only its own PHP ${PHP_BUILT[0]}." >&2
+      else
+        echo "ERROR: PHP $PHP_VERSION is not built for this system: its package source builds PHP ${PHP_BUILT[0]} to ${PHP_BUILT[-1]}." >&2
+      fi
       exit 1
     fi
     ;;
-  7.4|8.0|8.1|8.2|8.3|8.4|8.5|8.6) ;;
   *)
-    echo "ERROR: --php takes a version from 5.6 to 8.6, such as --php=8.3." >&2
+    echo "ERROR: --php takes a version from 5.6 to 8.6, such as --php=$PHP_DEFAULT." >&2
     exit 1
     ;;
 esac
 PHP_COMPACT="${PHP_VERSION//./}"
+# Sury's PHP source for Debian (https://packages.sury.org/php/README.txt). The key in its keyring
+# package must carry this primary fingerprint before apt trusts the source.
+SURY_PHP_URI="https://packages.sury.org/php/"
+SURY_PHP_KEYRING_PACKAGE_URL="https://packages.sury.org/debsuryorg-archive-keyring.deb"
+SURY_PHP_KEY_FINGERPRINT="15058500A0235D97F5D10063B188E2B695BD4743"
+SURY_PHP_KEYRING="/usr/share/keyrings/debsuryorg-archive-keyring.gpg"
+SURY_PHP_SOURCES="/etc/apt/sources.list.d/php.sources"
 if [[ "$OS_FAMILY" == "debian" ]]; then
-  BOOTSTRAP_PACKAGES=(software-properties-common ca-certificates curl gnupg adduser acl openssl zstd logrotate)
-  REPOSITORY_SOURCES=(universe ppa:ondrej/php)
+  BOOTSTRAP_PACKAGES=(ca-certificates curl gnupg adduser acl openssl zstd logrotate)
   REPOSITORY_PACKAGES=()
+  case "$PHP_SOURCE" in
+    ppa) REPOSITORY_SOURCES=(universe ppa:ondrej/php) ;;
+    distribution) REPOSITORY_SOURCES=(universe) ;;
+    sury) REPOSITORY_SOURCES=("$SURY_PHP_URI $OS_CODENAME") ;;
+  esac
+  # add-apt-repository enables Ubuntu's universe and the PPA; Debian 13 no longer ships it.
+  [[ "$OS_ID" == ubuntu ]] && BOOTSTRAP_PACKAGES=(software-properties-common "${BOOTSTRAP_PACKAGES[@]}")
   PACKAGES=(
     nginx
     acl
@@ -311,12 +374,14 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
     "php${PHP_VERSION}-sqlite3"
     php-pear
     awstats
-    webalizer
     libgeoip2-perl
   )
+  [[ "$WEBALIZER_PACKAGED" -eq 1 ]] && PACKAGES+=(webalizer)
+  # The vendor's keyring package keeps the pinned Sury key current once its signed source is trusted.
+  [[ "$PHP_SOURCE" == sury ]] && PACKAGES+=(debsuryorg-archive-keyring)
   [[ "$WITH_MARIADB" -eq 1 ]] && PACKAGES+=(mariadb-server)
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(postfix opendkim dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sieve dovecot-managesieved dovecot-fts-xapian)
-  [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns-server pdns-backend-bind bind9-utils dnsutils)
+  [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns-server pdns-backend-bind bind9-utils bind9-dnsutils)
   [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd)
   [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(libnginx-mod-http-modsecurity modsecurity-crs)
 else
@@ -548,6 +613,34 @@ create_pdns_dnssec_db() {
   fi
   [[ ! -L "$PDNS_DNSSEC_DB" ]] || die "The DNSSEC key store is a symbolic link; preserved for review."
   if [[ -e "$PDNS_DNSSEC_DB" ]]; then chown pdns:pdns "$PDNS_DNSSEC_DB"; chmod 0640 "$PDNS_DNSSEC_DB"; fi
+}
+
+render_sury_php_sources() {
+  printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main\nSigned-By: %s\n' \
+    "$SURY_PHP_URI" "$OS_CODENAME" "$SURY_PHP_KEYRING"
+}
+
+# The keyring package is unpacked without running its scripts; only its key is installed, and only
+# when it carries the pinned fingerprint. apt then installs the package itself from the signed source.
+add_sury_php_source() {
+  local scratch fingerprint
+  scratch="$(mktemp -d)"
+  install -d -m 0700 "$scratch/gnupg"
+  if ! curl -fsSL --proto '=https' --tlsv1.2 -o "$scratch/keyring.deb" "$SURY_PHP_KEYRING_PACKAGE_URL" \
+    || ! dpkg-deb -x "$scratch/keyring.deb" "$scratch/root"; then
+    rm -rf -- "$scratch"
+    die "The Sury PHP keyring could not be downloaded or unpacked."
+  fi
+  # One line per primary key: a keyring with any key beside the pinned one is refused.
+  fingerprint="$(gpg --batch --homedir "$scratch/gnupg" --show-keys --with-colons "$scratch/root$SURY_PHP_KEYRING" 2> /dev/null \
+    | awk -F: '$1 == "pub" { primary = 1; next } $1 == "fpr" && primary { print $10; primary = 0 }')"
+  if [[ "$fingerprint" != "$SURY_PHP_KEY_FINGERPRINT" ]]; then
+    rm -rf -- "$scratch"
+    die "The Sury PHP signing key does not carry the pinned fingerprint; the source was not added."
+  fi
+  install -o root -g root -m 0644 -- "$scratch/root$SURY_PHP_KEYRING" "$SURY_PHP_KEYRING"
+  rm -rf -- "$scratch"
+  write_config "$SURY_PHP_SOURCES" render_sury_php_sources 0644 root
 }
 
 render_empty_named_catalog() {
@@ -1052,18 +1145,18 @@ bootable_kernel_releases() {
   [[ "$count" -gt 0 ]] || { die "No supported bootable kernel was observed; quota safety cannot be established."; return 1; }
 }
 
+# Ubuntu 22.04 and 24.04 keep quota_v2 and quota_tree in linux-modules-extra; Ubuntu 26.04 and
+# Debian ship them with every kernel, so there the bootable kernels are only checked.
 ensure_kernel_quota_format() {
   local packages=() release meta candidate inventory status
   inventory="$(bootable_kernel_releases)" || return 1
-  if [[ "$OS_FAMILY" == "debian" ]]; then
+  if [[ "$QUOTA_EXTRA_MODULES" -eq 1 ]]; then
     while read -r release; do
       status=''
-      if [[ "$OS_ID" == ubuntu ]]; then
-        if status="$(dpkg-query -W -f='${db:Status-Abbrev}' "linux-modules-extra-$release" 2>/dev/null)"; then
-          [[ "$status" =~ ^[uihrp][ncHUFWti][[:space:]R]$ ]] || die "Invalid kernel module package state."
-        else
-          [[ $? -eq 1 && -z "$status" ]] || die "The existing kernel module package state could not be observed."
-        fi
+      if status="$(dpkg-query -W -f='${db:Status-Abbrev}' "linux-modules-extra-$release" 2>/dev/null)"; then
+        [[ "$status" =~ ^[uihrp][ncHUFWti][[:space:]R]$ ]] || die "Invalid kernel module package state."
+      else
+        [[ $? -eq 1 && -z "$status" ]] || die "The existing kernel module package state could not be observed."
       fi
       case "$status" in
         'iU ') [[ "$RESUME_PREPARED" -eq 1 && -n "$KERNEL_SNAPSHOT" ]] || die "An unpacked kernel module package requires explicitly resumed snapshot preparation." ;;
@@ -1384,9 +1477,13 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   export NEEDRESTART_MODE=l
   apt-get update -y
   apt-get install -y --no-install-recommends "${BOOTSTRAP_PACKAGES[@]}"
-  for repository in "${REPOSITORY_SOURCES[@]}"; do
-    add-apt-repository -y -n "$repository"
-  done
+  if [[ "$PHP_SOURCE" == sury ]]; then
+    add_sury_php_source
+  else
+    for repository in "${REPOSITORY_SOURCES[@]}"; do
+      add-apt-repository -y -n "$repository"
+    done
+  fi
   apt-get update -y
   systemctl mask --runtime lighttpd.service
   apt-get install -y --no-install-recommends "${PACKAGES[@]}"
