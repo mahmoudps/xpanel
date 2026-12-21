@@ -37,7 +37,7 @@ case "$1 $2" in
   'GET /api/jobs/job-1') ok 200 '{"job":{"id":"job-1","status":"succeeded"}}' ;;
   'POST /api/transfers/cpanel-imports')
     [[ ! -e "$A/upload-refused" ]] || refuse 409 'another import of this backup is in progress'
-    file="\${3#filename=}"; id="imp-\${file%%.*}"
+    file="\${3#filename=}"; name="\${file%.tar.gz}"; id="imp-\${name#*-}"
     [[ -f "$R/var/lib/xpanel/state/server/transfers/inbox/$file" ]] || refuse 404 'the inbox holds no such file'
     printf '{"id":"%s","state":"review","revision":"rev-a"}\\n' "$id" > "$A/imports/$id"
     ok 201 "{\\"cpanelImport\\":{\\"id\\":\\"$id\\",\\"state\\":\\"inspecting\\",\\"revision\\":\\"rev-0\\"},\\"chunkBytes\\":1}" ;;
@@ -112,8 +112,18 @@ function server(t, { os = 'ID=ubuntu\nVERSION_ID="22.04"\nPRETTY_NAME="Ubuntu 22
       [[ ! -e "$R/installer-refuses" ]] || { echo "ERROR: the release archive is not signed" >&2; exit 1; }
       echo "=== Dry-Run Complete (no host files mutated) ==="
     fi`)
+  // The transfer's export, as the reader prints it: one archive on its output, its log in the
+  // private folder, and a database sign-in there while it runs, as HestiaCP's has.
+  put(root, 'stream.sh', `R="$XPANEL_CONVERT_ROOT" panel=$1 account=$2 dir=$3
+    exec 3>&1 >"$dir/log" 2>&1
+    echo "stream $panel $account $4 $(stat -c %a "$dir")" >> "$R/backups.log"
+    printf '[client]\\npassword=fixture-database-password\\n' > "$dir/login"
+    [[ ! -e "$R/refuse-$account" ]] || { echo "the archive of $account was not written"; exit 1; }
+    [[ ! -e "$R/unread-$account" ]] || echo "tar: home/$account/web/private.txt: Cannot open: Permission denied"
+    { cat "$R/content-$account" 2>/dev/null || echo "tar $(wc -l < "$R/backups.log")"; } >&3`)
   // The backup reader: accepts every file but one that holds the word bad.
-  stub(root, 'reader', `[[ "$1" == read-backup ]] || exit 9
+  stub(root, 'reader', `[[ "$1" != panel-stream-script ]] || exec cat "$R/stream.sh"
+    [[ "$1" == read-backup ]] || exit 9
     grep -q bad "$2" && { echo "the archive is not a panel backup" >&2; exit 1; }
     echo '{"bytes":3,"plan":{"account":{"username":"u"},"domains":[{"name":"alice.test","phpVersion":"8.2"},{"name":"old.alice.test","phpVersion":"5.5"}],"databases":[{}],"mailboxes":[{}],"cleanup":[{},{}],"mail":[]},"unmapped":[{"tag":"reset","code":"password-not-kept","message":"the password of alice was not kept"}]}'`)
   const env = { PATH: process.env.PATH, XPANEL_CONVERT_ROOT: root, XPANEL_CONVERT_READER: join(root, 'reader'),
@@ -161,15 +171,8 @@ function hestia(t, accounts = ['alice', 'carol']) {
   put(root, 'root-crontab', '0 3 * * * /root/own-job.sh\n15 02 * * * sudo /usr/local/hestia/bin/v-update-sys-queue daily\n')
   put(root, 'backup/alice.2026-12-01_00-00-00.tar', 'older')
   put(root, 'usr/local/hestia/data/users/alice/backup.conf', "BACKUP='alice.2026-12-01_00-00-00.tar'\n")
-  // As HestiaCP at an account's limit: the older backups go, and the list holds the new one only.
-  stub(root, 'usr/local/hestia/bin/v-backup-user', `echo "v-backup-user $1" >> "$R/backups.log"
-    rm -f "$R/backup/$1".2026-*.tar
-    echo "BACKUP='new'" > "$R/usr/local/hestia/data/users/$1/backup.conf"
-    [[ -e "$R/refuse-$1" ]] && { echo "Error: backup of $1 failed"; exit 4; }
-    [[ -e "$R/unread-$1" ]] && echo "tar: ./web/private.txt: Cannot open: Permission denied"
-    cat "$R/content-$1" 2>/dev/null > "$R/backup/$1.2026-12-21_00-00-0$(wc -l < "$R/backups.log").tar" || true
-    [[ -s "$R/backup/$1.2026-12-21_00-00-0$(wc -l < "$R/backups.log").tar" ]] || echo tar > "$R/backup/$1.2026-12-21_00-00-0$(wc -l < "$R/backups.log").tar"`)
-  stub(root, 'usr/local/hestia/bin/v-delete-user-backup', 'exit 0')
+  // HestiaCP's own backup tool, which the conversion never runs.
+  stub(root, 'usr/local/hestia/bin/v-backup-user', 'echo "v-backup-user $*" >> "$R/calls.log"')
   return s
 }
 
@@ -186,12 +189,12 @@ function installed(t, steps = {}, users = ['alice', 'carol']) {
   const { root, work } = s
   const accounts = {}
   for (const user of users) {
-    const file = `${user}.2026-12-21_00-00-01.tar`
-    put(work, 'accounts/' + file, 'tar')
+    const file = `hestia-${user}.tar.gz`
+    put(work, 'accounts/' + file, 'tar 1\n')
     put(work, `accounts/${user}.log`)
     mkdirSync(join(work, 'data/home'), { recursive: true })
     renameSync(join(root, 'home', user), join(work, 'data/home', user))
-    accounts[user] = { user, home: '/home/' + user, capture: 'done', file, bytes: 4, unread: 0, reason: '',
+    accounts[user] = { user, home: '/home/' + user, capture: 'done', file, bytes: 6, unread: 0, reason: '',
       read: { username: 'u', domains: [user + '.test'], php: ['8.2'], databases: 1, mailboxes: 1, cleanup: 2, mailRouting: false, notices: [] } }
   }
   put(work, 'moved.tsv', users.map(user => `/home/${user}\t${join(work, 'data/home', user)}\n`).join(''))
@@ -227,17 +230,24 @@ const inOrder = (text, lines) => {
 
 test('the converter is valid bash and its panel table is complete for the four panels it converts', linux, () => {
   assert.equal(spawnSync('bash', ['-n', script]).status, 0)
-  const facts = 'P_LABEL P_MARKER P_VERSION_FILE P_MEASURED P_SERVICES P_PACKAGES P_SOURCES P_MOVE P_DATA P_USERS P_SETTINGS P_UNMOUNT P_MONITOR P_CRON_MARK P_MAILDIRS P_MAILDIR_SUB P_FIREWALL_NOTE'
+  const facts = 'P_LABEL P_MARKER P_VERSION_FILE P_MEASURED P_EXPORT P_SERVICES P_PACKAGES P_SOURCES P_MOVE P_DATA P_USERS P_SETTINGS P_UNMOUNT P_MONITOR P_CRON_MARK P_MAILDIRS P_MAILDIR_SUB P_FIREWALL_NOTE'
   const check = spawnSync('bash', ['-c', `source "$1"; echo "\${PANELS[*]}"
     for p in "\${PANELS[@]}"; do
       unset ${facts}
       "panel_$p"
       for v in ${facts}; do declare -p "$v" > /dev/null 2>&1 || echo "$p lacks $v"; done
-      for f in accounts facts php backup mysql; do declare -F "\${p}_$f" > /dev/null || echo "$p lacks \${p}_$f"; done
+      for f in accounts facts php mysql; do declare -F "\${p}_$f" > /dev/null || echo "$p lacks \${p}_$f"; done
+      # Taken by its own backup tool, or by the transfer's stream and then by nothing of its own.
+      case "$P_EXPORT" in
+        backup) declare -F "\${p}_backup" > /dev/null || echo "$p lacks \${p}_backup" ;;
+        stream) ! declare -F "\${p}_backup" > /dev/null || echo "$p keeps \${p}_backup" ;;
+        *) echo "$p is taken by $P_EXPORT" ;;
+      esac
+      echo "$p $P_EXPORT"
     done
     # A panel that is refused has no table, and the product, not this script, knows the PHP versions.
-    for f in panel_directadmin php_installable php_nearest; do ! declare -F "$f" > /dev/null || echo "$f is still here"; done`, 'table', script], { encoding: 'utf8' })
-  assert.equal(check.stdout.trim(), 'cpanel plesk hestia cyberpanel', check.stdout + check.stderr)
+    for f in panel_directadmin php_installable php_nearest hestia_backups_back; do ! declare -F "$f" > /dev/null || echo "$f is still here"; done`, 'table', script], { encoding: 'utf8' })
+  assert.equal(check.stdout.trim(), 'cpanel plesk hestia cyberpanel\ncpanel backup\nplesk stream\nhestia stream\ncyberpanel stream', check.stdout + check.stderr)
 })
 
 const markers = {
@@ -294,10 +304,14 @@ test('neither a backup nor a conversion starts on a server the survey refuses', 
 
 test('the survey lists accounts, the PHP versions in use and what convert removes, from the panel\'s own files', linux, t => {
   const { root, run } = hestia(t)
+  put(root, 'var/lib/mysql/alice_shop/orders.ibd', 'x'.repeat(3 << 20))
   const before = tree(root)
   const got = run('survey')
   assert.equal(got.status, 0, got.stdout + got.stderr)
   assert.match(got.stdout, /Panel +HestiaCP 1\.10\.11/)
+  // One compressed backup and one new copy of each account, and the dumps of the largest account's
+  // databases while its backup is taken: 3 MiB held, 3 + 3 + 3 needed.
+  assert.match(got.stdout, /^Space +the accounts hold 3 MiB; their backups and new copies, with the database dumps of the largest, need about 9 MiB;/m)
   assert.match(got.stdout, /Accounts \(2\)/)
   assert.match(got.stdout, /^ {2}alice +1 +1 +1 +\d+$/m)
   // Which versions can be installed is xPanel's to say, once it is there: the survey keeps no list.
@@ -361,7 +375,7 @@ test('capture proves each backup readable, names a failed account and keeps what
   assert.equal(state(root).accounts.alice.capture, 'done')
   assert.deepEqual(state(root).accounts.alice.read.domains, ['alice.test', 'old.alice.test'])
   assert.equal(state(root).accounts.carol.capture, 'failed')
-  assert.match(state(root).accounts.carol.reason, /the panel's backup tool failed: Error: backup of carol failed/)
+  assert.match(state(root).accounts.carol.reason, /^the backup could not be made: the archive of carol was not written$/)
   assert.deepEqual(state(root).steps, { survey: 'done', capture: 'failed' })
   // Site answers, mailbox and row counts and the server's settings are kept beside the backups.
   assert.equal(read(work, 'probe-before.tsv'), ['site\talice.test\t200', 'site\tcarol.test\t200', 'mail\tinfo@alice.test\t1',
@@ -369,24 +383,29 @@ test('capture proves each backup readable, names a failed account and keeps what
   assert.ok(read(work, 'server/root-crontab').includes('own-job.sh'))
   assert.ok(existsSync(join(work, 'server/files', root, 'usr/local/hestia/conf/hestia.conf')))
   assert.match(read(work, 'server/firewall/iptables'), /--dport 8083/)
-  // The account's older backup and the panel's list of them survive the panel's own rotation.
+  // Taken by the transfer's stream: HestiaCP's own backups and its list of them stay as they were.
   assert.equal(read(root, 'backup/alice.2026-12-01_00-00-00.tar'), 'older')
   assert.equal(read(root, 'usr/local/hestia/data/users/alice/backup.conf'), "BACKUP='alice.2026-12-01_00-00-00.tar'\n")
   assert.deepEqual(readdirSync(join(root, 'backup')), ['alice.2026-12-01_00-00-00.tar'])
-  assert.equal(statSync(join(work, 'accounts', state(root).accounts.alice.file)).mode & 0o777, 0o600)
+  assert.equal(state(root).accounts.alice.file, 'hestia-alice.tar.gz')
+  assert.equal(statSync(join(work, 'accounts/hestia-alice.tar.gz')).mode & 0o777, 0o600)
+  assert.match(read(root, 'backups.log'), /^stream hestia alice 0 700\nstream hestia carol 0 700\n$/)
+  // The export's private folder, and the database sign-in in it, go with the run; its log stays.
+  assert.deepEqual(readdirSync(work).filter(name => name.startsWith('.')), [])
+  assert.equal(read(work, 'accounts/carol.log'), 'the archive of carol was not written\n')
   assert.equal(read(root, 'calls.log'), '', 'capture changes nothing on the server')
 })
 
 test('a backup is as old as the run that made it: every capture takes it again', linux, t => {
   const { root, run, work } = hestia(t, ['alice'])
   assert.equal(run('capture').status, 0)
-  const earlier = state(root).accounts.alice.file
+  assert.equal(read(work, 'accounts/hestia-alice.tar.gz'), 'tar 1\n')
   const named = run('capture', 'alice', 'nobody')
   assert.equal(named.status, 1)
   assert.match(named.stdout, /no account named nobody on this server/)
   assert.equal(read(root, 'backups.log').match(/alice/g).length, 2)
-  assert.notEqual(state(root).accounts.alice.file, earlier)
-  assert.deepEqual(readdirSync(join(work, 'accounts')).filter(name => name.endsWith('.tar')), [state(root).accounts.alice.file])
+  assert.equal(read(work, 'accounts/hestia-alice.tar.gz'), 'tar 2\n')
+  assert.deepEqual(readdirSync(join(work, 'accounts')).filter(name => name.includes('.tar')), ['hestia-alice.tar.gz'])
   assert.equal(state(root).steps.capture, 'done', 'named accounts leave the step as it was')
 })
 
@@ -402,8 +421,8 @@ test('an unreadable backup fails its account, and the report names what is in no
   assert.match(report.stdout, /carol +backup failed +import not run/)
   assert.match(report.stdout, /reset: the password of alice was not kept/)
   assert.match(report.stdout, /not compared: the import has not finished/)
-  // What the panel's own tool could not read is named, never passed over.
-  assert.match(report.stdout, /NOT IN THE BACKUP: HestiaCP could not read some files \(1 messages\); they stay in the old home/)
+  // What the backup could not read is named, never passed over.
+  assert.match(report.stdout, /NOT IN THE BACKUP: some files could not be read \(1 messages\); they stay in the old home/)
   const alice = JSON.parse(read(work, 'report.json')).accounts.alice
   assert.deepEqual([alice.capture, alice.unread], ['done', 1])
 })
@@ -527,6 +546,8 @@ test('convert asks on a terminal, inside a session that survives a dropped conne
   assert.match(said, /Every\n +site, mailbox and database is offline from now until its account is imported again/)
   assert.match(said, /every package of the system is upgraded to its newest version \(apt-get dist-upgrade\)/)
   assert.match(said, /Undo: +there is none from here\. Only a snapshot of the machine/)
+  // A streamed account's backup is xPanel's import archive: the old panel's restore cannot take it.
+  assert.match(said, /put back by hand what \S+moved\.tsv\n +lists\. The accounts' backups are xPanel's own archives, which HestiaCP cannot restore\./)
   assert.match(said, /Convert this server now\? \[y\/N\]/)
   assert.match(said, /not converted; nothing was changed/)
   assert.doesNotMatch(read(root, 'calls.log'), /systemctl|userdel|purge/)
@@ -617,9 +638,9 @@ test('every account is imported through the API, with what its backup holds', li
   const got = run('convert', '--yes')
   assert.equal(got.status, 0, got.stdout + got.stderr)
   assert.deepEqual([state(root).steps.import, state(root).steps.probe], ['done', 'done'])
-  inOrder(read(root, 'api/calls.log'), ['POST /api/transfers/cpanel-imports filename=alice.2026-12-21_00-00-01.tar inbox:=true', 'GET /api/transfers/cpanel-imports',
+  inOrder(read(root, 'api/calls.log'), ['POST /api/transfers/cpanel-imports filename=hestia-alice.tar.gz inbox:=true', 'GET /api/transfers/cpanel-imports',
     'PATCH /api/transfers/cpanel-imports/imp-alice action=import expectedRevision=rev-a planFromSource:=true cleanup:=[0,1] importMailRouting:=false',
-    'GET /api/transfers/cpanel-imports', 'POST /api/transfers/cpanel-imports filename=carol.2026-12-21_00-00-01.tar inbox:=true',
+    'GET /api/transfers/cpanel-imports', 'POST /api/transfers/cpanel-imports filename=hestia-carol.tar.gz inbox:=true',
     'PATCH /api/transfers/cpanel-imports/imp-carol action=import'])
   assert.deepEqual(Object.values(state(root).accounts).map(a => [a.import, a.result]), [['done', { username: 'alice' }], ['done', { username: 'carol' }]])
   // What the import says of a PHP version xPanel does not build is the account's notice, in the import's words.
@@ -709,19 +730,29 @@ test('forget keeps the only copy of an unfinished conversion, and refuses with a
   assert.ok(!existsSync(work) && !existsSync(other) && existsSync(join(root, 'mnt/disk')))
 })
 
-test('CyberPanel: only a backup this run made is the account\'s backup', linux, t => {
-  const { root, shell } = server(t)
-  put(root, 'home/shop.test/backup/backup-shop.test-01.01.2026_00-00-00.tar.gz', 'made long ago')
-  stub(root, 'usr/bin/cyberpanel', '[[ ! -e "$R/makes-one" ]] || echo new > "$R/home/shop.test/backup/backup-shop.test-12.21.2026_10-00-00.tar.gz"')
-  const none = shell('mkdir -p "$WORK/accounts"; cyberpanel_backup shop.test "$WORK/accounts"')
-  assert.equal(none.status, 1)
-  assert.match(none.stderr, /CyberPanel made no backup of shop\.test/)
-  put(root, 'makes-one')
-  const made = shell('cyberpanel_backup shop.test "$WORK/accounts"')
-  assert.equal(made.status, 0, made.stderr)
-  assert.match(made.stdout, /accounts\/backup-shop\.test-12\.21\.2026_10-00-00\.tar\.gz\n$/)
-  assert.deepEqual(readdirSync(join(root, 'var/xpanel-conversion/accounts')), ['backup-shop.test-12.21.2026_10-00-00.tar.gz'])
-  assert.equal(read(root, 'home/shop.test/backup/backup-shop.test-01.01.2026_00-00-00.tar.gz'), 'made long ago')
+test('a suspended HestiaCP account and a CyberPanel site are taken by the stream, which the panels\' own backups are not', linux, t => {
+  // HestiaCP's v-backup-user refuses a suspended account; the stream takes it as any other.
+  const hestiaServer = hestia(t, ['alice'])
+  put(hestiaServer.root, 'usr/local/hestia/data/users/alice/user.conf', "PACKAGE='default'\nSUSPENDED='yes'\n")
+  const suspended = hestiaServer.run('capture')
+  assert.equal(suspended.status, 0, suspended.stdout + suspended.stderr)
+  assert.equal(state(hestiaServer.root).accounts.alice.capture, 'done')
+  assert.match(read(hestiaServer.root, 'backups.log'), /^stream hestia alice 0 700\n$/)
+
+  // A CyberPanel site is named by its domain, in the stream and in the archive's name.
+  const { root, run, work } = server(t)
+  put(root, markers.CyberPanel, '{"version": "3.0", "build": 22}')
+  put(root, 'etc/passwd', 'root:x:0:0:root:/root:/bin/bash\nshop1234:x:1001:1001::/home/shop.test:/bin/bash\n')
+  put(root, 'home/shop.test/public_html/index.html', 'shop')
+  stub(root, 'usr/bin/mariadb', `[[ "$*" != *websiteFunctions_websites* ]] || printf 'shop.test\\tshop1234\\n'`)
+  const site = run('capture')
+  assert.equal(site.status, 0, site.stdout + site.stderr)
+  assert.match(read(root, 'backups.log'), /^stream cyberpanel shop\.test 0 700\n$/)
+  assert.deepEqual([state(root).accounts['shop.test'].capture, state(root).accounts['shop.test'].file], ['done', 'cyberpanel-shop.test.tar.gz'])
+  assert.deepEqual(readdirSync(join(work, 'accounts')), ['cyberpanel-shop.test.tar.gz', 'shop.test.log'])
+  for (const { root: r } of [hestiaServer, { root }]) {
+    assert.doesNotMatch(spawnSync('grep', ['-r', 'fixture-database-password', join(r, 'var/xpanel-conversion')], { encoding: 'utf8' }).stdout, /password/)
+  }
 })
 
 test('cPanel: its own jobs and exclusions go, an administrator\'s stay, and its service monitor is stopped first', linux, t => {

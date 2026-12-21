@@ -2,7 +2,7 @@
 # xPanel in-place converter: turns a server that runs another control panel into an xPanel
 # server, on the same machine. Steps:
 #   survey   what is here and whether it can be converted; changes nothing
-#   capture  each account's backup, made by the old panel's own tool and proved readable
+#   capture  each account's backup, taken as a transfer takes it and proved readable
 #   convert  retire the old panel, install xPanel, import every account, compare
 #   report   what happened, from the recorded state
 #   forget   remove the conversion folder, once the result is accepted
@@ -35,10 +35,11 @@ die() { printf 'convert-server: %s\n' "$*" >&2; exit 1; }
 
 # --- The panels ----------------------------------------------------------------------------------
 #
-# One table. `panel_<id>` sets every P_* fact; `<id>_accounts`, `<id>_facts`, `<id>_php`,
-# `<id>_backup` and `<id>_mysql` are the panel's own ways to list and export. Each list was
-# read on a lab server of that panel (P_MEASURED says which); nothing here is guessed from
-# another panel.
+# One table. `panel_<id>` sets every P_* fact; `<id>_accounts`, `<id>_facts`, `<id>_php` and
+# `<id>_mysql` are the panel's own ways to list and read. P_EXPORT says how an account leaves:
+# `stream`, the transfer's own export of it (stream_account), or `backup`, the panel's own
+# backup tool (`<id>_backup`). Each list was read on a lab server of that panel (P_MEASURED
+# says which); nothing here is guessed from another panel.
 
 PANELS=(cpanel plesk hestia cyberpanel)
 # Recognised and refused: no licensed server was there to read its layout from.
@@ -79,7 +80,7 @@ COMMON_SETTINGS=(/etc/hostname /etc/hosts /etc/resolv.conf /etc/timezone /etc/sy
   /etc/fail2ban/jail.local /etc/fail2ban/jail.d)
 # Database schemas that belong to a panel or to the database server, not to an account.
 SYSTEM_SCHEMAS="'mysql','information_schema','performance_schema','sys','psa','apsc','cyberpanel','roundcube','roundcubemail','phpmyadmin','horde','leechprotect','cphulkd','eximstats','modsec','whmxfer'"
-# What a panel's backup tool prints for a file it could not put into the backup.
+# What a backup's log says of a file that could not be put into it.
 UNREAD_MARK='Permission denied|Cannot open|Cannot stat|Cannot read|file changed as we read it|Input/output error'
 
 panel_cpanel() {
@@ -87,6 +88,7 @@ panel_cpanel() {
   P_MARKER=/usr/local/cpanel/cpanel
   P_VERSION_FILE=/usr/local/cpanel/version
   P_MEASURED="cPanel 11.138 on AlmaLinux 9.9"
+  P_EXPORT=backup
   P_SERVICES=(cpanel cpanel-onboot cpanellogd cpdavd cpgreylistd cphulkd cpipv6 cpcleartaskqueue
     queueprocd tailwatchd dnsadmin p0f cpanel_php_fpm apache_php_fpm cpanelquotaonboot
     ipaliases securetmp smtpmailgidonly mailman fastmail comet-license-sync
@@ -203,6 +205,7 @@ panel_plesk() {
   P_MARKER=/usr/local/psa/version
   P_VERSION_FILE=/usr/local/psa/version
   P_MEASURED="Plesk Obsidian 18.0.83 on Ubuntu 24.04"
+  P_EXPORT=stream
   P_SERVICES=(psa sw-cp-server sw-engine sw-collectd pc-remote plesk-task-manager
     plesk-web-socket plesk-ssh-terminal plesk-ext-monitoring-hcd 'plesk-php*-fpm'
     'imunify*' aibolit-resident fail2ban xinetd)
@@ -247,10 +250,6 @@ plesk_facts() {
   plesk_db "select 'mailbox', concat(m.mail_name,'@',d.name) from mail m join domains d on d.id=m.dom_id where m.postbox='true' and (d.id=$own or d.webspace_id=$own)"
 }
 plesk_php() { plesk_db "select distinct php_handler_id from hosting where php='true'" | grep -o 'php[0-9][0-9]' || true; }
-plesk_backup() {
-  "$ROOT/usr/sbin/plesk" bin pleskbackup --domains-name "$1" "--output-file=$2/plesk-$1.tar" >&2 || return 1
-  printf '%s\n' "$2/plesk-$1.tar"
-}
 plesk_mysql() { "$ROOT/usr/sbin/plesk" db "$@"; }
 
 panel_hestia() {
@@ -258,6 +257,7 @@ panel_hestia() {
   P_MARKER=/usr/local/hestia/conf/hestia.conf
   P_VERSION_FILE=/usr/local/hestia/conf/hestia.conf
   P_MEASURED="HestiaCP 1.10.11 on Ubuntu 22.04"
+  P_EXPORT=stream
   P_SERVICES=(hestia hestia-iptables fail2ban)
   P_PACKAGES=(hestia 'hestia-*' fail2ban)
   P_SOURCES=(/etc/apt/sources.list.d/hestia.list /etc/apt/sources.list.d/apache2.list
@@ -306,39 +306,6 @@ hestia_php() { # A site's PHP is the version whose FPM holds its pool.
     printf 'php%s\n' "${f%%/*}"
   done
 }
-hestia_backup() ( # v-backup-user writes <user>.<date>.tar into its BACKUP folder.
-  dir="$ROOT$(sed -n "s/^BACKUP='\([^']*\)'.*$/\1/p" "$ROOT/usr/local/hestia/conf/hestia.conf")"
-  [[ "$dir" != "$ROOT" ]] || dir="$ROOT/backup"
-  conf="$ROOT/usr/local/hestia/data/users/$1/backup.conf"
-  # At the account's limit HestiaCP deletes its oldest backups to make room for a new one. They
-  # wait out of its sight while it runs, and its list goes back to what it was. This function is
-  # a shell of its own, so that they go back however the run ends, an interrupted one too.
-  hestia_backups_back "$1" "$dir" "$conf" # from a run that was killed
-  # shellcheck disable=SC2064 # the three values are fixed now, on purpose
-  trap "$(printf 'hestia_backups_back %q %q %q' "$1" "$dir" "$conf")" EXIT
-  trap 'exit 130' INT TERM HUP
-  mkdir -p "$dir/.xpanel-kept-$1" || exit 1
-  find "$dir" -maxdepth 1 -type f -name "$1.[0-9]*.tar" -exec mv -t "$dir/.xpanel-kept-$1" -- {} +
-  cat "$conf" 2>/dev/null > "$dir/.xpanel-kept-$1/backup.conf"
-  status=0
-  HESTIA="$ROOT/usr/local/hestia" "$ROOT/usr/local/hestia/bin/v-backup-user" "$1" no >&2 || status=1
-  made="$(find "$dir" -maxdepth 1 -type f -name "$1.[0-9]*.tar" | head -n 1)"
-  [[ -z "$made" ]] || mv -- "$made" "$2/" || status=1
-  ((status == 0)) || exit 1
-  [[ -n "$made" ]] || { say "HestiaCP made no backup of $1 (its package may allow none)" >&2; exit 1; }
-  printf '%s\n' "$2/${made##*/}"
-)
-hestia_backups_back() {
-  local kept="$2/.xpanel-kept-$1"
-  [[ -d "$kept" ]] || return 0
-  find "$kept" -maxdepth 1 -type f -name "$1.[0-9]*.tar" -exec mv -t "$2" -- {} +
-  if [[ -f "$kept/backup.conf" ]]; then
-    [[ ! -f "$3" ]] || cat "$kept/backup.conf" > "$3"
-    rm -f "$kept/backup.conf"
-    HESTIA="$ROOT/usr/local/hestia" "$ROOT/usr/local/hestia/bin/v-update-user-counters" "$1" > /dev/null 2>&1 || true
-  fi
-  rmdir "$kept"
-}
 hestia_mysql() { "$(mysql_client)" --defaults-file="$ROOT/root/.my.cnf" "$@"; }
 
 panel_cyberpanel() {
@@ -346,6 +313,7 @@ panel_cyberpanel() {
   P_MARKER=/usr/local/CyberCP/version.txt
   P_VERSION_FILE=/usr/local/CyberCP/version.txt
   P_MEASURED="CyberPanel 3.0 build 22 on Ubuntu 22.04"
+  P_EXPORT=stream
   P_SERVICES=(lscpd lshttpd lsws openlitespeed fastapi_ssh_server gunicorn firewalld)
   P_PACKAGES=(openlitespeed 'lsphp*' 'ols-*' firewalld)
   P_SOURCES=(/etc/apt/sources.list.d/lst_debian_repo.list /etc/apt/sources.list.d/mariadb.sources
@@ -384,17 +352,6 @@ cyberpanel_facts() {
   cyberpanel_db "select 'mailbox', u.email from e_users u join e_domains d on d.domain=u.emailOwner_id where d.domainOwner_id=$own"
 }
 cyberpanel_php() { cat "$ROOT"/usr/local/lsws/conf/vhosts/*/vhost.conf 2>/dev/null | grep -o 'lsphp[0-9][0-9]' || true; }
-cyberpanel_backup() { # createBackup writes backup-<domain>-<date>.tar.gz below the site's home.
-  local made mark
-  # Only a file this run made is the account's backup: an older one of the site's owner is not.
-  mark="$(mktemp "$2/.started.XXXXXX")" || return 1
-  "$ROOT/usr/bin/cyberpanel" createBackup --domainName "$1" >&2 || { rm -f "$mark"; return 1; }
-  made="$(find "$ROOT/home/$1/backup" -maxdepth 1 -type f -name "backup-$1-*.tar.gz" -newer "$mark" 2>/dev/null | sort | tail -n 1)"
-  rm -f "$mark"
-  [[ -n "$made" ]] || { say "CyberPanel made no backup of $1" >&2; return 1; }
-  mv -- "$made" "$2/" || return 1
-  printf '%s\n' "$2/${made##*/}"
-}
 cyberpanel_mysql() { "$(mysql_client)" --defaults-file="$ROOT/root/.my.cnf" "$@"; }
 
 # --- Small tools ---------------------------------------------------------------------------------
@@ -567,8 +524,8 @@ elif cmd == "report":
         for why in (a.get("reason"), a.get("importReason")):
             if why: p("      reason: %s" % why)
         if a.get("unread"):
-            p("      NOT IN THE BACKUP: %s could not read some files (%d messages); they stay in the old home. See %s/accounts/%s.log"
-              % (state.get("panelLabel") or "the old panel", a["unread"], work, n))
+            p("      NOT IN THE BACKUP: some files could not be read (%d messages); they stay in the old home. See %s/accounts/%s.log"
+              % (a["unread"], work, n))
         for u in (a.get("importNotices") or r.get("notices") or []):
             p("      %s: %s" % (u.get("tag"), u.get("message")))
     if out["removedJobs"]:
@@ -711,7 +668,7 @@ read_facts() {
 }
 names() { awk -F'\t' -v kind="$1" '$1 == kind && !seen[$2]++ {print $2}' <<< "$FACTS"; }
 nearest() { local p="$1"; while [[ ! -e "$p" ]]; do p="$(dirname "$p")"; done; printf '%s\n' "$p"; }
-disk_kb() { { du -sk "$@" 2>/dev/null || true; } | awk '{s += $1} END {print s + 0}'; }
+disk_kb() { (($# > 0)) || { echo 0; return 0; }; { du -sk "$@" 2>/dev/null || true; } | awk '{s += $1} END {print s + 0}'; }
 
 # The system's own folders: never moved, whatever a panel's files or an account's home say.
 system_path() {
@@ -777,10 +734,14 @@ survey() {
     say ""
     say "Accounts (${#ACCOUNTS[@]})"
     printf '  %-32s %8s %10s %10s %10s\n' name domains databases mailboxes "disk MiB"
-    local line name user home facts used=0 kb
+    local line name user home facts used=0 kb stage=0
+    local -a dbs
     for line in "${ACCOUNTS[@]}"; do
       IFS=$'\t' read -r name user home <<< "$line"
       facts="$("${PANEL}_facts" "$name" 2>/dev/null || true)"
+      mapfile -t dbs < <(sed -n "s|^database\t|$ROOT/var/lib/mysql/|p" <<< "$facts")
+      kb="$(disk_kb "${dbs[@]}")"
+      ((kb < stage)) || stage=$kb
       kb="$(disk_kb "$ROOT$home")"
       used=$((used + kb))
       printf '  %-32s %8s %10s %10s %10s\n' "$name" "$(grep -c '^domain' <<< "$facts" || true)" \
@@ -791,10 +752,11 @@ survey() {
     [[ "$PANEL" != plesk ]] || used=0 # its sites are inside P_DATA
     free="$(df -Pk "$(nearest "$WORK")" | awk 'NR == 2 {print $4}')"
     # Each account is on the disk three times while it is converted: as it was (kept until
-    # `forget`), as its backup and as its new copy.
-    need=$(((used + data) * 2))
+    # `forget`), as its backup (one compressed archive) and as its new copy. While a backup is
+    # taken, the dumps of that account's databases wait beside it: the largest account's count.
+    need=$(((used + data) * 2 + stage))
     say ""
-    say "Space     the accounts hold $(((used + data) / 1024)) MiB; their backups and new copies need about $((need / 1024)) MiB; $((free / 1024)) MiB are free"
+    say "Space     the accounts hold $(((used + data) / 1024)) MiB; their backups and new copies, with the database dumps of the largest, need about $((need / 1024)) MiB; $((free / 1024)) MiB are free"
     ((need < free)) || refused+=("not enough free space to convert in place: $((need / 1024)) MiB needed, $((free / 1024)) MiB free. Install xPanel on another server and move the accounts to it from xWHM (Transfers, server to server), which needs no room here")
 
     say ""
@@ -863,12 +825,31 @@ ready() {
     steps/survey=s:done
 }
 
+# The transfer's own export of one account (xpanel-agent panel-stream-script), as a transfer runs
+# it on a source server: one gzip tar of the account's settings in its panel's backup layout,
+# fresh dumps of its databases with their routines and events, and its files as they lie. It
+# takes what the panel's own backup leaves out (a suspended account, CyberPanel's forwarders,
+# FTP accounts, jobs and child-domain mail) and stages only the settings and the dumps. Its
+# private folder holds a database sign-in while it runs and goes with the run, however that
+# ends. Its `log` is the account's log.
+stream_account() ( # the account, the folder for its archive; prints the archive
+  file="$2/$PANEL-$1.tar.gz"
+  rm -rf -- "$WORK"/.stream.* # of a run that was killed; one step runs at a time
+  dir="$(mktemp -d "$WORK/.stream.XXXXXX")" || exit 1
+  trap 'cat -- "$dir/log" >&2 2>/dev/null; rm -rf -- "$dir" "$file.part"' EXIT
+  trap 'exit 130' INT TERM HUP
+  # Called where a failure is tested, so errexit is off here: each failure ends it in so many words.
+  "$READER" panel-stream-script | nice -n 19 ionice -c 3 bash -s -- "$PANEL" "$1" "$dir" 0 > "$file.part" || exit 1
+  mv -- "$file.part" "$file" || exit 1
+  printf '%s\n' "$file"
+)
 capture_account() {
-  local name="$1" user="$2" home="$3" file out unread earlier="${EARLIER[$1]:-}"
-  say "Backing up $name with $P_LABEL's own tool"
-  if ! file="$("${PANEL}_backup" "$name" "$WORK/accounts" 2> "$WORK/accounts/$name.log")" || [[ ! -s "$file" ]]; then
+  local name="$1" user="$2" home="$3" file out unread earlier="${EARLIER[$1]:-}" take="${PANEL}_backup"
+  [[ "$P_EXPORT" == backup ]] || take=stream_account
+  say "Backing up $name"
+  if ! file="$("$take" "$name" "$WORK/accounts" 2> "$WORK/accounts/$name.log")" || [[ ! -s "$file" ]]; then
     state_fields "accounts/$name" "user=s:$user" "home=s:$home" capture=s:failed \
-      "reason=s:the panel's backup tool failed: $(tail -n 1 "$WORK/accounts/$name.log" | cut -c1-300)"
+      "reason=s:the backup could not be made: $(tail -n 1 "$WORK/accounts/$name.log" | cut -c1-300)"
     note "FAILED: see $WORK/accounts/$name.log"
     return 1
   fi
@@ -884,12 +865,12 @@ capture_account() {
     note "FAILED: the backup is not readable: $out"
     return 1
   fi
-  # What the panel's tool could not read is in no backup: say so, never pass it over.
+  # What the backup could not read is in no backup: say so, never pass it over.
   unread="$(grep -cE "$UNREAD_MARK" "$WORK/accounts/$name.log" || true)"
   state_fields "accounts/$name" "user=s:$user" "home=s:$home" capture=s:done reason=s: "unread=j:${unread:-0}" \
     "file=s:${file##*/}" "bytes=j:$(stat -c %s "$file")" read=r: <<< "$out"
   note "readable: ${file##*/}, $(($(stat -c %s "$file") / 1048576)) MiB"
-  ((${unread:-0} == 0)) || note "NOT IN THE BACKUP: $P_LABEL could not read some files ($unread messages); see $WORK/accounts/$name.log"
+  ((${unread:-0} == 0)) || note "NOT IN THE BACKUP: some files could not be read ($unread messages); see $WORK/accounts/$name.log"
 }
 
 capture_settings() {
@@ -1494,9 +1475,14 @@ convert() {
       say "  Kept:     the old panel's folders and the accounts' files, databases and mail are moved to"
       say "            $WORK, not deleted, until you run 'forget'."
       say "  Undo:     there is none from here. Only a snapshot of the machine brings the server back as it"
-      say "            is now. Without one: reinstall $P_LABEL and restore each account with its own restore"
-      say "            tool from its backup, in $WORK/accounts until xPanel takes it, then in xPanel's"
-      say "            import records."
+      if [[ "$P_EXPORT" == backup ]]; then
+        say "            is now. Without one: reinstall $P_LABEL and restore each account with its own restore"
+        say "            tool from its backup, in $WORK/accounts until xPanel takes it, then in xPanel's"
+        say "            import records."
+      else
+        say "            is now. Without one: reinstall $P_LABEL and put back by hand what $WORK/moved.tsv"
+        say "            lists. The accounts' backups are xPanel's own archives, which $P_LABEL cannot restore."
+      fi
       read -r -p "Convert this server now? [y/N] " answer || answer=''
       [[ "$answer" == y || "$answer" == Y ]] || die "not converted; nothing was changed"
     fi
@@ -1608,7 +1594,7 @@ forget() {
       [[ "$answer" == "done" ]] || lost+=("NOT IMPORTED: $name. Its files, databases and mail exist only in the conversion folder")
       ((${unread:-0} == 0)) || while IFS= read -r dest; do
         lost+=("IN NO BACKUP, of $name: $dest")
-      done < <(grep -E "$UNREAD_MARK" "$WORK/accounts/$name.log" 2>/dev/null || say "$unread file(s) the old panel could not read; their list ($WORK/accounts/$name.log) is gone")
+      done < <(grep -E "$UNREAD_MARK" "$WORK/accounts/$name.log" 2>/dev/null || say "$unread file(s) the backup could not read; their list ($WORK/accounts/$name.log) is gone")
     done
     [[ "$compared" == "done" ]] || lost+=("NOT PROVED: the comparison with the server before is ${compared:-not run}; '$0 report' lists what differs")
     if ((${#lost[@]} > 0)); then

@@ -852,11 +852,15 @@ takes it for a server where nothing has started. `capture`, `convert` and `forge
 
 `panel_<id>` in the script sets every fact of a panel (its marker file, services, package patterns, package sources,
 files to move, data folders, users, settings to keep, mail folder layout, the service monitor to stop first, the mark
-of its lines in root's schedule); `<id>_accounts`, `<id>_facts`, `<id>_php`, `<id>_backup` and `<id>_mysql` are its
-own ways to list and export. A panel that changed the system outside its own files has `<id>_retire` to undo that
-(cPanel only: its names in `dnf.conf`'s `exclude=` line and its nftables tables); a panel with nothing to undo has no
-such function. The backup commands are the ones the transfers run on a source server (`pkgacct --skipbwdata` and
-`PANEL_EXPORT`, `xpanel-agent/src/cpanel_fetch`). A test fails when a panel lacks a fact. What all panels share (the
+of its lines in root's schedule, `P_EXPORT`: how an account leaves); `<id>_accounts`, `<id>_facts`, `<id>_php` and
+`<id>_mysql` are its own ways to list and read. A panel that changed the system outside its own files has
+`<id>_retire` to undo that (cPanel only: its names in `dnf.conf`'s `exclude=` line and its nftables tables); a panel
+with nothing to undo has no such function. `P_EXPORT=stream` (HestiaCP, Plesk, CyberPanel) takes each account with
+the transfer's own export, `PANEL_STREAM` (14.5), which `xpanel-agent panel-stream-script` prints and the script runs
+as a transfer does (`nice -n 19 ionice -c 3 bash -s -- <panel> <account> <private folder> 0`); one shared function
+serves the three, with no wrapper per panel. `P_EXPORT=backup` (cPanel) takes it with `<id>_backup`, the
+`pkgacct --skipbwdata` a transfer runs on a cPanel source. A test fails when a panel lacks a fact, when a streamed
+panel keeps a backup function or when a backed-up one has none. What all panels share (the
 web, mail, DNS, FTP and database servers every one of them installs, their settings folders, mail queues and log
 folders) is one set of lists beside the table, because xPanel installs those from the system's own packages and one
 server keeps one stack.
@@ -866,9 +870,14 @@ its program file is detected and every step refuses it, because no licensed serv
 
 ### 15.3 Decisions
 
-- **The panel's own backup, then the product's own import.** Nothing reads the old panel's live files into xPanel.
-  Each account leaves through the panel's backup tool and enters through the import record, so an in-place conversion
-  and a server-to-server move give the same account, and every fix to a reader serves both.
+- **The transfer's own export, then the product's own import.** Nothing reads the old panel's live files into
+  xPanel. Each account leaves the way a server-to-server transfer takes it from such a panel (the stream, and
+  `pkgacct` for cPanel) and enters through the import record, so an in-place conversion and a transfer give the same
+  account, and every fix to an export or a reader serves both. The stream, not the panel's own backup, because the
+  backups lose or refuse what matters: CyberPanel's leaves out forwarders, FTP accounts, scheduled jobs, the mail of
+  child domains, database grants and the suspension, and HestiaCP's refuses a suspended account. The stream also
+  carries routines, events and HestiaCP's grants, and keeps one compressed copy on the disk, where a panel's backup
+  stages the account and then packs it.
 - **Refuse before the danger line, not repair after it.** `xpanel-agent read-backup <file>` runs the import's reader
   on a path with no server running (`cpanel_import/check.rs`) and never prints a password hash. Before `convert`
   asks its question it checks everything it would move (a mount point, a mount below, a filesystem that cannot be
@@ -905,9 +914,10 @@ its program file is detected and every step refuses it, because no licensed serv
   sites on the nearest installed version and says which in its own review line (`php-version-not-built`), which the
   report repeats for each account. A failed account is reported with the API's reason and with where its backup is
   (xPanel's inbox, or its import record); the others go on.
-- **Space.** While an account is converted it is on the disk three times: as it was, as its backup and as its new
-  copy. The survey refuses when the free space is below twice what the accounts hold and names the server-to-server
-  move (section 14), which needs no room on the source.
+- **Space.** While an account is converted it is on the disk three times: as it was, as its backup (one compressed
+  archive) and as its new copy; while its backup is taken, the dumps of its databases wait beside it, and the survey
+  adds the largest account's. The survey refuses when the free space is below twice what the accounts hold and names
+  the server-to-server move (section 14), which needs no room on the source.
 - **Settings.** The roles of the old panel become installer options (mail, FTP, MariaDB, DNS on the server's own
   address); hosting packages arrive with each account (`planFromSource`); root's own scheduled jobs stay and only the
   old panel's lines go. Firewall rules and PHP, MariaDB and mail tuning are kept in `server/` and reported for a
@@ -923,35 +933,38 @@ its program file is detected and every step refuses it, because no licensed serv
   options. After that it names every account that is not imported, every file the old panel's tool left in no
   backup and a comparison that did not pass or did not run, and deletes only with `--accept-loss`; `--yes` answers
   its question and nothing else. It refuses while anything is mounted below a folder it would delete.
-- **What the old panel could not read.** The backup tool's own log is kept beside each backup; a file it reports as
-  unreadable marks the account `NOT IN THE BACKUP` in the report, and the file stays in the old home under `data/`.
-- **HestiaCP's rotation.** `v-backup-user` deletes an account's oldest backups at its limit, and the default limit is
-  one. A transfer from another server refuses such an account (`PANEL_EXPORT`); in place, its existing backups wait
-  in a folder the panel does not look at while the new one is made, and they and the panel's list go back as they
-  were, also when the run is interrupted.
-- **CyberPanel's backup folder.** `cyberpanel createBackup` writes beside older backups of the site. Only a file
-  newer than a marker this run made is the account's backup.
+- **What a backup could not read.** The stream's `log` (or `pkgacct`'s output) is kept beside each backup as the
+  account's log; a file it reports as unreadable marks the account `NOT IN THE BACKUP` in the report, and the file
+  stays in the old home under `data/`.
+- **The stream's private folder.** It is made for one account below the conversion folder (mode 700) and removed
+  when that account is done, however the run ends, because it holds HestiaCP's database sign-in while the dumps run.
+  The panels' own backup folders and lists are never touched.
+- **Undo without a snapshot.** A streamed account's archive is xPanel's import format, which its old panel cannot
+  restore; the confirmation says so and names `moved.tsv` instead. A cPanel account's `pkgacct` backup restores with
+  cPanel's own tool.
 
 ### 15.4 Verified and open
 
 Verified 2026-12-21 by `scripts/test-convert-server.test.mjs`, which runs the real steps in a fixture tree with
 stand-ins for the system's tools, the installer and `xwhmapi` (answers in the wrapper's own shape): the table; the
 survey and its refusals (system, DirectAdmin, mount point, mount below, the sign-in); capture with a failed and an
-unreadable backup, every backup taken again, the account the panel dropped, older HestiaCP backups kept; the lock and
+unreadable backup, every backup taken again, the account the panel dropped, each streamed account run with its private
+folder removed after and HestiaCP's own backups untouched, a suspended HestiaCP account and a CyberPanel site taken by
+the stream, the space with the largest account's dumps; the confirmation's undo for a streamed account; the lock and
 the record that cannot be parsed; the probes with `not probed` and a table name that holds a backtick; the dry run's
 order, that it changes nothing and that it reports the same refusals as the real run; the session, the terminal and
 the question; a failed last backup and a unit that cannot be stopped, with the services started again; the whole
-retire, upgrade and install with the queue and logs moved before the purge; an API that does not answer; PHP from
-the product's list; imports through the API, a refused upload, a refused import, a record xPanel no longer lists; a
-difference that fails the comparison; `forget` and each of its refusals; CyberPanel's marker; cPanel's schedule
-mark, `dnf.conf` and monitor. The counting statements were also run against a MariaDB 11.8 server with a schema and
-tables whose names hold a backtick, a quote and a `;`: the counts were right and no other schema was touched.
+retire, upgrade and install with the queue and logs moved before the purge; an API that does not answer; PHP from the
+product's list; imports through the API, a refused upload, a refused import, a record xPanel no longer lists; a
+difference that fails the comparison; `forget` and each of its refusals; cPanel's schedule mark, `dnf.conf` and
+monitor. The counting statements were also run against a MariaDB 11.8 server with a schema and tables whose names hold
+a backtick, a quote and a `;`: the counts were right and no other schema was touched.
 
 Verified earlier the same day: the reader command's unit test; `survey` on lab servers of cPanel, Plesk, HestiaCP and
-CyberPanel with their scenario accounts; `capture` of one account on HestiaCP, CyberPanel and Plesk, each read by the
-reader, with the panel's own backups and list unchanged on HestiaCP; the package removal simulated (`apt-get -s`,
-`dnf --assumeno`) on all four: 49, 189, 176 and 977 packages, none outside the panel and its servers; the removal
-scripts of the mail, web and database packages read on those servers for what they delete.
+CyberPanel with their scenario accounts; `capture` of one account on HestiaCP, CyberPanel and Plesk with the panels'
+own backup tools (before the stream took their place), each read by the reader; the package removal simulated
+(`apt-get -s`, `dnf --assumeno`) on all four: 49, 189, 176 and 977 packages, none outside the panel and its servers;
+the removal scripts of the mail, web and database packages read on those servers for what they delete.
 
 Found by the cPanel capture and fixed: `pkgacct` wrote the account's backup, and the reader refused it. The archive
 holds hard links (one message in two mailboxes, as Dovecot stores a copy) with their size in the header and no data
@@ -960,10 +973,11 @@ hard link as an entry without data, as GNU tar does, in the archive and in the p
 (`cpanel_import/tar_links.rs`), so the same archive reads as an upload, from the inbox, in a whole-archive transfer
 and in `capture`.
 
-Open: a whole `convert` on a lab server of each panel from a snapshot, which is the qualification of the freeze, the
-retire lists and the packages' removal scripts on a live system, of the installer on a host that had a panel, and of
-the comparison against xPanel's own mail layout; DirectAdmin against a licensed server; translating firewall rules
-into xPanel's firewall.
+Open: `capture` by the stream on a lab server of HestiaCP, Plesk and CyberPanel (the stream has run in transfers from
+a source over SSH, and in the converter only as the fixture's stand-in); a whole `convert` on a lab server of each
+panel from a snapshot, which is the qualification of the freeze, the retire lists and the packages' removal scripts on
+a live system, of the installer on a host that had a panel, and of the comparison against xPanel's own mail layout;
+DirectAdmin against a licensed server; translating firewall rules into xPanel's firewall.
 
 ## 16. PHP versions of a moved server (2026-12-21)
 
@@ -1009,8 +1023,8 @@ between xPanel servers (`transfer_runs::moved_php`).
 - **Server settings from a cPanel source** (section 12): a default PHP version this system can install stays
   blocked until it is installed under **Software, PHP**; one this system does not build leaves the default here
   as it is, and the row says so.
-- **The in-place conversion** (section 15) has the same function to call with the versions its survey found, before
-  it imports the captured accounts; the call belongs to the conversion's own change.
+- **The in-place conversion** (section 15) has the same function to call with the versions its accounts' backups
+  name, before it imports the captured accounts; the call belongs to the conversion's own change.
 
 ### 16.4 What is checked for old and new versions
 
