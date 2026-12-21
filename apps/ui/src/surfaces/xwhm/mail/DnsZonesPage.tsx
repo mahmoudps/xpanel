@@ -33,12 +33,13 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { RECORD_TYPES, VALUE_EXAMPLE, type DnsRecordType } from '../../xpanel/domains/types.ts'
 
 interface DnsRecordRow {
   readonly id: string
   readonly zone: string
   readonly name: string
-  readonly type: 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'SRV' | 'CAA'
+  readonly type: DnsRecordType
   readonly ttl: number
   readonly content: string
   readonly priority: number | null
@@ -112,8 +113,6 @@ interface DnsToolsOverview {
     readonly maxTtl: number | null
   }[]
 }
-
-const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SRV', 'CAA'] as const
 
 export default function DnsZonesPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
@@ -1106,7 +1105,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           </div>
           <Field label={bi(locale, 'Content / Target', 'المحتوى / الوجهة')} required>
             {({ id, describedBy, invalid }) => (
-              <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} technicalLtr value={recContent} onChange={e => setRecContent(e.target.value)} placeholder="203.0.113.10" />
+              <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} technicalLtr value={recContent} onChange={e => setRecContent(e.target.value)} placeholder={VALUE_EXAMPLE[recType]} />
             )}
           </Field>
         </div>

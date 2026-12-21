@@ -26722,9 +26722,14 @@
                                         "AAAA",
                                         "CAA",
                                         "CNAME",
+                                        "DS",
                                         "MX",
+                                        "NAPTR",
                                         "NS",
+                                        "PTR",
                                         "SRV",
+                                        "SSHFP",
+                                        "TLSA",
                                         "TXT"
                                       ],
                                       "type": "string"
@@ -27027,9 +27032,14 @@
                                 "AAAA",
                                 "CAA",
                                 "CNAME",
+                                "DS",
                                 "MX",
+                                "NAPTR",
                                 "NS",
+                                "PTR",
                                 "SRV",
+                                "SSHFP",
+                                "TLSA",
                                 "TXT"
                               ],
                               "type": "string"
@@ -27105,9 +27115,14 @@
                                   "AAAA",
                                   "CAA",
                                   "CNAME",
+                                  "DS",
                                   "MX",
+                                  "NAPTR",
                                   "NS",
+                                  "PTR",
                                   "SRV",
+                                  "SSHFP",
+                                  "TLSA",
                                   "TXT"
                                 ],
                                 "type": "string"
@@ -27696,9 +27711,14 @@
                               "AAAA",
                               "CAA",
                               "CNAME",
+                              "DS",
                               "MX",
+                              "NAPTR",
                               "NS",
+                              "PTR",
                               "SRV",
+                              "SSHFP",
+                              "TLSA",
                               "TXT"
                             ],
                             "type": "string"

@@ -32,8 +32,8 @@ import type {
   DomainWorkspaceResponse,
   WorkspacePageProps,
 } from './types.ts'
+import { RECORD_TYPES, VALUE_EXAMPLE } from './types.ts'
 
-const RECORD_TYPES: readonly DnsRecordType[] = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS']
 const RECORD_NAME_RE = /^(@|\*|(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*)$/
 const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
 const IPV6_RE = /^[0-9a-fA-F:]+$/
@@ -197,7 +197,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     if (recType === 'AAAA' && !isValidIpv6(content)) {
       return { ok: false, message: copy.zoneEditor.invalidIpv6 }
     }
-    if ((recType === 'CNAME' || recType === 'MX' || recType === 'NS') && !HOST_RE.test(content.toLowerCase())) {
+    if ((recType === 'CNAME' || recType === 'MX' || recType === 'NS' || recType === 'PTR') && !HOST_RE.test(content.toLowerCase())) {
       return { ok: false, message: copy.zoneEditor.invalidHost }
     }
     return {
@@ -528,15 +528,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
                 id={id}
                 value={recContent}
                 onChange={e => setRecContent(e.target.value)}
-                placeholder={
-                  recType === 'A'
-                    ? '203.0.113.10'
-                    : recType === 'AAAA'
-                      ? '2001:db8::10'
-                      : recType === 'TXT'
-                        ? 'v=spf1 a mx ~all'
-                        : 'target.example.com'
-                }
+                placeholder={VALUE_EXAMPLE[recType]}
                 technicalLtr
               />
             )}

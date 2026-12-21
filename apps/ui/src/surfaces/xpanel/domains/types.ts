@@ -296,7 +296,52 @@ export interface ProxyProjectsResponse {
   readonly projects: readonly ProxyProjectItem[]
 }
 
-export type DnsRecordType = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'SRV' | 'CAA'
+export type DnsRecordType =
+  | 'A'
+  | 'AAAA'
+  | 'CNAME'
+  | 'MX'
+  | 'TXT'
+  | 'NS'
+  | 'SRV'
+  | 'CAA'
+  | 'PTR'
+  | 'DS'
+  | 'TLSA'
+  | 'SSHFP'
+  | 'NAPTR'
+
+export const RECORD_TYPES: readonly DnsRecordType[] = [
+  'A',
+  'AAAA',
+  'CNAME',
+  'MX',
+  'TXT',
+  'SRV',
+  'CAA',
+  'NS',
+  'PTR',
+  'DS',
+  'TLSA',
+  'SSHFP',
+  'NAPTR',
+]
+/** An example value of each type, in the form the server reads it. */
+export const VALUE_EXAMPLE: Readonly<Record<DnsRecordType, string>> = {
+  A: '203.0.113.10',
+  AAAA: '2001:db8::10',
+  CNAME: 'target.example.com',
+  MX: 'mail.example.com',
+  TXT: 'v=spf1 a mx ~all',
+  SRV: '0 5060 sip.example.com',
+  CAA: '0 issue "letsencrypt.org"',
+  NS: 'ns1.example.com',
+  PTR: 'host.example.com',
+  DS: '12345 13 2 49FD46E6C4B45C55D4AC69CBD3CD34AC1AFE51DE',
+  TLSA: '3 1 1 0D6FCE13243AA7A3F2A6C0E1B1D0B8E8F2A3C4D5',
+  SSHFP: '4 2 9D5E1B2C3A4F5E6D7C8B9A0F1E2D3C4B5A6F7E8D',
+  NAPTR: '100 10 "S" "SIP+D2U" "" _sip._udp.example.com.',
+}
 
 export interface DnsRecordItem {
   readonly id: string
