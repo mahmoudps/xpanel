@@ -57,6 +57,23 @@ pub struct Detection {
     pub free_bytes: Vec<FreeSpace>,
     /// What listens on the ports xPanel takes, as `ss -ltnp` names it.
     pub ports: Vec<PortUse>,
+    /// The database server's package, kept with its package source: xPanel uses it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<DatabaseServer>,
+}
+
+/// The installed database server. Often newer than the system's own package; never retired.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseServer {
+    /// `mariadb` or `mysql`.
+    pub engine: String,
+    /// The upstream version of its package (`10.11.20`).
+    pub version: String,
+    /// The package, as the package manager names it.
+    pub package: String,
+    /// The package source file that offers it; None when it is the system's own.
+    pub source: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,7 +136,14 @@ pub struct Inventory {
 pub struct Account {
     /// The Linux user that owns the account's files.
     pub user: String,
+    /// The account's name here when xPanel's rules give it another one; None when it is `user`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xpanel_user: Option<String>,
     pub home: PathBuf,
+    /// The folder the home is kept below here when that is not `/home`: a home on another
+    /// filesystem than `/home` stays on its own (`home_base`, a Plesk `/var/www/vhosts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_base: Option<PathBuf>,
     pub package: Option<String>,
     /// The reseller that owns the account; None when root does.
     pub owner: Option<String>,
@@ -140,6 +164,10 @@ pub struct Account {
     pub certificates: Vec<Certificate>,
     pub cron_jobs: Vec<String>,
     pub ftp_users: Vec<FtpUser>,
+    /// The account's backup archives, in its home or in the panel's backup folders: renamed
+    /// into `~/backups/<panel>/` on the same filesystem, never removed.
+    #[serde(default)]
+    pub backups: Vec<PathBuf>,
     /// The account's own password: SSH, FTP and the panel sign-in.
     pub password: Option<HashScheme>,
     /// Bytes below the home, as `du` counts them.
@@ -184,7 +212,11 @@ pub struct Forwarder {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Database {
+    /// The name at the source.
     pub name: String,
+    /// The name xPanel's rules give it (section 17); None when it keeps `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xpanel_name: Option<String>,
     /// `mariadb`, `mysql` or `postgresql`.
     pub engine: String,
 }
@@ -192,7 +224,11 @@ pub struct Database {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseUser {
+    /// The name at the source.
     pub name: String,
+    /// The name xPanel's rules give it; None when it keeps `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xpanel_name: Option<String>,
     pub host: String,
     /// `mysql_native_password`, `caching_sha2_password`, `ed25519`, `scram-sha-256`.
     pub plugin: String,
@@ -202,6 +238,7 @@ pub struct DatabaseUser {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
+    /// The database's name at the source.
     pub database: String,
     /// `ALL PRIVILEGES` or the privileges in the order SHOW GRANTS gives them.
     pub privileges: Vec<String>,
@@ -403,11 +440,21 @@ pub enum Undo {
     Install,
 }
 
+/// When a check is taken: before the cutover, after it, and after `cleanup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Pass {
+    Before,
+    After,
+    Final,
+}
+
 /// One check of the server, before or after the cutover.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
-    /// `portal`, `site`, `tls`, `database`, `dns`, `smtp`, `imap`, `mailbox`, `cleanup`.
+    /// `portal`, `site`, `tls`, `database`, `grant`, `dns`, `smtp`, `imap`, `mailbox`,
+    /// `mail-user`, `webmail`, `backup`, `cleanup`.
     pub kind: String,
     pub subject: String,
     pub state: CheckState,
@@ -434,7 +481,9 @@ pub enum CheckState {
 pub struct Mapping {
     pub account: String,
     /// `account`, `owner`, `shell`, `limit`, `feature`, `domain`, `mailbox`, `quota`, `forwarder`,
-    /// `autoresponder`, `database`, `database-user`, `grant`, `ftp`, `cron`, `zone`, `certificate`.
+    /// `autoresponder`, `database`, `database-user`, `grant`, `ftp`, `cron`, `zone`, `certificate`,
+    /// `ssh-key`, `ip`, `web-config`, `php-setting`, `protected-directory`, `log`, `bandwidth`,
+    /// `dkim`, `spam`, `mail-filter`, `mailing-list`, `webmail`, `dav`, `app`, `backup`.
     pub kind: String,
     /// The item's name at the source (`info@a.test`, `bob_wp`, `MAXADDON`).
     pub subject: String,
@@ -478,6 +527,15 @@ pub struct PanelFacts {
     pub system_users: &'static [&'static str],
     /// The panel's own databases.
     pub databases: &'static [&'static str],
+    /// Where the panel keeps mailboxes outside the homes: adopted, never quarantined.
+    pub mail_roots: &'static [&'static str],
+    /// Where the panel keeps backup archives outside the homes: kept, never removed.
+    pub backups: &'static [&'static str],
+    /// Where the panel keeps the sites' web logs outside the homes: renamed into xPanel's.
+    pub logs: &'static [&'static str],
+    /// Mounts the panel keeps below one of its own folders (cPanel's jailed shells below
+    /// `/home/virtfs`): unmounted at the cutover before the folder moves, never a refusal.
+    pub unmount: Option<&'static str>,
     /// Server settings kept in the snapshot for review.
     pub settings: &'static [&'static str],
     /// A line of root's schedule that holds this text is the panel's.
