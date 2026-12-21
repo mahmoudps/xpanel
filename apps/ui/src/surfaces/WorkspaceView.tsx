@@ -64,6 +64,7 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'language',
     'user-manager',
     'manage-team',
+    'alerts',
   ], loadXpanelGeneral),
   ...registerDomainBarrel('xpanel', [
     'domains',
@@ -292,6 +293,11 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'identities',
     'security',
   ], loadXmailSettings),
+}
+
+/** Whether a page of the route manifest has a view to render. */
+export function hasWorkspaceView(surface: Surface, pageId: string): boolean {
+  return `${surface}:${pageId}` in PAGE_COMPONENTS
 }
 
 export default function WorkspaceView({ surface, section, page }: WorkspaceViewProps) {

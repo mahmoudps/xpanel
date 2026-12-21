@@ -4,6 +4,7 @@ import arMessages from '../lib/locales/ar.json' with { type: 'json' }
 import enMessages from '../lib/locales/en.json' with { type: 'json' }
 import type { CapabilityState, Surface, SurfaceRouteManifest } from '../lib/types.ts'
 import { findRouteMatch, getDefaultHomeRoute, getSurfaceManifest } from '../surfaces/manifests.ts'
+import { hasWorkspaceView } from '../surfaces/WorkspaceView.tsx'
 import { xmailManifest } from '../surfaces/xmail/routes.ts'
 import { xpanelManifest } from '../surfaces/xpanel/routes.ts'
 import { xwhmManifest } from '../surfaces/xwhm/routes.ts'
@@ -170,5 +171,13 @@ describe('SPA route manifest parity with rust/crates/xpanel-core/src/catalog_man
         }
       }
     }
+  })
+
+  it('gives every page of every surface a view to render', () => {
+    const missing = (['xpanel', 'xwhm', 'xmail'] as const).flatMap(surface =>
+      getSurfaceManifest(surface).sections.flatMap(section => section.pages)
+        .filter(page => !hasWorkspaceView(surface, page.id))
+        .map(page => `${surface}:${page.id}`))
+    expect(missing).toEqual([])
   })
 })
