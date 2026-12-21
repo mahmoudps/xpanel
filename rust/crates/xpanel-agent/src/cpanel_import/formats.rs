@@ -15,14 +15,16 @@ use std::path::Path;
 use flate2::read::MultiGzDecoder;
 use serde_json::{Value, json};
 use tar::EntryType;
+use xpanel_core::rules::USERNAME_MAX;
 use xpanel_core::{ErrorCode, Result};
+/// A stored mail, FTP or account password hash in the form this server keeps it.
+pub(super) use xpanel_os::service_password::kept as crypt_hash;
 use xpanel_os::validate as v;
 
 use super::{
     HomeEntry, Kind, Limits, PlanDomain, Planned, ReadResult, ReadState, Sink, assemble,
     clean_path, clip, has_control, home_exclusion, invalid, is_hosted_address, note_mail_store,
-    read_archive, read_capped, resolve_link, sha512_crypt, stage_dump, store_home, text_of,
-    unreadable,
+    read_archive, read_capped, resolve_link, stage_dump, store_home, text_of, unreadable,
 };
 use crate::error::xpanel_err;
 
@@ -190,7 +192,7 @@ pub(super) fn read_path(
     path: &Path,
     target: Option<&str>,
     limits: Limits,
-    sink: Option<&mut Sink>,
+    mut sink: Option<&mut Sink>,
     now_iso: &str,
 ) -> Result<ReadResult> {
     if let Some(t) = target {
@@ -198,14 +200,18 @@ pub(super) fn read_path(
     }
     let (panel, docs) = survey(path, limits)?;
     let f = crate::peer_auth::open_nofollow_readonly(path)?;
-    let w = Walk::new(limits, sink);
-    match panel {
-        Origin::Cpanel => read_archive(f, target, limits, w.sink, now_iso),
+    let w = Walk::new(limits, sink.as_deref_mut());
+    let read = match panel {
+        Origin::Cpanel => return read_archive(f, target, limits, w.sink, now_iso),
         Origin::DirectAdmin => super::directadmin::read(unpacked(f)?, w, &docs, target, now_iso),
         Origin::Hestia => super::hestia::read(unpacked(f)?, w, &docs, target, now_iso),
         Origin::Plesk => super::plesk::read(unpacked(f)?, w, &docs, target, now_iso),
         Origin::CyberPanel => super::cyberpanel::read(unpacked(f)?, w, &docs, target, now_iso),
+    }?;
+    if let Some(sink) = sink {
+        sink.store_user_ini(&read.user_ini)?;
     }
+    Ok(read)
 }
 
 /// One tar entry with its checked path.
@@ -264,7 +270,11 @@ impl<'k> Walk<'k> {
 
     /// Lists the records of `zones` the old panel made for its own services: `(name below the
     /// zone, record types, reason)`.
-    pub(super) fn dns_leftovers(&mut self, zones: &[Value], rules: &[(&str, &[&str], &str)]) {
+    pub(super) fn dns_leftovers<'z>(
+        &mut self,
+        zones: impl IntoIterator<Item = &'z Value>,
+        rules: &[(&str, &[&str], &str)],
+    ) {
         for z in zones {
             let zone = z["zone"].as_str().unwrap_or_default();
             for (index, r) in z["records"].as_array().into_iter().flatten().enumerate() {
@@ -303,7 +313,7 @@ impl<'k> Walk<'k> {
     /// Calls `f` for every entry of the tar `src` that this import can represent. The walk ends
     /// at the tar's end marker, as the panels' own restore does: Plesk signs a backup after it.
     pub(super) fn tar(&mut self, src: impl Read, f: &mut OnEntry<'_, 'k>) -> Result<()> {
-        let mut archive = tar::Archive::new(src);
+        let mut archive = tar::Archive::new(super::tar_links::LinkSizes::new(src));
         for entry in archive.entries().map_err(unreadable)? {
             let mut entry = entry.map_err(unreadable)?;
             self.entries += 1;
@@ -599,7 +609,46 @@ pub(super) fn home_rel(path: &str, home: &str) -> Option<String> {
     ok.then(|| rel.to_owned())
 }
 
-/// Sets the source and target account names; a source name that is reserved here needs a target.
+/// The account's name here: the one asked for, else the source's own. A source name this server
+/// gives no account (capitals, punctuation, more than 16 characters, a reserved word) becomes
+/// the nearest name it does give, the same on every read, and the review names both. Whether
+/// that name is free is checked where the account is made.
+pub(super) fn target_name(s: &mut ReadState, source: &str, target: Option<&str>) -> Result<String> {
+    if let Some(target) = target {
+        return v::validate_username(target);
+    }
+    let refused = match v::validate_username(source) {
+        Ok(name) => return Ok(name),
+        Err(e) => e,
+    };
+    let mut name: String = source
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .take(USERNAME_MAX)
+        .collect();
+    // A leading letter takes the name out of the digits and the reserved words.
+    for _ in 0..4 {
+        if name.is_empty() {
+            break;
+        }
+        if let Ok(name) = v::validate_username(&name) {
+            s.warn(
+                "account-renamed",
+                format!(
+                    "the source account {} is named {name} here; its own name is not one this server gives an account",
+                    clip(source, 100)
+                ),
+                None,
+            );
+            return Ok(name);
+        }
+        name.insert(0, 'u');
+        name.truncate(USERNAME_MAX);
+    }
+    Err(refused)
+}
+
 /// Names the account before its home is walked; `old_home` is its home folder at the source.
 pub(super) fn name_account(
     s: &mut ReadState,
@@ -610,7 +659,7 @@ pub(super) fn name_account(
 ) -> Result<()> {
     s.format = format;
     s.source_user = source.to_owned();
-    s.target = v::validate_username(target.unwrap_or(source))?;
+    s.target = target_name(s, source, target)?;
     s.old_homes = vec![old_home.to_owned()];
     Ok(())
 }
@@ -670,6 +719,8 @@ pub(super) fn account_json(s: &mut ReadState, primary: &str, f: AccountFacts) ->
         .map(|c| c.trim().to_ascii_lowercase())
         .filter(|c| super::is_address(c));
     let ip = f.ip.filter(|ip| v::canonical_ipv4(ip, "IP").is_ok());
+    // The reader left the account's stored password hash here when the source kept one.
+    let kept = s.account_shadow.as_deref().and_then(crypt_hash);
     let unlimited_zero = |q: Value| if q == json!(0) { json!("unlimited") } else { q };
     json!({
         "username": s.target,
@@ -680,7 +731,8 @@ pub(super) fn account_json(s: &mut ReadState, primary: &str, f: AccountFacts) ->
         "diskQuotaMb": f.disk_quota_mb.map(unlimited_zero),
         "bandwidthMbMonth": f.bandwidth_mb.map(unlimited_zero),
         "caps": f.caps,
-        "passwordResetRequired": true,
+        "passwordResetRequired": kept.is_none(),
+        "authString": kept,
     })
 }
 
@@ -751,7 +803,181 @@ pub(super) fn add_domain(
         server_aliases: Vec::new(),
         php_version: php,
         wildcard: false,
+        redirect: None,
+        suspended: false,
     });
+}
+
+/// Makes `parent` answer every name below it, as the source's wildcard did. `doc_root` is the
+/// wildcard's own folder, where the source gave it one: here it serves its parent's.
+pub(super) fn add_wildcard(
+    s: &mut ReadState,
+    out: &mut [PlanDomain],
+    parent: &str,
+    doc_root: Option<&str>,
+) {
+    let Some(d) = out.iter_mut().find(|d| d.name == parent) else {
+        s.warn(
+            "domain-skipped",
+            format!(
+                "wildcard {} has no parent domain",
+                clip(&format!("*.{parent}"), 100)
+            ),
+            None,
+        );
+        return;
+    };
+    d.wildcard = true;
+    if doc_root.is_some_and(|r| r.trim_matches('/') != d.doc_root) {
+        let root = d.doc_root.clone();
+        s.warn(
+            "wildcard-docroot",
+            format!("*.{parent} had its own document root; it now serves {root}"),
+            None,
+        );
+    }
+}
+
+/// Makes `domain` answer with the redirect it had at the source. A redirect here sends every
+/// request to one address; a target or a status it cannot hold stays out and is named.
+pub(super) fn set_redirect(
+    s: &mut ReadState,
+    out: &mut [PlanDomain],
+    domain: &str,
+    to: &str,
+    code: &str,
+) {
+    let to = to.trim();
+    let code = match code.trim() {
+        "" | "301" => 301,
+        "302" => 302,
+        _ => 0,
+    };
+    let usable =
+        code != 0 && v::assert_redirect_url(to, "redirect").is_ok() && !to.contains(['\'', ';']);
+    match out.iter_mut().find(|d| d.name == domain) {
+        Some(d) if usable => {
+            d.redirect = Some((to.to_owned(), code));
+            s.warn(
+                "redirect-path-not-kept",
+                format!(
+                    "{domain} sends every request to {to} here; the path of a request is not added to it"
+                ),
+                None,
+            );
+        }
+        _ => s.warn(
+            "redirect-not-imported",
+            format!(
+                "the redirect of {} to {} is not imported; set it again",
+                clip(domain, 100),
+                clip(to, 200)
+            ),
+            None,
+        ),
+    }
+}
+
+/// One autoresponder as a source panel holds it.
+pub(super) struct Responder<'a> {
+    pub(super) address: &'a str,
+    pub(super) enabled: bool,
+    pub(super) subject: &'a str,
+    pub(super) body: &'a str,
+    pub(super) html: bool,
+    /// When it starts and stops answering, in seconds of the Unix epoch.
+    pub(super) start: Option<i64>,
+    pub(super) end: Option<i64>,
+    /// The hours between two replies to one sender.
+    pub(super) interval_hours: Option<i64>,
+}
+
+/// A whole-second UTC time as the plan and the mail routing write it.
+fn utc_time(seconds: i64) -> Option<String> {
+    let t = time::OffsetDateTime::from_unix_timestamp(seconds).ok()?;
+    (0..=9999).contains(&t.year()).then(|| {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z",
+            t.year(),
+            u8::from(t.month()),
+            t.day(),
+            t.hour(),
+            t.minute(),
+            t.second()
+        )
+    })
+}
+
+/// Adds a source autoresponder to the plan in the fields a saved one has here. One this server
+/// would refuse (an address of another account, no message, a message over 64 KiB) stays out
+/// and the review names its address.
+pub(super) fn add_responder(s: &mut ReadState, own: &BTreeSet<String>, r: Responder<'_>) {
+    let address = r.address.trim().to_ascii_lowercase();
+    let line = |text: &str| -> String {
+        let clean: String = text
+            .chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        clean.trim().chars().take(256).collect()
+    };
+    let subject = line(r.subject);
+    let body: String = r
+        .body
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let reason = if !is_hosted_address(&address)
+        || !address
+            .split_once('@')
+            .is_some_and(|(_, d)| own.contains(d))
+    {
+        Some("its address is not on a domain of this account")
+    } else if body.len() > 64 * 1024 {
+        Some("its message is longer than 64 KiB")
+    } else if s
+        .autoresponders
+        .iter()
+        .any(|a| a["address"] == address.as_str())
+    {
+        Some("the address has another one")
+    } else if r.enabled && (subject.is_empty() || body.trim().is_empty()) {
+        Some("it has no subject or no message")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        s.warn(
+            "autoresponder-not-imported",
+            format!(
+                "the autoresponder of {} is not imported: {reason}; set it again",
+                clip(&address, 100)
+            ),
+            None,
+        );
+        return;
+    }
+    let end = r.end.filter(|e| r.start.is_none_or(|start| *e > start));
+    let (text, html) = if r.html {
+        ("", body.as_str())
+    } else {
+        (body.as_str(), "")
+    };
+    s.autoresponders.push(json!({
+        "address": address,
+        "enabled": r.enabled,
+        "subject": subject,
+        "body": text,
+        "htmlBody": html,
+        "startDate": r.start.and_then(utc_time),
+        "endDate": end.and_then(utc_time),
+        "replyIntervalHours": r.interval_hours.unwrap_or(24).clamp(1, 8760),
+    }));
 }
 
 /// The domain a subdomain hangs from among the planned primary and addon domains.
@@ -838,6 +1064,43 @@ pub(super) fn remote_notice(s: &mut ReadState, remote: &BTreeSet<String>) {
     }
 }
 
+/// Whose stored password a reader is keeping.
+#[derive(Clone, Copy)]
+pub(super) enum Login {
+    Account,
+    Mailbox,
+    Ftp,
+}
+
+/// A stored password hash in the form this server keeps it. A hash it does not check (yescrypt,
+/// MD5-crypt, bcrypt at a cost over its limit) is named in the review once: that login needs a
+/// new password.
+pub(super) fn kept_hash(s: &mut ReadState, login: Login, field: &str) -> Option<String> {
+    let field = field.trim();
+    let kept = crypt_hash(field);
+    if kept.is_none() && !field.is_empty() {
+        let scheme = xpanel_os::service_password::scheme_name(field);
+        let message = match login {
+            Login::Account => format!(
+                "the account password hash ({scheme}) is not one this server checks; a reset is required"
+            ),
+            Login::Mailbox => format!(
+                "mailboxes whose password hash ({scheme}) is not one this server checks need new passwords"
+            ),
+            Login::Ftp => format!(
+                "FTP accounts whose password hash ({scheme}) is not one this server checks need new passwords"
+            ),
+        };
+        s.warn_once(
+            &format!("scheme:{}:{scheme}", login as u8),
+            "password-not-kept",
+            message,
+            None,
+        );
+    }
+    kept
+}
+
 /// The notices for every database user, mailbox and FTP login that needs a new password.
 pub(super) fn password_notices(s: &mut ReadState, db_users: &[Value], logins: &[&Value]) {
     if db_users.iter().any(|u| u["passwordResetRequired"] == true) {
@@ -848,32 +1111,8 @@ pub(super) fn password_notices(s: &mut ReadState, db_users: &[Value], logins: &[
         );
     }
     if logins.iter().any(|m| m["passwordResetRequired"] == true) {
-        s.warn(
-            "password-not-kept",
-            "mailboxes and FTP accounts without a stored SHA-512 password hash need new passwords",
-            None,
-        );
+        s.warn("password-not-kept", super::PASSWORDS_NOT_KEPT, None);
     }
-}
-
-/// A stored mail or FTP password as Dovecot and Pure-FTPd read it here, when it is SHA-512-crypt;
-/// a `{SCHEME}` prefix names the scheme.
-pub(super) fn crypt_hash(field: &str) -> Option<String> {
-    let f = field.trim();
-    let bare = match f.strip_prefix('{') {
-        Some(rest) => {
-            let (scheme, hash) = rest.split_once('}')?;
-            if !matches!(
-                scheme.to_ascii_uppercase().as_str(),
-                "SHA512-CRYPT" | "CRYPT"
-            ) {
-                return None;
-            }
-            hash
-        }
-        None => f,
-    };
-    sha512_crypt(bare)
 }
 
 /// A TXT value a panel keeps as one string longer than a DNS string may be (a 2048-bit DKIM
@@ -912,6 +1151,20 @@ pub(super) fn zone_from_records(
             if let Some(split) = long_txt(&r.content) {
                 r.content = split;
             }
+        }
+        if r.name == "*" || r.name.starts_with("*.") {
+            // A zone here holds no wildcard owner name.
+            s.warn(
+                "dns-wildcard-not-imported",
+                format!(
+                    "{zone}: the wildcard record {} {} {} is not imported; zones here hold no wildcard names, so give each name it answered its own record",
+                    clip(&r.name, 100),
+                    clip(&r.record_type, 10),
+                    clip(&r.content, 100)
+                ),
+                None,
+            );
+            continue;
         }
         match xpanel_os::dns::validate_record(&r) {
             Ok(rec) => ok.push(rec),
@@ -1125,6 +1378,34 @@ pub(super) mod tests {
         let out = read_path(&path, None, Limits::default(), None, NOW);
         std::fs::remove_dir_all(&dir).unwrap();
         out
+    }
+
+    /// pkgacct writes a hard link with its file's size and no data after the header; the `tar`
+    /// crate takes the size for data and loses its place in the archive.
+    #[test]
+    fn the_first_walk_reads_a_hard_link_that_carries_a_size_and_no_data() {
+        let mut archive = tar_of(&[Item::File("./web/bob.example/a.txt", b"fifteen bytes.\n")]);
+        // Without the two blocks that end a tar: the link and the rest follow.
+        archive.truncate(archive.len() - 1024);
+        let mut link = tar::Header::new_gnu();
+        link.set_path("./web/bob.example/b.txt").unwrap();
+        link.set_entry_type(EntryType::Link);
+        link.set_mode(0o644);
+        link.set_size(15);
+        link.set_link_name("./web/bob.example/a.txt").unwrap();
+        link.set_cksum();
+        archive.extend_from_slice(link.as_bytes());
+        archive.extend(tar_of(&[
+            Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+            Item::File("./hestia/user.conf", b"PACKAGE='default'\n"),
+            Item::File(
+                "./web/bob.example/hestia/web.conf",
+                b"DOMAIN='bob.example' ALIAS='' SUSPENDED='no'\n",
+            ),
+        ]));
+        let read = plan_of(&archive).unwrap();
+        assert_eq!(read.plan["format"], "hestia");
+        assert_eq!(read.plan["domains"][0]["name"], "bob.example");
     }
 
     #[test]
@@ -1423,6 +1704,10 @@ pub(super) mod tests {
         let h = format!("$6$salt${}", "a".repeat(86));
         assert!(crypt_hash(&format!("{{SHA512-CRYPT}}{h}")).is_some());
         assert!(crypt_hash(&h).is_some());
+        assert_eq!(
+            crypt_hash(&format!("{{BLF-CRYPT}}$2y$05${}", "b".repeat(53))),
+            Some(format!("{{BLF-CRYPT}}$2y$05${}", "b".repeat(53)))
+        );
         assert!(crypt_hash("{BLF-CRYPT}$2y$05$abc").is_none());
         assert!(crypt_hash("$1$abc$def").is_none());
         assert_eq!(
@@ -1432,5 +1717,274 @@ pub(super) mod tests {
         assert_eq!(home_rel("/home/u", "/home/u").as_deref(), Some(""));
         assert_eq!(home_rel("/home/u2/x", "/home/u"), None);
         assert_eq!(home_rel("/home/u/../x", "/home/u"), None);
+    }
+
+    fn messages(s: &ReadState) -> Vec<(String, String)> {
+        s.warnings
+            .iter()
+            .map(|w| {
+                (
+                    w["code"].as_str().unwrap().to_owned(),
+                    w["message"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_source_name_nobody_gets_here_becomes_the_nearest_name_and_the_review_says_so() {
+        let named = |source: &str, target: Option<&str>| {
+            let mut s = ReadState::default();
+            let name = target_name(&mut s, source, target);
+            (name.map_err(|e| e.message), messages(&s))
+        };
+        // A name this server gives is kept, with nothing to say.
+        assert_eq!(named("bob", None), (Ok("bob".to_owned()), vec![]));
+        // Capitals, punctuation and length; the same name on every read.
+        let (name, notes) = named("hEdge-Long_Login-0123456789-Zz", None);
+        assert_eq!(name.as_deref(), Ok("hedgelonglogin01"));
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0, "account-renamed");
+        assert!(
+            notes[0].1.contains("hEdge-Long_Login-0123456789-Zz")
+                && notes[0].1.contains("hedgelonglogin01"),
+            "{notes:?}"
+        );
+        assert_eq!(named("hEdge-Long_Login-0123456789-Zz", None).0, name);
+        // A leading digit and a reserved word take a letter in front.
+        assert_eq!(named("9lives", None).0.as_deref(), Ok("u9lives"));
+        assert_eq!(named("root", None).0.as_deref(), Ok("uroot"));
+        assert_eq!(
+            named("0123456789abcdefXYZ", None).0.as_deref(),
+            Ok("u0123456789abcde")
+        );
+        // The name asked for is the name, or the refusal.
+        assert_eq!(
+            named("Bad Name", Some("bobby")),
+            (Ok("bobby".to_owned()), vec![])
+        );
+        assert!(named("bob", Some("Bad Name")).0.is_err());
+        // Nothing to make a name of: the source name's own refusal.
+        assert!(named("---", None).0.unwrap_err().contains("username"));
+    }
+
+    fn domain(name: &str) -> PlanDomain {
+        PlanDomain {
+            name: name.to_owned(),
+            kind: "addon",
+            parent: None,
+            doc_root: name.to_owned(),
+            server_aliases: vec![],
+            php_version: None,
+            wildcard: false,
+            redirect: None,
+            suspended: false,
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_kept_only_in_the_form_a_domain_holds_here() {
+        let mut s = ReadState::default();
+        let mut out = vec![domain("a.test"), domain("b.test"), domain("c.test")];
+        set_redirect(&mut s, &mut out, "a.test", " https://x.test/landing ", "");
+        set_redirect(&mut s, &mut out, "b.test", "http://x.test", "302");
+        assert_eq!(
+            out[0].redirect,
+            Some(("https://x.test/landing".to_owned(), 301))
+        );
+        assert_eq!(out[1].redirect, Some(("http://x.test".to_owned(), 302)));
+        assert_eq!(out[0].to_json()["redirect"]["code"], 301);
+        assert!(out[2].to_json()["redirect"].is_null());
+        // A status, a scheme and characters the state refuses; a domain that is not in the plan.
+        for (to, code) in [
+            ("https://x.test", "307"),
+            ("ftp://x.test", "301"),
+            ("https://x.test/a'b", "301"),
+            ("https://x.test/a;b", "301"),
+            ("https://x.test/a b", "301"),
+        ] {
+            set_redirect(&mut s, &mut out, "c.test", to, code);
+            assert_eq!(out[2].redirect, None, "{to} {code}");
+        }
+        set_redirect(&mut s, &mut out, "gone.test", "https://x.test", "301");
+        let codes: Vec<String> = messages(&s).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(
+            codes
+                .iter()
+                .filter(|c| *c == "redirect-path-not-kept")
+                .count(),
+            2
+        );
+        assert_eq!(
+            codes
+                .iter()
+                .filter(|c| *c == "redirect-not-imported")
+                .count(),
+            6
+        );
+    }
+
+    #[test]
+    fn a_wildcard_is_its_parent_answering_every_name_below_it() {
+        let mut s = ReadState::default();
+        let mut out = vec![domain("a.test")];
+        add_wildcard(&mut s, &mut out, "a.test", None);
+        assert!(out[0].wildcard);
+        assert!(s.warnings.is_empty());
+        add_wildcard(&mut s, &mut out, "a.test", Some("wild.a.test"));
+        add_wildcard(&mut s, &mut out, "b.test", None);
+        assert_eq!(
+            messages(&s),
+            [
+                (
+                    "wildcard-docroot".to_owned(),
+                    "*.a.test had its own document root; it now serves a.test".to_owned()
+                ),
+                (
+                    "domain-skipped".to_owned(),
+                    "wildcard *.b.test has no parent domain".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_autoresponder_enters_the_plan_in_the_fields_a_saved_one_has() {
+        let own: BTreeSet<String> = ["a.test".to_owned()].into();
+        let reply = |address: &'static str| Responder {
+            address,
+            enabled: true,
+            subject: " Away\tfor now ",
+            body: "Back\r\nsoon\u{7}",
+            html: false,
+            start: Some(1_800_000_000),
+            end: Some(1_800_086_400),
+            interval_hours: Some(0),
+        };
+        let mut s = ReadState::default();
+        add_responder(&mut s, &own, reply("Info@A.test"));
+        assert_eq!(
+            s.autoresponders,
+            [json!({
+                "address": "info@a.test", "enabled": true, "subject": "Away for now",
+                "body": "Back\r\nsoon", "htmlBody": "",
+                "startDate": "2027-01-15T08:00:00.000Z", "endDate": "2027-01-16T08:00:00.000Z",
+                "replyIntervalHours": 1,
+            })]
+        );
+        // HTML goes to its own field; an end at or before the start is no end; no interval is a day.
+        add_responder(
+            &mut s,
+            &own,
+            Responder {
+                html: true,
+                end: Some(1_800_000_000),
+                interval_hours: None,
+                ..reply("sales@a.test")
+            },
+        );
+        let html = &s.autoresponders[1];
+        assert_eq!(
+            (
+                &html["body"],
+                &html["htmlBody"],
+                &html["endDate"],
+                &html["replyIntervalHours"]
+            ),
+            (&json!(""), &json!("Back\r\nsoon"), &Value::Null, &json!(24))
+        );
+        // Refused: twice the same address, another account's domain, no message, too long.
+        add_responder(&mut s, &own, reply("info@a.test"));
+        add_responder(&mut s, &own, reply("info@b.test"));
+        add_responder(
+            &mut s,
+            &own,
+            Responder {
+                body: " \n",
+                ..reply("x@a.test")
+            },
+        );
+        let long = "x".repeat(64 * 1024 + 1);
+        add_responder(
+            &mut s,
+            &own,
+            Responder {
+                body: &long,
+                ..reply("y@a.test")
+            },
+        );
+        // Switched off, it may lack a message.
+        add_responder(
+            &mut s,
+            &own,
+            Responder {
+                enabled: false,
+                subject: "",
+                ..reply("off@a.test")
+            },
+        );
+        assert_eq!(s.autoresponders.len(), 3);
+        let refused: Vec<String> = messages(&s).into_iter().map(|(_, m)| m).collect();
+        assert_eq!(refused.len(), 4, "{refused:?}");
+        for (i, reason) in [
+            "the address has another one",
+            "its address is not on a domain of this account",
+            "it has no subject or no message",
+            "its message is longer than 64 KiB",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(refused[i].contains(reason), "{reason} in {}", refused[i]);
+        }
+    }
+
+    #[test]
+    fn a_wildcard_record_is_named_and_left_out_of_the_zone() {
+        let mut s = ReadState::default();
+        let record = |name: &str| xpanel_os::types::RecordInput {
+            zone: "a.test".to_owned(),
+            name: name.to_owned(),
+            record_type: "A".to_owned(),
+            ttl: 3600,
+            content: "192.0.2.7".to_owned(),
+            priority: None,
+        };
+        let zone = zone_from_records(
+            &mut s,
+            "a.test",
+            vec![record("@"), record("*"), record("*.shop.a.test.")],
+        );
+        assert_eq!(zone["records"].as_array().unwrap().len(), 1);
+        let notes = messages(&s);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .all(|(code, _)| code == "dns-wildcard-not-imported")
+        );
+        assert!(notes[1].1.contains("*.shop.a.test."));
+    }
+
+    #[test]
+    fn a_stored_hash_is_kept_or_its_scheme_named_once() {
+        let mut s = ReadState::default();
+        let sha = format!("$6$salt${}", "a".repeat(86));
+        assert_eq!(
+            kept_hash(&mut s, Login::Mailbox, &sha),
+            Some(format!("{{SHA512-CRYPT}}{sha}"))
+        );
+        let yes = "$y$j9T$abcdefgh$0123456789012345678901234567890123456789012";
+        for login in [Login::Ftp, Login::Ftp, Login::Mailbox, Login::Account] {
+            assert_eq!(kept_hash(&mut s, login, yes), None);
+        }
+        assert_eq!(kept_hash(&mut s, Login::Ftp, " "), None);
+        let notes = messages(&s);
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .all(|(code, m)| code == "password-not-kept" && m.contains("yescrypt"))
+        );
     }
 }

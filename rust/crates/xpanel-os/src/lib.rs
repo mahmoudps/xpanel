@@ -26,6 +26,7 @@ pub mod pg_scram;
 pub mod profiles;
 pub mod proxy_projects;
 pub mod server_roles;
+pub mod service_password;
 pub mod systemd;
 pub mod time_util;
 pub mod types;

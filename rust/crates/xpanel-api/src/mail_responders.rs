@@ -4,6 +4,8 @@
 //! `mail/<domain>/autoresponders.json`. A change is saved only when the routing plan the host
 //! compiles from accepts it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -230,6 +232,115 @@ pub fn vacation_put(store: &StateStore, caller: &CallerContext, body: &Value) ->
     })
 }
 
+/// Saves the autoresponders an import read for the account it made: a mailbox of the account
+/// gets its vacation, any other address of its domains an address autoresponder. Each passes
+/// the rules a saved one passes; one that fails them stays out and is returned with the reason.
+pub(crate) fn import(
+    store: &StateStore,
+    account_id: &str,
+    planned: &[Value],
+    opts: &MutationOptions,
+) -> Result<(usize, Vec<Value>)> {
+    if planned.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let boxes: BTreeMap<String, String> = store
+        .list_stored_service_users(Some(account_id))?
+        .into_iter()
+        .filter(|u| u.services.email)
+        .map(|u| (u.login.to_ascii_lowercase(), u.id))
+        .collect();
+    let domains: BTreeSet<String> = store
+        .list_domains(Some(account_id))?
+        .into_iter()
+        .map(|d| d.name.to_ascii_lowercase())
+        .collect();
+    let plan = context(store)?;
+    store.update_mail_routing(opts, |routing| {
+        let (mut saved, mut refused) = (0, Vec::new());
+        for item in planned {
+            let before = routing.clone();
+            let added = import_one(routing, account_id, &boxes, &domains, item)
+                .and_then(|()| check_change(&plan, &records(&before), &records(routing)));
+            match added {
+                Ok(()) => saved += 1,
+                Err(e) => {
+                    *routing = before;
+                    refused.push(json!({ "address": item["address"], "reason": e.message }));
+                }
+            }
+        }
+        Ok((saved, refused))
+    })
+}
+
+fn import_one(
+    routing: &mut MailRoutingState,
+    account_id: &str,
+    boxes: &BTreeMap<String, String>,
+    domains: &BTreeSet<String>,
+    item: &Value,
+) -> Result<()> {
+    let fields = reply_fields(object(item, "autoresponder")?)?;
+    let raw = item["address"].as_str().unwrap_or_default();
+    let address = normalize_email(raw, "address")?;
+    if !domains.contains(&address.domain.to_ascii_lowercase()) {
+        return Err(err(ErrorCode::NotFound, "domain not found"));
+    }
+    let address = address.address;
+    let now = now_iso_utc();
+    let mut rec = Value::Object(fields);
+    rec["updatedAt"] = json!(now);
+    if let Some(service_user_id) = boxes.get(&address) {
+        rec["mailbox"] = json!(address);
+        rec["ownerAuthority"] = authority(account_id, service_user_id);
+        routing.vacations.retain(|v| mailbox_of(v) != address);
+        routing.vacations.push(rec);
+        return Ok(());
+    }
+    let list = address_responders(routing);
+    if list.iter().any(|r| r["address"] == address.as_str()) {
+        return Err(err(
+            ErrorCode::Conflict,
+            "this address has an autoresponder",
+        ));
+    }
+    address_may_answer(routing, list, account_id, &address, true)?;
+    rec["id"] = json!(uuid::Uuid::new_v4().to_string());
+    rec["accountId"] = json!(account_id);
+    rec["address"] = json!(address);
+    rec["createdAt"] = json!(now);
+    routing.autoresponders.get_or_insert_default().push(rec);
+    Ok(())
+}
+
+/// Whether `address` may answer as an address of `account_id` without a mailbox; `list` holds
+/// the address autoresponders, and `new` says this one is not among them yet.
+fn address_may_answer(
+    routing: &MailRoutingState,
+    list: &[Value],
+    account_id: &str,
+    address: &str,
+    new: bool,
+) -> Result<()> {
+    if routing.forwarders.iter().any(|f| {
+        f["action"] == "reject"
+            && f["sourceAddress"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(address))
+    }) {
+        return Err(err(ErrorCode::Conflict, "this address rejects mail"));
+    }
+    let mine = list.iter().filter(|r| r["accountId"] == account_id).count();
+    if new && mine >= MAX_ADDRESS_RESPONDERS {
+        return Err(err(
+            ErrorCode::LimitExceeded,
+            format!("an account has at most {MAX_ADDRESS_RESPONDERS} address autoresponders"),
+        ));
+    }
+    Ok(())
+}
+
 fn forbid_mailbox(caller: &CallerContext) -> Result<()> {
     if caller.is_mailbox {
         return Err(err(
@@ -379,26 +490,7 @@ pub fn autoresponder_change(
                 list.remove(i);
             }
             (Some(fields), _) => {
-                if routing.forwarders.iter().any(|f| {
-                    f["action"] == "reject"
-                        && f["sourceAddress"]
-                            .as_str()
-                            .is_some_and(|s| s.eq_ignore_ascii_case(&address))
-                }) {
-                    return Err(err(ErrorCode::Conflict, "this address rejects mail"));
-                }
-                let mine = list
-                    .iter()
-                    .filter(|r| r["accountId"] == account_id.as_str())
-                    .count();
-                if pos.is_none() && mine >= MAX_ADDRESS_RESPONDERS {
-                    return Err(err(
-                        ErrorCode::LimitExceeded,
-                        format!(
-                            "an account has at most {MAX_ADDRESS_RESPONDERS} address autoresponders"
-                        ),
-                    ));
-                }
+                address_may_answer(routing, &list, &account_id, &address, pos.is_none())?;
                 let now = now_iso_utc();
                 let mut rec = Value::Object(fields.clone());
                 rec["id"] = pos.map_or_else(
@@ -419,4 +511,62 @@ pub fn autoresponder_change(
         check_change(&plan, &records(&before), &records(routing))
     })?;
     account_view(store, &account_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_imported_autoresponder_goes_to_its_mailbox_or_its_address_by_the_saved_rules() {
+        let boxes: BTreeMap<String, String> =
+            [("info@one.test".to_owned(), "su-1".to_owned())].into();
+        let domains: BTreeSet<String> = ["one.test".to_owned()].into();
+        let reply = |address: &str| {
+            json!({
+                "address": address, "enabled": true, "subject": "Away", "body": "Back soon",
+                "htmlBody": "", "startDate": null, "endDate": "2027-01-05T00:00:00.000Z",
+                "replyIntervalHours": 24,
+            })
+        };
+        let mut routing = MailRoutingState::default();
+        routing.forwarders.push(json!({
+            "accountId": "A", "sourceAddress": "gone@one.test", "action": "reject",
+        }));
+        let mut add = |item: &Value| import_one(&mut routing, "A", &boxes, &domains, item);
+        add(&reply("Info@One.test")).unwrap();
+        add(&reply("sales@one.test")).unwrap();
+        // The same address twice, one that rejects mail, another account's domain, no message.
+        assert_eq!(
+            add(&reply("sales@one.test")).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(
+            add(&reply("gone@one.test")).unwrap_err().message,
+            "this address rejects mail"
+        );
+        assert_eq!(
+            add(&reply("x@two.test")).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        let mut empty = reply("desk@one.test");
+        empty["body"] = json!("");
+        assert_eq!(add(&empty).unwrap_err().code, ErrorCode::Validation);
+
+        let vacation = &routing.vacations[0];
+        assert_eq!(vacation["mailbox"], "info@one.test");
+        assert_eq!(vacation["ownerAuthority"], authority("A", "su-1"));
+        assert_eq!(vacation["endDate"], "2027-01-05T00:00:00.000Z");
+        assert!(vacation.get("address").is_none());
+        let kept: Vec<&Value> = address_responders(&routing)
+            .iter()
+            .filter(|r| r["address"] == "sales@one.test")
+            .collect();
+        assert_eq!(kept.len(), 1, "{routing:?}");
+        assert_eq!(
+            (&kept[0]["accountId"], &kept[0]["subject"]),
+            (&json!("A"), &json!("Away"))
+        );
+        assert!(kept[0]["id"].is_string());
+    }
 }

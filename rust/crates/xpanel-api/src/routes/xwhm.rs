@@ -12207,7 +12207,7 @@ async fn phpmyadmin_access(
         Some(Value::String(pw))
             if (8..=1024).contains(&pw.len()) && !pw.chars().any(char::is_control) =>
         {
-            Some(crate::auth::sha512_crypt_hash(pw))
+            Some(xpanel_os::service_password::sha512_crypt_hash(pw))
         }
         None | Some(Value::Null) => None,
         Some(_) => {

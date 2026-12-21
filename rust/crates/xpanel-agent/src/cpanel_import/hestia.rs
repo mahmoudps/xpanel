@@ -13,13 +13,13 @@ use serde_json::{Value, json};
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Walk, account_json, add_domain, caps_of, crypt_hash, db_user,
-    forwarders_json, home_rel, join, name_account, parent_of, password_notices, php_of,
-    quoted_pairs, under,
+    AccountFacts, Entry, Login, Responder, Walk, account_json, add_domain, add_responder,
+    add_wildcard, caps_of, db_user, forwarders_json, home_rel, join, kept_hash, name_account,
+    parent_of, password_notices, php_of, quoted_pairs, set_redirect, under,
 };
 use super::{
-    Kind, MB, Planned, ReadResult, build_databases, build_mailboxes, clip, invalid, is_address,
-    is_domain,
+    Kind, MB, PlanDomain, Planned, ReadResult, ReadState, build_databases, build_mailboxes, clip,
+    invalid, is_address, is_domain,
 };
 
 type Record = BTreeMap<String, String>;
@@ -36,6 +36,10 @@ struct Hestia {
     chains: BTreeMap<String, String>,
     cron: Option<String>,
     dns: BTreeMap<String, Vec<Record>>,
+    /// The PHP version of each site's PHP-FPM socket, from its rendered vhost.
+    php: BTreeMap<String, String>,
+    /// Each mailbox's autoreply text, by domain and local part.
+    autoreply: BTreeMap<(String, String), String>,
 }
 
 fn nested_name(name: &str, stem: &str) -> bool {
@@ -122,6 +126,24 @@ fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) ->
                 w.s.keys.insert(path.to_owned(), p);
             }
         }
+        // `BACKEND` names a pool template, not a version: the vhost names the socket it uses.
+        [
+            "web",
+            d,
+            "conf",
+            "apache2.conf" | "apache2.ssl.conf" | "nginx.conf" | "nginx.ssl.conf",
+        ] => {
+            if let Some(d) = domain_dir(w, d, path)
+                && !h.php.contains_key(&d)
+                && let Some(t) = w.text(body, super::META_CAP, path)?
+                && let Some(version) = t
+                    .lines()
+                    .filter(|l| l.contains("-fpm") && l.contains(".sock"))
+                    .find_map(php_of)
+            {
+                h.php.insert(d, version);
+            }
+        }
         ["web", d, name] if nested_name(name, "domain_data") => {
             if let Some(d) = domain_dir(w, d, path) {
                 into_home(w, body, format!("web/{d}"), None)?;
@@ -141,6 +163,17 @@ fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) ->
                 h.accounts.insert(d, lines.collect());
             } else if *name == format!("{d}.pem") && t.contains("PRIVATE KEY-----") {
                 h.dkim.insert(d, t);
+            }
+        }
+        ["mail", d, "conf", name] => {
+            let local = name
+                .strip_prefix("autoreply.")
+                .and_then(|n| n.strip_suffix(".msg"));
+            if let Some(local) = local
+                && let Some(d) = domain_dir(w, d, path)
+                && let Some(t) = w.text(body, super::RESPONDER_CAP, path)?
+            {
+                h.autoreply.insert((d, local.to_ascii_lowercase()), t);
             }
         }
         ["mail", d, name] if nested_name(name, "accounts") => {
@@ -267,6 +300,8 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     }
     let mut domains = Vec::new();
     let mut aliases = Vec::new();
+    let mut wildcards = Vec::new();
+    let account_off = h.user.get("SUSPENDED").is_some_and(|v| v == "yes");
     for d in std::iter::once(&primary).chain(ordered.iter().filter(|d| **d != primary)) {
         let web = h.web.get(d);
         let root = web
@@ -281,7 +316,10 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                 None,
             );
         }
-        let php = web.and_then(|w| w.get("BACKEND")).and_then(|b| php_of(b));
+        let php = web
+            .and_then(|w| w.get("BACKEND"))
+            .and_then(|b| php_of(b))
+            .or_else(|| h.php.get(d).cloned());
         let (kind, parent) = if *d == primary {
             ("primary", None)
         } else {
@@ -291,12 +329,37 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             }
         };
         add_domain(s, &mut domains, d, kind, parent.as_deref(), &root, php);
+        // Suspending a HestiaCP account switches each of its sites off as well: here the
+        // account's own suspension holds them.
+        let site_off = web
+            .and_then(|w| w.get("SUSPENDED"))
+            .is_some_and(|v| v == "yes");
+        if site_off
+            && !account_off
+            && let Some(planned) = domains.iter_mut().find(|p| p.name == *d)
+        {
+            planned.suspended = true;
+        }
+        if let Some(to) = web
+            .and_then(|w| w.get("REDIRECT"))
+            .filter(|r| !r.is_empty())
+        {
+            redirect(
+                s,
+                &mut domains,
+                d,
+                to,
+                web.and_then(|w| w.get("REDIRECT_CODE")),
+            );
+        }
         // A site answers `www.` of its name by itself; every other name is a domain of its own.
         for alias in list(web.and_then(|w| w.get("ALIAS")), ',') {
             if alias.strip_prefix("www.") == Some(d.as_str()) {
                 continue;
             }
-            if is_domain(&alias) {
+            if let Some(base) = alias.strip_prefix("*.").filter(|b| is_domain(b)) {
+                wildcards.push(base.to_owned());
+            } else if is_domain(&alias) {
                 aliases.push((alias, d.clone(), root.clone()));
             } else {
                 s.warn(
@@ -310,16 +373,15 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     for (alias, site, root) in &aliases {
         add_domain(s, &mut domains, alias, "alias", Some(site), root, None);
     }
+    for base in &wildcards {
+        add_wildcard(s, &mut domains, base, None);
+    }
+    s.suspended = account_off;
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
 
     let u = &h.user;
-    if u.get("MD5").is_some_and(|m| !m.is_empty()) {
-        s.warn(
-            "password-not-kept",
-            "the account password is not imported; a reset is required",
-            None,
-        );
-    }
+    // The system user's hash: yescrypt on a current Debian or Ubuntu, which nothing here checks.
+    s.account_shadow = u.get("MD5").and_then(|m| kept_hash(s, Login::Account, m));
     let account = account_json(
         s,
         &primary,
@@ -402,15 +464,46 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                 .entry(d.clone())
                 .or_default()
                 .insert(local.clone(), quota * MB);
+            let address = format!("{local}@{d}");
             if a.get("AUTOREPLY").is_some_and(|v| v == "yes") {
-                s.warn_once(
-                    "autoresponders",
-                    "autoresponders-not-imported",
-                    "autoresponders and vacation messages are not imported; set them again",
+                // HestiaCP stores the text alone: its Exim answers every message, with the
+                // subject "Autoreply" before the subject it answers.
+                match h.autoreply.get(&(d.clone(), local.clone())) {
+                    Some(text) => add_responder(
+                        s,
+                        &own,
+                        Responder {
+                            address: &address,
+                            enabled: true,
+                            subject: "Autoreply",
+                            body: text,
+                            html: false,
+                            start: None,
+                            end: None,
+                            interval_hours: Some(1),
+                        },
+                    ),
+                    None => s.warn(
+                        "autoresponder-not-imported",
+                        format!(
+                            "the autoresponder of {} has no message this import can read and is not imported; set it again",
+                            clip(&address, 100)
+                        ),
+                        None,
+                    ),
+                }
+            }
+            if a.get("SUSPENDED").is_some_and(|v| v == "yes") {
+                // No mailbox is suspended on its own here: without its password nobody signs in.
+                s.warn(
+                    "mailbox-suspended",
+                    format!(
+                        "the mailbox {} is suspended at the source; it arrives without its password, so nobody signs in until one is set, and it receives mail",
+                        clip(&address, 100)
+                    ),
                     None,
                 );
-            }
-            if let Some(hash) = a.get("MD5").and_then(|m| crypt_hash(m)) {
+            } else if let Some(hash) = a.get("MD5").and_then(|m| kept_hash(s, Login::Mailbox, m)) {
                 s.mail_shadow
                     .entry(d.clone())
                     .or_default()
@@ -430,7 +523,9 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             .get("FTP_PATH")
             .map_or(Vec::new(), |p| p.split(':').collect());
         for (i, user) in users.iter().enumerate() {
-            let name = user.strip_prefix(&format!("{source}_")).unwrap_or(user);
+            let name = user
+                .strip_prefix(&format!("{}_", source.to_ascii_lowercase()))
+                .unwrap_or(user);
             let login = format!("{name}@{d}");
             s.warn(
                 "ftp-account-renamed",
@@ -443,7 +538,7 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             );
             let sub = paths.get(i).copied().unwrap_or_default().trim_matches('/');
             let rel = home_rel(&format!("{old_home}/web/{d}/{sub}"), &old_home);
-            let hash = hashes.get(i).and_then(|h| crypt_hash(h));
+            let hash = hashes.get(i).and_then(|h| kept_hash(s, Login::Ftp, h));
             super::add_ftp(
                 s,
                 &own,
@@ -549,6 +644,42 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     w.finish(planned, now_iso)
 }
 
+/// A site's `REDIRECT`: an address, or a host alone that HestiaCP redirects to in the scheme of
+/// the request. A redirect between the site's own name and its `www.` name is the site itself
+/// here, which answers both.
+fn redirect(
+    s: &mut ReadState,
+    domains: &mut [PlanDomain],
+    d: &str,
+    to: &str,
+    code: Option<&String>,
+) {
+    let to = to.trim();
+    let to = match to.split_once("://") {
+        Some(("http" | "https", _)) => to.to_owned(),
+        Some((_, rest)) => format!("http://{rest}"),
+        None => format!("http://{to}"),
+    };
+    let host = to
+        .split_once("://")
+        .map_or("", |(_, rest)| {
+            rest.split(['/', '?', '#', ':']).next().unwrap_or("")
+        })
+        .to_ascii_lowercase();
+    if host == d || host.strip_prefix("www.") == Some(d) {
+        s.warn(
+            "redirect-not-imported",
+            format!(
+                "{d} redirected to {} at the source; here the site answers its own name and its www name alike",
+                clip(&host, 100)
+            ),
+            None,
+        );
+        return;
+    }
+    set_redirect(s, domains, d, &to, code.map_or("", String::as_str));
+}
+
 /// HestiaCP's own items in the home.
 fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
     match rel.split('/').collect::<Vec<_>>().as_slice() {
@@ -599,6 +730,7 @@ mod tests {
             Item::File("./mail/bob.example/hestia/mail.conf", b"DOMAIN='bob.example' DKIM='yes' DKIM_SELECTOR='mail' CATCHALL='info@bob.example'\n"),
             Item::File("./mail/bob.example/hestia/bob.example.conf", accounts.as_bytes()),
             Item::File("./mail/bob.example/hestia/bob.example.pem", b"-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----\n"),
+            Item::File("./mail/bob.example/conf/autoreply.info.msg", b"Away until Monday.\n"),
             Item::File("./mail/bob.example/accounts.tar.gz", &gz(&mail)),
             Item::File("./db/bob_wp/hestia/db.conf", b"DB='bob_wp' DBUSER='bob_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql' CHARSET='utf8mb4'\n"),
             Item::File("./db/bob_wp/bob_wp.mysql.sql.zst", &zst(b"CREATE TABLE t (id int);\n")),
@@ -630,12 +762,19 @@ mod tests {
             )
         );
         assert!(!d.iter().any(|x| x["name"] == "www.bob.example"));
-        assert!(codes(&plan).contains(&"autoresponders-not-imported".to_owned()));
-        assert!(
-            plan["warnings"].as_array().unwrap().iter().any(|w| {
-                w["message"] == "the alias *.bob.example of bob.example is not imported"
-            })
+        // The wildcard alias is its site answering every name below it.
+        assert_eq!(d[0]["wildcard"], true);
+        assert!(!d.iter().any(|x| x["name"].as_str().unwrap().contains('*')));
+        // The mailbox's autoreply is the text of its file, under the subject HestiaCP's Exim used.
+        assert_eq!(
+            plan["autoresponders"],
+            serde_json::json!([{
+                "address": "info@bob.example", "enabled": true, "subject": "Autoreply",
+                "body": "Away until Monday.\n", "htmlBody": "", "startDate": null,
+                "endDate": null, "replyIntervalHours": 1,
+            }])
         );
+        assert!(!codes(&plan).iter().any(|c| c.starts_with("autoresponder")));
         assert_eq!(d[1]["name"], "blog.bob.example");
         assert_eq!(d[1]["kind"], "subdomain");
         assert_eq!(d[1]["docRoot"], "web/bob.example/public_html/blog");
@@ -827,5 +966,201 @@ mod tests {
         assert_eq!(streamed["mail/bob.example/info/cur/1"], b"Subject: hi\n");
         assert_eq!(streamed[".bashrc"], b"export EDITOR=vi\n");
         assert!(streamed.contains_key("web/bob.example/public_html/same.php"));
+    }
+
+    /// What HestiaCP writes that the first lab round lost: a name this server gives nobody, the
+    /// PHP version behind a pool template, a redirect, a suspended account, site and mailbox,
+    /// and yescrypt hashes.
+    #[test]
+    fn a_hestia_account_keeps_its_php_redirect_suspension_and_a_name_this_server_gives() {
+        let yes = "$y$j9T$abcdefgh$0123456789012345678901234567890123456789012";
+        let sha = format!("$6$salt${}", "c".repeat(86));
+        let user_conf = format!(
+            "NAME='Edge'\nPACKAGE='default'\nCONTACT='e@edge.example'\nMD5='{sha}'\nSUSPENDED='yes'\n"
+        );
+        let accounts = format!(
+            "ACCOUNT='info' ALIAS='' AUTOREPLY='yes' FWD='' MD5='{{SHA512-CRYPT}}{sha}' QUOTA='10' SUSPENDED='yes'\nACCOUNT='desk' ALIAS='' AUTOREPLY='no' FWD='' MD5='{yes}' QUOTA='10' SUSPENDED='no'\n"
+        );
+        let shop = format!(
+            "DOMAIN='shop.example' IP='192.0.2.7' ALIAS='www.shop.example' FTP_USER='hEdge-Long_Login-0123456789-Zz_up' FTP_MD5='{yes}' FTP_PATH='' BACKEND='default' REDIRECT='edge.example/new' REDIRECT_CODE='302' SUSPENDED='no'\n"
+        );
+        let archive = tar_of(&[
+            Item::File(
+                "./pam/passwd",
+                b"hEdge-Long_Login-0123456789-Zz:x:1001:1001::/home/hEdge-Long_Login-0123456789-Zz:/bin/bash\n",
+            ),
+            Item::File("./hestia/user.conf", user_conf.as_bytes()),
+            Item::File(
+                "./web/edge.example/hestia/web.conf",
+                b"DOMAIN='edge.example' IP='192.0.2.7' ALIAS='www.edge.example' BACKEND='default' REDIRECT='www.edge.example' REDIRECT_CODE='301' SUSPENDED='no'\n",
+            ),
+            Item::File(
+                "./web/edge.example/conf/apache2.conf",
+                b"<VirtualHost 192.0.2.7:8080>\n  <FilesMatch \\.php$>\n    SetHandler \"proxy:unix:/run/php/php8.3-fpm-edge.example.sock|fcgi://localhost\"\n  </FilesMatch>\n</VirtualHost>\n",
+            ),
+            Item::File("./web/shop.example/hestia/web.conf", shop.as_bytes()),
+            Item::File(
+                "./web/shop.example/conf/nginx.conf",
+                b"server {\n  fastcgi_pass unix:/run/php/php7.4-fpm-shop.example.sock;\n}\n",
+            ),
+            Item::File(
+                "./web/off.example/hestia/web.conf",
+                b"DOMAIN='off.example' IP='192.0.2.7' ALIAS='' BACKEND='PHP-8_2' SUSPENDED='yes'\n",
+            ),
+            Item::File("./mail/edge.example/hestia/mail.conf", b"DOMAIN='edge.example'\n"),
+            Item::File("./mail/edge.example/hestia/edge.example.conf", accounts.as_bytes()),
+            Item::File(
+                "./cron/cron.conf",
+                b"JOB='1' MIN='0' HOUR='3' DAY='*' MONTH='*' WDAY='*' CMD='/home/hEdge-Long_Login-0123456789-Zz/bin/run' SUSPENDED='no'\n",
+            ),
+        ]);
+        let read = plan_of(&archive).unwrap();
+        let plan = &read.plan;
+        assert_eq!(plan["sourceUsername"], "hEdge-Long_Login-0123456789-Zz");
+        assert_eq!(plan["account"]["username"], "hedgelonglogin01");
+        assert_eq!(
+            plan["cronJobs"][0]["command"],
+            "/home/hedgelonglogin01/bin/run"
+        );
+        // The whole account is off, so no site is marked on its own.
+        assert_eq!(plan["account"]["suspended"], true);
+        assert_eq!(plan["account"]["passwordResetRequired"], false);
+        assert_eq!(
+            plan["account"]["authString"],
+            format!("{{SHA512-CRYPT}}{sha}")
+        );
+        let domain = |name: &str| {
+            plan["domains"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["name"] == name)
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+        assert_eq!(domain("edge.example")["phpVersion"], "8.3");
+        assert_eq!(domain("shop.example")["phpVersion"], "7.4");
+        assert_eq!(domain("off.example")["phpVersion"], "8.2");
+        assert!(domain("edge.example")["redirect"].is_null());
+        assert_eq!(
+            domain("shop.example")["redirect"],
+            serde_json::json!({ "to": "http://edge.example/new", "code": 302 })
+        );
+        assert_eq!(domain("off.example")["suspended"], false);
+        // A suspended mailbox arrives without its password; yescrypt is named, not kept.
+        let reset = |address: &str| {
+            plan["mailboxes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["address"] == address)
+                .unwrap()["passwordResetRequired"]
+                .clone()
+        };
+        assert_eq!(
+            (reset("info@edge.example"), reset("desk@edge.example")),
+            (true.into(), true.into())
+        );
+        // The FTP login loses the account's name whatever its capitals.
+        assert_eq!(plan["ftpAccounts"][0]["login"], "up@shop.example");
+        assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], true);
+        let notes: Vec<(&str, &str)> = plan["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w["code"].as_str().unwrap(), w["message"].as_str().unwrap()))
+            .collect();
+        let said =
+            |code: &str, part: &str| notes.iter().any(|(c, m)| *c == code && m.contains(part));
+        assert!(said("account-renamed", "hedgelonglogin01"), "{notes:?}");
+        assert!(said("account-suspended", ""), "{notes:?}");
+        assert!(!said("site-suspended", ""), "{notes:?}");
+        assert!(said(
+            "redirect-not-imported",
+            "edge.example redirected to www.edge.example"
+        ));
+        assert!(said(
+            "redirect-path-not-kept",
+            "shop.example sends every request to http://edge.example/new"
+        ));
+        assert!(said("mailbox-suspended", "info@edge.example"));
+        assert!(said(
+            "autoresponder-not-imported",
+            "info@edge.example has no message"
+        ));
+        assert!(said(
+            "password-not-kept",
+            "mailboxes whose password hash (yescrypt)"
+        ));
+        assert!(said(
+            "password-not-kept",
+            "FTP accounts whose password hash (yescrypt)"
+        ));
+        assert!(
+            !said("password-not-kept", "the account password"),
+            "{notes:?}"
+        );
+        let tagged = |tag: &str, code: &str| {
+            read.unmapped
+                .iter()
+                .any(|u| u["tag"] == tag && u["code"] == code)
+        };
+        assert!(tagged("paused", "account-suspended"), "{:?}", read.unmapped);
+        assert!(tagged("changed", "account-renamed"), "{:?}", read.unmapped);
+    }
+
+    #[test]
+    fn a_hestia_site_switched_off_on_its_own_arrives_suspended() {
+        let archive = tar_of(&[
+            Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+            Item::File("./hestia/user.conf", b"PACKAGE='default'\nSUSPENDED='no'\n"),
+            Item::File(
+                "./web/bob.example/hestia/web.conf",
+                b"DOMAIN='bob.example' ALIAS='' BACKEND='PHP-8_2' SUSPENDED='no'\n",
+            ),
+            Item::File(
+                "./web/off.example/hestia/web.conf",
+                b"DOMAIN='off.example' ALIAS='' BACKEND='PHP-8_2' SUSPENDED='yes'\n",
+            ),
+        ]);
+        let read = plan_of(&archive).unwrap();
+        let plan = &read.plan;
+        assert_eq!(plan["account"]["suspended"], false);
+        let off: Vec<(&str, bool)> = plan["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["name"].as_str().unwrap(), d["suspended"] == true))
+            .collect();
+        assert_eq!(off, [("bob.example", false), ("off.example", true)]);
+        assert!(codes(plan).contains(&"site-suspended".to_owned()));
+        assert!(!codes(plan).contains(&"account-suspended".to_owned()));
+    }
+
+    /// Every panel's home passes the same door: PHP lines Apache does not know here are guarded.
+    #[test]
+    fn php_lines_in_a_hestia_sites_htaccess_are_guarded_and_reach_its_user_ini() {
+        let site = tar_of(&[
+            Item::Dir("./public_html"),
+            Item::File("./public_html/.htaccess", b"php_value memory_limit 256M\n"),
+        ]);
+        let archive = tar_of(&[
+            Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+            Item::File("./hestia/user.conf", b"PACKAGE='default'\n"),
+            Item::File(
+                "./web/bob.example/hestia/web.conf",
+                b"DOMAIN='bob.example' ALIAS='' BACKEND='PHP-8_2' SUSPENDED='no'\n",
+            ),
+            Item::File("./web/bob.example/domain_data.tar.gz", &gz(&site)),
+        ]);
+        let (read, home) = staged(&archive);
+        let text = |path: &str| String::from_utf8(home[path].clone()).unwrap();
+        assert_eq!(
+            text("web/bob.example/public_html/.htaccess"),
+            "<IfModule mod_php.c>\nphp_value memory_limit 256M\n</IfModule>\n"
+        );
+        assert!(text("web/bob.example/public_html/.user.ini").ends_with("\nmemory_limit = 256M\n"));
+        let c = codes(&read.plan);
+        assert!(c.contains(&"htaccess-php-settings".to_owned()), "{c:?}");
+        assert!(!c.contains(&"php-settings-above-site".to_owned()), "{c:?}");
     }
 }
