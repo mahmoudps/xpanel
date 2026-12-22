@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -19,10 +20,19 @@ import {
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
-import type { WebmailContextPayload } from '../mail/types.ts'
+import { STANDARD_MAIL_FOLDERS } from '../mail/standard-folders.ts'
+import type { MailFolderCount, WebmailContextPayload } from '../mail/types.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
+const FOLDER_TILES = 6
+
+/** The system folders first: the server sends the folders in the mail server's own order. */
+function systemFirst(folders: readonly MailFolderCount[]): readonly MailFolderCount[] {
+  const names: readonly string[] = STANDARD_MAIL_FOLDERS
+  const rank = ({ folder }: MailFolderCount) => names.includes(folder) ? names.indexOf(folder) : names.length
+  return [...folders].sort((a, b) => rank(a) - rank(b))
+}
 
 function CheckValue({ value, yes, no }: { readonly value: boolean | null; readonly yes: string; readonly no: string }) {
   return value === null ? '—' : <StatusBadge tone={value ? 'ok' : 'warn'} label={value ? yes : no} />
@@ -156,7 +166,7 @@ export function OverviewPage(props: WorkspacePageProps) {
         <div className="space-y-6">
           <StatStrip items={stats} />
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Columns>
             <Card>
               <CardHeader
                 title={translate(locale, 'xmailSettings.overview.authenticationLimits')}
@@ -185,6 +195,15 @@ export function OverviewPage(props: WorkspacePageProps) {
             <Card>
               <CardHeader
                 title={translate(locale, 'xmailSettings.overview.foldersRecentInbox')}
+                subtitle={context.folderCounts && context.folderCounts.length > FOLDER_TILES && (
+                  <Link to="/mail/folders" className="text-accent underline underline-offset-2">
+                    {t('table.pageSummary', {
+                      from: formatNumber(1, locale),
+                      to: formatNumber(FOLDER_TILES, locale),
+                      total: formatNumber(context.folderCounts.length, locale),
+                    })}
+                  </Link>
+                )}
                 actions={
                   <Link to="/mail/inbox" className="ds-btn ds-btn--secondary ds-btn--sm">
                     <span>{translate(locale, 'xmailSettings.overview.openInbox')}</span>
@@ -196,7 +215,7 @@ export function OverviewPage(props: WorkspacePageProps) {
                 <div className="space-y-4">
                   {context.folderCounts && context.folderCounts.length > 0 ? (
                     <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-3">
-                      {context.folderCounts.slice(0, 6).map(folder => (
+                      {systemFirst(context.folderCounts).slice(0, FOLDER_TILES).map(folder => (
                         <div key={folder.folder} className="rounded-control border border-line bg-subtle p-3">
                           <div className="flex items-center gap-1.5 text-[12px] leading-[18px] text-muted">
                             <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
@@ -234,7 +253,7 @@ export function OverviewPage(props: WorkspacePageProps) {
                     ) : (
                       <ul className="p-0 list-none divide-y divide-line">
                         {recentMessages.map(msg => (
-                          <li key={msg.uid} className="py-3 grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-start gap-3 wrap-anywhere">
+                          <li key={msg.uid} className="py-3 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 wrap-anywhere">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2">
                                 <Mail className="size-3.5 text-muted shrink-0" aria-hidden="true" />
@@ -243,7 +262,7 @@ export function OverviewPage(props: WorkspacePageProps) {
                                 </span>
                               </div>
                               <div className="text-[12px] leading-[18px] text-muted wrap-anywhere">
-                                <Bdi>{msg.fromName ? `${msg.fromName} <${msg.from}>` : msg.from}</Bdi>
+                                {msg.fromName ? <><bdi>{msg.fromName}</bdi> <Bdi>{`<${msg.from}>`}</Bdi></> : <Bdi>{msg.from}</Bdi>}
                               </div>
                             </div>
                             <Bdi className="text-[12px] leading-[18px] text-muted tabular-nums">
@@ -257,7 +276,7 @@ export function OverviewPage(props: WorkspacePageProps) {
                 </div>
               </CardBody>
             </Card>
-          </div>
+          </Columns>
         </div>
       ) : null}
     </div>

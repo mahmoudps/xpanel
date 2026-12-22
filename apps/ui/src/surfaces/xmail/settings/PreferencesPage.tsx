@@ -354,26 +354,25 @@ export function PreferencesPage(props: WorkspacePageProps) {
               />
               <CardBody>
                 <div className="ds-form">
-                  <Field
-                    label={translate(locale, 'xmailSettings.preferences.plusaddressedFolderRouting')}
-                    hint={translate(locale, 'xmailSettings.preferences.controlsHowMessagesSentUser')}
-                  >
-                    {({ id }) => (
-                      <Select
-                        id={id}
-                        value={plusFolders}
-                        onValueChange={val => setPlusFolders(val as PlusFolderMode)}
-                        disabled={saving}
-                        options={[
-                          { value: 'off', label: translate(locale, 'xmailSettings.preferences.deliverInboxOff') },
-                          { value: 'existing', label: translate(locale, 'xmailSettings.preferences.fileExistingFolderOnly') },
-                          { value: 'create', label: translate(locale, 'xmailSettings.preferences.automaticallyCreateFolderMissing') },
-                        ]}
-                      />
-                    )}
-                  </Field>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <Field
+                      label={translate(locale, 'xmailSettings.preferences.plusaddressedFolderRouting')}
+                      hint={translate(locale, 'xmailSettings.preferences.controlsHowMessagesSentUser')}
+                    >
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={plusFolders}
+                          onValueChange={val => setPlusFolders(val as PlusFolderMode)}
+                          disabled={saving}
+                          options={[
+                            { value: 'off', label: translate(locale, 'xmailSettings.preferences.deliverInboxOff') },
+                            { value: 'existing', label: translate(locale, 'xmailSettings.preferences.fileExistingFolderOnly') },
+                            { value: 'create', label: translate(locale, 'xmailSettings.preferences.automaticallyCreateFolderMissing') },
+                          ]}
+                        />
+                      )}
+                    </Field>
                     <Switch
                       label={translate(locale, 'xmailSettings.preferences.sendSigninAlerts')}
                       description={translate(locale, 'xmailSettings.preferences.notifyListedEmailAddressesWhen')}
@@ -389,7 +388,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
                     />
                   </div>
 
-                  <div className="space-y-3 pt-2 border-t border-line">
+                  <div className="grid gap-4 pt-4 border-t border-line lg:grid-cols-3">
                     <div className="flex flex-wrap items-end gap-2">
                       <div className="min-w-0 grow basis-56">
                         <Field id="mail-notification-address" error={notifyError ?? undefined}
@@ -424,9 +423,9 @@ export function PreferencesPage(props: WorkspacePageProps) {
                     </div>
 
                     {notifyAddresses.length > 0 && (
-                      <ul className="p-0 list-none divide-y divide-line">
+                      <ul className="p-0 list-none grid gap-x-4 content-start sm:grid-cols-2 lg:col-span-2 [&>:last-child]:border-b-0 sm:[&>:nth-child(odd):nth-last-child(2)]:border-b-0">
                         {notifyAddresses.map(addr => (
-                          <li key={addr} className="flex items-center justify-between gap-2 py-2">
+                          <li key={addr} className="flex items-center justify-between gap-2 py-2 border-b border-line">
                             <Bdi className="min-w-0 grow wrap-anywhere font-mono text-[13px] leading-(--ds-lh-13) text-text">{addr}</Bdi>
                             <Button
                               variant="ghost"

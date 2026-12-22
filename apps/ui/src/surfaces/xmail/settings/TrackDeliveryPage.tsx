@@ -2,7 +2,7 @@ import { Eye, RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -10,7 +10,7 @@ import { Select } from '../../../components/Select.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
+import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import {
   formatApiError,
   KeyValueRow,
@@ -156,12 +156,12 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
         </Bdi>
       ),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<readonly RowAction<MailboxDeliveryMessage>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.details'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'details',
+      action: row => (
         <Button
           variant="secondary"
           size="sm"
@@ -172,7 +172,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t])
+  ], [t])
 
   return (
     <div className="space-y-6">
@@ -220,6 +220,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
         <DataTable
           rows={filteredMessages}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => `${row.queueId}-${row.firstSeen}`}
           getRowLabel={row => row.queueId}
           searchable
@@ -289,7 +290,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
               />
             </div>
 
-            {selectedRow.recipients.length > 0 && (
+            {(selectedRow.recipients.length > 0 || selectedRow.otherRecipients > 0) && (
               <div className="space-y-2">
                 <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                   {translate(locale, 'xmailSettings.trackDelivery.deliveryDetails')}
@@ -312,6 +313,11 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
                     )}
                   </div>
                 ))}
+                {selectedRow.otherRecipients > 0 && (
+                  <p className="text-[13px] leading-(--ds-lh-13) text-text-2">
+                    {translate(locale, 'xmailSettings.trackDelivery.otherRecipients', { count: formatNumber(selectedRow.otherRecipients, locale) })}
+                  </p>
+                )}
               </div>
             )}
 
@@ -328,6 +334,11 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
                     </li>
                   ))}
                 </ul>
+                {selectedRow.eventsOmitted > 0 && (
+                  <p className="text-[13px] leading-(--ds-lh-13) text-text-2">
+                    {translate(locale, 'xmailSettings.trackDelivery.earlierEvents', { count: formatNumber(selectedRow.eventsOmitted, locale) })}
+                  </p>
+                )}
               </div>
             )}
           </div>
