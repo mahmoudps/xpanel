@@ -742,9 +742,17 @@ body {
 }
 
 /* Cards & Forms (Strict 8/16/24/32 Spacing Compliance) */
+/* The colours stand in the components layer, so a card can take those of its state. */
+@layer components {
+  .ds-card {
+    background-color: var(--surface);
+    border-color: var(--line);
+  }
+}
+
 .ds-card {
-  background-color: var(--surface);
-  border: 1px solid var(--line);
+  border-width: 1px;
+  border-style: solid;
   border-radius: var(--radius-card-val);
   box-shadow: var(--shadow);
   padding-block: var(--ds-space-24);
@@ -1083,6 +1091,10 @@ body {
 @media (min-width: 40.0625rem) {
   .ds-table tbody :is(.ds-btn, .ds-badge, .ds-badge bdi) {
     white-space: nowrap;
+  }
+
+  .ds-table tbody :is(.ds-btn, .ds-badge) wbr {
+    display: none;
   }
 }
 
