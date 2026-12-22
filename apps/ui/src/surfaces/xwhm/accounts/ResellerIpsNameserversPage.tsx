@@ -129,7 +129,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
       cell: r => r.delegatedIps.length > 0 ? (
         <div className="flex flex-wrap gap-1">
           {r.delegatedIps.map(ip => (
-            <span key={ip} className="font-mono text-[12px] px-2 py-0.5 rounded-pill bg-subtle border border-line">
+            <span key={ip} className="ds-badge bg-subtle font-mono">
               <Bdi>{ip}</Bdi>
             </span>
           ))}
