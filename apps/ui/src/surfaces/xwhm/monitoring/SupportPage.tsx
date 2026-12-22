@@ -270,7 +270,7 @@ export default function SupportPage(props: WorkspacePageProps) {
                     ) : undefined}
                     actions={<StatusBadge tone="ok" icon={<ShieldCheck className="size-3.5 shrink-0" />} label={translate(locale, 'xwhmMonitoring.support.secretsExcluded')} />}
                   />
-                  <CardBody className="grid gap-4 @min-[40rem]/page:grid-cols-2">
+                  <CardBody className="grid gap-4 @min-[40rem]/page:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
                     <div>
                       <h3 className="mb-2 text-[13px] leading-[20px] font-semibold text-text">
                         {translate(locale, 'xwhmMonitoring.support.includedSections')}
