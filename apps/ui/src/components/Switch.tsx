@@ -27,7 +27,7 @@ export function Switch({
   const id = providedId ?? autoId
 
   return (
-    <div className={`flex max-w-md items-center gap-4 min-h-11 ${className}`.trim()}>
+    <div className={`ds-switch flex items-center gap-4 min-h-11 ${className}`.trim()}>
       <div className={labelHidden ? 'sr-only' : 'min-w-0 flex-1 wrap-anywhere'}>
         <label htmlFor={id} className={`block text-[14px] leading-(--ds-lh-14) font-medium text-text ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
           {label}

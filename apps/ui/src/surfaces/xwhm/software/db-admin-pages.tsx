@@ -5,7 +5,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
@@ -302,7 +302,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
               <Card>
                 <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.signonPrerequisites')} />
                 <CardBody>
-                  <ol className="p-0 list-none space-y-3">
+                  <ol className="p-0 list-none space-y-2">
                     {checks.map(item => (
                       <li key={item.label} className="flex items-center justify-between gap-3 py-1 border-b border-line last:border-b-0">
                         <span className="text-[14px] leading-[22px] text-text">{item.label}</span>
@@ -331,13 +331,15 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
             />
             <CardBody className="space-y-4">
               <LiveFormNotice form={accessForm} />
-              <Switch
-                checked={publicAccess}
-                onCheckedChange={setPublicAccess}
-                disabled={busy || !access?.host?.installed || !access?.actions.save}
-                label={translate(locale, 'xwhmSoftware.dbAdmin.enablePublicPhpmyadminListener')}
-              />
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 @min-[50rem]/page:grid-cols-3 gap-4">
+                <div className="flex items-end">
+                  <Switch
+                    checked={publicAccess}
+                    onCheckedChange={setPublicAccess}
+                    disabled={busy || !access?.host?.installed || !access?.actions.save}
+                    label={translate(locale, 'xwhmSoftware.dbAdmin.enablePublicPhpmyadminListener')}
+                  />
+                </div>
                 <Field label={translate(locale, 'xwhmSoftware.dbAdmin.httpsPort')}>
                   {({ id }) => (
                     <Input
@@ -376,8 +378,6 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label={translate(locale, 'xwhmSoftware.dbAdmin.basicAuthUsernameOptional')}>
                   {({ id }) => (
                     <Input
@@ -659,21 +659,19 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
               content: (
                 <div className="space-y-6">
                   <Card>
-                    <CardBody>
-                      <FactGrid
-                        columns={4}
-                        items={[
-                          { id: 'version', label: translate(locale, 'xwhmSoftware.dbAdmin.mariadbVersion'), value: view?.version ?? '—', technical: Boolean(view?.version) },
-                          { id: 'observedAt', label: translate(locale, 'xwhmSoftware.common.observed'), value: <TimestampCell value={view?.observedAt} locale={locale} /> },
-                          { id: 'dropIn', label: translate(locale, 'xwhmSoftware.dbAdmin.dropinPath'), value: view?.dropIn.path ?? '—', technical: true },
-                          {
-                            id: 'rollback',
-                            label: translate(locale, 'xwhmSoftware.dbAdmin.rollbackSnapshot'),
-                            value: view?.dropIn.rollbackAvailable ? translate(locale, 'xwhmSoftware.dbAdmin.available') : translate(locale, 'xwhmSoftware.dbAdmin.none'),
-                          },
-                        ]}
-                      />
-                    </CardBody>
+                    <FactGrid
+                      columns={4}
+                      items={[
+                        { id: 'version', label: translate(locale, 'xwhmSoftware.dbAdmin.mariadbVersion'), value: view?.version ?? '—', technical: Boolean(view?.version) },
+                        { id: 'observedAt', label: translate(locale, 'xwhmSoftware.common.observed'), value: <TimestampCell value={view?.observedAt} locale={locale} /> },
+                        { id: 'dropIn', label: translate(locale, 'xwhmSoftware.dbAdmin.dropinPath'), value: view?.dropIn.path ?? '—', technical: true },
+                        {
+                          id: 'rollback',
+                          label: translate(locale, 'xwhmSoftware.dbAdmin.rollbackSnapshot'),
+                          value: view?.dropIn.rollbackAvailable ? translate(locale, 'xwhmSoftware.dbAdmin.available') : translate(locale, 'xwhmSoftware.dbAdmin.none'),
+                        },
+                      ]}
+                    />
                   </Card>
 
                   <Card>
@@ -683,7 +681,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                     />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={tuningForm} />
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                         {TUNING_FIELDS.map(key => (
                           <Field key={key} label={key}>
                             {({ id }) =>
@@ -756,7 +754,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                   {(view?.plan.checks ?? []).map(check => (
                     <Card key={check.id}>
                       <CardHeader
-                        title={<Tech>{check.id}</Tech>}
+                        title={stateLabel(locale, check.id)}
                         actions={<StatusBadge tone={stateTone(check.state)} label={stateLabel(locale, check.state)} />}
                       />
                       <CardBody className="space-y-3">
@@ -768,7 +766,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                             </div>
                           ))}
                         </div>
-                        <p className="text-[13px] text-muted">{check.next}</p>
+                        <p className="text-[13px] text-muted">{stateLabel(locale, check.next)}</p>
                       </CardBody>
                     </Card>
                   ))}
@@ -1041,113 +1039,119 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
           />
         ),
     },
+  ], [locale, profiles])
+
+  const isActive = (row: DbProfileRow) => profiles?.active === row.name
+  const isLocal = (row: DbProfileRow) => row.name === profiles?.localProfile
+
+  const profileActions: readonly RowAction<DbProfileRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => {
-        const isActive = profiles?.active === row.name
-        const isLocal = row.name === profiles?.localProfile
-        return (
-          <div className="flex flex-wrap justify-end gap-2">
-            {!isLocal && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true)
-                  setError(null)
-                  try {
-                    await apiPost<DbProfilesPayload>(
-                      `/api/server/db-profiles/${encodeURIComponent(row.name)}/validate`,
-                      {},
-                    )
-                    await reload()
-                    pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileValidated'), tone: 'ok' })
-                  } catch (err) {
-                    setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.validate')))
-                  } finally {
-                    setBusy(false)
-                  }
-                }}
-              >
-                {translate(locale, 'xwhmSoftware.dbAdmin.validate')}
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy || isActive}
-              onClick={() =>
-                void runChange(async () => {
-                  const activate = async (name: string) => {
-                    await apiPost<DbProfilesPayload>(`/api/server/db-profiles/${encodeURIComponent(name)}/activate`, {})
-                    await reload()
-                  }
-                  const previous = profiles?.active
-                  await activate(row.name)
-                  pushToast({
-                    title: translate(locale, 'xwhmSoftware.dbAdmin.activeProfileUpdated'),
-                    description: translate(locale, 'xwhmSoftware.dbAdmin.newDatabasesCreatedServerExisting'),
-                    tone: 'ok',
-                    onUndo: previous ? () => activate(previous) : undefined,
-                  })
-                })
+      id: 'activate',
+      action: row => (
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={busy || isActive(row)}
+          onClick={() =>
+            void runChange(async () => {
+              const activate = async (name: string) => {
+                await apiPost<DbProfilesPayload>(`/api/server/db-profiles/${encodeURIComponent(name)}/activate`, {})
+                await reload()
               }
-            >
-              {translate(locale, 'xwhmSoftware.dbAdmin.activate')}
-            </Button>
-            {!isLocal && (
-              <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy || isActive}
-                  onClick={() => {
-                    setEditingProfile(row.name)
-                    setProfName(row.name)
-                    setProfHost(row.host)
-                    setProfPort(String(row.port))
-                    setProfUser(row.user)
-                    setProfDesc(row.description)
-                    setProfPass('')
-                    setProfCa('')
-                  }}
-                >
-                  {translate(locale, 'common.edit')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={busy || isActive}
-                  onClick={() =>
-                    setConfirmAction({
-                      title: translate(locale, 'xwhmSoftware.dbAdmin.deleteProfileName', { name: row.name }),
-                      description: translate(locale, 'xwhmSoftware.dbAdmin.savedAddressPasswordDeletedDatabases'),
-                      targetLabel: row.name,
-                      reversible: false,
-                      destructive: true,
-                      onConfirm: async () => {
-                        await apiDelete<DbProfilesPayload>(
-                          `/api/server/db-profiles/${encodeURIComponent(row.name)}`,
-                        )
-                        await reload()
-                        pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileDeleted'), tone: 'ok' })
-                      },
-                    })
-                  }
-                >
-                  {translate(locale, 'common.delete')}
-                </Button>
-              </>
-            )}
-          </div>
-        )
-      },
+              const previous = profiles?.active
+              await activate(row.name)
+              pushToast({
+                title: translate(locale, 'xwhmSoftware.dbAdmin.activeProfileUpdated'),
+                description: translate(locale, 'xwhmSoftware.dbAdmin.newDatabasesCreatedServerExisting'),
+                tone: 'ok',
+                onUndo: previous ? () => activate(previous) : undefined,
+              })
+            })
+          }
+        >
+          {translate(locale, 'xwhmSoftware.dbAdmin.activate')}
+        </Button>
+      ),
     },
-  ], [busy, locale, profiles, pushToast, reload, runChange])
+    {
+      id: 'validate',
+      action: row => !isLocal(row) && (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true)
+            setError(null)
+            try {
+              await apiPost<DbProfilesPayload>(
+                `/api/server/db-profiles/${encodeURIComponent(row.name)}/validate`,
+                {},
+              )
+              await reload()
+              pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileValidated'), tone: 'ok' })
+            } catch (err) {
+              setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbAdmin.validate')))
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          {translate(locale, 'xwhmSoftware.dbAdmin.validate')}
+        </Button>
+      ),
+    },
+    {
+      id: 'edit',
+      action: row => !isLocal(row) && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy || isActive(row)}
+          onClick={() => {
+            setEditingProfile(row.name)
+            setProfName(row.name)
+            setProfHost(row.host)
+            setProfPort(String(row.port))
+            setProfUser(row.user)
+            setProfDesc(row.description)
+            setProfPass('')
+            setProfCa('')
+          }}
+        >
+          {translate(locale, 'common.edit')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => !isLocal(row) && (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy || isActive(row)}
+          onClick={() =>
+            setConfirmAction({
+              title: translate(locale, 'xwhmSoftware.dbAdmin.deleteProfileName', { name: row.name }),
+              description: translate(locale, 'xwhmSoftware.dbAdmin.savedAddressPasswordDeletedDatabases'),
+              targetLabel: row.name,
+              reversible: false,
+              destructive: true,
+              onConfirm: async () => {
+                await apiDelete<DbProfilesPayload>(
+                  `/api/server/db-profiles/${encodeURIComponent(row.name)}`,
+                )
+                await reload()
+                pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileDeleted'), tone: 'ok' })
+              },
+            })
+          }
+        >
+          {translate(locale, 'common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   const allProfiles = useMemo<DbProfileRow[]>(() => {
     if (!profiles) return []
@@ -1208,6 +1212,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={allProfiles}
                     columns={profileColumns}
+                    rowActions={profileActions}
                     getRowId={r => r.name}
                     getRowLabel={r => r.name}
                     searchable={false}
@@ -1303,18 +1308,22 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                     <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.mariadbTweakSettings')} />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={dbSettingsForm} />
-                      <Switch
-                        checked={autotuneLimits}
-                        onCheckedChange={setAutotuneLimits}
-                        disabled={busy || !dbSettings}
-                        label={translate(locale, 'xwhmSoftware.dbAdmin.setOpenFilesLimitMax')}
-                      />
-                      <Switch
-                        checked={innodbByRam}
-                        onCheckedChange={setInnodbByRam}
-                        disabled={busy || !dbSettings}
-                        label={translate(locale, 'xwhmSoftware.dbAdmin.sizeInnodbBufferPoolServer')}
-                      />
+                      <div className="flex flex-wrap gap-x-8 gap-y-2">
+                        <Switch
+                          className="max-sm:w-full"
+                          checked={autotuneLimits}
+                          onCheckedChange={setAutotuneLimits}
+                          disabled={busy || !dbSettings}
+                          label={translate(locale, 'xwhmSoftware.dbAdmin.setOpenFilesLimitMax')}
+                        />
+                        <Switch
+                          className="max-sm:w-full"
+                          checked={innodbByRam}
+                          onCheckedChange={setInnodbByRam}
+                          disabled={busy || !dbSettings}
+                          label={translate(locale, 'xwhmSoftware.dbAdmin.sizeInnodbBufferPoolServer')}
+                        />
+                      </div>
                       <Button
                         size="sm"
                         variant="primary"

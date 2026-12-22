@@ -3,9 +3,10 @@ import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
@@ -37,7 +38,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { PhpDomainAssignments, type PhpDomainRow } from './php-domain-assignments.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { phpVersionLabel, type PhpLifecycle, type PhpVersionChoice } from '../../../lib/php-versions.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
@@ -300,7 +301,7 @@ export function PhpPage(props: WorkspacePageProps) {
         if (preview.preview?.state !== 'ready') {
           throw new Error(
             translate(locale, 'xwhmSoftware.php.operationRefusedPreflightReason', {
-              reason: preview.preview?.reason ?? 'unavailable',
+              reason: reasonLabel(locale, preview.preview?.reason) ?? t('common.unavailable'),
             }),
           )
         }
@@ -379,68 +380,69 @@ export function PhpPage(props: WorkspacePageProps) {
       sortValue: r => r.domainCount,
       mobileRole: 'metric',
     },
+  ], [locale, manage])
+
+  const canWrite = manage?.actions?.manage === true
+
+  const versionActions: readonly RowAction<PhpManageVersion>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => {
-        const isDefault = manage?.defaultVersion === r.version
-        const canWrite = manage?.actions?.manage === true
-        return (
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy || !canWrite || isDefault || !r.fpmInstalled}
-              onClick={async () => {
-                if (!manage?.revision) return
-                setBusy(true)
-                setError(null)
-                try {
-                  await apiPut('/api/server/php/default-version', {
-                    defaultPhpVersion: r.version,
-                  })
-                  pushToast({
-                    title: translate(locale, 'xwhmSoftware.php.phpVNowDefault', { v: r.version }),
-                    tone: 'ok',
-                  })
-                  await load()
-                } catch (err) {
-                  setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.php.setDefault')))
-                } finally {
-                  setBusy(false)
-                }
-              }}
-            >
-              {translate(locale, 'xwhmSoftware.php.setDefault')}
-            </Button>
-            <Button
-              size="sm"
-              variant="danger"
-              disabled={busy || !canWrite || isDefault || r.domainCount > 0}
-              onClick={() =>
-                setConfirmState({
-                  title: translate(locale, 'xwhmSoftware.php.removePhpV', { v: r.version }),
-                  reversible: true,
-                  description: translate(locale, 'xwhmSoftware.php.packagesPhpVersionRemovedNo'),
-                  targetLabel: `PHP ${r.version}`,
-                  destructive: true,
-                  onConfirm: () =>
-                    submitManageOp(
-                      { operation: 'remove-version', version: r.version },
-                      translate(locale, 'xwhmSoftware.php.removalJobSubmittedPhpV', { v: r.version }),
-                    ),
-                })
-              }
-            >
-              {translate(locale, 'xwhmSoftware.common.remove')}
-            </Button>
-          </div>
-        )
-      },
+      id: 'default',
+      action: r => (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy || !canWrite || r.version === manage?.defaultVersion || !r.fpmInstalled}
+          onClick={async () => {
+            if (!manage?.revision) return
+            setBusy(true)
+            setError(null)
+            try {
+              await apiPut('/api/server/php/default-version', {
+                defaultPhpVersion: r.version,
+              })
+              pushToast({
+                title: translate(locale, 'xwhmSoftware.php.phpVNowDefault', { v: r.version }),
+                tone: 'ok',
+              })
+              await load()
+            } catch (err) {
+              setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.php.setDefault')))
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          {translate(locale, 'xwhmSoftware.php.setDefault')}
+        </Button>
+      ),
     },
-  ], [busy, load, locale, manage, pushToast, submitManageOp])
+    {
+      id: 'remove',
+      action: r => (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy || !canWrite || r.version === manage?.defaultVersion || r.domainCount > 0}
+          onClick={() =>
+            setConfirmState({
+              title: translate(locale, 'xwhmSoftware.php.removePhpV', { v: r.version }),
+              reversible: true,
+              description: translate(locale, 'xwhmSoftware.php.packagesPhpVersionRemovedNo'),
+              targetLabel: `PHP ${r.version}`,
+              destructive: true,
+              onConfirm: () =>
+                submitManageOp(
+                  { operation: 'remove-version', version: r.version },
+                  translate(locale, 'xwhmSoftware.php.removalJobSubmittedPhpV', { v: r.version }),
+                ),
+            })
+          }
+        >
+          {translate(locale, 'xwhmSoftware.common.remove')}
+        </Button>
+      ),
+    },
+  ]
 
   const activeManageVersion = manage?.versions.find(v => v.version === selectedVersion)
 
@@ -537,12 +539,12 @@ export function PhpPage(props: WorkspacePageProps) {
       cell: r => <TimestampCell value={r.grantedAt} locale={locale} />,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const exceptionActions: readonly RowAction<PhpExceptionRow>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmSoftware.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'revoke',
+      action: r => (
         <Button
           size="sm"
           variant="danger"
@@ -569,7 +571,7 @@ export function PhpPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [busy, load, locale, manage, pushToast])
+  ]
 
   return (
     <div className="space-y-4">
@@ -602,8 +604,7 @@ export function PhpPage(props: WorkspacePageProps) {
       {loading && !manage ? (
         <TableSkeleton rows={6} columns={5} />
       ) : (
-        <div className="space-y-4">
-
+        <div className="space-y-6">
           <Tabs
             items={[
               {
@@ -614,6 +615,7 @@ export function PhpPage(props: WorkspacePageProps) {
                     <DataTable
                       rows={manage?.versions ?? []}
                       columns={versionColumns}
+                      rowActions={versionActions}
                       getRowId={r => r.version}
                       getRowLabel={r => `PHP ${r.version}`}
                       searchable={false}
@@ -677,12 +679,12 @@ export function PhpPage(props: WorkspacePageProps) {
                 value: 'ini',
                 label: translate(locale, 'xwhmSoftware.php.globalPhpIni'),
                 content: (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    <Card className="lg:col-span-7">
+                  <Columns split="7:5">
+                    <Card>
                       <CardHeader title={translate(locale, 'xwhmSoftware.php.managedPhpDirectives')} />
                       <CardBody className="space-y-4">
                         <LiveFormNotice form={iniForm} />
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                           {INI_KEYS.map(key => (
                             <Field key={key} label={key}>
                               {({ id }) => (
@@ -745,10 +747,8 @@ export function PhpPage(props: WorkspacePageProps) {
                       </CardBody>
                     </Card>
 
-                    <div className="min-w-0 lg:col-span-5">
-                      <CodeBlock title={translate(locale, 'xwhmSoftware.php.iniPreview')} language="INI" code={iniPreviewText} />
-                    </div>
-                  </div>
+                    <CodeBlock title={translate(locale, 'xwhmSoftware.php.iniPreview')} language="INI" code={iniPreviewText} />
+                  </Columns>
                 ),
               },
               {
@@ -764,7 +764,7 @@ export function PhpPage(props: WorkspacePageProps) {
                     />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={poolForm} />
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                         <Field label="pm">
                           {({ id }) => (
                             <Select
@@ -846,7 +846,7 @@ export function PhpPage(props: WorkspacePageProps) {
                 value: 'exceptions',
                 label: translate(locale, 'xwhmSoftware.php.functionExceptions'),
                 content: (
-                  <div className="space-y-4">
+                  <div className="space-y-6">
                     <Card>
                       <CardHeader title={translate(locale, 'xwhmSoftware.php.grantPeraccountFunctionException')} />
                       <CardBody className="space-y-4">
@@ -858,7 +858,7 @@ export function PhpPage(props: WorkspacePageProps) {
                             {({ id }) => <Input id={id} value={excReason} maxLength={500} onChange={e => setExcReason(e.target.value)} disabled={busy} />}
                           </Field>
                         </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                        <div className="flex flex-wrap gap-x-8 gap-y-2">
                           {DANGEROUS_FUNCTIONS.map(fn => (
                             <Switch
                               key={fn}
@@ -915,6 +915,7 @@ export function PhpPage(props: WorkspacePageProps) {
                     <DataTable
                       rows={manage?.exceptions ?? []}
                       columns={exceptionColumns}
+                      rowActions={exceptionActions}
                       getRowId={r => r.account}
                       getRowLabel={r => r.account}
                       emptyTitle={translate(locale, 'xwhmSoftware.php.noExceptions')}

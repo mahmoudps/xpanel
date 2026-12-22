@@ -93,7 +93,6 @@
     "1AutomaticOtherwise6086400": "القيمة 1 تلقائية، وإلا فمن 60 إلى 86400.",
     "remark": "ملاحظة",
     "savedCloudflare": "حُفظ لدى Cloudflare",
-    "onlyFirst500Records": "أول 500 سجل فقط",
     "noRecords": "لا توجد سجلات",
     "noLinkedDomains": "لا توجد نطاقات مرتبطة",
     "linkDomainProviderAccountFirst": "اربط نطاقًا بحساب مزوّد أولًا.",
@@ -112,7 +111,6 @@
     "serverDoesNotServe": "لا يخدمها هذا الخادم",
     "compareZones": "مقارنة المناطق",
     "versionEachZoneHerePeer": "إصدار كل منطقة هنا ولدى النظير.",
-    "onlyFirstZonescountZones": "أول {zonesCount} منطقة فقط",
     "serverHasNoZones": "لا توجد مناطق على هذا الخادم",
     "herePeer": "هنا / النظير",
     "zonesChecked": "المناطق المفحوصة:"
@@ -464,6 +462,21 @@
     "revokeInboundToken": "إلغاء رمز الوارد",
     "serverStopsAcceptingDnsChanges": "يتوقف هذا الخادم عن قبول تغييرات DNS من هذا النظير. لا يمكن إعادة الرمز، لكن يمكنك إصدار رمز جديد.",
     "inboundTokenRevoked": "تم إلغاء رمز الوارد"
+  },
+  "bulk": {
+    "chosenOfAll": "المختار {chosen} من {all}",
+    "chooseZonesPreviewApply": "اختر المناطق، ثم عاين ما سيتغير، ثم طبّقه.",
+    "allZones": "كل المناطق ({count})",
+    "allShown": "كل المناطق الظاهرة ({count})",
+    "zonesThatChange": "المناطق التي ستتغير: {count}",
+    "stoppedEarly": "توقف الإجراء قبل اكتماله",
+    "withoutResult": "بلا نتيجة: {count}",
+    "finished": "المكتمل: {count}",
+    "updated": "المحدَّث: {count}",
+    "changedSincePreview": "تغيّر بعد المعاينة وبقي كما هو: {count}",
+    "waitingMailboxes": "صناديق البريد التي تلي هذه المهمة: {count}. أبقِ هذه الصفحة مفتوحة.",
+    "notChecked": "لم يُفحص: {domains}",
+    "notCheckedMore": "لم يُفحص: {domains} و{count} غيرها"
   },
   "shared": {
     "appliedHost": "مطبّق على الخادم",
@@ -849,9 +862,7 @@
     "keyTag": "وسم المفتاح",
     "algorithm": "الخوارزمية",
     "bulkTtlUpdate": "تحديث TTL الجماعي",
-    "previewApplyUniformTtlAcross": "معاينة وتطبيق مدة بقاء TTL موحدة على ما يصل إلى 32 منطقة.",
     "targetTtlSeconds": "قيمة TTL المستهدفة (بالثواني)",
-    "selectedZonesBulkttlzonescountBulkttlzonesBulkttlzonescount2": "المناطق المحددة ({bulkTtlZonesCount}): {bulkTtlZones}{bulkTtlZonesCount2}",
     "previewTtlChanges": "معاينة التغييرات",
     "orphanedZoneCleanup": "تنظيف المناطق اليتيمة",
     "findRemoveDnsZonesWithout": "البحث عن مناطق DNS غير المرتبطة بنطاق مستضاف نشط وإزالتها.",

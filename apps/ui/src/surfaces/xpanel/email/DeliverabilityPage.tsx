@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -378,20 +378,23 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
         )
       },
     },
+  ]
+  // One domain is checked by the page's own button; its row offers the repair instead.
+  const rowActions: readonly RowAction<Row>[] = [
     {
-      id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap gap-2 justify-end">
-          {multiple && (
-            <Button size="sm" disabled={busy} loading={checking(row)} aria-label={checkLabel + ' ' + row.domain}
-              onClick={() => void checkDomains([row])}>{checkLabel}</Button>
-          )}
-          {!multiple && row.canRepair && (
-            <Button size="sm" onClick={() => review([row])} disabled={busy}>{reviewLabel}</Button>
-          )}
-          <Button size="sm" leadingIcon={<Eye className="size-4" aria-hidden="true" />} aria-label={detailsLabel + ' ' + row.domain}
-            onClick={() => setInspecting(row.domain)}>{detailsLabel}</Button>
-        </div>
+      id: 'check',
+      action: row => multiple ? (
+        <Button size="sm" disabled={busy} loading={checking(row)} aria-label={checkLabel + ' ' + row.domain}
+          onClick={() => void checkDomains([row])}>{checkLabel}</Button>
+      ) : row.canRepair && (
+        <Button size="sm" onClick={() => review([row])} disabled={busy}>{reviewLabel}</Button>
+      ),
+    },
+    {
+      id: 'details',
+      action: row => (
+        <Button size="sm" leadingIcon={<Eye className="size-4" aria-hidden="true" />} aria-label={detailsLabel + ' ' + row.domain}
+          onClick={() => setInspecting(row.domain)}>{detailsLabel}</Button>
       ),
     },
   ]
@@ -435,6 +438,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
           <DataTable
             rows={rows.filter(filter.match)}
             columns={columns}
+            rowActions={rowActions}
             getRowId={row => row.domain}
             selectable={multiple}
             searchable={multiple}
@@ -527,7 +531,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
                         <CopyButton value={record.value} label={t('xpanelEmail.deliverability.copyValue')} />
                       </div>
                       <p><LtrCode>{record.host}</LtrCode></p>
-                      <pre dir="ltr" className="rounded-control bg-subtle p-3 whitespace-pre-wrap text-[12px] break-all font-mono">{record.value}</pre>
+                      <pre dir="ltr" className="rounded-control bg-subtle p-3 whitespace-pre-wrap text-[12px] wrap-anywhere font-mono">{record.value}</pre>
                     </div>
                   ))}
                 </>

@@ -2,7 +2,7 @@ import { Eye, RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -131,12 +131,12 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
       ),
       sortValue: (row) => row.high,
     },
+  ], [locale])
+
+  const rowActions = useMemo<RowAction<AccountLimits>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.details'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => (
+      id: 'inspect',
+      action: (row) => (
         <Button
           variant="secondary"
           size="sm"
@@ -147,7 +147,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t])
+  ], [locale])
 
   return (
     <div className="space-y-6">
@@ -187,6 +187,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
           <DataTable
             rows={accounts}
             columns={columns}
+            rowActions={rowActions}
             getRowId={(r) => r.username}
             getRowLabel={(r) => `${r.username} ${r.plan ?? ''}`}
             emptyTitle={translate(locale, 'xwhmMonitoring.resourceLimits.noAccountsInspect')}
@@ -223,11 +224,11 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
                 <div className="grid grid-cols-2 gap-2 text-[12px] leading-[18px]">
                   <div>
                     <span className="text-muted">{translate(locale, 'xwhmMonitoring.resourceLimits.planLimit')}: </span>
-                    <span className="text-text tabular-nums">{formatLimitValue(row.id, row.limit)}</span>
+                    <span className="text-text tabular-nums"><Bdi>{formatLimitValue(row.id, row.limit)}</Bdi></span>
                   </div>
                   <div>
                     <span className="text-muted">{translate(locale, 'xwhmMonitoring.resourceLimits.usage')}: </span>
-                    <span className="text-text tabular-nums">{formatLimitValue(row.id, row.usage)}</span>
+                    <span className="text-text tabular-nums"><Bdi>{formatLimitValue(row.id, row.usage)}</Bdi></span>
                   </div>
                 </div>
                 {row.percent !== null && (
@@ -236,7 +237,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
                 {row.enforcement === 'drift' && (
                   <div className="text-[12px] leading-[18px]">
                     <span className="text-muted">{translate(locale, 'xwhmMonitoring.resourceLimits.appliedServer')}: </span>
-                    <span className="text-text tabular-nums">{formatLimitValue(row.id, row.enforced)}</span>
+                    <span className="text-text tabular-nums"><Bdi>{formatLimitValue(row.id, row.enforced)}</Bdi></span>
                   </div>
                 )}
               </div>

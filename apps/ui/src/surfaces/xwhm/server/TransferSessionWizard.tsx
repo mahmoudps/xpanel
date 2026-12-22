@@ -403,7 +403,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
       validate: () => session.inventory !== null,
       content: (
         <div className="space-y-4">
-          <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <dl className="grid grid-cols-1 gap-4 @min-[32rem]/wizard:grid-cols-3">
             <div className="space-y-2">
               <dt className="text-[12px] text-muted">{translate(locale, 'xwhmServer.transferSessionWizard.source')}</dt>
               <dd className="font-mono text-sm"><Bdi>{summary.source}</Bdi></dd>
@@ -536,7 +536,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
                 <p className="text-sm font-medium text-text">
                   {translate(locale, 'xwhmServer.transferSessionWizard.answerOpenConflictsTogetherOpenconflictscount', { openConflictsCount: formatCount(openConflicts.length, locale) })}
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+                <div className="grid grid-cols-1 items-end gap-4 @min-[32rem]/wizard:grid-cols-2 @min-[68rem]/wizard:grid-cols-3">
                   <Field label={translate(locale, 'xwhmServer.transferSessionWizard.everyConflictAllows')}>
                     {({ id }) => (
                       <Select
@@ -594,7 +594,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
                       {conflict.value !== conflict.subject && <span className="font-mono text-sm text-text-2"><Bdi>{conflict.value}</Bdi></span>}
                       <span className="text-sm text-muted">{conflictKindLabel(locale, conflict.kind)}: {conflict.detail}</span>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+                    <div className="grid grid-cols-1 items-end gap-4 @min-[32rem]/wizard:grid-cols-2 @min-[68rem]/wizard:grid-cols-3">
                       <Field label={translate(locale, 'xwhmServer.transferSessionWizard.resolution')}>
                         {({ id }) => (
                           <Select

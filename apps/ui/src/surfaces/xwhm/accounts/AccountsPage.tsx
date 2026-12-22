@@ -22,6 +22,7 @@ import {
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
@@ -30,7 +31,8 @@ import { isEmail, PASSWORD_MIN } from '../../../lib/form-rules.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { AccountTrashDrawer, trashPath } from './AccountTrashDrawer.tsx'
-import { BulkChangeDialog, type BulkChange } from './BulkChangeDialog.tsx'
+import { changeSuspension } from './bulk-suspension.ts'
+import { BulkChangeDialog, type BulkChange, type BulkResult } from './BulkChangeDialog.tsx'
 import { HomeMoveDialog } from './HomeMoveDialog.tsx'
 import {
   buildBreadcrumbs,
@@ -62,15 +64,6 @@ interface AccountsResponse {
   readonly revision: number
   readonly accounts: readonly AccountRecord[]
   readonly accountUsage?: Readonly<Record<string, AccountUsageEntry>>
-}
-
-interface BulkResultResponse {
-  readonly summary: {
-    readonly applied: number
-    readonly refused: number
-    readonly reviewRequired: number
-    readonly notAttempted: number
-  }
 }
 
 export default function AccountsPage({ surface, section, page }: WorkspacePageProps) {
@@ -303,16 +296,12 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           tone: 'ok',
         })
       } else {
-        const res = await apiPost<BulkResultResponse>('/api/accounts/bulk-actions/suspend', {
-          operationId: crypto.randomUUID(),
-          accounts: suspendTarget.map(a => ({ id: a.id })),
-          ...(reason ? { reason } : {}),
-        })
-        pushToast({
-          title: translate(locale, 'xwhmAccounts.accounts.bulkSuspensionFinished'),
-          description: translate(locale, 'xwhmAccounts.accounts.appliedAppliedRefusedNotApplied', { applied: formatNumber(res.summary.applied, locale), refused: formatNumber(res.summary.refused + res.summary.reviewRequired, locale) }),
-          tone: res.summary.reviewRequired > 0 ? 'warn' : 'ok',
-        })
+        pushToast(await changeSuspension(
+          suspendTarget,
+          targets => apiPost<BulkResult>('/api/accounts/bulk-actions/suspend', { ...targets, ...(reason ? { reason } : {}) }),
+          { finished: translate(locale, 'xwhmAccounts.accounts.bulkSuspensionFinished'), failed: translate(locale, 'xwhmAccounts.accounts.suspensionFailed') },
+          locale,
+        ))
       }
       setSuspendTarget(null)
       setSuspendReason('')
@@ -340,15 +329,12 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           tone: 'ok',
         })
       } else {
-        const res = await apiPost<BulkResultResponse>('/api/accounts/bulk-actions/unsuspend', {
-          operationId: crypto.randomUUID(),
-          accounts: accounts.map(a => ({ id: a.id })),
-        })
-        pushToast({
-          title: translate(locale, 'xwhmAccounts.accounts.bulkUnsuspensionFinished'),
-          description: translate(locale, 'xwhmAccounts.accounts.appliedAppliedRefusedNotApplied', { applied: formatNumber(res.summary.applied, locale), refused: formatNumber(res.summary.refused + res.summary.reviewRequired, locale) }),
-          tone: res.summary.reviewRequired > 0 ? 'warn' : 'ok',
-        })
+        pushToast(await changeSuspension(
+          accounts,
+          targets => apiPost<BulkResult>('/api/accounts/bulk-actions/unsuspend', targets),
+          { finished: translate(locale, 'xwhmAccounts.accounts.bulkUnsuspensionFinished'), failed: translate(locale, 'xwhmAccounts.common.couldNotUnsuspend') },
+          locale,
+        ))
       }
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -457,12 +443,12 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         />
       ),
     },
+  ], [locale, t, plansById, resellersById, usageById, openEditor])
+
+  const rowActions = useMemo<RowAction<AccountRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           items={[
             ...(canEdit || canChangePlan || canChangePassword
@@ -533,10 +519,6 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     },
   ], [
     locale,
-    t,
-    plansById,
-    resellersById,
-    usageById,
     isRoot,
     canEdit,
     canChangePlan,
@@ -604,6 +586,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         <DataTable
           rows={filteredAccounts}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.id}
           getRowLabel={row => row.username}
           selectable={bulkActions.length > 0}
@@ -617,45 +600,39 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             || (row.contactEmail?.toLowerCase().includes(q) ?? false)}
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
-              <div className="w-36">
+              <Select
+                ariaLabel={t('common.status')}
+                value={statusFilter}
+                onValueChange={setStatusFilter}
+                options={[
+                  { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allStatuses') },
+                  { value: 'active', label: t('common.active') },
+                  { value: 'suspended', label: translate(locale, 'xwhmAccounts.common.suspended') },
+                  { value: 'terminating', label: translate(locale, 'xwhmAccounts.accounts.terminating') },
+                ]}
+              />
+              {plans.length > 0 && (
                 <Select
-                  ariaLabel={t('common.status')}
-                  value={statusFilter}
-                  onValueChange={setStatusFilter}
+                  ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterPlan')}
+                  value={planFilter}
+                  onValueChange={setPlanFilter}
                   options={[
-                    { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allStatuses') },
-                    { value: 'active', label: t('common.active') },
-                    { value: 'suspended', label: translate(locale, 'xwhmAccounts.common.suspended') },
-                    { value: 'terminating', label: translate(locale, 'xwhmAccounts.accounts.terminating') },
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allPlans') },
+                    ...plans.map(p => ({ value: p.id, label: p.name })),
                   ]}
                 />
-              </div>
-              {plans.length > 0 && (
-                <div className="w-40">
-                  <Select
-                    ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterPlan')}
-                    value={planFilter}
-                    onValueChange={setPlanFilter}
-                    options={[
-                      { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allPlans') },
-                      ...plans.map(p => ({ value: p.id, label: p.name })),
-                    ]}
-                  />
-                </div>
               )}
               {isRoot && resellers.length > 0 && (
-                <div className="w-40">
-                  <Select
-                    ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterOwner')}
-                    value={ownerFilter}
-                    onValueChange={setOwnerFilter}
-                    options={[
-                      { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allOwners') },
-                      { value: 'root', label: 'root' },
-                      ...resellers.map(r => ({ value: r.id, label: r.username })),
-                    ]}
-                  />
-                </div>
+                <Select
+                  ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterOwner')}
+                  value={ownerFilter}
+                  onValueChange={setOwnerFilter}
+                  options={[
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allOwners') },
+                    { value: 'root', label: 'root' },
+                    ...resellers.map(r => ({ value: r.id, label: r.username })),
+                  ]}
+                />
               )}
               {canTrash && (
                 <Button variant="secondary" size="sm" leadingIcon={<Trash2 className="size-4" />} onClick={() => setTrashOpen(true)}>

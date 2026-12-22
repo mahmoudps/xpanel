@@ -6,6 +6,7 @@ import {
   Button,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Drawer,
   ErrorState,
   LiveReadState,
@@ -14,6 +15,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
@@ -201,8 +203,8 @@ export function StagingPage(props: WorkspacePageProps) {
       header: t('xpanelDomains.common.createdAt'),
       sortValue: row => row.record?.createdAt ?? '',
       cell: row => (
-        <span className="text-[13px] leading-[20px] text-text-2" data-ds-ts={row.record ? 'true' : undefined}>
-          {row.record ? <Bdi>{formatDateTime(row.record.createdAt, locale)}</Bdi> : '—'}
+        <span className="text-[13px] leading-[20px] text-text-2">
+          {row.record ? <DateCell>{formatDateTime(row.record.createdAt, locale)}</DateCell> : '—'}
         </span>
       ),
     },
@@ -211,63 +213,58 @@ export function StagingPage(props: WorkspacePageProps) {
       header: t('xpanelDomains.staging.promotedAt'),
       sortValue: row => row.record?.promotedAt ?? '',
       cell: row => (
-        <span className="text-[13px] leading-[20px] text-text-2" data-ds-ts={row.record?.promotedAt ? 'true' : undefined}>
-          {row.record?.promotedAt ? <Bdi>{formatDateTime(row.record.promotedAt, locale)}</Bdi> : '—'}
+        <span className="text-[13px] leading-[20px] text-text-2">
+          {row.record?.promotedAt ? <DateCell>{formatDateTime(row.record.promotedAt, locale)}</DateCell> : '—'}
         </span>
       ),
     },
+  ], [t, renderStateBadge, locale])
+
+  const rowActions = useMemo<readonly RowAction<StagingRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => {
-        const hasCopy = Boolean(row.record)
+      id: 'copy',
+      action: (row) => {
         const isReady = row.record?.state === 'ready'
         const isBusy = busyDomainId === row.domainId
-        return (
-          <div className="inline-flex items-center justify-end gap-2">
-            {!hasCopy ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                leadingIcon={<CopyPlus className="size-3.5" />}
-                disabled={!agentConnected || isBusy}
-                loading={isBusy}
-                onClick={() => {
-                  void handleCopyStaging(row)
-                }}
-              >
-                {t('xpanelDomains.staging.createCopy')}
-              </Button>
-            ) : (
-              <ActionMenu
-                items={[
-                  {
-                    id: 'review',
-                    label: t('xpanelDomains.staging.reviewAndPromote'),
-                    icon: <Eye className="size-4" />,
-                    disabled: !agentConnected || !isReady,
-                    onSelect: () => {
-                      void openReviewDrawer(row)
-                    },
-                  },
-                  {
-                    id: 'discard',
-                    label: t('xpanelDomains.staging.discard'),
-                    icon: <Trash2 className="size-4" />,
-                    destructive: true,
-                    disabled: !agentConnected,
-                    onSelect: () => setDiscardTarget(row),
-                  },
-                ]}
-              />
-            )}
-          </div>
+        return row.record ? (
+          <ActionMenu
+            items={[
+              {
+                id: 'review',
+                label: t('xpanelDomains.staging.reviewAndPromote'),
+                icon: <Eye className="size-4" />,
+                disabled: !agentConnected || !isReady,
+                onSelect: () => {
+                  void openReviewDrawer(row)
+                },
+              },
+              {
+                id: 'discard',
+                label: t('xpanelDomains.staging.discard'),
+                icon: <Trash2 className="size-4" />,
+                destructive: true,
+                disabled: !agentConnected,
+                onSelect: () => setDiscardTarget(row),
+              },
+            ]}
+          />
+        ) : (
+          <Button
+            variant="secondary"
+            size="sm"
+            leadingIcon={<CopyPlus className="size-3.5" />}
+            disabled={!agentConnected || isBusy}
+            loading={isBusy}
+            onClick={() => {
+              void handleCopyStaging(row)
+            }}
+          >
+            {t('xpanelDomains.staging.createCopy')}
+          </Button>
         )
       },
     },
-  ], [t, renderStateBadge, locale, busyDomainId, agentConnected, openReviewDrawer, handleCopyStaging])
+  ], [t, busyDomainId, agentConnected, openReviewDrawer, handleCopyStaging])
 
   const diffColumns = useMemo<DataTableColumn<StagingReviewRow>[]>(() => [
     {
@@ -353,6 +350,7 @@ export function StagingPage(props: WorkspacePageProps) {
         <DataTable
           rows={rows}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.domainId}
           getRowLabel={row => row.domain}
           searchable

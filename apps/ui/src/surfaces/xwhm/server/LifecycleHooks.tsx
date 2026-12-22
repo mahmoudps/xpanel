@@ -234,32 +234,32 @@ export function LifecycleHooks() {
               )
             },
           },
-          {
-            id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-            cell: (row) => {
-              const peers = data.hooks.filter(hook => hook.point === row.point && hook.stage === row.stage)
-              const at = peers.findIndex(hook => hook.id === row.id)
-              const move = (direction: 'up' | 'down') =>
-                void change(apiPost(`${path(row)}/move`, { direction, expectedRevision: data.revision }))
-              return (
-                <ActionMenu
-                  label={`${t('common.actions')}: ${nameOf(row)}`}
-                  items={[
-                    {
-                      id: 'switch',
-                      label: row.enabled ? translate(locale, 'xwhmServer.lifecycleHooks.pause') : translate(locale, 'xwhmServer.lifecycleHooks.resume'),
-                      icon: row.enabled ? <Pause className="size-4" /> : <Play className="size-4" />,
-                      onSelect: () => void change(apiPatch(path(row), { enabled: !row.enabled, expectedRevision: data.revision })),
-                    },
-                    { id: 'up', label: translate(locale, 'xwhmServer.lifecycleHooks.runEarlier'), icon: <ArrowUp className="size-4" />, disabled: at <= 0, onSelect: () => move('up') },
-                    { id: 'down', label: translate(locale, 'xwhmServer.lifecycleHooks.runLater'), icon: <ArrowDown className="size-4" />, disabled: at === peers.length - 1, onSelect: () => move('down') },
-                    { id: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" />, destructive: true, onSelect: () => setRemoving(row) },
-                  ]}
-                />
-              )
-            },
-          },
         ]}
+        rowActions={[{
+          id: 'menu',
+          action: (row) => {
+            const peers = data.hooks.filter(hook => hook.point === row.point && hook.stage === row.stage)
+            const at = peers.findIndex(hook => hook.id === row.id)
+            const move = (direction: 'up' | 'down') =>
+              void change(apiPost(`${path(row)}/move`, { direction, expectedRevision: data.revision }))
+            return (
+              <ActionMenu
+                label={`${t('common.actions')}: ${nameOf(row)}`}
+                items={[
+                  {
+                    id: 'switch',
+                    label: row.enabled ? translate(locale, 'xwhmServer.lifecycleHooks.pause') : translate(locale, 'xwhmServer.lifecycleHooks.resume'),
+                    icon: row.enabled ? <Pause className="size-4" /> : <Play className="size-4" />,
+                    onSelect: () => void change(apiPatch(path(row), { enabled: !row.enabled, expectedRevision: data.revision })),
+                  },
+                  { id: 'up', label: translate(locale, 'xwhmServer.lifecycleHooks.runEarlier'), icon: <ArrowUp className="size-4" />, disabled: at <= 0, onSelect: () => move('up') },
+                  { id: 'down', label: translate(locale, 'xwhmServer.lifecycleHooks.runLater'), icon: <ArrowDown className="size-4" />, disabled: at === peers.length - 1, onSelect: () => move('down') },
+                  { id: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" />, destructive: true, onSelect: () => setRemoving(row) },
+                ]}
+              />
+            )
+          },
+        }]}
       />
 
       <Drawer

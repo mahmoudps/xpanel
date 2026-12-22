@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { loadCatalog, lookupMessage } from '../lib/i18n.tsx'
-import { PlanRow, reasonMessageKey } from '../surfaces/xwhm/server/ServerTuningPage.tsx'
+import { PlanRow, reasonMessageKey, reasonValue } from '../surfaces/xwhm/server/ServerTuningPage.tsx'
 import planner from '../../../../rust/crates/xpanel-api/src/server_tuning.rs?raw'
 
 function row(state: 'change' | 'keep' | 'unknown' | 'advisory', managed = true) {
@@ -32,7 +32,17 @@ describe('Server tuning review', () => {
     const keys = [...new Set((planner.match(/"tuning\.reason\.[A-Za-z]+"/g) ?? []).map(quoted => quoted.slice(1, -1)))]
     expect(keys.length).toBeGreaterThan(10)
     for (const key of keys) for (const locale of ['en', 'ar'] as const) {
-      expect(lookupMessage(locale, reasonMessageKey(key)), `${locale} ${key}`).not.toBeNull()
+      const message = lookupMessage(locale, reasonMessageKey(key))
+      expect(message, `${locale} ${key}`).not.toBeNull()
+      // A size comes with its unit from `reasonValue`: a unit in the sentence would stand on the wrong side in Arabic.
+      expect(message, `${locale} ${key}`).not.toMatch(/\} ?[KMGT]i?B/)
     }
+  })
+
+  it('writes sizes with their unit and counts without one', () => {
+    expect(reasonValue('memoryMib', 64_073, 'en')).toBe('62.6\u00a0GiB')
+    expect(reasonValue('workerMib', 96, 'en')).toBe('96.0\u00a0MiB')
+    expect(reasonValue('sites', 1200, 'en')).toBe('1,200')
+    expect(reasonValue('mode', 'ondemand', 'en')).toBe('ondemand')
   })
 })

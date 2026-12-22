@@ -1,13 +1,13 @@
 import { Ban, Check, Eye, MailX, Trash2, UserCheck } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { ActionMenu } from '../components/ActionMenu.tsx'
-import { Bdi } from '../components/Bdi.tsx'
+import { Bdi, DateCell } from '../components/Bdi.tsx'
 import { Button } from '../components/Button.tsx'
 import { Form } from '../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../components/Card.tsx'
 import { CodeBlock } from '../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../components/DataTable.tsx'
 import { Drawer } from '../components/Drawer.tsx'
 import { ErrorState } from '../components/ErrorState.tsx'
 import { Field } from '../components/Field.tsx'
@@ -19,6 +19,7 @@ import { StatusBadge } from '../components/StatusBadge.tsx'
 import { Switch } from '../components/Switch.tsx'
 import { useToast } from '../components/Toast.tsx'
 import { ApiError, apiGet, apiPost, apiPut } from '../lib/api-client.ts'
+import { sendInBatches } from '../lib/batches.ts'
 import { formatBytes, formatDateTime, toAsciiDigits } from '../lib/formatters.ts'
 import { loadNamespace, useI18n } from '../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../lib/live-resource.ts'
@@ -58,7 +59,7 @@ export interface BoxTrapperView {
   readonly listsRevision: string | null
 }
 
-interface HeldMessage {
+export interface HeldMessage {
   readonly id: string
   readonly at: string
   readonly from: string
@@ -77,6 +78,21 @@ interface HeldMessageView extends HeldMessage {
   readonly headers: string
   readonly body: string
   readonly truncated: boolean
+}
+
+interface HeldResult {
+  readonly done: number
+  readonly failed: number
+}
+
+/** The server takes this many messages in one request (`MAX_GATE_IDS` in mail_ops.rs). */
+const MAX_HELD_IDS = 100
+
+/** One action on every chosen message, with one total over all requests; `left` counts those without a confirmed result. */
+export async function actOnHeld(rows: readonly HeldMessage[], send: (ids: readonly string[]) => Promise<HeldResult>) {
+  const { replies, left, error } = await sendInBatches(rows, MAX_HELD_IDS, batch => send(batch.map(row => row.id)))
+  const total = (key: keyof HeldResult) => replies.reduce((sum, reply) => sum + reply[key], 0)
+  return { done: total('done'), failed: total('failed'), left: left.length, error }
 }
 
 /** One rule or address per line; blank lines are dropped. */
@@ -226,13 +242,14 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
     }
   }
   const act = async (action: HeldAction, rows: readonly HeldMessage[]) => {
-    const res = await apiPost<{ done: number; failed: number }>(`${route}/queue`, { op: 'act', args: { action, ids: rows.map(row => row.id) } })
+    const res = await actOnHeld(rows, ids => apiPost<HeldResult>(`${route}/queue`, { op: 'act', args: { action, ids } }))
     await Promise.all([queue.reload(), reload()])
     pushToast({
-      tone: res.failed > 0 ? 'bad' : 'ok',
+      tone: res.failed > 0 || res.left > 0 ? 'bad' : 'ok',
       title: res.failed > 0
         ? t('boxTrapper.doneMessagesDoneFailedFailed', { done: res.done, failed: res.failed })
         : t('boxTrapper.doneMessagesDone', { done: res.done }),
+      description: res.left > 0 ? `${t('boxTrapper.leftNotConfirmed', { left: res.left })} ${explain(res.error).message}` : undefined,
     })
   }
   const actNow = async (action: HeldAction, rows: readonly HeldMessage[]) => {
@@ -284,20 +301,20 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
       mobileRole: 'primary',
       sortValue: row => row.subject,
       cell: row => (
-        <div className="min-w-0">
-          <div className="truncate font-medium text-text" dir="auto">{row.subject || t('boxTrapper.noSubject')}</div>
-          <Bdi className="block truncate text-[13px] text-muted">{row.from || t('boxTrapper.emptySender')}</Bdi>
+        <div>
+          <div className="wrap-anywhere font-medium text-text"><bdi>{row.subject || t('boxTrapper.noSubject')}</bdi></div>
+          <div className="wrap-anywhere text-[13px] text-muted"><Bdi>{row.from || t('boxTrapper.emptySender')}</Bdi></div>
         </div>
       ),
     },
-    { id: 'at', header: t('boxTrapper.received'), mobileRole: 'secondary', sortValue: row => row.at, cell: row => <Bdi>{formatDateTime(row.at, locale)}</Bdi> },
+    { id: 'at', header: t('boxTrapper.received'), mobileRole: 'secondary', sortValue: row => row.at, cell: row => <DateCell>{formatDateTime(row.at, locale)}</DateCell> },
     { id: 'size', header: t('boxTrapper.size'), align: 'end', numeric: true, mobileRole: 'metric', sortValue: row => row.size, cell: row => <Bdi>{formatBytes(row.size, locale)}</Bdi> },
+  ]
+
+  const rowActions: readonly RowAction<HeldMessage>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           label={`${t('common.actions')} ${row.from}`}
           items={[
@@ -354,18 +371,21 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
           <Form className="ds-form" onSubmit={(event) => { event.preventDefault(); void saveSettings() }}>
             <LiveFormNotice form={form} />
             {problem?.at === 'settings' && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="flex flex-wrap gap-x-8 gap-y-2">
               <Switch
+                className="max-sm:w-full"
                 label={t('boxTrapper.holdMailUnknownSenders')}
                 checked={values.enabled}
                 onCheckedChange={value => form.set('enabled', value)}
               />
               <Switch
+                className="max-sm:w-full"
                 label={t('boxTrapper.allowPeopleMailboxWrites')}
                 checked={values.autoAllowSent}
                 onCheckedChange={value => form.set('autoAllowSent', value)}
               />
               <Switch
+                className="max-sm:w-full"
                 label={t('boxTrapper.allowEveryoneNamedAllowedMessage')}
                 checked={values.allowByAssociation}
                 onCheckedChange={value => form.set('allowByAssociation', value)}
@@ -433,6 +453,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
                 <DataTable
                   rows={queue.data?.rows ?? []}
                   columns={columns}
+                  rowActions={rowActions}
                   getRowId={row => row.id}
                   getRowLabel={row => row.subject || row.from}
                   selectable
@@ -440,7 +461,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
                     id: item.id,
                     label: item.label,
                     variant: item.confirm ? 'danger' as const : 'secondary' as const,
-                    onAction: (rows: readonly HeldMessage[]) => choose(item.id, item.confirm, rows.slice(0, 100)),
+                    onAction: (rows: readonly HeldMessage[]) => choose(item.id, item.confirm, rows),
                   }))}
                   searchable
                   searchMatcher={(row, query) => `${row.from} ${row.subject}`.toLowerCase().includes(query.toLowerCase())}

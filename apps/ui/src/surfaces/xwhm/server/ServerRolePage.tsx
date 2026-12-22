@@ -400,8 +400,8 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                     title={translate(locale, 'xwhmServer.serverRole.dnsFtpDaemonSelection')}
                     subtitle={translate(locale, 'xwhmServer.serverRole.selectActiveDnsFtpServer')}
                   />
-                  <CardBody className="ds-form">
-                    <LiveFormNotice form={daemonsForm} />
+                  <CardBody className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
+                    <LiveFormNotice form={daemonsForm} className="sm:col-span-2" />
                     <Field label={translate(locale, 'xwhmServer.serverRole.dnsServerDaemon')}>
                       {({ id }) => (
                         <Select

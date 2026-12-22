@@ -14,6 +14,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPatch } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
@@ -128,7 +129,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
       cell: r => r.delegatedIps.length > 0 ? (
         <div className="flex flex-wrap gap-1">
           {r.delegatedIps.map(ip => (
-            <span key={ip} className="font-mono text-[12px] px-2 py-0.5 rounded-pill bg-subtle border border-line">
+            <span key={ip} className="ds-badge bg-subtle font-mono">
               <Bdi>{ip}</Bdi>
             </span>
           ))}
@@ -147,12 +148,12 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
         </div>
       ) : t('common.none'),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<RowAction<ResellerRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => isRoot ? (
+      id: 'edit',
+      action: r => isRoot ? (
         <Button variant="secondary" size="sm" leadingIcon={<Pencil className="size-3.5" />} onClick={() => openEditor(r)}>
           {t('common.edit')}
         </Button>
@@ -188,6 +189,7 @@ export default function ResellerIpsNameserversPage({ surface, section, page }: W
         <DataTable
           rows={resellers}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.id}
           getRowLabel={r => r.username}
           searchable

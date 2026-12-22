@@ -9,6 +9,7 @@ export { Combobox, type ComboboxOption, type ComboboxProps } from './Combobox.ts
 export { CommandPalette, type CommandPaletteProps } from './CommandPalette.tsx'
 export { ConfirmDialog, type ConfirmDialogProps } from './ConfirmDialog.tsx'
 export { CronBuilder, describeCronExpression, type CronBuilderProps } from './CronBuilder.tsx'
+export { CutNotice, type CutNoticeProps } from './CutNotice.tsx'
 export {
   DataTable,
   type DataTableBulkAction,

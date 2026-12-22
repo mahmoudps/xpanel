@@ -18,6 +18,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
@@ -178,33 +179,36 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
         )
       },
     },
+  ], [locale, t])
+
+  const listActions = useMemo<RowAction<ResellerAclListRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              setApplyListName(r.name)
-              setApplyResellerIds(resellers.map(res => res.id))
-              setApplyDialogOpen(true)
-            }}
-          >
-            {translate(locale, 'common.apply')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={<Trash2 className="size-3.5 text-bad" />}
-            onClick={() => setDeleteListTarget(r)}
-          >
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'apply',
+      action: r => (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            setApplyListName(r.name)
+            setApplyResellerIds(resellers.map(res => res.id))
+            setApplyDialogOpen(true)
+          }}
+        >
+          {translate(locale, 'common.apply')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: r => (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<Trash2 className="size-3.5 text-bad" />}
+          onClick={() => setDeleteListTarget(r)}
+        >
+          {t('common.delete')}
+        </Button>
       ),
     },
   ], [locale, t, resellers])
@@ -272,7 +276,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
               ) : (
                 <div className="ds-table-card">
                   <div className="ds-table-wrap" role="region" tabIndex={0} aria-label={pageTitle}>
-                    <table className="ds-table">
+                    <table className="ds-table ds-table--pinned">
                       <thead>
                         <tr>
                           <th scope="col">{translate(locale, 'xwhmAccounts.resellerPrivileges.privilege')}</th>
@@ -286,20 +290,20 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                       {RESELLER_ACL_GROUPS.map(group => (
                         <tbody key={group.id}>
                           <tr>
-                            <th scope="rowgroup" colSpan={1 + resellers.length} className="bg-subtle px-4 py-2 text-[12px] font-semibold text-text-2 text-start">
-                              {translate(locale, group.label)}
+                            <th scope="rowgroup" colSpan={1 + resellers.length} className="bg-subtle px-4 py-2 text-[12px] font-semibold text-text-2 text-start max-sm:col-span-2">
+                              <span>{translate(locale, group.label)}</span>
                             </th>
                           </tr>
                           {group.items.map(item => (
                             <tr key={item.key}>
-                              <th scope="row" className="px-4 py-3 text-start font-medium text-text">
-                                <div>{translate(locale, item.label)}</div>
+                              <th scope="row" className="text-start font-medium whitespace-nowrap text-text max-sm:col-span-2 sm:px-4">
+                                {translate(locale, item.label)}
                               </th>
                               {resellers.map((r) => {
                                 const checked = draftAclByReseller[r.id]?.has(item.key) ?? false
                                 return (
-                                  <td key={r.id} className="text-center">
-                                    <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] cursor-pointer">
+                                  <td key={r.id} className="max-sm:-mb-1 sm:text-center">
+                                    <label className="inline-flex items-center justify-center gap-2 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] cursor-pointer">
                                       <input
                                         type="checkbox"
                                         checked={checked}
@@ -307,6 +311,8 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                                         aria-label={translate(locale, 'xwhmAccounts.resellerPrivileges.aclForReseller', { acl: translate(locale, item.label), reseller: r.username })}
                                         className="size-4 accent-accent cursor-pointer"
                                       />
+                                      {/* A phone has no header row to name the column. */}
+                                      <Bdi className="sm:hidden">{r.username}</Bdi>
                                     </label>
                                   </td>
                                 )
@@ -327,6 +333,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                 <DataTable
                   rows={aclLists}
                   columns={listColumns}
+                  rowActions={listActions}
                   getRowId={r => r.name}
                   getRowLabel={r => r.name}
                   searchable

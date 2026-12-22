@@ -13,6 +13,16 @@ interface Bundle {
   readonly installed: readonly { readonly name: string; readonly versions: readonly string[] }[]
 }
 
+/** The packages that the panel itself needs, for which the server refuses a change. It names each at the start of a sentence. */
+export function neededByPanel({ blockers, packageNames, packages }: {
+  readonly blockers: readonly string[]
+  readonly packageNames: readonly string[]
+  readonly packages: { readonly remove: readonly { readonly name: string }[] }
+}): readonly string[] {
+  const names = new Set([...packageNames, ...packages.remove.map(item => item.name)])
+  return [...names].filter(name => blockers.some(blocker => blocker.startsWith(`${name} `)))
+}
+
 /** The two operations have separate selections. Only missing packages start selected. */
 export function BundlePackages({ row, disabled, review }: {
   readonly row: Bundle

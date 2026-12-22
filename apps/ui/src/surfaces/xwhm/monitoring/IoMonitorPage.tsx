@@ -59,7 +59,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
         id: 'io-rate',
         label: translate(locale, 'xwhmMonitoring.ioMonitor.aggregateAccountIO'),
         value: view && view.state !== 'unavailable' ? formatRate(totalRead + totalWrite, locale) : '—',
-        helper: view ? `${formatRate(totalRead, locale)} R · ${formatRate(totalWrite, locale)} W` : undefined,
+        helper: view ? <Bdi>{`${formatRate(totalRead, locale)} R · ${formatRate(totalWrite, locale)} W`}</Bdi> : undefined,
         sparkline: ioThroughputSeries,
       },
       {
@@ -69,7 +69,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
           ? `${formatNumber(view.disk.awaitMs, locale, { maximumFractionDigits: 1 })} ms`
           : '—',
         helper: h?.psiSomeAvg10 !== null && h?.psiSomeAvg10 !== undefined
-          ? `PSI some ${formatNumber(h.psiSomeAvg10, locale, { maximumFractionDigits: 2 })}%`
+          ? <Bdi>{`PSI some ${formatNumber(h.psiSomeAvg10, locale, { maximumFractionDigits: 2 })}%`}</Bdi>
           : undefined,
         sparkline: iopsSeries,
       },
@@ -78,7 +78,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
         label: translate(locale, 'xwhmMonitoring.ioMonitor.hostCpuBusy'),
         value: h?.cpuPercent !== null && h?.cpuPercent !== undefined ? formatPercent(h.cpuPercent, locale, 1) : '—',
         helper: h?.loadAvg1m !== null && h?.loadAvg1m !== undefined
-          ? `load1 ${formatNumber(h.loadAvg1m, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+          ? <Bdi>{`load1 ${formatNumber(h.loadAvg1m, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</Bdi>
           : undefined,
       },
       {
@@ -87,7 +87,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
         value: memPct !== null ? formatPercent(memPct, locale, 1) : '—',
         helper:
           h?.memoryUsedBytes !== null && h?.memoryUsedBytes !== undefined && h?.memoryTotalBytes
-            ? `${formatBytes(h.memoryUsedBytes, locale)} / ${formatBytes(h.memoryTotalBytes, locale)}`
+            ? <Bdi>{`${formatBytes(h.memoryUsedBytes, locale)} / ${formatBytes(h.memoryTotalBytes, locale)}`}</Bdi>
             : undefined,
       },
     ]
@@ -112,8 +112,8 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <div className="text-[13px] tabular-nums">
-          <div>R: {formatRate(row.readBytesPerSec, locale)}</div>
-          <div className="text-muted">W: {formatRate(row.writeBytesPerSec, locale)}</div>
+          <div><Bdi>{`R: ${formatRate(row.readBytesPerSec, locale)}`}</Bdi></div>
+          <div className="text-muted"><Bdi>{`W: ${formatRate(row.writeBytesPerSec, locale)}`}</Bdi></div>
         </div>
       ),
       sortValue: (row) => row.readBytesPerSec + row.writeBytesPerSec,
@@ -125,7 +125,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {formatNumber(row.readIops, locale)} / {formatNumber(row.writeIops, locale)}
+          <Bdi>{`${formatNumber(row.readIops, locale)} / ${formatNumber(row.writeIops, locale)}`}</Bdi>
         </span>
       ),
       sortValue: (row) => row.readIops + row.writeIops,
@@ -137,7 +137,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
       cell: (row) => (
         <div className="text-[13px] tabular-nums">
           <div>{formatPercent(row.cpuPercent, locale, 1)}</div>
-          <div className="text-muted">{formatBytes(row.memoryCurrentBytes, locale)}</div>
+          <div className="text-muted"><Bdi>{formatBytes(row.memoryCurrentBytes, locale)}</Bdi></div>
         </div>
       ),
       sortValue: (row) => row.cpuPercent,

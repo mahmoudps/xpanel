@@ -1,10 +1,11 @@
 import { Cloud, Link2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -299,29 +300,37 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     {
       id: 'linkedAt',
       header: translate(locale, 'xwhmMail.dnsProviders.linked'),
-      cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.linkedAt, locale)}</Bdi>,
+      cell: r => <DateCell>{formatTimestamp(r.linkedAt, locale)}</DateCell>,
       mobileRole: 'metric',
     },
+  ], [locale, accountMap])
+
+  const linkActions: readonly RowAction<ProviderLink>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={() => void handleInspectZone(r.domain)}>
-            {translate(locale, 'xwhmMail.dnsProviders.inspect')}
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => void handlePurgeCache(r.domain)}>
-            {translate(locale, 'xwhmMail.dnsProviders.purgeCache')}
-          </Button>
-          <Button variant="ghost" size="sm" iconOnly aria-label={translate(locale, 'xwhmMail.dnsProviders.unlinkDomain', { domain: r.domain })} onClick={() => setUnlinkDomain(r)}>
-            <Trash2 className="size-4 text-bad" aria-hidden="true" />
-          </Button>
-        </div>
+      id: 'inspect',
+      action: r => (
+        <Button variant="secondary" size="sm" onClick={() => void handleInspectZone(r.domain)}>
+          {translate(locale, 'xwhmMail.dnsProviders.inspect')}
+        </Button>
       ),
     },
-  ], [locale, t, accountMap])
+    {
+      id: 'purge',
+      action: r => (
+        <Button variant="secondary" size="sm" onClick={() => void handlePurgeCache(r.domain)}>
+          {translate(locale, 'xwhmMail.dnsProviders.purgeCache')}
+        </Button>
+      ),
+    },
+    {
+      id: 'unlink',
+      action: r => (
+        <Button variant="ghost" size="sm" iconOnly aria-label={translate(locale, 'xwhmMail.dnsProviders.unlinkDomain', { domain: r.domain })} onClick={() => setUnlinkDomain(r)}>
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const accountColumns = useMemo<DataTableColumn<ProviderAccount>[]>(() => [
     {
@@ -345,21 +354,21 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     {
       id: 'verifiedAt',
       header: translate(locale, 'xwhmMail.dnsProviders.verified'),
-      cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.verifiedAt, locale)}</Bdi>,
+      cell: r => <DateCell>{formatTimestamp(r.verifiedAt, locale)}</DateCell>,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const accountActions: readonly RowAction<ProviderAccount>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'delete',
+      action: r => (
         <Button variant="danger" size="sm" onClick={() => setRemoveAccount(r)}>
           {t('common.delete')}
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   const linksTab = loading ? (
     <TableSkeleton rows={5} columns={5} />
@@ -369,6 +378,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     <DataTable
       rows={data?.links ?? []}
       columns={linkColumns}
+      rowActions={linkActions}
       getRowId={r => r.domain}
       getRowLabel={r => r.domain}
       searchable
@@ -403,6 +413,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     <DataTable
       rows={data?.accounts ?? []}
       columns={accountColumns}
+      rowActions={accountActions}
       getRowId={r => r.id}
       getRowLabel={r => r.label}
       searchable
@@ -452,6 +463,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
                 getRowId={r => `${r.name}-${r.type}`}
                 getRowLabel={r => `${r.name} ${r.type}`}
                 searchable
+                toolbarExtra={zoneDetail.truncated && <CutNotice shown={zoneDetail.records.length} />}
                 columns={[
                   { id: 'name', header: translate(locale, 'xwhmMail.common.name'), cell: r => <Bdi className="font-mono text-[13px]">{r.name}</Bdi>, mobileRole: 'primary' },
                   { id: 'type', header: translate(locale, 'xwhmMail.common.type'), cell: r => <StatusBadge tone="neutral" label={r.type} />, mobileRole: 'secondary' },
@@ -495,21 +507,25 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         ) : (
           <div className="ds-form">
             <LiveFormNotice form={autoDnsForm} />
-            <Switch
-              checked={autoEnabled}
-              onCheckedChange={setAutoEnabled}
-              label={translate(locale, 'xwhmMail.dnsProviders.enableAutomaticDnsRecordPublishing')}
-            />
-            <Switch
-              checked={autoProxied}
-              onCheckedChange={setAutoProxied}
-              label={translate(locale, 'xwhmMail.dnsProviders.proxyNewRecordsThroughCloudflare')}
-            />
-            <Field label={translate(locale, 'xwhmMail.dnsProviders.defaultTtl1Automatic60')}>
-              {({ id, describedBy, invalid }) => (
-                <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={86400} technicalLtr value={autoTtl} onChange={e => setAutoTtl(e.target.value)} />
-              )}
-            </Field>
+            <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
+              <Switch
+                className="max-sm:w-full"
+                checked={autoEnabled}
+                onCheckedChange={setAutoEnabled}
+                label={translate(locale, 'xwhmMail.dnsProviders.enableAutomaticDnsRecordPublishing')}
+              />
+              <Switch
+                className="max-sm:w-full"
+                checked={autoProxied}
+                onCheckedChange={setAutoProxied}
+                label={translate(locale, 'xwhmMail.dnsProviders.proxyNewRecordsThroughCloudflare')}
+              />
+              <Field className="w-full sm:w-72" label={translate(locale, 'xwhmMail.dnsProviders.defaultTtl1Automatic60')}>
+                {({ id, describedBy, invalid }) => (
+                  <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={86400} technicalLtr value={autoTtl} onChange={e => setAutoTtl(e.target.value)} />
+                )}
+              </Field>
+            </div>
           </div>
         )}
       </CardBody>

@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -81,14 +81,15 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
         id: 'unavailable',
         label: translate(locale, 'common.unavailable'),
         value: counts ? formatNumber(counts.unavailable, locale) : '—',
-        helper: report?.observedAt ? (
-          <span data-ds-ts="true">
-            <Bdi>{formatDateTime(report.observedAt, locale)}</Bdi>
-          </span>
-        ) : undefined,
       },
     ]
   }, [healthResource.stale, locale, report])
+
+  // What needs attention stands first, as on the server dashboard; the sort keeps the order inside each part.
+  const checks = useMemo(
+    () => [...(report?.checks ?? [])].sort((a, b) => Number(a.state === 'ok') - Number(b.state === 'ok')),
+    [report],
+  )
 
   const columns = useMemo<DataTableColumn<ServerHealthCheck>[]>(() => [
     {
@@ -121,29 +122,26 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
       ),
       mobileRole: 'secondary',
     },
-    {
-      id: 'items',
-      header: t('common.details'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) =>
-        row.items && row.items.length > 0 ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Eye className="size-3.5" />}
-            onClick={() => setSelectedId(row.id)}
-          >
-            {translate(locale, 'xwhmMonitoring.serverHealth.inspectCount').replace('{count}', formatNumber(row.items.length, locale))}
-          </Button>
-        ) : (
-          <span className="text-[12px] text-muted">—</span>
-        ),
-    },
   ], [locale, t])
 
+  const rowActions = useMemo<RowAction<ServerHealthCheck>[]>(() => [
+    {
+      id: 'inspect',
+      action: (row) => row.items && row.items.length > 0 && (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Eye className="size-3.5" />}
+          onClick={() => setSelectedId(row.id)}
+        >
+          {translate(locale, 'xwhmMonitoring.serverHealth.inspectCount').replace('{count}', formatNumber(row.items.length, locale))}
+        </Button>
+      ),
+    },
+  ], [locale])
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <PageHeader
         title={title}
         breadcrumbs={breadcrumbs}
@@ -152,7 +150,16 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
             {translate(locale, 'xwhmMonitoring.serverHealth.openOpsAssistant')}
           </Link>
         )}
-        statusPill={report && <HealthSummary report={report} stale={healthResource.stale} />}
+        statusPill={report && (
+          <span className="inline-flex items-center gap-2">
+            <HealthSummary report={report} stale={healthResource.stale} />
+            {report.observedAt && (
+              <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
+                <Bdi>{formatDateTime(report.observedAt, locale)}</Bdi>
+              </span>
+            )}
+          </span>
+        )}
         primaryAction={{
           label: translate(locale, 'xwhmMonitoring.serverHealth.checkAgain'),
           icon: <RefreshCw className="size-4" />,
@@ -171,7 +178,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
       )}
 
       {healthResource.loading && !report ? (
-        <div className="space-y-8" aria-busy="true">
+        <div className="space-y-6" aria-busy="true">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <Skeleton heightClass="h-28" />
             <Skeleton heightClass="h-28" />
@@ -184,8 +191,9 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
         <>
           <StatStrip items={stats} />
           <DataTable
-            rows={report.checks}
+            rows={checks}
             columns={columns}
+            rowActions={rowActions}
             getRowId={(row) => row.id}
             getRowLabel={(row) => `${healthCheckLabel(row.id, locale)} ${healthReasonLabel(row.reason, locale)} ${healthEvidence(row.id, row, locale) ?? ''}`}
             searchPlaceholder={translate(locale, 'xwhmMonitoring.serverHealth.filterHealthChecks')}

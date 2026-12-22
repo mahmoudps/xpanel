@@ -49,8 +49,8 @@ describe('host figures', () => {
     expect(diskUsedPercent(disk)?.toFixed(1)).toBe('30.8')
     expect(diskUsedPercent({ usedBytes: 0, availableBytes: 0 })).toBeNull()
     expect(diskReservedBytes(disk)).toBe(7 * 2 ** 30)
-    expect(diskSplit(disk, 'en')).toBe('99.0 GiB free, 7.0 GiB kept for root')
-    expect(diskSplit({ ...disk, availableBytes: 106 * 2 ** 30 }, 'en')).toBe('106.0 GiB free')
+    expect(diskSplit(disk, 'en')).toBe('99.0\u00a0GiB free, 7.0\u00a0GiB kept for root')
+    expect(diskSplit({ ...disk, availableBytes: 106 * 2 ** 30 }, 'en')).toBe('106.0\u00a0GiB free')
   })
 
   it('keeps every digit of a 64-bit value', () => {
@@ -67,8 +67,8 @@ describe('host figures', () => {
   })
 
   it('writes identifiers without grouping', () => {
-    const pages = import.meta.glob<string>(['../surfaces/**/*.tsx', '!../surfaces/xwhm/server/UpgradePage.tsx'], { query: '?raw', import: 'default', eager: true })
-    const grouped = /format(?:Number|Num|Count)\((?:[\w!?[\]]+\.)*(?:uid|gid|pid|\w*[pP]ort|serial|\w*[gG]enerationId|generation\.id|signatureVersion)!?(?:, locale)?\)/
+    const pages = import.meta.glob<string>('../surfaces/**/*.tsx', { query: '?raw', import: 'default', eager: true })
+    const grouped = /format(?:Number|Num|Count)\((?:[\w!?[\]]+\.)*(?:uid|gid|pid|\w*[pP]ort|serial|\w*[gG]enerationId|generation\.id|seq|number|signatureVersion)!?(?:, locale)?\)/
     expect(Object.keys(pages).length).toBeGreaterThan(100)
     expect(Object.entries(pages).filter(([, source]) => grouped.test(source)).map(([file]) => file)).toEqual([])
   })
@@ -89,7 +89,7 @@ describe('server health', () => {
 
   it('writes the evidence from the measured values in either language', () => {
     expect(healthEvidence('load', load, 'en')).toBe('1 min 2.5, 5 min 3, 15 min 1. Processors: 2, load on each: 1.5')
-    expect(healthEvidence('disk-space', space.items![0]!, 'en')).toBe('/dev/sda1 (ext4): 1.0 GiB used, 3.0 GiB free (25.0% used)')
+    expect(healthEvidence('disk-space', space.items![0]!, 'en')).toBe('/dev/sda1 (ext4): 1.0\u00a0GiB used, 3.0\u00a0GiB free (25.0% used)')
     const arabic = healthEvidence('disk-space', space, 'ar')
     expect(arabic).toMatch(/[\u0600-\u06ff]/)
     expect(arabic).not.toMatch(/\{|graded/)

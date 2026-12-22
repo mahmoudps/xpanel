@@ -17,6 +17,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
@@ -354,18 +355,18 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         ? <StatusBadge tone="ok" label={t('common.enabled')} />
         : <span className="font-mono tabular-nums"><Bdi>{formatNumber(r.value, locale)}</Bdi></span>,
     },
+  ], [locale, t])
+
+  const assignmentActions = useMemo<RowAction<AssignmentRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'delete',
+      action: r => (
         <Button variant="ghost" size="sm" leadingIcon={<Trash2 className="size-3.5 text-bad" />} onClick={() => void handleRemoveAssignment(r)}>
           {t('common.delete')}
         </Button>
       ),
     },
-  ], [locale, t, handleRemoveAssignment])
+  ], [t, handleRemoveAssignment])
 
   const definitionColumns = useMemo<DataTableColumn<EnhancementDefinition>[]>(() => [
     {
@@ -393,35 +394,38 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
       mobileRole: 'metric',
       cell: r => r.kind === 'flag' ? '—' : <span className="font-mono tabular-nums"><Bdi>{formatNumber(r.min ?? 0, locale)} – {formatNumber(r.max ?? 0, locale)}</Bdi></span>,
     },
+  ], [locale])
+
+  const definitionActions = useMemo<RowAction<EnhancementDefinition>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Pencil className="size-3.5" />}
-            onClick={() => {
-              setDefId(r.id)
-              setDefLabel(r.label)
-              setDefKind(r.kind)
-              setDefMin(r.min === null ? '0' : String(r.min))
-              setDefMax(r.max === null ? '100' : String(r.max))
-              setDefDialogOpen(true)
-            }}
-          >
-            {t('common.edit')}
-          </Button>
-          <Button variant="ghost" size="sm" leadingIcon={<Trash2 className="size-3.5 text-bad" />} onClick={() => setDeleteDefTarget(r)}>
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'edit',
+      action: r => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Pencil className="size-3.5" />}
+          onClick={() => {
+            setDefId(r.id)
+            setDefLabel(r.label)
+            setDefKind(r.kind)
+            setDefMin(r.min === null ? '0' : String(r.min))
+            setDefMax(r.max === null ? '100' : String(r.max))
+            setDefDialogOpen(true)
+          }}
+        >
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [locale, t])
+    {
+      id: 'delete',
+      action: r => (
+        <Button variant="ghost" size="sm" leadingIcon={<Trash2 className="size-3.5 text-bad" />} onClick={() => setDeleteDefTarget(r)}>
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ], [t])
 
   const limitColumns = useMemo<DataTableColumn<ResellerLimitRow>[]>(() => [
     {
@@ -450,12 +454,12 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
       numeric: true,
       cell: r => <span className="tabular-nums"><Bdi>{formatNumber(r.used, locale)}</Bdi></span>,
     },
+  ], [locale])
+
+  const limitActions: readonly RowAction<ResellerLimitRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'delete',
+      action: r => (
         <Button
           variant="ghost"
           size="sm"
@@ -473,7 +477,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -534,6 +538,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                 <DataTable
                   rows={assignmentRows}
                   columns={assignmentColumns}
+                  rowActions={assignmentActions}
                   getRowId={r => r.key}
                   getRowLabel={r => r.targetLabel}
                   searchable
@@ -549,6 +554,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                 <DataTable
                   rows={definitions}
                   columns={definitionColumns}
+                  rowActions={definitionActions}
                   getRowId={r => r.id}
                   getRowLabel={r => r.label}
                   searchable
@@ -580,6 +586,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
                 <DataTable
                   rows={resellerLimitRows}
                   columns={limitColumns}
+                  rowActions={limitActions}
                   getRowId={r => r.key}
                   getRowLabel={r => r.resellerUsername}
                   searchable
@@ -593,6 +600,7 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
         <DataTable
           rows={assignmentRows}
           columns={assignmentColumns}
+          rowActions={assignmentActions}
           getRowId={r => r.key}
           getRowLabel={r => r.targetLabel}
           searchable

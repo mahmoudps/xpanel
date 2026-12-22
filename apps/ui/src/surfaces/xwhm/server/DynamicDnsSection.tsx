@@ -20,6 +20,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
@@ -170,17 +171,16 @@ export function DynamicDnsSection() {
           : <StatusBadge tone="ok" label={last.ip ?? ''} />
       },
     },
+  ]
+
+  const rowActions: readonly RowAction<DdnsRecord>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex justify-end gap-2">
-          <Button size="sm" variant="secondary" iconOnly aria-label={`${t('common.edit')} ${row.hostname}`} onClick={() => setEditing(row)}><Pencil className="size-4" aria-hidden="true" /></Button>
-          <Button size="sm" variant="danger" iconOnly aria-label={`${t('common.delete')} ${row.hostname}`} onClick={() => setRemoving(row)}><Trash2 className="size-4" aria-hidden="true" /></Button>
-        </div>
-      ),
+      id: 'edit',
+      action: row => <Button size="sm" variant="secondary" iconOnly aria-label={`${t('common.edit')} ${row.hostname}`} onClick={() => setEditing(row)}><Pencil className="size-4" aria-hidden="true" /></Button>,
+    },
+    {
+      id: 'delete',
+      action: row => <Button size="sm" variant="danger" iconOnly aria-label={`${t('common.delete')} ${row.hostname}`} onClick={() => setRemoving(row)}><Trash2 className="size-4" aria-hidden="true" /></Button>,
     },
   ]
 
@@ -189,6 +189,7 @@ export function DynamicDnsSection() {
       <DataTable
         rows={rows}
         columns={columns}
+        rowActions={rowActions}
         getRowId={row => row.id}
         getRowLabel={row => row.hostname}
         toolbarExtra={

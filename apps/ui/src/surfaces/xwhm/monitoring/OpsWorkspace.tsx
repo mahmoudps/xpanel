@@ -59,7 +59,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
   const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000))
   const now = Math.max(report.summary.measuredAt, clock)
   const time = (at: number) => formatDateTime(new Date(at * 1000), locale)
-  const deadline = (at: number) => formatDeadline(new Date(at * 1000))
+  const deadline = (at: number) => formatDeadline(new Date(at * 1000), locale)
   const inactive = (request: Request) => busy || !payload(report, request, now)
   const uncertain = t('xwhmMonitoring.opsWorkspace.outcomeUnconfirmedCheckHistoryJobs')
   const changed = t('xwhmMonitoring.opsWorkspace.actionNoLongerAvailableReview')
@@ -326,6 +326,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     }
   }
 
+  const runnable = (p: Policy) => permitted(report, p.action) && Boolean(effect(p.action))
   const policies = report.policies.filter(p => !module || p.module === module)
     .sort((a, b) => Number(b.granted) - Number(a.granted))
   const evaluate = t('xwhmMonitoring.opsWorkspace.evaluateRules')
@@ -387,18 +388,16 @@ export function OpsWorkspace({ report, reload, children }: Props) {
               disabled={busy || !effect(p.action)} onValueChange={value => openPolicy(p, value as Mode)}
               options={Object.entries(modes).map(([value, label]) => ({ value, label }))} /></div>
             : <StatusBadge label={t('xwhmMonitoring.opsWorkspace.notGranted')} /> },
-          { id: 'run', header: t('xwhmMonitoring.opsWorkspace.execution'), mobileRole: 'actions', cell: p => {
-            if (blocked(report, p.action)) return <Button onClick={() => selectTab('history')}>{t('xwhmMonitoring.opsWorkspace.reviewHistory')}</Button>
-            if (!permitted(report, p.action) || !effect(p.action)) return null
-            const review = p.mode === 'approval'
-            return <div className="flex flex-wrap gap-2">
-              {runButton(p)}
-              {review && p.trigger === 'condition' && typeof p.proposalsScheduled === 'boolean' &&
-                <Button variant="ghost" disabled={busy} onClick={() => openPolicy(p, 'approval', !p.proposalsScheduled)}>
-                  {proposalLabel(!p.proposalsScheduled)}
-                </Button>}
-            </div>
-          } },
+        ]}
+        rowActions={[
+          { id: 'run', action: p => blocked(report, p.action)
+            ? <Button onClick={() => selectTab('history')}>{t('xwhmMonitoring.opsWorkspace.reviewHistory')}</Button>
+            : runnable(p) && runButton(p) },
+          { id: 'proposals', action: p => !blocked(report, p.action) && runnable(p) && p.mode === 'approval' && p.trigger === 'condition' &&
+            typeof p.proposalsScheduled === 'boolean' &&
+            <Button variant="ghost" disabled={busy} onClick={() => openPolicy(p, 'approval', !p.proposalsScheduled)}>
+              {proposalLabel(!p.proposalsScheduled)}
+            </Button> },
         ]} />
       <p className="text-sm text-text-2">{t('xwhmMonitoring.opsWorkspace.onlyActionsGrantedServerConfiguration')}</p>
     </div>
@@ -428,17 +427,19 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         cell: r => <div className="max-w-28 sm:max-w-none">
           <div className="text-sm">{t('xwhmMonitoring.opsWorkspace.expires')}</div><Bdi>{deadline(r.expiresAt)}</Bdi>
         </div> },
-      { id: 'decision', header: t('xwhmMonitoring.opsWorkspace.decision'), mobileRole: 'actions', cell: review => {
+    ]}
+    rowActions={[
+      { id: 'approve', action: review => {
         if (!review.canApprove) return t('xwhmMonitoring.opsWorkspace.viewOnly')
         if (review.expiresAt <= now) return t('xwhmMonitoring.common.expired')
         const approve = t('xwhmMonitoring.opsWorkspace.approveRun')
-        const reject = t('xwhmMonitoring.opsWorkspace.reject')
-        return <div className="flex flex-wrap gap-2">
-          <Button variant="primary" disabled={!effect(review.action) || inactive({ kind: 'execute', review })}
-            onClick={() => setPrompt(executePrompt(review, approve))}>{approve}</Button>
-          <Button disabled={inactive({ kind: 'reject', review })} onClick={() => void submit({ kind: 'reject', review })}>{reject}</Button>
-        </div>
+        return <Button variant="primary" disabled={!effect(review.action) || inactive({ kind: 'execute', review })}
+          onClick={() => setPrompt(executePrompt(review, approve))}>{approve}</Button>
       } },
+      { id: 'reject', action: review => review.canApprove && review.expiresAt > now &&
+        <Button disabled={inactive({ kind: 'reject', review })} onClick={() => void submit({ kind: 'reject', review })}>
+          {t('xwhmMonitoring.opsWorkspace.reject')}
+        </Button> },
     ]} />
 
   const history = <DataTable<Entry> rows={report.history} getRowId={r => r.id} getRowLabel={r => r.action}
@@ -470,7 +471,9 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         const [tone, label] = statuses[e.status] ?? ['warn', t('common.unknown')]
         return <StatusBadge label={label} tone={tone} />
       } },
-      { id: 'review', header: t('xwhmMonitoring.opsWorkspace.review'), mobileRole: 'actions', cell: entry => {
+    ]}
+    rowActions={[
+      { id: 'review', action: entry => {
         if (unresolved(entry)) {
           // Clearing an unconfirmed outcome runs nothing; the click is kept in the audit log.
           const request: Request = { kind: 'acknowledge', entry }

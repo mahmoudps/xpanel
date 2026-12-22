@@ -26,7 +26,7 @@ export interface WizardProps {
   readonly summaryItems?: readonly WizardSummaryEntry[]
   readonly preflightKey?: string
   readonly onPreflight?: (signal: AbortSignal) => Promise<{ readonly ok: boolean; readonly message: string }>
-  readonly dryRunPlan?: readonly string[]
+  readonly dryRunPlan?: readonly ReactNode[]
   readonly submitLabel?: string
   readonly submitDisabled?: boolean
   readonly onSubmit: () => Promise<void> | void
@@ -130,7 +130,7 @@ export function Wizard({
   }
 
   return (
-    <div data-ds-wizard="true" className="min-w-0 space-y-4 wrap-anywhere">
+    <div data-ds-wizard="true" className="@container/wizard min-w-0 space-y-4 wrap-anywhere">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] leading-(--ds-lh-13) text-muted">
         <span>
           {t('wizard.stepProgress', {
@@ -177,22 +177,71 @@ export function Wizard({
       </ol>
 
       {activeStep && (
-        <Card>
-          <h2 ref={heading} tabIndex={-1} className="text-[20px] leading-(--ds-lh-20) font-semibold text-text text-balance">
-            {activeStep.title}
-          </h2>
-          {activeStep.description && (
-            <div className="mt-2 text-[13px] leading-(--ds-lh-13) text-text-2">{activeStep.description}</div>
-          )}
-          <div className="mt-4" aria-busy={checking || submitting || undefined} inert={checking}>
-            <FormScope form={form}>{activeStep.content}</FormScope>
-          </div>
+        <div className={summaryItems.length > 0 ? 'grid items-start gap-6 @min-[56rem]/wizard:grid-cols-[minmax(0,1fr)_20rem]' : undefined}>
+          <Card>
+            <h2 ref={heading} tabIndex={-1} className="text-[20px] leading-(--ds-lh-20) font-semibold text-text text-balance">
+              {activeStep.title}
+            </h2>
+            {activeStep.description && (
+              <div className="mt-2 text-[13px] leading-(--ds-lh-13) text-text-2">{activeStep.description}</div>
+            )}
+            <div className="mt-4" aria-busy={checking || submitting || undefined} inert={checking}>
+              <FormScope form={form}>{activeStep.content}</FormScope>
+            </div>
 
-          {/* Under the step, not in a side rail: steps of every height would leave one column ending far above the other. */}
+            {isLast && dryRunPlan.length > 0 && (
+              <div className="mt-6 rounded-control bg-subtle border border-line p-4 space-y-2">
+                <p className="text-[13px] leading-(--ds-lh-13) font-semibold text-text">{t('wizard.dryRunTitle')}</p>
+                <ul className="ps-5 space-y-1 text-[13px] leading-(--ds-lh-13) text-text-2">
+                  {dryRunPlan.map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {activeStep.blockedReason && (
+              <p role="status" className="mt-4 text-[13px] leading-(--ds-lh-13) text-text-2">{activeStep.blockedReason}</p>
+            )}
+            <CardFooter>
+              {!isFirst && (
+                <Button
+                  variant="secondary"
+                  leadingIcon={<ChevronLeft className="size-4 rtl:-scale-x-100" />}
+                  onClick={() => setStepIndex(prev => Math.max(0, prev - 1))}
+                  disabled={submitting || checking}
+                >
+                  {t('common.back')}
+                </Button>
+              )}
+              {!isLast ? (
+                <Button
+                  variant="primary"
+                  trailingIcon={<ChevronRight className="size-4 rtl:-scale-x-100" />}
+                  onClick={advance}
+                  loading={checking}
+                  disabled={submitting || checking || Boolean(activeStep.blockedReason)}
+                >
+                  {t('common.next')}
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  loading={submitting || checking}
+                  disabled={submitting || checking || submitDisabled || Boolean(activeStep.blockedReason)}
+                  onClick={advance}
+                >
+                  {submitLabel ?? t('common.finish')}
+                </Button>
+              )}
+            </CardFooter>
+          </Card>
+
+          {/* Beside the step and in sight while a long one scrolls; under it where the wizard is narrow. */}
           {summaryItems.length > 0 && (
-            <section aria-labelledby={summaryId} className="mt-6 border-t border-line pt-6">
-              <h3 id={summaryId} className="text-[16px] leading-(--ds-lh-16) font-semibold text-text">{t('wizard.summaryTitle')}</h3>
-              <dl className={`mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 ${summaryItems.length === 4 ? 'xl:grid-cols-4' : 'xl:grid-cols-3'}`}>
+            <Card role="region" aria-labelledby={summaryId} className="@min-[56rem]/wizard:sticky @min-[56rem]/wizard:top-20">
+              <h2 id={summaryId} className="text-[16px] leading-(--ds-lh-16) font-semibold text-text">{t('wizard.summaryTitle')}</h2>
+              <dl className="mt-4 grid gap-4 border-t border-line pt-4 @min-[28rem]/wizard:grid-cols-2 @min-[56rem]/wizard:grid-cols-1">
                 {summaryItems.map((item, idx) => (
                   <div key={idx} className="min-w-0 space-y-2">
                     <dt className="text-[12px] leading-(--ds-lh-12) font-medium text-muted">{item.label}</dt>
@@ -200,56 +249,9 @@ export function Wizard({
                   </div>
                 ))}
               </dl>
-            </section>
+            </Card>
           )}
-
-          {isLast && dryRunPlan.length > 0 && (
-            <div className="mt-6 rounded-control bg-subtle border border-line p-4 space-y-2">
-              <p className="text-[13px] leading-(--ds-lh-13) font-semibold text-text">{t('wizard.dryRunTitle')}</p>
-              <ul className="ps-5 space-y-1 text-[13px] leading-(--ds-lh-13) text-text-2">
-                {dryRunPlan.map((line, i) => (
-                  <li key={i}>{line}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {activeStep.blockedReason && (
-            <p role="status" className="mt-4 text-[13px] leading-(--ds-lh-13) text-text-2">{activeStep.blockedReason}</p>
-          )}
-          <CardFooter>
-            {!isFirst && (
-              <Button
-                variant="secondary"
-                leadingIcon={<ChevronLeft className="size-4 rtl:-scale-x-100" />}
-                onClick={() => setStepIndex(prev => Math.max(0, prev - 1))}
-                disabled={submitting || checking}
-              >
-                {t('common.back')}
-              </Button>
-            )}
-            {!isLast ? (
-              <Button
-                variant="primary"
-                trailingIcon={<ChevronRight className="size-4 rtl:-scale-x-100" />}
-                onClick={advance}
-                loading={checking}
-                disabled={submitting || checking || Boolean(activeStep.blockedReason)}
-              >
-                {t('common.next')}
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                loading={submitting || checking}
-                disabled={submitting || checking || submitDisabled || Boolean(activeStep.blockedReason)}
-                onClick={advance}
-              >
-                {submitLabel ?? t('common.finish')}
-              </Button>
-            )}
-          </CardFooter>
-        </Card>
+        </div>
       )}
     </div>
   )

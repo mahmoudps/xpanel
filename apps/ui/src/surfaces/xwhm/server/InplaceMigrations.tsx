@@ -8,6 +8,7 @@ import {
   CardHeader,
   ConfirmDialog,
   DataTable,
+  DateCell,
   ErrorState,
   IsolatedText,
   Select,
@@ -16,6 +17,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type StatusTone,
   type ToastInput,
 } from '../../../components/index.ts'
@@ -254,7 +256,7 @@ export function InplaceRunsTable({ locale, runs, selectedId, onOpen }: {
     {
       id: 'started',
       header: translate(locale, 'xwhmServer.inplaceMigrations.started'),
-      cell: run => <Bdi>{formatTimestamp(run.createdAt, locale)}</Bdi>,
+      cell: run => <DateCell>{formatTimestamp(run.createdAt, locale)}</DateCell>,
       sortValue: run => run.createdAt,
       mobileRole: 'secondary',
     },
@@ -266,12 +268,12 @@ export function InplaceRunsTable({ locale, runs, selectedId, onOpen }: {
       mobileRole: 'metric',
     },
     { id: 'checks', header: translate(locale, 'xwhmServer.inplaceMigrations.checks'), cell: run => checksSummary(locale, run.checks) },
+  ]
+
+  const rowActions: readonly RowAction<InplaceRunSummary>[] = [
     {
-      id: 'actions',
-      header: translate(locale, 'xwhmServer.inplaceMigrations.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: run => (
+      id: 'open',
+      action: run => (
         <Button size="sm" variant={run.id === selectedId ? 'primary' : 'secondary'} onClick={() => onOpen(run.id)}>
           {translate(locale, 'xwhmServer.common.open')}
         </Button>
@@ -282,6 +284,7 @@ export function InplaceRunsTable({ locale, runs, selectedId, onOpen }: {
     <DataTable
       rows={runs}
       columns={columns}
+      rowActions={rowActions}
       getRowId={run => run.id}
       getRowLabel={run => panelLabel(locale, run.panel)}
       searchable={runs.length > 10}
@@ -313,11 +316,13 @@ function MappingReport({ locale, rows }: { readonly locale: LocaleCode; readonly
     {
       id: 'source',
       header: translate(locale, 'xwhmServer.inplaceMigrations.oldPanel'),
+      className: 'sm:min-w-32',
       cell: ({ row }) => row.source === null ? '—' : <Bdi className="font-mono wrap-anywhere">{row.source}</Bdi>,
     },
     {
       id: 'xpanel',
       header: 'xPanel',
+      className: 'sm:min-w-32',
       cell: ({ row }) => row.xpanel === null ? '—' : <Bdi className="font-mono wrap-anywhere">{row.xpanel}</Bdi>,
     },
     {
@@ -375,6 +380,7 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
     {
       id: 'check',
       header: translate(locale, 'xwhmServer.inplaceMigrations.check'),
+      className: 'sm:min-w-40',
       cell: ({ check }) => (
         <div className="grid gap-1 min-w-0">
           <Bdi className="font-medium font-mono wrap-anywhere">{check.subject}</Bdi>
@@ -383,7 +389,7 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
       ),
       mobileRole: 'primary',
     },
-    { id: 'pass', header: translate(locale, 'xwhmServer.inplaceMigrations.pass'), cell: ({ check }) => passLabel(locale, check.pass) },
+    { id: 'pass', header: translate(locale, 'xwhmServer.inplaceMigrations.pass'), className: 'sm:min-w-32', cell: ({ check }) => passLabel(locale, check.pass) },
     {
       id: 'result',
       header: translate(locale, 'xwhmServer.common.result'),
@@ -398,7 +404,7 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
     },
     { id: 'before', header: translate(locale, 'xwhmServer.inplaceMigrations.before'), cell: ({ check }) => value(check.before) },
     { id: 'after', header: translate(locale, 'xwhmServer.inplaceMigrations.after'), cell: ({ check }) => value(check.after) },
-    { id: 'detail', header: translate(locale, 'xwhmServer.inplaceMigrations.detail'), cell: ({ check }) => check.detail ?? '—' },
+    { id: 'detail', header: translate(locale, 'xwhmServer.inplaceMigrations.detail'), className: 'sm:min-w-40', cell: ({ check }) => check.detail ?? '—' },
   ]
   return (
     <DataTable
@@ -415,7 +421,7 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
 
 function StepsTable({ locale, steps }: { readonly locale: LocaleCode; readonly steps: readonly InplaceStep[] }) {
   const columns: DataTableColumn<InplaceStep>[] = [
-    { id: 'seq', header: '#', numeric: true, cell: step => formatCount(step.seq, locale), sortValue: step => step.seq },
+    { id: 'seq', header: '#', numeric: true, cell: step => step.seq, sortValue: step => step.seq },
     {
       id: 'step',
       header: translate(locale, 'xwhmServer.inplaceMigrations.step'),
@@ -435,8 +441,8 @@ function StepsTable({ locale, steps }: { readonly locale: LocaleCode; readonly s
       cell: step => <StatusBadge tone={STEP_TONES[step.state]} label={stateLabel(locale, step.state)} />,
       mobileRole: 'secondary',
     },
-    { id: 'started', header: translate(locale, 'xwhmServer.inplaceMigrations.started'), cell: step => <Bdi>{formatTimestamp(step.startedAt, locale)}</Bdi> },
-    { id: 'ended', header: translate(locale, 'xwhmServer.inplaceMigrations.ended'), cell: step => <Bdi>{formatTimestamp(step.endedAt, locale)}</Bdi> },
+    { id: 'started', header: translate(locale, 'xwhmServer.inplaceMigrations.started'), cell: step => <DateCell>{formatTimestamp(step.startedAt, locale)}</DateCell> },
+    { id: 'ended', header: translate(locale, 'xwhmServer.inplaceMigrations.ended'), cell: step => <DateCell>{formatTimestamp(step.endedAt, locale)}</DateCell> },
   ]
   return (
     <DataTable

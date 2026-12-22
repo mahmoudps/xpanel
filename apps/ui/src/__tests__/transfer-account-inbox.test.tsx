@@ -50,11 +50,15 @@ it('lists each inbox file with its size, its UTC date and one inspect action, in
     folder: '/var/lib/xpanel/server/transfers/inbox',
     files: [{ name: 'backup-12.20.2026_bob.tar.gz', bytes: 3 * 1024 ** 3, modifiedAt: Date.UTC(2026, 11, 20, 8, 5) / 1000 }],
   }
-  for (const [language, action] of [['en', 'Inspect'], ['ar', 'فحص']] as const) {
+  // Arabic isolates a value with a Latin unit.
+  for (const [language, action, size, date] of [
+    ['en', 'Inspect', '3.0\u00a0GiB', '2026-12-20 08:05 UTC'],
+    ['ar', 'فحص', '\u20663.0\u00a0GiB\u2069', '\u20662026-12-20 08:05 UTC\u2069'],
+  ] as const) {
     const html = render(<InboxFileList listing={listing} disabled={false} onInspect={() => {}} />, language)
     expect(html).toContain('<bdi dir="ltr" class="font-mono font-medium wrap-anywhere">backup-12.20.2026_bob.tar.gz</bdi>')
-    expect(html).toContain('<bdi dir="ltr">3.0 GiB</bdi>')
-    expect(html).toContain('<bdi dir="ltr">2026-12-20 08:05 UTC</bdi>')
+    expect(html).toContain(`<bdi dir="ltr">${size}</bdi>`)
+    expect(html).toMatch(new RegExp(`<bdi dir="ltr"[^>]*>${date}</bdi>`))
     expect(html.match(new RegExp(`>${action}</button>`, 'g'))).toHaveLength(1)
     vi.unstubAllGlobals()
   }

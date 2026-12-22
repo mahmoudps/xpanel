@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  CutNotice,
   ActionMenu,
   Button,
   Card,
@@ -17,8 +18,9 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
-import { Bdi } from '../../../components/Bdi.tsx';
+import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
@@ -267,64 +269,63 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
       id: 'arrival',
       header: translate(locale, 'xwhmMail.mailQueue.arrived'),
       sortValue: (r) => r.arrivalTime,
-      cell: (r) => formatTimestamp(r.arrivalTime, locale),
+      cell: (r) => <DateCell>{formatTimestamp(r.arrivalTime, locale)}</DateCell>,
+    },
+  ];
+
+  const rowActions: readonly RowAction<MailQueueMessage>[] = [
+    {
+      id: 'details',
+      action: r => (
+        <Button size="sm" variant="ghost" onClick={() => setSelectedRow(r)}>
+          {translate(locale, 'common.details')}
+        </Button>
+      ),
     },
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => {
-        const isMaildrop = r.queue === 'maildrop';
-        return (
-          <div className="flex flex-wrap items-center gap-2 justify-end">
-            <Button size="sm" variant="ghost" onClick={() => setSelectedRow(r)}>
-              {translate(locale, 'common.details')}
-            </Button>
-            {!isMaildrop ? (
-              <ActionMenu
-                label={translate(locale, 'xwhmMail.mailQueue.actionsQueueid', { queueId: r.queueId })}
-                items={[
-                  ...(r.queue === 'deferred'
-                    ? [
-                        {
-                          id: 'deliver',
-                          label: actionLabel('deliver'),
-                          onSelect: () => startAction('deliver', [r]),
-                        },
-                      ]
-                    : []),
+      id: 'more',
+      action: r => r.queue !== 'maildrop' && (
+        <ActionMenu
+          label={translate(locale, 'xwhmMail.mailQueue.actionsQueueid', { queueId: r.queueId })}
+          items={[
+            ...(r.queue === 'deferred'
+              ? [
                   {
-                    id: 'requeue',
-                    label: actionLabel('requeue'),
-                    onSelect: () => startAction('requeue', [r]),
+                    id: 'deliver',
+                    label: actionLabel('deliver'),
+                    onSelect: () => startAction('deliver', [r]),
                   },
-                  ...(r.queue !== 'hold'
-                    ? [
-                        {
-                          id: 'hold',
-                          label: actionLabel('hold'),
-                          onSelect: () => startAction('hold', [r]),
-                        },
-                      ]
-                    : [
-                        {
-                          id: 'release',
-                          label: actionLabel('release'),
-                          onSelect: () => startAction('release', [r]),
-                        },
-                      ]),
+                ]
+              : []),
+            {
+              id: 'requeue',
+              label: actionLabel('requeue'),
+              onSelect: () => startAction('requeue', [r]),
+            },
+            ...(r.queue !== 'hold'
+              ? [
                   {
-                    id: 'delete',
-                    label: actionLabel('delete'),
-                    destructive: true,
-                    onSelect: () => startAction('delete', [r]),
+                    id: 'hold',
+                    label: actionLabel('hold'),
+                    onSelect: () => startAction('hold', [r]),
                   },
-                ]}
-              />
-            ) : null}
-          </div>
-        );
-      },
+                ]
+              : [
+                  {
+                    id: 'release',
+                    label: actionLabel('release'),
+                    onSelect: () => startAction('release', [r]),
+                  },
+                ]),
+            {
+              id: 'delete',
+              label: actionLabel('delete'),
+              destructive: true,
+              onSelect: () => startAction('delete', [r]),
+            },
+          ]}
+        />
+      ),
     },
   ];
 
@@ -394,6 +395,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
         <DataTable
           rows={filteredMessages}
           columns={columns}
+          rowActions={rowActions}
           getRowId={(r) => r.queueId}
           getRowLabel={(r) => r.queueId}
           selectable
@@ -405,37 +407,40 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
             r.recipients.some((rec) => rec.address.toLowerCase().includes(q))
           }
           toolbarExtra={
-            <Select
-              ariaLabel={translate(locale, 'xwhmMail.mailQueue.filterQueueBucket')}
-              value={queueFilter}
-              onValueChange={(val) => setQueueFilter(val as 'all' | QueueBucket)}
-              options={[
-                {
-                  value: 'all',
-                  label: translate(locale, 'xwhmMail.mailQueue.allQueuesMessagescount', { messagesCount: formatNumber(data?.messages.length ?? 0, locale) }),
-                },
-                {
-                  value: 'deferred',
-                  label: translate(locale, 'xwhmMail.mailQueue.deferredDeferred', { deferred: formatNumber(data?.counts.deferred ?? 0, locale) }),
-                },
-                {
-                  value: 'active',
-                  label: translate(locale, 'xwhmMail.mailQueue.activeActive', { active: formatNumber(data?.counts.active ?? 0, locale) }),
-                },
-                {
-                  value: 'hold',
-                  label: translate(locale, 'xwhmMail.mailQueue.holdHold', { hold: formatNumber(data?.counts.hold ?? 0, locale) }),
-                },
-                {
-                  value: 'incoming',
-                  label: translate(locale, 'xwhmMail.mailQueue.incomingIncoming', { incoming: formatNumber(data?.counts.incoming ?? 0, locale) }),
-                },
-                {
-                  value: 'maildrop',
-                  label: translate(locale, 'xwhmMail.mailQueue.maildropMaildrop', { maildrop: formatNumber(data?.counts.maildrop ?? 0, locale) }),
-                },
-              ]}
-            />
+            <>
+              <Select
+                ariaLabel={translate(locale, 'xwhmMail.mailQueue.filterQueueBucket')}
+                value={queueFilter}
+                onValueChange={(val) => setQueueFilter(val as 'all' | QueueBucket)}
+                options={[
+                  {
+                    value: 'all',
+                    label: translate(locale, 'xwhmMail.mailQueue.allQueuesMessagescount', { messagesCount: formatNumber(data?.messages.length ?? 0, locale) }),
+                  },
+                  {
+                    value: 'deferred',
+                    label: translate(locale, 'xwhmMail.mailQueue.deferredDeferred', { deferred: formatNumber(data?.counts.deferred ?? 0, locale) }),
+                  },
+                  {
+                    value: 'active',
+                    label: translate(locale, 'xwhmMail.mailQueue.activeActive', { active: formatNumber(data?.counts.active ?? 0, locale) }),
+                  },
+                  {
+                    value: 'hold',
+                    label: translate(locale, 'xwhmMail.mailQueue.holdHold', { hold: formatNumber(data?.counts.hold ?? 0, locale) }),
+                  },
+                  {
+                    value: 'incoming',
+                    label: translate(locale, 'xwhmMail.mailQueue.incomingIncoming', { incoming: formatNumber(data?.counts.incoming ?? 0, locale) }),
+                  },
+                  {
+                    value: 'maildrop',
+                    label: translate(locale, 'xwhmMail.mailQueue.maildropMaildrop', { maildrop: formatNumber(data?.counts.maildrop ?? 0, locale) }),
+                  },
+                ]}
+              />
+              {data?.truncated && <CutNotice shown={data.messages.length} />}
+            </>
           }
           bulkActions={[
             {
@@ -495,6 +500,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted">{translate(locale, 'xwhmMail.mailQueue.forcedExpire')}</span>
               <StatusBadge
+                className="shrink-0"
                 tone={selectedRow.forcedExpire ? 'warn' : 'neutral'}
                 label={selectedRow.forcedExpire ? translate(locale, 'common.yes') : translate(locale, 'common.no')}
               />

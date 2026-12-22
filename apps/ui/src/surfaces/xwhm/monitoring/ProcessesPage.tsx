@@ -3,7 +3,8 @@ import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -93,7 +94,6 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         id: 'total',
         label: translate(locale, 'xwhmMonitoring.processes.totalProcesses'),
         value: data ? formatNumber(data.total, locale) : '—',
-        helper: data?.truncated ? translate(locale, 'xwhmMonitoring.processes.capped4000Rows') : undefined,
       },
       {
         id: 'accounts',
@@ -121,7 +121,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         <div className="min-w-0">
           <div className="font-mono font-semibold text-text truncate"><Bdi>{row.comm}</Bdi></div>
           <div className="text-[12px] text-muted">
-            PID <Bdi className="font-mono tabular-nums">{row.pid}</Bdi> · <Bdi className="font-mono">{row.stat}</Bdi> · {formatDuration(row.elapsedSeconds, locale)}
+            <Bdi>PID <span className="font-mono tabular-nums">{row.pid}</span></Bdi> · <Bdi className="font-mono">{row.stat}</Bdi> · <bdi>{formatDuration(row.elapsedSeconds, locale)}</bdi>
           </div>
         </div>
       ),
@@ -149,41 +149,36 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       id: 'memory',
       header: translate(locale, 'xwhmMonitoring.common.memory'),
       numeric: true,
-      cell: (row) => <span className="tabular-nums text-[13px]">{formatBytes(row.rssBytes, locale)}</span>,
+      cell: (row) => <span className="tabular-nums text-[13px]"><Bdi>{formatBytes(row.rssBytes, locale)}</Bdi></span>,
       sortValue: (row) => row.rssBytes,
     },
+  ], [locale])
+
+  // A protected process says why in the place of its first signal.
+  const procActions = useMemo<RowAction<ProcessView>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) =>
-        row.protection ? (
-          <StatusBadge
-            tone="neutral"
-            icon={<Shield className="size-3.5 shrink-0" />}
-            label={stateLabel(locale, row.protection)}
-          />
-        ) : (
-          <div className="inline-flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setSignalRequest({ proc: row, signal: 'TERM' })}
-            >
-              TERM
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={() => setSignalRequest({ proc: row, signal: 'KILL' })}
-            >
-              KILL
-            </Button>
-          </div>
-        ),
+      id: 'term',
+      action: (row) => row.protection ? (
+        <StatusBadge
+          tone="neutral"
+          icon={<Shield className="size-3.5 shrink-0" />}
+          label={stateLabel(locale, row.protection)}
+        />
+      ) : (
+        <Button variant="secondary" size="sm" onClick={() => setSignalRequest({ proc: row, signal: 'TERM' })}>
+          TERM
+        </Button>
+      ),
     },
-  ], [locale, t])
+    {
+      id: 'kill',
+      action: (row) => !row.protection && (
+        <Button variant="danger" size="sm" onClick={() => setSignalRequest({ proc: row, signal: 'KILL' })}>
+          KILL
+        </Button>
+      ),
+    },
+  ], [locale])
 
   const accountColumns = useMemo<DataTableColumn<ProcessObservation['accounts'][number]>[]>(() => [
     {
@@ -213,15 +208,15 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       id: 'rss',
       header: 'RSS',
       numeric: true,
-      cell: (row) => <span className="tabular-nums">{formatBytes(row.rssBytes, locale)}</span>,
+      cell: (row) => <span className="tabular-nums"><Bdi>{formatBytes(row.rssBytes, locale)}</Bdi></span>,
       sortValue: (row) => row.rssBytes,
     },
+  ], [locale])
+
+  const accountActions = useMemo<RowAction<ProcessObservation['accounts'][number]>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => (
+      id: 'kill',
+      action: (row) => (
         <Button
           variant="danger"
           size="sm"
@@ -232,7 +227,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t])
+  ], [locale])
 
   return (
     <div className="space-y-6">
@@ -289,20 +284,24 @@ export default function ProcessesPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={filteredProcesses}
                     columns={procColumns}
+                    rowActions={procActions}
                     getRowId={(r) => String(r.pid)}
                     getRowLabel={(r) => `${r.pid} ${r.comm} ${r.account ?? r.user}`}
                     searchPlaceholder={translate(locale, 'xwhmMonitoring.processes.searchPidCommandUser')}
                     toolbarExtra={
-                      <Select
-                        ariaLabel={translate(locale, 'xwhmMonitoring.processes.accountFilter')}
-                        value={accountFilter}
-                        onValueChange={setAccountFilter}
-                        options={[
-                          { value: 'all', label: t('common.all') },
-                          { value: '_unowned', label: translate(locale, 'xwhmMonitoring.processes.systemUnowned') },
-                          ...(data?.accounts ?? []).map(a => ({ value: a.username, label: a.username })),
-                        ]}
-                      />
+                      <>
+                        <Select
+                          ariaLabel={translate(locale, 'xwhmMonitoring.processes.accountFilter')}
+                          value={accountFilter}
+                          onValueChange={setAccountFilter}
+                          options={[
+                            { value: 'all', label: t('common.all') },
+                            { value: '_unowned', label: translate(locale, 'xwhmMonitoring.processes.systemUnowned') },
+                            ...(data?.accounts ?? []).map(a => ({ value: a.username, label: a.username })),
+                          ]}
+                        />
+                        {data?.truncated && <CutNotice shown={data.items.length} />}
+                      </>
                     }
                     pageSize={25}
                   />
@@ -315,6 +314,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={data?.accounts ?? []}
                     columns={accountColumns}
+                    rowActions={accountActions}
                     getRowId={(r) => r.username}
                     getRowLabel={(r) => r.username}
                     pageSize={25}

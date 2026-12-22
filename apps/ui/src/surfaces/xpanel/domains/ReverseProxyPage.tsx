@@ -19,6 +19,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type TabItem,
 } from '../../../components/index.ts'
 import { ApiError, apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -352,12 +353,12 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         d.upstream ? <span className="font-mono text-[13px] text-text-2"><Bdi>{d.upstream}</Bdi></span> : <span className="text-muted">—</span>
       ),
     },
+  ], [t])
+
+  const domainActions = useMemo<readonly RowAction<DomainItem>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (d) => {
+      id: 'configure',
+      action: (d) => {
         const blocked = d.kind === 'alias' || Boolean(d.redirect) || aliasParentIds.has(d.id) || !['php', 'static', 'proxy'].includes(d.siteType)
         return (
           <Button
@@ -400,12 +401,12 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: r => <StatusBadge tone={r.websocket ? 'ok' : 'neutral'} label={r.websocket ? t('xpanelDomains.common.yes') : t('xpanelDomains.common.no')} />,
     },
+  ], [t])
+
+  const ruleActions = useMemo<readonly RowAction<ProxyRuleItem>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'menu',
+      action: r => (
         <ActionMenu
           items={[
             {
@@ -449,12 +450,12 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: p => <span className="tabular-nums text-text">{formatNumber(p.rules.length, locale)}</span>,
     },
+  ], [t, locale])
+
+  const projectActions = useMemo<readonly RowAction<ProxyProjectItem>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: p => (
+      id: 'menu',
+      action: p => (
         <ActionMenu
           items={[
             {
@@ -474,7 +475,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [t, locale, openEditProjectDrawer])
+  ], [t, openEditProjectDrawer])
 
   const tabItems = useMemo<TabItem[]>(() => [
     {
@@ -484,6 +485,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         <DataTable
           rows={domains}
           columns={domainColumns}
+          rowActions={domainActions}
           getRowId={d => d.id}
           getRowLabel={d => d.name}
           searchable
@@ -499,6 +501,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         <DataTable
           rows={rulesView?.rules ?? []}
           columns={ruleColumns}
+          rowActions={ruleActions}
           getRowId={r => `${r.domain}:${r.path}`}
           getRowLabel={r => `${r.domain}${r.path}`}
           searchable
@@ -514,6 +517,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         <DataTable
           rows={projectsView?.projects ?? []}
           columns={projectColumns}
+          rowActions={projectActions}
           getRowId={p => p.id}
           getRowLabel={p => p.name}
           searchable
@@ -522,7 +526,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [t, domains, domainColumns, rulesView?.rules, ruleColumns, projectsView?.projects, projectColumns])
+  ], [t, domains, domainColumns, domainActions, rulesView?.rules, ruleColumns, ruleActions, projectsView?.projects, projectColumns, projectActions])
 
   const primaryAction = useMemo(() => {
     if (activeTab === 'projects') {

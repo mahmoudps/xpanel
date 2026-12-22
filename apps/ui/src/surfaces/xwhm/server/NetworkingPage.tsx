@@ -22,6 +22,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -98,6 +99,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
   const setRemoteSmtp = (value: string) => remoteForm.set('remoteSmtp', value)
   const setRemoteNs = (value: string) => remoteForm.set('remoteNs', value)
 
+  const [tab, setTab] = useState('interfaces')
   const [forwardDrawer, setForwardDrawer] = useState(false)
   const [removingForward, setRemovingForward] = useState<DomainForwardRow | null>(null)
   const [fwdDomain, setFwdDomain] = useState('')
@@ -251,12 +253,12 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       cell: row => <span className="font-mono"><Bdi>{row.ip}</Bdi></span>,
       mobileRole: 'metric',
     },
+  ], [locale])
+
+  const forwardActions: readonly RowAction<DomainForwardRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'delete',
+      action: row => (
         <Button
           variant="ghost"
           size="sm"
@@ -268,7 +270,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   return (
     <div className="space-y-6">
@@ -276,14 +278,14 @@ export default function NetworkingPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
-        primaryAction={{
+        primaryAction={tab === 'remote' ? {
           label: translate(locale, 'xwhmServer.networking.saveRemoteIps'),
           icon: <Save className="size-4" />,
           disabled: loading || submitting,
           onClick: () => {
             void handleSaveRemoteIps()
           },
-        }}
+        } : undefined}
         secondaryActions={[
           {
             id: 'add-forward',
@@ -312,7 +314,8 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       ) : (
         <>
           <Tabs
-            defaultValue="interfaces"
+            value={tab}
+            onValueChange={setTab}
             items={[
               {
                 value: 'interfaces',
@@ -348,6 +351,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={forwards.items}
                     columns={forwardColumns}
+                    rowActions={forwardActions}
                     getRowId={r => r.domain}
                     getRowLabel={r => r.domain}
                     emptyTitle={translate(locale, 'xwhmServer.networking.noDomainForwards')}
@@ -413,7 +417,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
               {
                 id: 'observedAt',
                 label: translate(locale, 'xwhmServer.networking.observed'),
-                value: <span data-ds-ts="true" className="text-[16px]"><Bdi>{formatTimestamp(network?.observedAt, locale)}</Bdi></span>,
+                value: <span data-ds-ts="true"><Bdi>{formatTimestamp(network?.observedAt, locale)}</Bdi></span>,
               },
             ]}
           />

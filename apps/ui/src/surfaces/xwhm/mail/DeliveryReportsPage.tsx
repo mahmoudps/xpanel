@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import {
+  CutNotice,
   Button,
   Card,
   CardBody,
@@ -22,8 +23,9 @@ import {
   useForm,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
-import { Bdi } from '../../../components/Bdi.tsx';
+import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
@@ -35,7 +37,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 
 type DeliveryStatus = 'sent' | 'deferred' | 'bounced' | 'expired' | 'rejected' | 'queued';
@@ -179,14 +181,14 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
       id: 'lastSeen',
       header: translate(locale, 'xwhmMail.common.time'),
       sortValue: (r) => r.lastSeen,
-      cell: (r) => formatTimestamp(r.lastSeen, locale),
+      cell: (r) => <DateCell>{formatTimestamp(r.lastSeen, locale)}</DateCell>,
     },
     {
       id: 'sender',
       header: translate(locale, 'xwhmMail.common.sender'),
       sortValue: (r) => r.sender,
       cell: (r) => (
-        <div className="space-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <Bdi>{r.sender || '<>'}</Bdi>
           {r.saslUsername ? <Bdi className="text-muted text-[12px]">{r.saslUsername}</Bdi> : null}
         </div>
@@ -217,11 +219,12 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
       header: 'DSN',
       cell: (r) => <Bdi>{r.dsn ?? '-'}</Bdi>,
     },
+  ];
+
+  const rowActions: readonly RowAction<DeliveryMessage>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) => (
+      id: 'inspect',
+      action: r => (
         <Button size="sm" variant="ghost" onClick={() => setSelectedMessage(r)}>
           {translate(locale, 'xwhmMail.common.inspect')}
         </Button>
@@ -277,16 +280,17 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <CardBody>
                   <EmptyState
                     title={translate(locale, 'xwhmMail.deliveryReports.deliveryLogTelemetryUnavailable')}
-                    description={data.reason ?? translate(locale, 'xwhmMail.deliveryReports.logObservationUnavailable')}
+                    description={reasonLabel(locale, data.reason) ?? translate(locale, 'xwhmMail.deliveryReports.logObservationUnavailable')}
                     action={<LiveReadState state="unavailable" detail={formatTimestamp(data.observedAt, locale)} />}
                   />
                 </CardBody>
               </Card>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-6">
                 <DataTable
                   rows={data?.messages ?? []}
                   columns={columns}
+                  rowActions={rowActions}
                   getRowId={(r) => r.queueId ?? `refused-${(data?.messages ?? []).indexOf(r)}`}
                   searchable
                   searchPlaceholder={translate(locale, 'xwhmMail.deliveryReports.filterTableRows')}
@@ -296,36 +300,36 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                     r.recipients.some((rec) => rec.address.toLowerCase().includes(q))
                   }
                   toolbarExtra={
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="w-44">
-                        <Select
-                          ariaLabel={translate(locale, 'xwhmMail.common.timeWindow')}
-                          value={windowPreset}
-                          onValueChange={(val) => setWindowPreset(val as '6h' | '24h' | '72h' | '7d')}
-                          options={[
-                            { value: '6h', label: translate(locale, 'xwhmMail.deliveryReports.6Hours') },
-                            { value: '24h', label: translate(locale, 'xwhmMail.deliveryReports.24Hours') },
-                            { value: '72h', label: translate(locale, 'xwhmMail.deliveryReports.72Hours') },
-                            { value: '7d', label: translate(locale, 'xwhmMail.deliveryReports.7Days') },
-                          ]}
-                        />
-                      </div>
-                      <div className="w-44">
-                        <Select
-                          ariaLabel={translate(locale, 'xwhmMail.deliveryReports.deliveryStatus')}
-                          value={statusFilter}
-                          onValueChange={(val) => setStatusFilter(val as 'all' | DeliveryStatus)}
-                          options={[
-                            { value: 'all', label: translate(locale, 'xwhmMail.deliveryReports.allStatuses') },
-                            { value: 'sent', label: translate(locale, 'xwhmMail.common.sent') },
-                            { value: 'deferred', label: translate(locale, 'xwhmMail.common.deferred') },
-                            { value: 'bounced', label: translate(locale, 'xwhmMail.deliveryReports.bounced') },
-                            { value: 'rejected', label: translate(locale, 'xwhmMail.deliveryReports.rejected') },
-                            { value: 'queued', label: translate(locale, 'xwhmMail.deliveryReports.queued') },
-                          ]}
-                        />
-                      </div>
-                    </div>
+                    <>
+                      <Select
+                        ariaLabel={translate(locale, 'xwhmMail.common.timeWindow')}
+                        className="w-44"
+                        value={windowPreset}
+                        onValueChange={(val) => setWindowPreset(val as '6h' | '24h' | '72h' | '7d')}
+                        options={[
+                          { value: '6h', label: translate(locale, 'xwhmMail.deliveryReports.6Hours') },
+                          { value: '24h', label: translate(locale, 'xwhmMail.deliveryReports.24Hours') },
+                          { value: '72h', label: translate(locale, 'xwhmMail.deliveryReports.72Hours') },
+                          { value: '7d', label: translate(locale, 'xwhmMail.deliveryReports.7Days') },
+                        ]}
+                      />
+                      <Select
+                        ariaLabel={translate(locale, 'xwhmMail.deliveryReports.deliveryStatus')}
+                        className="w-44"
+                        value={statusFilter}
+                        onValueChange={(val) => setStatusFilter(val as 'all' | DeliveryStatus)}
+                        options={[
+                          { value: 'all', label: translate(locale, 'xwhmMail.deliveryReports.allStatuses') },
+                          { value: 'sent', label: translate(locale, 'xwhmMail.common.sent') },
+                          { value: 'deferred', label: translate(locale, 'xwhmMail.common.deferred') },
+                          { value: 'bounced', label: translate(locale, 'xwhmMail.deliveryReports.bounced') },
+                          { value: 'rejected', label: translate(locale, 'xwhmMail.deliveryReports.rejected') },
+                          { value: 'queued', label: translate(locale, 'xwhmMail.deliveryReports.queued') },
+                        ]}
+                      />
+                      {data && data.omittedMessages > 0 && <CutNotice shown={data.messages.length} />}
+                      {data?.lineLimitReached && <CutNotice />}
+                    </>
                   }
                   emptyTitle={translate(locale, 'xwhmMail.deliveryReports.noMatchingDeliveryRecords')}
                   emptyDescription={translate(locale, 'xwhmMail.deliveryReports.adjustTimeWindowFiltersQuery')}
@@ -379,15 +383,16 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
             value: 'trace',
             label: translate(locale, 'xwhmMail.deliveryReports.addressTrace'),
             content: (
-              <div className="space-y-4">
+              <div className="space-y-6">
                 <Card form={traceForm}>
                   <CardHeader
                     title={translate(locale, 'xwhmMail.deliveryReports.mailDeliveryPathTrace')}
                     subtitle={translate(locale, 'xwhmMail.deliveryReports.testDnsMxDnssecSmtp')}
                   />
                   <CardBody>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-end gap-4">
                       <Field
+                        className="w-80"
                         label={translate(locale, 'xwhmMail.deliveryReports.destinationEmailAddress')}
                         required
                         problem={isEmail(traceAddress.trim()) ? null : t('forms.email')}
@@ -414,7 +419,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                   <Card>
                     <CardHeader
                       title={<Bdi>{traceResult.address}</Bdi>}
-                      subtitle={translate(locale, 'xwhmMail.deliveryReports.routeRouteObservedObservedat', { route: traceResult.route, observedAt: formatTimestamp(traceResult.observedAt, locale) })}
+                      subtitle={translate(locale, 'xwhmMail.deliveryReports.routeRouteObservedObservedat', { route: stateLabel(locale, traceResult.route), observedAt: formatTimestamp(traceResult.observedAt, locale) })}
                       actions={
                         <StatusBadge
                           tone={traceResult.deliverable ? 'ok' : 'bad'}
@@ -430,13 +435,14 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                       <div className="space-y-2">
                         {traceResult.steps.map((step, idx) => (
                           <div key={`${step.step}-${idx}`} className="flex items-center justify-between gap-2">
-                            <div className="space-y-2">
-                              <Bdi>{step.step}</Bdi>
+                            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                              <span>{stateLabel(locale, step.step)}</span>
                               {step.reason ? (
-                                <span className="text-muted text-[12px]">{step.reason}</span>
+                                <span className="text-muted text-[12px]">{reasonLabel(locale, step.reason)}</span>
                               ) : null}
                             </div>
                             <StatusBadge
+                              className="shrink-0"
                               tone={step.state === 'passed' ? 'ok' : 'bad'}
                               label={
                                 step.state === 'passed'
@@ -489,7 +495,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <div key={`${rec.address}-${idx}`} className="ds-card p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <Bdi>{rec.address}</Bdi>
-                    <StatusBadge tone={statusTone(rec.status)} label={stateLabel(locale, rec.status)} />
+                    <StatusBadge className="shrink-0" tone={statusTone(rec.status)} label={stateLabel(locale, rec.status)} />
                   </div>
                   {rec.relay ? (
                     <span className="text-muted text-[12px]">
@@ -507,7 +513,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <div key={`${ev.at}-${idx}`} className="ds-card p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-muted text-[12px]">{formatTimestamp(ev.at, locale)}</span>
-                    <StatusBadge tone="neutral" label={`${ev.source}:${ev.kind}`} />
+                    <StatusBadge className="shrink-0" tone="neutral" label={`${ev.source}:${ev.kind}`} />
                   </div>
                   <p className="text-[12px]">{ev.text}</p>
                 </div>

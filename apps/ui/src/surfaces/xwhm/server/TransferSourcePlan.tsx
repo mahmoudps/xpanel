@@ -185,7 +185,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
   return (
     <fieldset disabled={busy || !enabled} className="grid min-w-0 gap-6" aria-busy={busy}>
       <h3 ref={title} tabIndex={-1} className="text-[16px] font-semibold">{heading}</h3>
-      <dl className="grid grid-cols-2 gap-4 lg:grid-cols-3">
+      <dl className="grid grid-cols-2 gap-4 @min-[68rem]/wizard:grid-cols-3">
         {facts.map(([label, value]) => <div key={String(label)} className="grid content-start gap-2 min-w-0">
           <dt className="text-muted">{label}</dt>
           <dd className="font-medium wrap-anywhere">{value}</dd>
@@ -205,7 +205,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
         </> : picked.length > 0 ? <>
           <p><IsolatedText text={t('xwhmServer.sourcePlan.scope')} tokens={['public_html']} /></p>
           {!source.databasesRead && <p className="text-warn">{t('xwhmServer.sourcePlan.checks.databases')}</p>}
-          <div className="grid gap-6 md:grid-cols-2">
+          <div className="grid gap-6 @min-[32rem]/wizard:grid-cols-2">
             {picked.map(a => {
               const site = siteFor(sites, a.user)
               const update = (patch: Partial<SiteChoice>) => setSites(prev => ({ ...prev, [a.user]: { ...site, ...patch } }))

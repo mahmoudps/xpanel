@@ -1,6 +1,6 @@
 import { RefreshCw } from 'lucide-react'
 import { useMemo } from 'react'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -57,7 +57,10 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
         label: translate(locale, 'xwhmMonitoring.diskUsage.totalUsed'),
         value: usedPct !== null ? formatPercent(usedPct, locale, 1) : '—',
         helper: data && usedBytes > 0
-          ? translate(locale, 'xwhmMonitoring.diskUsage.usedOfUsable', { used: formatBytes(usedBytes, locale), usable: formatBytes(usedBytes + availBytes, locale) })
+          ? <IsolatedText
+              text={translate(locale, 'xwhmMonitoring.diskUsage.usedOfUsable', { used: formatBytes(usedBytes, locale), usable: formatBytes(usedBytes + availBytes, locale) })}
+              tokens={[formatBytes(usedBytes, locale), formatBytes(usedBytes + availBytes, locale)]}
+            />
           : undefined,
         badge: usedPct !== null ? { tone: usedPct >= 95 ? 'bad' : usedPct >= 85 ? 'warn' : 'ok', label: formatPercent(usedPct, locale, 0) } : undefined,
       },
@@ -149,7 +152,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {row.usedBytes !== null ? formatBytes(row.usedBytes, locale) : '—'}
+          {row.usedBytes !== null ? <Bdi>{formatBytes(row.usedBytes, locale)}</Bdi> : '—'}
         </span>
       ),
       sortValue: (row) => row.usedBytes ?? -1,
@@ -161,7 +164,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {row.limitBytes !== null ? formatBytes(row.limitBytes, locale) : translate(locale, 'xwhmMonitoring.common.unlimited')}
+          {row.limitBytes !== null ? <Bdi>{formatBytes(row.limitBytes, locale)}</Bdi> : translate(locale, 'xwhmMonitoring.common.unlimited')}
         </span>
       ),
       sortValue: (row) => row.limitBytes ?? Number.MAX_SAFE_INTEGER,

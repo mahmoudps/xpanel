@@ -1,10 +1,10 @@
 import { AlertTriangle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type FormEvent } from 'react'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -165,39 +165,42 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
       sortValue: row => row.createdAt,
       cell: row => (
         <span className="text-[13px] text-text-2 tabular-nums">
-          <Bdi>{formatDateTime(row.createdAt, locale)}</Bdi>
+          <DateCell>{formatDateTime(row.createdAt, locale)}</DateCell>
         </span>
       ),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<readonly RowAction<RemoteDbAccessEntry>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDatabases.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Pencil className="size-3.5" />}
-            disabled={!canChange}
-            onClick={() => openEditDialog(row)}
-          >
-            {t('common.edit')}
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            leadingIcon={<Trash2 className="size-3.5" />}
-            disabled={!canChange}
-            onClick={() => setRemoveTarget(row)}
-          >
-            {t('common.delete')}
-          </Button>
-        </div>
+      id: 'edit',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Pencil className="size-3.5" />}
+          disabled={!canChange}
+          onClick={() => openEditDialog(row)}
+        >
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [canChange, locale, openEditDialog, t])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="danger"
+          size="sm"
+          leadingIcon={<Trash2 className="size-3.5" />}
+          disabled={!canChange}
+          onClick={() => setRemoveTarget(row)}
+        >
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ], [canChange, openEditDialog, t])
 
   return (
     <div className="space-y-6">
@@ -244,6 +247,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         <DataTable
           rows={entries}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.host}
           getRowLabel={row => row.host}
           searchPlaceholder={t('xpanelDatabases.common.searchHosts')}

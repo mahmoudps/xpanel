@@ -33,6 +33,7 @@ const SHARED = {
   scope: ['account', 'domain'], provider: ['cloudflare', 'local'], origin: ['upload', 'account'], comparator: ['over', 'under'],
   engine: ['mariadb', 'postgresql'], role: ['administrator', 'operator'], result: ['sent'], phase: ['verify'], runtime: ['php'],
   surface: ['xpanel', 'xwhm', 'xmail'], frequency: ['daily', 'weekly'], source: ['account', 'server'], kind: ['full'], mode: ['automatic'],
+  specialties: ['server', 'security', 'web', 'mail'],
 }
 function valuesOf(name, call) {
   const area = call.split('/').find(part => typeof labelsOfShell[part] === 'object')
@@ -40,7 +41,7 @@ function valuesOf(name, call) {
   if (labels && typeof labels === 'object') return Object.keys(labels)
   // The rules of the alert catalog are known by their own names.
   if (area === 'alerting' && name === 'id' && /rules$/.test(call)) return Object.keys(labelsOfShell.alerting.rule)
-  return SHARED[name]
+  return SHARED[name.replace(/\[\]$/, '')]
 }
 
 const LISTS = { long: 40, short: 2, empty: 0 }
@@ -54,8 +55,12 @@ const BOUNDED = {
   sections: 5, folders: 8, extensions: 24, agents: 3, protocols: 3, providers: 4, resolvers: 2, sources: 3,
   plugins: 5, ports: 5, cache: 2, runtimes: 3, excluded: 3, python: 5, writers: 1, options: 5, variables: 12, nodes: 4, stacks: 4, categories: 6, templates: 6, identities: 4,
 }
-// Replies whose lists the server itself keeps short.
-const SHORT_LISTS = [[/plugin/, 5], [/\/server\/support$/, 10], [/\/mail-log\/monitor/, 10]]
+// Lists the server itself keeps short, or that are short on every server: the call, how many, and which list if not all.
+const SHORT_LISTS = [
+  [/plugin/, 5], [/\/server\/support$/, 10], [/\/mail-log\/monitor/, 10], [/\/change-log$/, 10, 'entries'], [/\/isolation\/policy$/, 5], [/\/intrusion$/, 16, 'jails'],
+  [/\/(?:antivirus|virus-scan)$/, 10, 'scans'], [/\/web-stack$/, 3, 'profiles'], [/\/backups\/workspace/, 4, 'destinations'], [/\/host-tools\/swap$/, 2], [/\/account\/website-backups/, 10, 'backups'], [/\/server\/assistant$/, 1, 'allowList'],
+  [/\/transfers\/credentials$/, 3], [/\/backups\/workspace/, 3, 'profiles'],
+]
 // Real answers that name what else runs on this machine and change from run to run: the audit uses generated ones.
 const OF_THIS_MACHINE = /^\/api\/server\/(?:software\/|software-center$|updates\/|application-projects$|site-software|composer$|php\/|info$|support$|services|service-manager$|monitoring\/|server-observation\/|server-limits$|host-tools\/|tuning$)/
 const EXCEPTIONAL_LIST = /^(problems|issues|conflicts|warnings|errors|failures|missing|refus|blockers|gaps|duplicates|orphan|unsecured|unmapped|pending|locked|expected|removed|removals|announcements|skipped|disabledFeatures|disabledPages)/
@@ -130,7 +135,8 @@ function time(name, ctx) {
 const TEXT = [
   [/(Id|^id)$/, (n, c) => (n === 'id' && !c.depth ? c.param : null)
     ?? uuid(n === 'id' ? `${entity(c.list) || 'record'}:${c.path}` : `${n.slice(0, -2).replace(/^.*(?=(Domain|Account|Plan)$)/, '').toLowerCase()}:${1 + c.i % (c.mode === 'long' ? 20 : 1)}`)],
-  [/(At|Date|^at|^since|^until|^mtime|^time|^date|^created|^dtstart|^dtend|^expires|^notAfter|^notBefore|Seen|^lastUpdate|^oldest|^from[A-Z].*Time)$/, time],
+  [/^(day|bandwidthReliefDate|reliefThrough)$/, (n, c) => new Date(c.now - c.i * 86400_000).toISOString().slice(0, 10)],
+  [/(At|Date|^at|^since|^until|^mtime|^time|^date|^created|^dtstart|^dtend|^expires|^notAfter|^notBefore|deadline|Seen|^lastUpdate|^oldest|^from[A-Z].*Time)$/, time],
   [/^(en|ar)$/, (n, c) => pick(n === 'en' ? SENTENCES : ARABIC, c.i)],
   [/^siteType$/, (n, c) => pick(['php', 'static', 'node'], c.i)],
   [/^handler$/, () => 'fpm'],
@@ -138,7 +144,6 @@ const TEXT = [
   [/^(action|op|operation)$/, (n, c) => pick(['auth.login', 'handoff.issued', 'team.login', 'server.web_stack.applied', 'team.password_set'], c.i)],
   [/^target$/, (n, c) => domain(c.i)],
   [/month$/i, (n, c) => new Date(c.now - c.i * 30 * 86400_000).toISOString().slice(0, 7)],
-  [/^day$/, (n, c) => new Date(c.now - c.i * 86400_000).toISOString().slice(0, 10)],
   [/revision|checksum|sha256|digest|entryHash|prevHash|^hash|commit|^rev$|^head$/i, (n, c) => hash(`${n}:${c.path}`).slice(0, /commit|rev$|head/.test(n) ? 12 : 64)],
   [/fingerprint|^pin$/i, (n, c) => hash(c.path).slice(0, 40).toUpperCase().match(/../g).join(':')],
   [/publicKey|^key$/i, (n, c) => (n === 'key' && c.depth ? `${pick(['memory_limit', 'max_connections', 'upload_max_filesize', 'query_cache_size'], c.i)}${c.i > 3 ? `_${c.i}` : ''}` : `ssh-ed25519 ${hash(c.path)} admin@example.com`)],
@@ -162,7 +167,7 @@ const TEXT = [
   [/nativeName/i, (n, c) => pick(['English', 'Deutsch'], c.i)],
   [/color/i, () => '#1a51c2'],
   [/^country/i, (n, c) => pick(['DE', 'PS', 'JO', 'US', 'FR'], c.i)],
-  [/^(command|comm|args|sql|query|request|useLine)/i, (n, c) => (n === 'comm' ? pick(['php-fpm8.4', 'nginx', 'mariadbd'], c.i) : `/usr/bin/php8.4 /home/browserowner/${slug(c.i)}/artisan schedule:run`)],
+  [/^(command|comm$|args|sql|query|request|useLine)/i, (n, c) => (n === 'comm' ? pick(['php-fpm8.4', 'nginx', 'mariadbd'], c.i) : `/usr/bin/php8.4 /home/browserowner/${slug(c.i)}/artisan schedule:run`)],
   [/userAgent/i, (n, c) => pick(['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0', 'curl/8.17.0'], c.i)],
   [/^subject$|previewText|^question$/i, (n, c) => pick(SUBJECTS, c.i)],
   [/lines\[\]|^line$|^lastLine$/, (n, c) => `2026-12-21T08:${String(c.i % 60).padStart(2, '0')}:12Z host xpanel[${800 + c.i}]: request finished in ${c.i * 3 + 12} ms`],
@@ -248,7 +253,7 @@ function list(schema, real, name, ctx) {
   // Only the server knows the records of a list the schema leaves open.
   if (!schemaTypes(items).length || (record && !items.properties)) return kept
   if (items.examples) return ctx.mode === 'empty' ? kept : [...new Set([...kept, ...items.examples])]
-  const few = SHORT_LISTS.find(([call]) => call.test(ctx.call))?.[1] ?? Infinity
+  const few = SHORT_LISTS.find(([call, , only]) => call.test(ctx.call) && (!only || only === name))?.[1] ?? Infinity
   const values = record && items.properties?.id && valuesOf('id', ctx.call)
   // A record without a name is shown by its id: that one reads as a name.
   if (record && !Object.keys(items.properties ?? {}).some(key => /name|label|title|domain|address|email|path|subject|login|host|file/i.test(key))) ctx = { ...ctx, nameless: true }
@@ -275,6 +280,9 @@ function fill(schema, real, name, ctx) {
       if (absent && EXCEPTIONAL.test(key) && !schema.required?.includes(key)) continue
       out[key] = fill(field, out[key], key, { ...ctx, parent: name })
     }
+    // The total of a list counts its rows; a full page of a longer list counts the whole list.
+    const rows = Math.max(-1, ...Object.values(out).filter(value => Array.isArray(value) && value.some(isObject)).map(value => value.length))
+    if (!ctx.depth && !name && typeof out.total === 'number') out.total = rows < ctx.limit ? Math.max(rows, 0) : Math.max(rows, LISTS[ctx.mode])
     return out
   }
   if (types.includes('array')) {
@@ -319,5 +327,6 @@ export function completeReply(surface, url, real, { mode, now }) {
   const param = at < 0 ? null : decodeURIComponent(path.split('/')[at])
   const filled = fill(reply.schema, OF_THIS_MACHINE.test(path) ? undefined : real, '', { mode, now, limit, param, call: path, list: '', parent: '', i: 0, depth: 0, path: '' })
   const known = records('GET', path, filled, { mode, now })
-  return known ? { ...filled, ...known } : filled
+  // The fixture's own folder is not one an administrator knows.
+  return JSON.parse(JSON.stringify(known ? { ...filled, ...known } : filled).replace(/\/tmp\/xp-pw-\w+/g, '/var/lib/xpanel'))
 }

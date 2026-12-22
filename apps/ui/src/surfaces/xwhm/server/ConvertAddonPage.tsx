@@ -4,6 +4,7 @@ import {
   Bdi,
   Button,
   DataTable,
+  DateCell,
   ErrorState,
   Field,
   Input,
@@ -29,6 +30,7 @@ import {
 } from './shared.tsx'
 import { isUsername } from '../../../lib/form-rules.ts'
 import { translate } from '../../../lib/i18n.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 
 interface AddonCandidate {
@@ -136,8 +138,8 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
       title: translate(locale, 'xwhmServer.convertAddon.selectAddonDomainTarget'),
       blockedReason: data?.candidates.length ? undefined : translate(locale, 'xwhmServer.convertAddon.noAddonDomainsAvailable'),
       content: (
-        <div className="ds-form">
-          <Field label={translate(locale, 'xwhmServer.convertAddon.addonDomain')} required>
+        <div className="grid grid-cols-1 items-start gap-4 @min-[32rem]/wizard:grid-cols-2">
+          <Field className="@min-[32rem]/wizard:col-span-2" label={translate(locale, 'xwhmServer.convertAddon.addonDomain')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -199,7 +201,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
               title={translate(locale, 'xwhmServer.convertAddon.blockingConflictsDetected')}
             />
           )}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px]">
+          <div className="grid grid-cols-1 @min-[32rem]/wizard:grid-cols-3 gap-3 text-[13px]">
             <div className="rounded-control border border-line bg-subtle p-3">
               <div className="text-muted">{translate(locale, 'xwhmServer.convertAddon.movedDomains')}</div>
               <div className="text-[20px] font-bold tabular-nums">{formatCount(preview.plan.domains.length, locale)}</div>
@@ -252,13 +254,13 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={row.state === 'completed' ? 'ok' : 'info'} label={row.state ?? 'recorded'} />,
+      cell: row => <StatusBadge tone={row.state === 'completed' ? 'ok' : 'info'} label={stateLabel(locale, row.state ?? 'recorded')} />,
       mobileRole: 'metric',
     },
     {
       id: 'startedAt',
       header: translate(locale, 'xwhmServer.convertAddon.started'),
-      cell: row => <span data-ds-ts="true"><Bdi>{formatTimestamp(row.startedAt, locale)}</Bdi></span>,
+      cell: row => <DateCell>{formatTimestamp(row.startedAt, locale)}</DateCell>,
     },
   ], [locale, t])
 

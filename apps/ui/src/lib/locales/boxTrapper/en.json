@@ -4,6 +4,7 @@
   "senderRulesSaved": "Sender rules saved",
   "doneMessagesDoneFailedFailed": "{done} messages done, {failed} failed",
   "doneMessagesDone": "{done} messages done",
+  "leftNotConfirmed": "{left} were not confirmed as done.",
   "messageNoLongerHeld": "The message is no longer held.",
   "deliver": "Deliver",
   "deliverAllowSender": "Deliver and allow sender",

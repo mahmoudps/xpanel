@@ -181,6 +181,8 @@
   },
   "table": {
     "jumpToPage": "الانتقال إلى الصفحة",
+    "onlyFirstShown": "يظهر أول {count} فقط",
+    "olderLinesNotRead": "لم تُقرأ أسطر السجل الأقدم",
     "sortColumn": "ترتيب حسب",
     "ascending": "تصاعدي",
     "descending": "تنازلي",
@@ -904,7 +906,6 @@
       "colState": "الحالة",
       "colCount": "مرات الرصد",
       "colLastSeen": "آخر رصد",
-      "colActions": "الإجراءات",
       "acknowledge": "استلام",
       "resolve": "حلّ",
       "acknowledgedToast": "استُلم التنبيه",

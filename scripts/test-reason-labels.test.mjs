@@ -20,12 +20,19 @@ function rustSources(dir) {
   })
 }
 
-/** The codes written in a `reason` field, and those the `unavailable` and `unread` helpers put there. */
+/** The codes written in a `reason` field, and those the `unavailable`, `unread` and `blocked` helpers put there. */
 function reasonCodes(source) {
   const field = /"reason":\s*(?:(?:serde_json::)?json!\()?"([a-z0-9]+(?:[_-][a-z0-9]+)+)"/g
   const typed = /\breason:\s*Some\(\s*"([a-z0-9]+(?:[_-][a-z0-9]+)+)"/g
   const helper = /\b(?:unavailable|unread)\((?:[^()"]*,\s*)?"([a-z0-9]+(?:[_-][a-z0-9]+)+)"\)/g
-  return [field, typed, helper].flatMap(re => [...source.matchAll(re)].map(match => match[1]))
+  const refusal = /(?<!\.)\bblocked\(\s*"([a-z0-9]+(?:[_-][a-z0-9]+)+)"\s*\)/g
+  return [field, typed, helper, refusal].flatMap(re => [...source.matchAll(re)].map(match => match[1]))
+}
+
+/** The codes of `codes` that have no words in the locale. */
+function withoutWords(codes, locale) {
+  const words = { ...catalog('stateLabels', locale), ...catalog('containerReasons', locale) }
+  return [...new Set(codes)].filter(code => !words[code] && !words[code.replaceAll('-', '_')]).sort()
 }
 
 test('every reason code a reply carries has words in both languages', () => {
@@ -36,9 +43,29 @@ test('every reason code a reply carries has words in both languages', () => {
     .flatMap(file => reasonCodes(production(file))))
   assert.ok(codes.size > 40, `only ${codes.size} codes found: the pattern no longer reads the sources`)
   for (const locale of ['en', 'ar']) {
-    const words = { ...catalog('stateLabels', locale), ...catalog('containerReasons', locale) }
-    const missing = [...codes].filter(code => !words[code] && !words[code.replaceAll('-', '_')])
-    assert.deepEqual(missing.sort(), [], `add these to lib/locales/stateLabels/${locale}.json`)
+    assert.deepEqual(withoutWords(codes, locale), [], `add these to lib/locales/stateLabels/${locale}.json`)
+  }
+})
+
+// Modules that pass their codes on in other ways: each code they can send, by the form it is written in.
+const CODE = '"([a-z0-9]+(?:[_-][a-z0-9]+)+)"'
+const PASSED_ON = {
+  'mail_trace.rs': [CODE],
+  'host_packages.rs': [`Some\\(${CODE}\\.to_owned\\(\\)\\)`, `then\\(\\|\\| ${CODE}\\.to_owned\\(\\)\\)`],
+  'site_software.rs': [`bad\\(${CODE}\\)`, `Some\\(\\s*${CODE},?\\s*\\)`, `=> ${CODE}\\.to_owned\\(\\)`, `"reason", json!\\(${CODE}\\)`],
+  'dns_host.rs': [`drift\\.push\\(${CODE}\\)`, `"result": ${CODE}`],
+  'db_tuning.rs': [`^ {12}${CODE},$`, `else \\{ ${CODE} \\}`],
+}
+
+test('every code a report passes on has words in both languages', () => {
+  for (const [file, forms] of Object.entries(PASSED_ON)) {
+    const source = production(crate('xpanel-agent', file))
+    const codes = forms.flatMap((form) => {
+      const found = [...source.matchAll(new RegExp(form, 'gm'))].map(match => match[1])
+      assert.ok(found.length, `${file} no longer writes ${form}`)
+      return found
+    })
+    for (const locale of ['en', 'ar']) assert.deepEqual(withoutWords(codes, locale), [], `${file}: add these to lib/locales/stateLabels/${locale}.json`)
   }
 })
 

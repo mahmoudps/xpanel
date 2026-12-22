@@ -252,9 +252,9 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                       <a
                         href="/api/server/panel/developer/openapi"
                         download="xwhm-openapi.json"
-                        className="ds-btn ds-btn-secondary ds-btn-md"
+                        className="ds-btn ds-btn--secondary"
                       >
-                        <Download className="size-4 me-1.5" />
+                        <Download className="size-4" />
                         {translate(locale, 'xwhmServer.developerTools.openapi31Json')}
                       </a>
                     </CardFooter>

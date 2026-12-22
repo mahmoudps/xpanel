@@ -73,7 +73,7 @@ function Workers({ apache }: { apache: ApacheStatus }) {
         subtitle={t('xwhmMonitoring.webStatus.workerCounts', { busy: formatNumber(apache.busy, locale), idle: formatNumber(apache.idle, locale) })}
       />
       <CardBody className="space-y-4">
-        <svg aria-hidden="true" className="h-3 w-full rounded" viewBox={`0 0 ${apache.scoreboard.length} 1`} preserveAspectRatio="none">
+        <svg aria-hidden="true" className="h-3 w-full rounded rtl:-scale-x-100" viewBox={`0 0 ${apache.scoreboard.length} 1`} preserveAspectRatio="none">
           {segments.map(({ code, color, count, start }) => (
             <rect key={code} x={start} width={count} height="1" fill={`var(${color})`} />
           ))}
@@ -200,10 +200,18 @@ export default function WebStatusPage(props: WorkspacePageProps) {
   const snapshot = stale || error ? null : data
   const state = snapshot?.state === 'read' ? 'verified' : snapshot?.state === 'partial' ? 'host-gated' : 'unavailable'
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <PageHeader title={title} breadcrumbs={breadcrumbs}
-        statusPill={!loading && <LiveReadState state={state} />}
-        subtitle={snapshot && <>{t('xwhmMonitoring.webStatus.sampled')} <Bdi>{formatDateTime(snapshot.observedAt, locale)}</Bdi></>}
+        statusPill={!loading && (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <LiveReadState state={state} />
+            {snapshot && (
+              <span className="text-[13px] leading-(--ds-lh-13) text-text-2" data-ds-ts="true">
+                {t('xwhmMonitoring.webStatus.sampled')} <Bdi>{formatDateTime(snapshot.observedAt, locale)}</Bdi>
+              </span>
+            )}
+          </span>
+        )}
         primaryAction={{ label: t('common.refresh'), icon: <RefreshCw className="size-4" />, onClick: reload, disabled: loading }}
       />
       {loading ? <TableSkeleton /> : snapshot ? <WebStatusSnapshot snapshot={snapshot} /> :

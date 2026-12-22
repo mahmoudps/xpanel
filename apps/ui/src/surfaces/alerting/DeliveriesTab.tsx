@@ -1,4 +1,4 @@
-import { Bdi } from '../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../components/Bdi.tsx'
 import { DataTable, type DataTableColumn } from '../../components/DataTable.tsx'
 import { StatusBadge } from '../../components/StatusBadge.tsx'
 import { formatDateTime, formatNumber } from '../../lib/formatters.ts'
@@ -16,7 +16,7 @@ export function DeliveriesTab({ view }: { readonly view: DeliveriesView }) {
       header: t('alerting.deliveries.colAt'),
       mobileRole: 'secondary',
       sortValue: e => e.at,
-      cell: e => <Bdi>{formatDateTime(e.at, locale)}</Bdi>,
+      cell: e => <DateCell>{formatDateTime(e.at, locale)}</DateCell>,
     },
     {
       id: 'notice',
@@ -50,43 +50,42 @@ export function DeliveriesTab({ view }: { readonly view: DeliveriesView }) {
     {
       id: 'result',
       header: t('alerting.deliveries.colResult'),
-      align: 'end',
       mobileRole: 'metric',
       sortValue: e => e.result,
       cell: e => (
-        <div className="flex flex-col items-end gap-1">
-          <StatusBadge tone={resultTone[e.result]} label={t(`alerting.result.${e.result}`)} />
+        <div className="flex flex-col items-start gap-1">
+          <span className="flex flex-wrap items-center gap-2 text-sm text-muted">
+            <StatusBadge tone={resultTone[e.result]} label={t(`alerting.result.${e.result}`)} />
+            {e.attempt > 1 ? t('alerting.deliveries.attempt', { count: formatNumber(e.attempt, locale) }) : null}
+          </span>
           {e.error ? <span className="text-sm text-muted">{deliveryError(t, e.error, e.status)}</span> : null}
           {e.providerMessage ? <span className="text-sm text-muted">{t('alerting.deliveries.providerSaid')} <Bdi>{e.providerMessage}</Bdi></span> : null}
-          {e.attempt > 1 ? (
-            <span className="text-sm text-muted">{t('alerting.deliveries.attempt', { count: formatNumber(e.attempt, locale) })}</span>
-          ) : null}
         </div>
       ),
     },
   ]
 
   return (
-    <div className="flex flex-col gap-4">
-      <p className="text-sm text-muted">
-        {t('alerting.deliveries.queue', {
-          pending: formatNumber(view.pending, locale),
-          held: formatNumber(view.held, locale),
-        })}
-      </p>
-      <DataTable
-        rows={view.entries}
-        columns={columns}
-        getRowId={e => `${e.noticeId}:${e.channel}:${e.to ?? ''}:${e.at}:${e.attempt}`}
-        getRowLabel={e => ruleTitle(t, e.rule)}
-        searchable
-        searchPlaceholder={t('alerting.deliveries.search')}
-        searchMatcher={(e, q) => [ruleTitle(t, e.rule), e.channelName, e.to ?? '', e.result]
-          .some(s => s.toLowerCase().includes(q.toLowerCase()))}
-        scrollRegionLabel={t('alerting.tabs.deliveries')}
-        emptyTitle={t('alerting.deliveries.emptyTitle')}
-        emptyDescription={t('alerting.deliveries.emptyBody')}
-      />
-    </div>
+    <DataTable
+      rows={view.entries}
+      columns={columns}
+      getRowId={e => `${e.noticeId}:${e.channel}:${e.to ?? ''}:${e.at}:${e.attempt}`}
+      getRowLabel={e => ruleTitle(t, e.rule)}
+      searchable
+      searchPlaceholder={t('alerting.deliveries.search')}
+      searchMatcher={(e, q) => [ruleTitle(t, e.rule), e.channelName, e.to ?? '', e.result]
+        .some(s => s.toLowerCase().includes(q.toLowerCase()))}
+      toolbarExtra={(
+        <p className="text-sm text-muted">
+          {t('alerting.deliveries.queue', {
+            pending: formatNumber(view.pending, locale),
+            held: formatNumber(view.held, locale),
+          })}
+        </p>
+      )}
+      scrollRegionLabel={t('alerting.tabs.deliveries')}
+      emptyTitle={t('alerting.deliveries.emptyTitle')}
+      emptyDescription={t('alerting.deliveries.emptyBody')}
+    />
   )
 }

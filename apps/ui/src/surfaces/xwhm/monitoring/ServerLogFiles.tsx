@@ -37,7 +37,7 @@ interface RawLogs {
 
 /** The log files the web servers write, as they are on the disk. */
 export function RawLogFiles() {
-  const { locale, t } = useI18n()
+  const { locale } = useI18n()
   const [server, setServer] = useState('nginx')
   const path = `/api/server/logs/raw/${server}`
   const { data, error, reload } = useLiveResource(
@@ -65,20 +65,20 @@ export function RawLogFiles() {
         : translate(locale, 'xwhmMonitoring.serverLogFiles.webServerHasNoLog')}
       columns={[
         { id: 'name', header: translate(locale, 'xwhmMonitoring.serverLogFiles.file'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono text-text">{row.name}</Bdi> },
-        { id: 'size', header: translate(locale, 'xwhmMonitoring.common.size'), numeric: true, mobileRole: 'metric', sortValue: (row) => row.sizeBytes, cell: (row) => formatBytes(row.sizeBytes, locale) },
+        { id: 'size', header: translate(locale, 'xwhmMonitoring.common.size'), numeric: true, mobileRole: 'metric', sortValue: (row) => row.sizeBytes, cell: (row) => <Bdi>{formatBytes(row.sizeBytes, locale)}</Bdi> },
         { id: 'mtime', header: translate(locale, 'xwhmMonitoring.serverLogFiles.lastWritten'), mobileRole: 'secondary', sortValue: (row) => row.mtime ?? '', cell: (row) => <Bdi>{row.mtime ? formatDateTime(row.mtime, locale) : '—'}</Bdi> },
-        {
-          id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-          cell: (row) => row.downloadable
-            ? (
-                <a className="ds-btn ds-btn-secondary ds-btn-sm" href={`${path}/${encodeURIComponent(row.name)}`} download={row.name}>
-                  <Download className="size-4 me-1.5" />
-                  {translate(locale, 'xwhmMonitoring.serverLogFiles.download')}
-                </a>
-              )
-            : <span className="text-[12px] text-muted">{row.sizeBytes === 0 ? translate(locale, 'xwhmMonitoring.serverLogFiles.empty') : translate(locale, 'xwhmMonitoring.serverLogFiles.tooLargeDownload')}</span>,
-        },
       ]}
+      rowActions={[{
+        id: 'download',
+        action: (row) => row.downloadable
+          ? (
+              <a className="ds-btn ds-btn--secondary ds-btn--sm" href={`${path}/${encodeURIComponent(row.name)}`} download={row.name}>
+                <Download className="size-4" aria-hidden="true" />
+                {translate(locale, 'xwhmMonitoring.serverLogFiles.download')}
+              </a>
+            )
+          : <span className="text-[12px] text-muted">{row.sizeBytes === 0 ? translate(locale, 'xwhmMonitoring.serverLogFiles.empty') : translate(locale, 'xwhmMonitoring.serverLogFiles.tooLargeDownload')}</span>,
+      }]}
     />
   )
 }
@@ -199,7 +199,7 @@ export function LogCleanup() {
     setChosen([])
     pushToast({
       tone: answer.failed > 0 ? 'warn' : 'ok',
-      title: translate(locale, 'xwhmMonitoring.serverLogFiles.freedFreedbytes', { freedBytes: formatBytes(answer.freedBytes, locale) }),
+      title: translate(locale, 'xwhmMonitoring.serverLogFiles.freedFreedbytes', { freedBytes: `\u2068${formatBytes(answer.freedBytes, locale)}\u2069` }),
       description: answer.failed > 0
         ? translate(locale, 'xwhmMonitoring.serverLogFiles.notCleanedFailed', { failed: formatNumber(answer.failed, locale) })
         : undefined,
@@ -230,7 +230,7 @@ export function LogCleanup() {
               <span className="grid gap-1 min-w-0">
                 <span className="text-text">{label(row.id)}</span>
                 <span className="text-[13px] text-text-2 tabular-nums">
-                  {row.bytes === null ? translate(locale, 'xwhmMonitoring.serverLogFiles.sizeNotKnown') : formatBytes(row.bytes, locale)}
+                  {row.bytes === null ? translate(locale, 'xwhmMonitoring.serverLogFiles.sizeNotKnown') : <Bdi>{formatBytes(row.bytes, locale)}</Bdi>}
                   {row.files !== null && ` · ${translate(locale, 'xwhmMonitoring.serverLogFiles.filesFiles', { files: row.files })}`}
                 </span>
               </span>

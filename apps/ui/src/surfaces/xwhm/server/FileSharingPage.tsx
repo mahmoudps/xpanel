@@ -8,6 +8,7 @@ import {
   CardHeader,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Dialog,
   Drawer,
   ErrorState,
@@ -21,6 +22,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -205,7 +207,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
     {
       id: 'expiresAt',
       header: translate(locale, 'xwhmServer.fileSharing.expires'),
-      cell: row => <span data-ds-ts="true"><Bdi>{formatTimestamp(row.expiresAt, locale)}</Bdi></span>,
+      cell: row => <DateCell>{formatTimestamp(row.expiresAt, locale)}</DateCell>,
       sortValue: row => row.expiresAt,
       mobileRole: 'secondary',
     },
@@ -214,12 +216,12 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       header: t('common.status'),
       cell: row => <StatusBadge tone={row.state === 'active' ? 'ok' : 'neutral'} label={stateLabel(locale, row.state)} />,
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<ShareLinkRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'revoke',
+      action: row => (
         <Button
           variant="ghost"
           size="sm"
@@ -230,7 +232,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t])
+  ]
 
   const nfsColumns = useMemo<DataTableColumn<NfsShareConfig>[]>(() => [
     {
@@ -297,6 +299,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={linksData?.links ?? []}
                   columns={linkColumns}
+                  rowActions={rowActions}
                   getRowId={r => r.id}
                   getRowLabel={r => r.file}
                   searchMatcher={(r, q) => r.file.toLowerCase().includes(q) || r.username.toLowerCase().includes(q)}
@@ -311,7 +314,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
               content: nfsError ? (
                 <ErrorState message={nfsError} onRetry={() => void loadAll()} />
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   <Card>
                     <CardHeader
                       title={translate(locale, 'xwhmServer.fileSharing.hostNfsState')}
@@ -433,7 +436,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       >
         {createdSharePath && (
           <div className="rounded-control bg-subtle border border-line p-3 flex items-center justify-between gap-2">
-            <code dir="ltr" className="text-[12px] font-mono break-all text-text">{createdSharePath}</code>
+            <code dir="ltr" className="text-[12px] font-mono wrap-anywhere text-text">{createdSharePath}</code>
             <Button
               variant="secondary"
               size="sm"
