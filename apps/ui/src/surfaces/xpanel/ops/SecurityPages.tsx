@@ -1,9 +1,7 @@
 import {
-  Copy,
   KeyRound,
   Plus,
   RefreshCw,
-  Shield,
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
