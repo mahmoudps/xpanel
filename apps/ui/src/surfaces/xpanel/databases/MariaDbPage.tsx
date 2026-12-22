@@ -19,7 +19,7 @@ import { ActionMenu, type ActionMenuItem } from '../../../components/ActionMenu.
 import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
-import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Card } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -807,31 +807,25 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             </div>
           )}
 
-          <Card>
-            <CardHeader
-              title={t('xpanelDatabases.mariadb.connectionCard')}
-              actions={
-                <Button variant="secondary" size="sm" leadingIcon={<Copy className="size-3.5" />} onClick={() => { void handleCopySnippet() }}>
-                  {t('xpanelDatabases.mariadb.copySnippet')}
-                </Button>
-              }
-            />
-            <CardBody>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <div className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.mariadb.connectionHost')}</div>
-                  <div className="mt-1 font-mono text-[14px] leading-[22px] text-text">
-                    <Bdi>localhost:3306</Bdi>
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.mariadb.newNamePrefix')}</div>
-                  <div className="mt-1 font-mono text-[14px] leading-[22px] text-text">
-                    <Bdi>{username ? `${username}_` : '—'}</Bdi>
-                  </div>
-                </div>
+          <Card className="ds-card--row">
+            <h2 className="text-[20px] leading-(--ds-lh-20) font-semibold text-text">{t('xpanelDatabases.mariadb.connectionCard')}</h2>
+            <dl className="flex grow flex-wrap gap-x-6 gap-y-2">
+              <div>
+                <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.mariadb.connectionHost')}</dt>
+                <dd className="font-mono text-[14px] leading-[22px] text-text">
+                  <Bdi>localhost:3306</Bdi>
+                </dd>
               </div>
-            </CardBody>
+              <div>
+                <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.mariadb.newNamePrefix')}</dt>
+                <dd className="font-mono text-[14px] leading-[22px] text-text">
+                  <Bdi>{username ? `${username}_` : '—'}</Bdi>
+                </dd>
+              </div>
+            </dl>
+            <Button variant="secondary" size="sm" leadingIcon={<Copy className="size-3.5" />} onClick={() => { void handleCopySnippet() }}>
+              {t('xpanelDatabases.mariadb.copySnippet')}
+            </Button>
           </Card>
         </div>
       ),
