@@ -5,7 +5,7 @@ import { apiPost } from '../lib/api-client.ts'
 import { I18nProvider } from '../lib/i18n.tsx'
 import { BulkTtlCard } from '../surfaces/xwhm/mail/BulkTtlCard.tsx'
 import {
-  applyTtl, changeDomains, changing, checkDomains, checksToast, domainsToast, mailboxesToast, maintainMailboxes, previewTtl, ttlToast,
+  applyTtl, changeDomains, changing, checkDomains, checksToast, domainsToast, mailboxesToast, maintainMailboxes, previewTtl, readZoneReport, ttlToast,
 } from '../surfaces/xwhm/mail/bulk.ts'
 
 vi.mock('../lib/api-client.ts', async original => ({ ...await original<typeof import('../lib/api-client.ts')>(), apiPost: vi.fn() }))
@@ -95,6 +95,36 @@ describe('the check of many domains', () => {
     post.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('Time is up.'))
     const many = checksToast(await checkDomains(names(75, 'mail'), 50, () => {}), false, 'en')
     expect(many.description).toContain('mail59.example.com and 15 more')
+  })
+})
+
+describe('a report over every zone', () => {
+  const all = names(60, 'zone')
+  const page = async (at: number) => ({ zones: all.slice((at - 1) * 25, at * 25), total: all.length })
+
+  it('reads page after page and shows what has come so far', async () => {
+    const shown: number[] = []
+    let last: readonly string[] = []
+    await readZoneReport(page, ({ zones, total }) => {
+      expect(total).toBe(60)
+      shown.push(zones.length)
+      last = zones
+    })
+    expect(shown).toEqual([25, 50, 60])
+    expect(last).toEqual(all)
+  })
+
+  it('keeps the zones it read when a later page fails, and asks once for a server without zones', async () => {
+    const show = vi.fn()
+    const read = async (at: number) => {
+      if (at === 2) throw new Error('Time is up.')
+      return page(at)
+    }
+    await expect(readZoneReport(read, show)).rejects.toThrow('Time is up.')
+    expect(show.mock.lastCall).toEqual([{ zones: all.slice(0, 25), total: 60 }])
+    const none = vi.fn(async () => ({ zones: [], total: 0 }))
+    await readZoneReport(none, show)
+    expect(none).toHaveBeenCalledTimes(1)
   })
 })
 

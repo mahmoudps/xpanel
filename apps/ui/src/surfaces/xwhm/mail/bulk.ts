@@ -150,6 +150,27 @@ export function checkDomains(domains: readonly string[], perRequest: number, onR
   }))
 }
 
+export interface ZoneReport<Row> {
+  readonly zones: readonly Row[]
+  /** How many zones the server has: more than `zones` while the report is being read, or after a failed page. */
+  readonly total: number
+}
+
+/** Reads a report over every zone, one page after the other, and shows what has come so far. */
+export async function readZoneReport<Row>(
+  read: (page: number) => Promise<{ readonly zones: readonly Row[]; readonly total?: number }>,
+  show: (report: ZoneReport<Row>) => void,
+): Promise<void> {
+  let report: ZoneReport<Row> = { zones: [], total: 1 }
+  for (let page = 1; report.zones.length < report.total; page++) {
+    const { zones, total } = await read(page)
+    report = { zones: [...report.zones, ...zones], total: total ?? 0 }
+    show(report)
+    // An empty page adds nothing, so the next one would not end the run either.
+    if (zones.length === 0) return
+  }
+}
+
 /** How many names a message spells out; the table still shows the others as not checked. */
 const NAMES_IN_MESSAGE = 10
 
