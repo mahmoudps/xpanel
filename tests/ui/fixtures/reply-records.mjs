@@ -163,7 +163,7 @@ const channels = (_, { mode, now }) => ({
 })
 
 const FOLDERS = ['public_html', 'mail', 'logs', 'ssl', 'tmp', 'backups', 'northwind.example', 'staging.northwind.example']
-const FILES = ['index.php', '.htaccess', 'wp-config.php', 'robots.txt', 'favicon.ico', 'composer.json', 'style.css', 'app.js', 'catalogue-2026.pdf', 'logo.svg']
+const FILES = ['index.php', '.htaccess', 'wp-config.php', 'robots.txt', 'favicon.ico', 'composer.json', 'style.css', 'app.js', 'catalogue-2026.pdf', 'logo.svg', 'staging.northwind.example-backup-2026-12-20.tar.gz']
 /** The two readings of the account's files, which the pages ask for with a POST. */
 function accountFiles(body, { mode, now }) {
   if (body.op === 'list-trash') {
@@ -302,7 +302,14 @@ const mailServers = () => ({
   outgoing: [{ protocol: 'SMTP', port: 465, security: 'implicit-tls' }, { protocol: 'SMTP', port: 587, security: 'starttls' }],
 })
 
+const CONTACTS = [
+  ['Procurement lead', '+1 202 555 0142', 'Northwind Trading', ['Clients']], ['Owner', '+44 7700 900188', 'Olive Press', ['Clients', 'Suppliers']], ['', '', 'Blue Harbor Hotel', []],
+  ['Office manager', '+44 20 7946 0017', 'Cedar Clinic', ['Clients']], ['', '+1 202 555 0133', '', ['Family']], ['Lead designer', '+49 30 23125 014', 'Lumen Studio', ['Suppliers']],
+]
+const contacts = reply => ({ contacts: reply.contacts.map((item, i) => { const [title, phone, organization, groups] = pick(CONTACTS, i); return { ...item, title, phone, organization, groups, owner: i % 5 === 2 ? item.owner : reply.context.mailbox } }) })
+
 const RECORDS = [
+  ['GET', /^\/api\/webmail\/contacts$/, contacts],
   ['GET', /^\/api\/webmail\/folders$/, folderList],
   ['GET', /^\/api\/webmail\/disk-usage$/, mailUsage],
   ['GET', /^\/api\/webmail\/connect-devices$/, mailServers],
