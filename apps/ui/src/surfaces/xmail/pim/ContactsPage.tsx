@@ -30,6 +30,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import type { WorkspaceViewProps } from '../../WorkspaceView.tsx'
+import { endedEarly, sendEach } from '../bulk.ts'
 import { ContactDrawer } from './ContactDrawer.tsx'
 import { ContactShareDialog } from './ContactShareDialog.tsx'
 import {
@@ -342,8 +343,15 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       variant: 'danger',
       onAction: (selectedRows) => {
         const owned = selectedRows.filter(isOwnedContact)
-        if (owned.length === 0) return
-        setBulkDeleteRows(owned)
+        if (owned.length > 0) {
+          setBulkDeleteRows(owned)
+          return
+        }
+        pushToast({
+          title: t('xmailPim.contacts.bulkDeleteTitle'),
+          description: t('xmailPim.contacts.bulkDeleteBody', { count: formatNumber(0, locale) }),
+          tone: 'warn',
+        })
       },
     },
   ], [t, locale, pushToast, isOwnedContact])
@@ -606,15 +614,11 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
           confirmLabel={t('common.delete')}
           destructive
           onConfirm={async () => {
-            let deletedCount = 0
-            for (const item of bulkDeleteRows) {
-              await deleteContact(item.id, item.revision)
-              deletedCount++
-            }
-            pushToast({
-              title: t('xmailPim.contacts.bulkDeleted', { count: formatNumber(deletedCount, locale) }),
-              tone: 'ok',
-            })
+            const run = await sendEach(bulkDeleteRows, item => deleteContact(item.id, item.revision))
+            const counts = { done: formatNumber(run.done, locale), left: formatNumber(run.left.length, locale) }
+            pushToast(run.left.length > 0
+              ? endedEarly(run, t('states.actionFailed', { action: t('common.delete') }), t('xmailPim.contacts.bulkCounts', counts), locale)
+              : { title: t('xmailPim.contacts.bulkDeleted', { count: counts.done }), tone: 'ok' })
             setBulkDeleteRows(null)
             await loadDirectory()
           }}

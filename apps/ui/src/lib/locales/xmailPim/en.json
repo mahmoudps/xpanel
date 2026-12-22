@@ -126,6 +126,7 @@
     "created": "Contact saved.",
     "updated": "Contact updated.",
     "deleted": "Contact deleted.",
+    "bulkCounts": "Deleted: {done}. Not deleted or not confirmed: {left}.",
     "bulkDeleted": "Deleted {count} contact(s).",
     "deleteTitle": "Delete contact",
     "deleteBody": "The contact is deleted from your address book and from every connected device.",

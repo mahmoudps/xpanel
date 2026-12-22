@@ -83,6 +83,7 @@
   "moveSuccessTitle": "Message moved",
   "moveSuccessDesc": "Moved to {folder}.",
   "moveBulkSuccess": "Moved {count} messages to {folder}.",
+  "bulkCounts": "Done: {done}. Not done or not confirmed: {left}.",
   "trashBulkSuccess": "Deleted {count} messages.",
   "flagUpdated": "Message star updated.",
   "reportSuccessJunk": "Moved to Junk.",

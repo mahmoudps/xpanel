@@ -83,6 +83,7 @@
   "moveSuccessTitle": "تم نقل الرسالة",
   "moveSuccessDesc": "نُقلت إلى {folder}.",
   "moveBulkSuccess": "تم نقل {count} رسالة إلى {folder}.",
+  "bulkCounts": "المنجز: {done}. غير المنجز أو غير المؤكد: {left}.",
   "trashBulkSuccess": "تم حذف {count} رسالة.",
   "flagUpdated": "تم تحديث نجمة الرسالة.",
   "reportSuccessJunk": "نُقلت إلى البريد المزعج.",

@@ -44,6 +44,7 @@ import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { LiveRefreshController } from '../../../lib/live-refresh.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { liveWsClient } from '../../../lib/ws-client.ts'
+import { endedEarly, sendEach } from '../bulk.ts'
 import {
   formatMailBytes,
   formatMailCount,
@@ -77,6 +78,12 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 import './messages.ts'
+
+/** One message of a folder, safe against a mailbox whose numbers were given out anew. */
+interface MessageTarget {
+  readonly uid: number
+  readonly uidValidity: number
+}
 
 type MailListFilter = 'all' | 'unread' | 'starred' | 'attachments' | 'reports'
 
@@ -190,7 +197,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
   const [confirmPermanentDelete, setConfirmPermanentDelete] = useState<
     | { kind: 'single'; uid: number; uidValidity: number; subject: string }
-    | { kind: 'bulk'; targets: readonly { uid: number; uidValidity: number }[] }
+    | { kind: 'bulk'; targets: readonly MessageTarget[] }
     | { kind: 'empty'; folder: 'Trash' | 'Junk' }
     | null
   >(null)
@@ -689,33 +696,45 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     await handleMoveSingle(msg, 'Trash')
   }
 
-  const handleBulkMove = async (targetFolder: string) => {
-    if (actionBusy || uncertainOutcome || selectedUids.size === 0) return
+  /** The selected messages with the identity a change needs; says so and returns nothing when none has it. */
+  const selectedTargets = () => {
     const targets = messages
       .filter(m => selectedUids.has(m.uid) && m.uidValidityObserved && typeof m.uidValidity === 'number')
       .map(m => ({ uid: m.uid, uidValidity: m.uidValidity as number }))
-    if (targets.length === 0) {
-      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
-      return
-    }
+    if (targets.length === 0) pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
+    return targets
+  }
+
+  /** Changes one message after the other. When the run ends early, what is left stays selected and the notice counts it. */
+  const changeEach = async (
+    targets: readonly MessageTarget[],
+    action: string,
+    send: (target: MessageTarget) => Promise<unknown>,
+    done: string,
+  ) => {
+    const run = await sendEach(targets, send)
+    const early = run.left.length > 0
+    if (run.unconfirmed || isUncertainApiError(run.error)) setUncertainOutcome(true)
+    setSelectedUids(new Set(run.left.map(({ uid }) => uid)))
+    await Promise.all([loadMeta(), loadFolder(activeFolder, early ? 'refresh' : 'open')])
+    pushToast(early
+      ? endedEarly(run, t('states.actionFailed', { action }), translate(locale, 'xmailMail.bulkCounts', {
+          done: formatMailCount(run.done, locale), left: formatMailCount(run.left.length, locale),
+        }), locale)
+      : { title: done, tone: 'ok' })
+  }
+
+  const runBulk = async (action: string, send: (target: MessageTarget) => Promise<unknown>, done: (count: string) => string) => {
+    if (actionBusy || uncertainOutcome || selectedUids.size === 0) return
+    const targets = selectedTargets()
+    if (targets.length === 0) return
     setActionBusy(true)
     try {
-      for (const item of targets) {
-        await moveMessage(item.uid, activeFolder, targetFolder, item.uidValidity)
-      }
-      setSelectedUids(new Set())
-      await Promise.all([loadMeta(), loadFolder(activeFolder)])
-      pushToast({
-        title: translate(locale, 'xmailMail.moveBulkSuccess', {
-          count: formatMailCount(targets.length, locale),
-          folder: mailFolderLabel(targetFolder, locale),
-        }),
-        tone: 'ok',
-      })
+      await changeEach(targets, action, send, done(formatMailCount(targets.length, locale)))
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.actionFailed', { action: t('xmailMail.move') }),
+        title: t('states.actionFailed', { action }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -724,52 +743,28 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     }
   }
 
-  const handleBulkReportJunk = async () => {
-    if (actionBusy || uncertainOutcome || selectedUids.size === 0) return
-    const targets = messages
-      .filter(m => selectedUids.has(m.uid) && m.uidValidityObserved && typeof m.uidValidity === 'number')
-      .map(m => ({ uid: m.uid, uidValidity: m.uidValidity as number }))
-    if (targets.length === 0) {
-      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
-      return
-    }
+  const handleBulkMove = (targetFolder: string) => runBulk(
+    t('xmailMail.move'),
+    ({ uid, uidValidity }) => moveMessage(uid, activeFolder, targetFolder, uidValidity),
+    count => translate(locale, 'xmailMail.moveBulkSuccess', { count, folder: mailFolderLabel(targetFolder, locale) }),
+  )
+
+  const handleBulkReportJunk = () => {
     const destination: 'Junk' | 'INBOX' = activeFolder === 'Junk' ? 'INBOX' : 'Junk'
-    setActionBusy(true)
-    try {
-      for (const item of targets) {
-        await reportSpamOrHam(item.uid, activeFolder, destination, item.uidValidity)
-      }
-      setSelectedUids(new Set())
-      await Promise.all([loadMeta(), loadFolder(activeFolder)])
-      pushToast({
-        title: destination === 'Junk' ? translate(locale, 'xmailMail.reportSuccessJunk') : translate(locale, 'xmailMail.reportSuccessHam'),
-        tone: 'ok',
-      })
-    } catch (err) {
-      if (isUncertainApiError(err)) setUncertainOutcome(true)
-      pushToast({
-        title: t('states.actionFailed', { action: t(destination === 'Junk' ? 'xmailMail.markJunk' : 'xmailMail.notJunk') }),
-        description: err instanceof Error ? err.message : undefined,
-        tone: isUncertainApiError(err) ? 'warn' : 'bad',
-      })
-    } finally {
-      setActionBusy(false)
-    }
+    return runBulk(
+      t(destination === 'Junk' ? 'xmailMail.markJunk' : 'xmailMail.notJunk'),
+      ({ uid, uidValidity }) => reportSpamOrHam(uid, activeFolder, destination, uidValidity),
+      () => translate(locale, destination === 'Junk' ? 'xmailMail.reportSuccessJunk' : 'xmailMail.reportSuccessHam'),
+    )
   }
 
   const handleBulkDelete = () => {
-    const targets = messages
-      .filter(m => selectedUids.has(m.uid) && m.uidValidityObserved && typeof m.uidValidity === 'number')
-      .map(m => ({ uid: m.uid, uidValidity: m.uidValidity as number }))
-    if (targets.length === 0) {
-      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
+    if (activeFolder !== 'Trash') {
+      void handleBulkMove('Trash')
       return
     }
-    if (activeFolder === 'Trash') {
-      setConfirmPermanentDelete({ kind: 'bulk', targets })
-      return
-    }
-    void handleBulkMove('Trash')
+    const targets = selectedTargets()
+    if (targets.length > 0) setConfirmPermanentDelete({ kind: 'bulk', targets })
   }
 
   const handleConfirmAction = async () => {
@@ -781,17 +776,13 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         await Promise.all([loadMeta(), loadFolder(activeFolder)])
         pushToast({ title: translate(locale, 'xmailMail.trashBulkSuccess', { count: '1' }), tone: 'ok' })
       } else if (confirmPermanentDelete.kind === 'bulk') {
-        for (const item of confirmPermanentDelete.targets) {
-          await deleteMessage(item.uid, 'Trash', item.uidValidity)
-        }
-        setSelectedUids(new Set())
-        await Promise.all([loadMeta(), loadFolder(activeFolder)])
-        pushToast({
-          title: translate(locale, 'xmailMail.trashBulkSuccess', {
-            count: formatMailCount(confirmPermanentDelete.targets.length, locale),
-          }),
-          tone: 'ok',
-        })
+        const { targets } = confirmPermanentDelete
+        await changeEach(
+          targets,
+          t('xmailMail.deletePermanently'),
+          ({ uid, uidValidity }) => deleteMessage(uid, 'Trash', uidValidity),
+          translate(locale, 'xmailMail.trashBulkSuccess', { count: formatMailCount(targets.length, locale) }),
+        )
       } else {
         const deleted = await emptySpecialFolder(confirmPermanentDelete.folder)
         setSelectedUids(new Set())
