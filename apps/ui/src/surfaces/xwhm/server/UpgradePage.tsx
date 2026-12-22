@@ -40,7 +40,7 @@ import {
 } from './shared.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { ChangeLog, InstalledFiles } from './ReleaseReview.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
@@ -441,7 +441,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
           <span role="status" className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
             <StatusBadge tone={readiness.ready ? 'ok' : readiness.read ? 'bad' : 'warn'} label={readiness.label} />
             {readiness.reason && (
-              <span className="min-w-0 wrap-anywhere text-[13px] leading-(--ds-lh-13) text-text-2"><bdi>{readiness.reason}</bdi></span>
+              <span className="min-w-0 wrap-anywhere text-[13px] leading-(--ds-lh-13) text-text-2"><bdi>{reasonLabel(locale, readiness.reason)}</bdi></span>
             )}
           </span>
         )}
@@ -596,7 +596,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                         <p className="text-[13px] text-text-2">
                           {translate(locale, 'xwhmServer.upgrade.lastAutomaticRun')}{' '}
                           <Bdi>{formatTimestamp(updaterResult.at, locale)}</Bdi>: {updaterResultText(locale, updaterResult)}
-                          {updaterResult.reason ? <>. <Bdi>{updaterResult.reason}</Bdi></> : null}
+                          {updaterResult.reason ? <>. <bdi>{reasonLabel(locale, updaterResult.reason)}</bdi></> : null}
                         </p>
                       ) : null}
                     </CardBody>

@@ -55,7 +55,7 @@ import { TransferCleanup, cleanupIndices, type CleanupRow } from './TransferClea
 import { TransferMailRouting, type DomainMail } from './TransferMailRouting.tsx'
 import { TransferInbox } from './TransferInbox.tsx'
 import { AccountSignInDialog, TransferAccountSource, type AccountFetch, type SignIn } from './TransferAccountSource.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
@@ -869,7 +869,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       cell: item => (
         <div className="space-y-1">
           {settingStateBadge(item, locale)}
-          {item.reason && <div className="text-xs text-muted">{item.reason}</div>}
+          {item.reason && <div className="text-xs text-muted">{reasonLabel(locale, item.reason)}</div>}
         </div>
       ),
       sortValue: item => item.state,

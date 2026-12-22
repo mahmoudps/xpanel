@@ -538,7 +538,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                             <li key={`${item.dsn}-${idx}`} className="flex items-center justify-between gap-2">
                               <div className="flex min-w-0 items-baseline gap-x-2">
                                 <Bdi className="shrink-0">{item.dsn || '-'}</Bdi>
-                                {item.reason && <span className="text-muted text-[12px]">{item.reason}</span>}
+                                {item.reason && <span className="text-muted text-[12px]">{reasonLabel(locale, item.reason)}</span>}
                               </div>
                               <StatusBadge className="shrink-0" tone="warn" label={formatNumber(item.count, locale)} />
                             </li>
