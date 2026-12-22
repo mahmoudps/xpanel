@@ -1,10 +1,14 @@
 //! Routes alert changes to the channels of every recipient inside its permission boundary, holds
 //! what quiet hours or the hourly limit hold for one digest, and sends the outbox with retries on
-//! the backoff schedule. The log records each attempt with its real result.
+//! the backoff schedule. Due deliveries are taken under the alerting lock, sent without it, a few
+//! at a time, and their results recorded under it again, so a slow receiver holds up no route.
+//! The log records each attempt with its real result and the provider's own words.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use futures::stream::{self, StreamExt};
+use serde_json::Value;
 use time::{Duration, OffsetDateTime};
 use xpanel_core::Locale;
 use xpanel_state::monitoring_alerts::{Channel, ChannelKind, Severity, in_quiet_window};
@@ -20,6 +24,32 @@ use crate::server_health::iso_millis;
 
 /// Deliveries attempted in one pass.
 pub const SENDS_PER_PASS: usize = 20;
+/// Sends in flight at once: the five numbers of an SMS channel go together.
+pub const SENDS_AT_ONCE: usize = 5;
+/// How long a taken delivery stays out of other passes while it is sent; after a crash it is due
+/// again then, so it is retried instead of lost.
+const LEASE_SECS: i64 = 300;
+/// Characters of a provider's answer the log keeps.
+const PROVIDER_MESSAGE_CHARS: usize = 200;
+
+/// How an attempt ended beyond its result: the HTTP status when one came back and, for anything
+/// not sent, a stable code and the provider's own words.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Outcome {
+    pub error: Option<&'static str>,
+    pub status: Option<u16>,
+    pub message: Option<String>,
+}
+
+impl From<SendError> for Outcome {
+    fn from((code, status): SendError) -> Self {
+        Self {
+            error: Some(code),
+            status,
+            message: None,
+        }
+    }
+}
 
 /// The owners' settings, read once per pass; an owner whose files cannot be read has none.
 pub struct Owners<'a> {
@@ -91,7 +121,7 @@ fn entry(
     to: Option<String>,
     result: DeliveryResult,
     attempt: u32,
-    (error, status): (Option<&'static str>, Option<u16>),
+    outcome: Outcome,
 ) -> LogEntry {
     LogEntry {
         at: at.to_owned(),
@@ -107,13 +137,15 @@ fn entry(
         to,
         result,
         attempt,
-        error: error.map(str::to_owned),
-        status,
+        error: outcome.error.map(str::to_owned),
+        status: outcome.status,
+        provider_message: outcome.message,
     }
 }
 
 impl DeliveryFile {
-    fn record(&mut self, mut added: Vec<LogEntry>) {
+    /// Adds entries to the log, newest first, within `LOG_KEPT`.
+    pub(crate) fn record(&mut self, mut added: Vec<LogEntry>) {
         added.reverse();
         added.append(&mut self.log);
         added.truncate(LOG_KEPT);
@@ -203,7 +235,7 @@ pub fn route(
                             None,
                             DeliveryResult::Held,
                             0,
-                            (Some(why), None),
+                            (why, None).into(),
                         ));
                     }
                     None => d.enqueue(&notice, &owner_key, ch, &at),
@@ -254,141 +286,234 @@ pub fn flush_held(d: &mut DeliveryFile, owners: &mut Owners<'_>, now: OffsetDate
     }
 }
 
-/// Sends what one delivery sends; mail through the transport, HTTPS by POST. Only a 2xx answer,
-/// or mail the local MTA accepted, is sent.
-pub async fn send<T: AlertTransport>(t: &T, req: Request) -> Result<Option<u16>, SendError> {
+/// The provider's own words about a refused message, for the log: the error text of a JSON
+/// answer (Telegram's `description`, Twilio's and Discord's `message`) or a short plain-text answer
+/// (Slack), on one line of at most `PROVIDER_MESSAGE_CHARS`, with the channel's secret masked. An
+/// HTML page or a JSON answer without such a field gives nothing.
+pub fn provider_message(body: &str, secret: Option<&str>) -> Option<String> {
+    let raw = match serde_json::from_str::<Value>(body) {
+        Ok(v) => ["description", "message", "error_description", "error"]
+            .into_iter()
+            .find_map(|k| v[k].as_str().or_else(|| v[k]["message"].as_str()))
+            .or_else(|| v.as_str())?
+            .to_owned(),
+        Err(_) if body.trim_start().starts_with('<') => return None,
+        Err(_) => body.to_owned(),
+    };
+    let mut text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(secret) = secret.filter(|s| s.len() >= 4) {
+        text = text.replace(secret, "[hidden]");
+    }
+    text.retain(|c| !c.is_control());
+    if text.is_empty() {
+        return None;
+    }
+    let mut out: String = text.chars().take(PROVIDER_MESSAGE_CHARS).collect();
+    if out.len() < text.len() {
+        out.push('…');
+    }
+    Some(out)
+}
+
+/// Sends one request: mail through the transport, HTTPS by POST. Only a 2xx answer, or mail the
+/// local MTA accepted, is sent; a refusal keeps the provider's own words.
+pub async fn send<T: AlertTransport>(
+    t: &T,
+    req: &Request,
+    secret: Option<&str>,
+) -> Result<Option<u16>, Outcome> {
     match req {
-        Request::Email { to, subject, text } => {
-            t.email(&[to], &subject, &text).await.map(|()| None)
-        }
+        Request::Email { to, subject, text } => t
+            .email(to, subject, text)
+            .await
+            .map(|()| None)
+            .map_err(Outcome::from),
         Request::Post { url, body, headers } => {
-            let status = t.post(&url, &body, &headers).await?;
+            let (status, answer) = t.post(url, body, headers).await?;
             if (200..300).contains(&status) {
                 Ok(Some(status))
             } else {
-                Err(("rejected_status", Some(status)))
+                Err(Outcome {
+                    error: Some("rejected_status"),
+                    status: Some(status),
+                    message: provider_message(&answer, secret),
+                })
             }
         }
     }
 }
 
-/// Attempts each due delivery once, at most `SENDS_PER_PASS`; a failure retries on the backoff
-/// schedule until `MAX_ATTEMPTS`, then gives up. A channel that was removed, turned off or lacks
-/// its secret is logged as not configured.
-pub async fn deliver<T: AlertTransport>(
+/// A refusal a retry cannot change: a malformed request, wrong credentials, a receiver that does
+/// not exist or an address the mail server will not take. A rate limit (429), a server error and
+/// a network failure are retried.
+fn permanent(o: &Outcome) -> bool {
+    matches!(o.status, Some(400 | 401 | 403 | 404 | 410 | 422))
+        || o.error == Some("invalid_address")
+}
+
+/// One due delivery taken from the outbox, with the request it sends.
+pub struct Job {
+    item: Outgoing,
+    channel: Channel,
+    request: Request,
+    secret: Option<String>,
+}
+
+/// What one taken delivery did.
+pub type Done = (Job, Result<Option<u16>, Outcome>);
+
+fn same(a: &Outgoing, b: &Outgoing) -> bool {
+    a.notice.id == b.notice.id && a.owner == b.owner && a.channel == b.channel && a.to == b.to
+}
+
+/// Takes the due deliveries, at most `SENDS_PER_PASS`, and builds their requests. A taken delivery
+/// stays in the outbox, out of other passes for `LEASE_SECS`, until its result is recorded. One
+/// whose channel was removed, turned off or lacks its secret is logged as not configured.
+pub fn take_due(
     d: &mut DeliveryFile,
     owners: &mut Owners<'_>,
-    t: &T,
     server: &str,
     locale: Locale,
     now: OffsetDateTime,
-) {
+) -> Vec<Job> {
     let at = iso_millis(now);
+    let lease = iso_millis(now + Duration::seconds(LEASE_SECS));
     let mut added = Vec::new();
-    let mut queue = std::mem::take(&mut d.outbox);
-    while queue.len() > OUTBOX_KEPT {
-        let o = queue.remove(0);
-        added.push(entry(
-            &at,
-            &o.notice,
-            &o.owner,
-            None,
-            &o.channel,
-            o.to.clone(),
-            DeliveryResult::GaveUp,
-            o.attempts,
-            (Some("outbox_full"), None),
-        ));
-    }
-    let mut budget = SENDS_PER_PASS;
-    for o in queue {
+    let mut jobs = Vec::new();
+    let queue = std::mem::take(&mut d.outbox);
+    let excess = queue.len().saturating_sub(OUTBOX_KEPT);
+    for (i, mut o) in queue.into_iter().enumerate() {
+        if i < excess {
+            added.push(entry(
+                &at,
+                &o.notice,
+                &o.owner,
+                None,
+                &o.channel,
+                o.to.clone(),
+                DeliveryResult::GaveUp,
+                o.attempts,
+                ("outbox_full", None).into(),
+            ));
+            continue;
+        }
         let due = at_of(&o.next_at).is_none_or(|t| t <= now);
-        if !due || budget == 0 {
+        if !due || jobs.len() == SENDS_PER_PASS {
             d.outbox.push(o);
             continue;
         }
         let settings = Owner::from_key(&o.owner).map(|owner| owners.get(&owner).clone());
         let ch = settings
             .as_ref()
-            .and_then(|s| s.channels.iter().find(|c| c.id == o.channel));
-        let reason = match ch {
-            None => Some("channel_removed"),
-            Some(c) if !c.enabled => Some("channel_off"),
-            _ => None,
-        };
+            .and_then(|s| s.channels.iter().find(|c| c.id == o.channel))
+            .cloned();
         let secret = settings
             .as_ref()
             .and_then(|s| s.secrets.get(&o.channel))
-            .map(|s| s.value.as_str());
-        let built = ch.map(|c| {
-            request(
+            .map(|s| s.value.clone());
+        let built = match &ch {
+            None => Err(("channel_removed", None)),
+            Some(c) if !c.enabled => Err(("channel_off", None)),
+            Some(c) => request(
                 &c.kind,
-                secret,
+                secret.as_deref(),
                 o.to.as_deref(),
                 &o.notice,
                 server,
                 locale,
                 now,
-            )
-        });
-        let req = match (reason, built) {
-            (Some(why), _) => Err((why, None)),
-            (None, Some(Ok(req))) => Ok(req),
-            (None, Some(Err(e))) => Err(e),
-            (None, None) => Err(("channel_removed", None)),
+            ),
         };
-        let req = match req {
-            Ok(req) => req,
-            Err(e) => {
-                added.push(entry(
-                    &at,
-                    &o.notice,
-                    &o.owner,
-                    ch,
-                    &o.channel,
-                    o.to.clone(),
-                    DeliveryResult::NotConfigured,
-                    o.attempts,
-                    (Some(e.0), e.1),
-                ));
-                continue;
+        match (built, ch) {
+            (Ok(request), Some(channel)) => {
+                jobs.push(Job {
+                    item: o.clone(),
+                    channel,
+                    request,
+                    secret,
+                });
+                o.next_at = lease.clone();
+                d.outbox.push(o);
             }
-        };
-        budget -= 1;
+            (built, ch) => added.push(entry(
+                &at,
+                &o.notice,
+                &o.owner,
+                ch.as_ref(),
+                &o.channel,
+                o.to.clone(),
+                DeliveryResult::NotConfigured,
+                o.attempts,
+                built.err().unwrap_or(("channel_removed", None)).into(),
+            )),
+        }
+    }
+    d.record(added);
+    jobs
+}
+
+/// Sends the taken deliveries, `SENDS_AT_ONCE` at a time; called without the alerting lock.
+pub async fn send_jobs<T: AlertTransport>(t: &T, jobs: Vec<Job>) -> Vec<Done> {
+    stream::iter(jobs)
+        .map(|job| async move {
+            let res = send(t, &job.request, job.secret.as_deref()).await;
+            (job, res)
+        })
+        .buffered(SENDS_AT_ONCE)
+        .collect()
+        .await
+}
+
+/// Records what the sends did: a sent or given-up delivery leaves the outbox, a failure waits
+/// there on the backoff schedule until `MAX_ATTEMPTS`. A permanent refusal gives up at once.
+pub fn record_results(d: &mut DeliveryFile, done: Vec<Done>, now: OffsetDateTime) {
+    let at = iso_millis(now);
+    let mut added = Vec::new();
+    for (job, res) in done {
+        let o = job.item;
         let attempt = o.attempts + 1;
-        let (result, outcome) = match send(t, req).await {
-            Ok(status) => (DeliveryResult::Sent, (None, status)),
-            Err(e) if attempt >= MAX_ATTEMPTS => (DeliveryResult::GaveUp, (Some(e.0), e.1)),
-            Err(e) => (DeliveryResult::Failed, (Some(e.0), e.1)),
+        let queued = d.outbox.iter().position(|q| same(q, &o));
+        let (result, outcome) = match res {
+            Ok(status) => (
+                DeliveryResult::Sent,
+                Outcome {
+                    status,
+                    ..Outcome::default()
+                },
+            ),
+            // A delivery no longer queued (the outbox overflowed meanwhile) is not retried.
+            Err(e) if attempt >= MAX_ATTEMPTS || permanent(&e) || queued.is_none() => {
+                (DeliveryResult::GaveUp, e)
+            }
+            Err(e) => (DeliveryResult::Failed, e),
         };
+        if let Some(i) = queued {
+            if result == DeliveryResult::Failed {
+                d.outbox[i].attempts = attempt;
+                d.outbox[i].next_at =
+                    iso_millis(now + Duration::seconds(BACKOFF_SECS[attempt as usize]));
+            } else {
+                d.outbox.remove(i);
+            }
+        }
         added.push(entry(
             &at,
             &o.notice,
             &o.owner,
-            ch,
+            Some(&job.channel),
             &o.channel,
-            o.to.clone(),
+            o.to,
             result,
             attempt,
             outcome,
         ));
-        if result == DeliveryResult::Failed {
-            let next = now + Duration::seconds(BACKOFF_SECS[attempt as usize]);
-            d.outbox.push(Outgoing {
-                attempts: attempt,
-                next_at: iso_millis(next),
-                ..o
-            });
-        }
     }
     d.record(added);
 }
 
 /// One test message to every recipient of a channel, now, whatever quiet hours or the hourly
-/// limit say; each recipient's result is logged and returned.
-#[allow(clippy::too_many_arguments)]
+/// limit say, `SENDS_AT_ONCE` at a time; each recipient's result, for the caller to log.
 pub async fn send_test<T: AlertTransport>(
-    d: &mut DeliveryFile,
     owner: &Owner,
     settings: &OwnerSettings,
     channel: &Channel,
@@ -398,44 +523,54 @@ pub async fn send_test<T: AlertTransport>(
     now: OffsetDateTime,
 ) -> Vec<LogEntry> {
     let at = iso_millis(now);
+    let owner_key = owner.key();
     let notice = Notice {
-        id: notice_id(&["test", &owner.key(), &channel.id, &at]),
+        id: notice_id(&["test", &owner_key, &channel.id, &at]),
         kind: NoticeKind::Test,
         at: at.clone(),
         alerts: vec![],
     };
     let secret = settings.secrets.get(&channel.id).map(|s| s.value.as_str());
-    let mut out = Vec::new();
-    for to in recipients_of(&channel.kind) {
-        let (result, outcome) = match request(
-            &channel.kind,
-            secret,
-            to.as_deref(),
-            &notice,
-            server,
-            locale,
-            now,
-        ) {
-            Err(e) => (DeliveryResult::NotConfigured, (Some(e.0), e.1)),
-            Ok(req) => match send(t, req).await {
-                Ok(status) => (DeliveryResult::Sent, (None, status)),
-                Err(e) => (DeliveryResult::Failed, (Some(e.0), e.1)),
-            },
-        };
-        out.push(entry(
-            &at,
-            &notice,
-            &owner.key(),
-            Some(channel),
-            &channel.id,
-            to,
-            result,
-            1,
-            outcome,
-        ));
-    }
-    d.record(out.clone());
-    out
+    let (notice, at, owner_key) = (&notice, &at, &owner_key);
+    stream::iter(recipients_of(&channel.kind))
+        .map(|to| async move {
+            let built = request(
+                &channel.kind,
+                secret,
+                to.as_deref(),
+                notice,
+                server,
+                locale,
+                now,
+            );
+            let (result, outcome) = match built {
+                Err(e) => (DeliveryResult::NotConfigured, e.into()),
+                Ok(req) => match send(t, &req, secret).await {
+                    Ok(status) => (
+                        DeliveryResult::Sent,
+                        Outcome {
+                            status,
+                            ..Outcome::default()
+                        },
+                    ),
+                    Err(e) => (DeliveryResult::Failed, e),
+                },
+            };
+            entry(
+                at,
+                notice,
+                owner_key,
+                Some(channel),
+                &channel.id,
+                to,
+                result,
+                1,
+                outcome,
+            )
+        })
+        .buffered(SENDS_AT_ONCE)
+        .collect()
+        .await
 }
 
 #[cfg(test)]
@@ -447,27 +582,68 @@ mod tests {
     use xpanel_state::monitoring_alerts::{Category, Policy, QuietHours, Secret};
 
     #[derive(Default)]
-    pub(crate) struct Fake {
-        pub posts: Mutex<Vec<String>>,
-        pub mails: Mutex<Vec<String>>,
-        pub status: Mutex<Option<u16>>,
+    struct Fake {
+        posts: Mutex<Vec<String>>,
+        mails: Mutex<Vec<String>>,
+        /// The status every post answers with; `None` times out.
+        status: Mutex<Option<u16>>,
+        /// The body every post answers with.
+        answer: Mutex<String>,
+        /// Addresses the local MTA refuses.
+        refused: Vec<String>,
     }
 
     impl AlertTransport for Fake {
-        async fn email(&self, to: &[String], subject: &str, _: &str) -> Result<(), SendError> {
-            self.mails
-                .lock()
-                .unwrap()
-                .push(format!("{} {subject}", to.join(",")));
+        async fn email(&self, to: &str, subject: &str, _: &str) -> Result<(), SendError> {
+            if self.refused.iter().any(|r| r == to) {
+                return Err(("mail_refused", None));
+            }
+            self.mails.lock().unwrap().push(format!("{to} {subject}"));
             Ok(())
         }
-        async fn post(&self, url: &str, _: &str, _: &[(String, String)]) -> Result<u16, SendError> {
+        async fn post(
+            &self,
+            url: &str,
+            _: &str,
+            _: &[(String, String)],
+        ) -> Result<(u16, String), SendError> {
             self.posts.lock().unwrap().push(url.to_owned());
-            match *self.status.lock().unwrap() {
-                Some(s) => Ok(s),
+            let status = *self.status.lock().unwrap();
+            match status {
+                Some(s) => Ok((s, self.answer.lock().unwrap().clone())),
                 None => Err(("timed_out", None)),
             }
         }
+    }
+
+    /// A receiver that answers only when the test lets it.
+    #[derive(Default)]
+    struct Slow {
+        started: tokio::sync::Notify,
+        answer: tokio::sync::Notify,
+    }
+
+    impl AlertTransport for Slow {
+        async fn email(&self, _: &str, _: &str, _: &str) -> Result<(), SendError> {
+            Err(("mail_refused", None))
+        }
+        async fn post(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[(String, String)],
+        ) -> Result<(u16, String), SendError> {
+            self.started.notify_one();
+            self.answer.notified().await;
+            Ok((200, String::new()))
+        }
+    }
+
+    /// One delivery pass on `d`: take, send and record.
+    async fn deliver(d: &mut DeliveryFile, owners: &mut Owners<'_>, t: &Fake, now: OffsetDateTime) {
+        let jobs = take_due(d, owners, "h", Locale::En, now);
+        let done = send_jobs(t, jobs).await;
+        record_results(d, done, now);
     }
 
     fn channel(id: &str, kind: ChannelKind, escalation: bool, accounts: bool) -> Channel {
@@ -595,7 +771,7 @@ mod tests {
 
         let fake = Fake::default();
         *fake.status.lock().unwrap() = Some(204);
-        deliver(&mut d, &mut owners, &fake, "h", Locale::En, now).await;
+        deliver(&mut d, &mut owners, &fake, now).await;
         assert!(d.outbox.is_empty());
         assert_eq!(fake.posts.lock().unwrap().len(), 4);
         assert!(
@@ -626,7 +802,7 @@ mod tests {
         );
         let fake = Fake::default();
         for _ in 0..MAX_ATTEMPTS {
-            deliver(&mut d, &mut owners, &fake, "h", Locale::En, now).await;
+            deliver(&mut d, &mut owners, &fake, now).await;
             now += Duration::hours(1);
         }
         let results: Vec<_> = d.log.iter().rev().map(|e| e.result).collect();
@@ -718,13 +894,12 @@ mod tests {
             now,
         );
         let fake = Fake::default();
-        deliver(&mut d, &mut owners, &fake, "h", Locale::En, now).await;
+        deliver(&mut d, &mut owners, &fake, now).await;
         assert_eq!(d.log[0].result, DeliveryResult::NotConfigured);
         assert_eq!(d.log[0].error.as_deref(), Some("secret_missing"));
         assert!(fake.posts.lock().unwrap().is_empty());
         let settings = owners.get(&Owner::Server).clone();
         let tested = send_test(
-            &mut d,
             &Owner::Server,
             &settings,
             &settings.channels[0],
@@ -735,5 +910,166 @@ mod tests {
         )
         .await;
         assert_eq!(tested[0].result, DeliveryResult::NotConfigured);
+    }
+
+    #[tokio::test]
+    async fn a_slow_receiver_does_not_hold_the_alerting_lock() {
+        let root = crate::test_dir::TestDir::new("xpanel-alert-unlocked");
+        write_channels(
+            &root,
+            &Owner::Server,
+            &[channel("s1", hook("https://s.example.com/"), false, false)],
+        )
+        .unwrap();
+        secret(&root, &Owner::Server, &["s1"]);
+        let mut owners = Owners::new(&root, BTreeMap::new());
+        let mut d = DeliveryFile::default();
+        let now = datetime!(2026-12-21 10:00 UTC);
+        route(
+            &mut d,
+            &[change(NoticeKind::Fired, alert(false, Severity::Warning))],
+            &mut owners,
+            now,
+        );
+        let jobs = take_due(&mut d, &mut owners, "h", Locale::En, now);
+        assert_eq!(
+            d.outbox.len(),
+            1,
+            "a taken delivery stays queued until recorded"
+        );
+        assert!(take_due(&mut d, &mut owners, "h", Locale::En, now).is_empty());
+        super::super::model::write_deliveries(&root, &d).unwrap();
+        let slow = Slow::default();
+        let pipeline = super::super::pipeline::send_and_record(&root, jobs, &slow, now);
+        // A route that needs the lock while the receiver has not answered yet.
+        let route = async {
+            slow.started.notified().await;
+            let lock = super::super::pipeline::ALERTING_LOCK.lock();
+            let free = tokio::time::timeout(std::time::Duration::from_secs(5), lock)
+                .await
+                .is_ok();
+            slow.answer.notify_one();
+            free
+        };
+        let (recorded, free) = tokio::join!(pipeline, route);
+        recorded.unwrap();
+        assert!(free, "the lock is free while a receiver answers");
+        let saved = super::super::model::read_deliveries(&root).unwrap();
+        assert!(saved.outbox.is_empty());
+        assert_eq!(saved.log[0].result, DeliveryResult::Sent);
+    }
+
+    #[tokio::test]
+    async fn a_permanent_refusal_gives_up_at_once_with_the_providers_words() {
+        let root = crate::test_dir::TestDir::new("xpanel-alert-permanent");
+        let telegram = ChannelKind::Telegram {
+            chat_id: "-100".into(),
+        };
+        write_channels(
+            &root,
+            &Owner::Server,
+            &[channel("t1", telegram, false, false)],
+        )
+        .unwrap();
+        secret(&root, &Owner::Server, &["t1"]);
+        let mut owners = Owners::new(&root, BTreeMap::new());
+        let now = datetime!(2026-12-21 10:00 UTC);
+        let fired = [change(NoticeKind::Fired, alert(false, Severity::Warning))];
+        let fake = Fake::default();
+        *fake.answer.lock().unwrap() =
+            r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}"#.into();
+        for (status, result, queued) in [
+            (400, DeliveryResult::GaveUp, 0),
+            (404, DeliveryResult::GaveUp, 0),
+            (429, DeliveryResult::Failed, 1),
+            (503, DeliveryResult::Failed, 1),
+        ] {
+            let mut d = DeliveryFile::default();
+            route(&mut d, &fired, &mut owners, now);
+            *fake.status.lock().unwrap() = Some(status);
+            deliver(&mut d, &mut owners, &fake, now).await;
+            let e = &d.log[0];
+            assert_eq!((e.result, e.status), (result, Some(status)));
+            assert_eq!(e.error.as_deref(), Some("rejected_status"));
+            assert_eq!(
+                e.provider_message.as_deref(),
+                Some("Bad Request: chat not found")
+            );
+            assert_eq!(d.outbox.len(), queued, "{status}");
+        }
+    }
+
+    #[test]
+    fn provider_words_are_one_short_line_without_the_secret() {
+        let say = |body: &str| provider_message(body, None);
+        assert_eq!(
+            say(r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}"#)
+                .as_deref(),
+            Some("Bad Request: chat not found")
+        );
+        assert_eq!(
+            say(r#"{"code":21211,"message":"The 'To' number is not valid.","status":400}"#)
+                .as_deref(),
+            Some("The 'To' number is not valid.")
+        );
+        assert_eq!(say("invalid_token\n").as_deref(), Some("invalid_token"));
+        assert_eq!(
+            say(r#"{"error":{"message":"bad key"}}"#).as_deref(),
+            Some("bad key")
+        );
+        assert_eq!(say("a\u{7}b\r\n\tc").as_deref(), Some("ab c"));
+        for nothing in [
+            "<html><body>502</body></html>",
+            r#"{"ok":false}"#,
+            "",
+            " \n",
+        ] {
+            assert_eq!(say(nothing), None, "{nothing}");
+        }
+        assert_eq!(
+            provider_message("token tok_SECRET1 is bad", Some("tok_SECRET1")).as_deref(),
+            Some("token [hidden] is bad")
+        );
+        let long = say(&"x".repeat(500)).unwrap();
+        assert_eq!(long.chars().count(), PROVIDER_MESSAGE_CHARS + 1);
+        assert!(long.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn each_mail_recipient_reports_its_own_result() {
+        let email = ChannelKind::Email {
+            addresses: vec!["a@example.com".into(), "b@example.com".into()],
+        };
+        let mut settings = OwnerSettings::default();
+        settings.channels.push(channel("m1", email, false, false));
+        let fake = Fake {
+            refused: vec!["b@example.com".into()],
+            ..Fake::default()
+        };
+        let tested = send_test(
+            &Owner::Server,
+            &settings,
+            &settings.channels[0],
+            &fake,
+            "h",
+            Locale::En,
+            datetime!(2026-12-21 10:00 UTC),
+        )
+        .await;
+        let results: Vec<_> = tested
+            .iter()
+            .map(|e| (e.to.as_deref(), e.result, e.error.as_deref()))
+            .collect();
+        assert_eq!(
+            results,
+            [
+                (Some("a@example.com"), DeliveryResult::Sent, None),
+                (
+                    Some("b@example.com"),
+                    DeliveryResult::Failed,
+                    Some("mail_refused")
+                ),
+            ]
+        );
     }
 }

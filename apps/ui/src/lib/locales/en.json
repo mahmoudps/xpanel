@@ -1263,7 +1263,9 @@
       "email": "Email",
       "telegram": "Telegram",
       "sms": "SMS",
-      "webhook": "Webhook"
+      "webhook": "Webhook",
+      "slack": "Slack",
+      "discord": "Discord"
     },
     "result": {
       "sent": "Sent",
@@ -1285,7 +1287,8 @@
       "botToken": "Bot token",
       "authToken": "Auth token",
       "token": "Gateway token",
-      "signingKey": "Signing key"
+      "signingKey": "Signing key",
+      "webhookUrl": "Webhook address"
     },
     "unit": {
       "percent": "%",
@@ -1360,7 +1363,9 @@
       "quiet_hours": "held by quiet hours",
       "rate_limited": "held by the hourly limit",
       "rules_invalid": "the saved rules cannot be read",
-      "withStatus": "{error} (HTTP {status})"
+      "withStatus": "{error} (HTTP {status})",
+      "mail_refused": "the local mail server did not accept the message",
+      "invalid_address": "the address is not valid"
     },
     "inbox": {
       "colAlert": "Alert",
@@ -1477,7 +1482,9 @@
         "email": "Sends through the panel’s own mail server.",
         "telegram": "Sends through a Telegram bot. Add the bot to the chat first.",
         "sms": "Sends a short text through Twilio or your own HTTP gateway.",
-        "webhook": "Posts a JSON body signed with HMAC-SHA256 to your HTTPS address."
+        "webhook": "Posts a JSON body signed with HMAC-SHA256 to your HTTPS address.",
+        "slack": "Posts to a Slack channel through an incoming webhook. Add an Incoming Webhook to the channel in Slack and paste its address.",
+        "discord": "Posts to a Discord channel through its webhook. Make one under the channel’s Integrations, then Webhooks, and paste its address."
       },
       "type": "Channel type",
       "typeFixed": "The type cannot change. Add a new channel instead.",
@@ -1518,7 +1525,9 @@
       "enabled": "Channel on",
       "save": "Save channel",
       "saved": "{name} saved",
-      "saveUnknown": "The server did not confirm the save"
+      "saveUnknown": "The server did not confirm the save",
+      "secretRebound": "The receiver changed, so the saved token is not kept. Enter the one for the new receiver.",
+      "keyRebound": "The address is on a new host, so saving makes a new signing key and shows it once."
     },
     "deliveries": {
       "colAt": "Time",
@@ -1529,7 +1538,8 @@
       "queue": "{pending} waiting to send, {held} held by quiet hours or the hourly limit.",
       "search": "Search deliveries",
       "emptyTitle": "Nothing sent yet",
-      "emptyBody": "Each send to a channel is listed here with what the receiver answered."
+      "emptyBody": "Each send to a channel is listed here with what the receiver answered.",
+      "providerSaid": "Provider said:"
     },
     "quiet": {
       "title": "Quiet hours",

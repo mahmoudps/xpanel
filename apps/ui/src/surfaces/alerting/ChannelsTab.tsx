@@ -15,13 +15,15 @@ import { ChannelForm } from './ChannelForm.tsx'
 import { deliveryError, resultTone } from './labels.ts'
 import type { AlertChannel, AlertingScope, ChannelsView, TestResult } from './types.ts'
 
-/** Where a channel sends, as the list shows it. */
-function target(c: AlertChannel): string {
+/** Where a channel sends, as the list shows it; a Slack or Discord address is its secret and stays hidden. */
+function target(c: AlertChannel): string | null {
   switch (c.type) {
     case 'email': return c.settings.addresses.join(', ')
     case 'telegram': return c.settings.chatId
     case 'sms': return c.settings.to.join(', ')
     case 'webhook': return c.settings.url
+    case 'slack':
+    case 'discord': return null
   }
 }
 
@@ -119,10 +121,12 @@ export function ChannelsTab({ base, scope, view, onChanged }: {
                 />
                 <CardBody className="flex flex-col gap-4">
                   <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="flex min-w-0 flex-col gap-2 sm:col-span-2">
-                      <dt className="text-sm text-muted">{t('alerting.channels.sendsTo')}</dt>
-                      <dd className="break-all"><Bdi>{target(c)}</Bdi></dd>
-                    </div>
+                    {target(c) !== null ? (
+                      <div className="flex min-w-0 flex-col gap-2 sm:col-span-2">
+                        <dt className="text-sm text-muted">{t('alerting.channels.sendsTo')}</dt>
+                        <dd className="break-all"><Bdi>{target(c)}</Bdi></dd>
+                      </div>
+                    ) : null}
                     <div className="flex flex-col gap-2">
                       <dt className="text-sm text-muted">{t('alerting.channels.receives')}</dt>
                       <dd>
@@ -156,6 +160,7 @@ export function ChannelsTab({ base, scope, view, onChanged }: {
                           <StatusBadge tone={resultTone[r.result]} label={t(`alerting.result.${r.result}`)} />
                           {r.to ? <Bdi>{r.to}</Bdi> : null}
                           {r.error ? <span className="text-muted">{deliveryError(t, r.error, r.status)}</span> : null}
+                          {r.providerMessage ? <span className="text-muted">{t('alerting.deliveries.providerSaid')} <Bdi>{r.providerMessage}</Bdi></span> : null}
                         </li>
                       ))}
                     </ul>

@@ -215,6 +215,8 @@ pub struct LogEntry {
     pub attempt: u32,
     pub error: Option<String>,
     pub status: Option<u16>,
+    /// The provider's own words about a refusal, one bounded line without the channel's secret.
+    pub provider_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

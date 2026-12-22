@@ -661,6 +661,10 @@ pub enum ChannelKind {
     Webhook {
         url: String,
     },
+    /// A Slack incoming webhook; its URL is the secret.
+    Slack {},
+    /// A Discord channel webhook; its URL is the secret.
+    Discord {},
 }
 
 /// SMS providers: Twilio's Messages API, or any HTTPS gateway that takes `{ "to", "text" }`
@@ -685,6 +689,8 @@ impl ChannelKind {
             Self::Telegram { .. } => "telegram",
             Self::Sms { .. } => "sms",
             Self::Webhook { .. } => "webhook",
+            Self::Slack {} => "slack",
+            Self::Discord {} => "discord",
         }
     }
 
@@ -702,7 +708,32 @@ impl ChannelKind {
                 ..
             } => Some("token"),
             Self::Webhook { .. } => Some("signingKey"),
+            Self::Slack {} | Self::Discord {} => Some("webhookUrl"),
         }
+    }
+
+    /// What a saved secret belongs to: its field and the receiver it is sent to or signed for.
+    /// When an update changes this, the saved secret means nothing there or would reach a new
+    /// receiver, so it is not kept.
+    pub fn secret_binding(&self) -> Option<String> {
+        let host = |url: &str| https_target(url).map(|(h, p)| format!("{h}:{p}"));
+        let field = self.secret_field()?;
+        let receiver = match self {
+            Self::Sms {
+                provider: SmsProvider::Twilio { account_sid, .. },
+                ..
+            } => Some(account_sid.clone()),
+            Self::Sms {
+                provider: SmsProvider::Http { url },
+                ..
+            }
+            | Self::Webhook { url } => host(url),
+            _ => None,
+        };
+        Some(match receiver {
+            Some(r) => format!("{field}|{r}"),
+            None => field.to_owned(),
+        })
     }
 
     /// Notices an hour before the rest are held for a digest.
@@ -797,6 +828,29 @@ fn is_hex_id(s: &str, prefix: &str) -> bool {
             && h.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
+}
+
+fn webhook_under(url: &str, prefixes: &[&str]) -> bool {
+    https_target(url).is_some()
+        && prefixes
+            .iter()
+            .any(|p| url.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
+}
+
+/// A Slack incoming webhook: `https://hooks.slack.com/services/…`.
+pub fn is_slack_webhook(url: &str) -> bool {
+    webhook_under(url, &["https://hooks.slack.com/services/"])
+}
+
+/// A Discord channel webhook: `https://discord.com/api/webhooks/<id>/<token>`.
+pub fn is_discord_webhook(url: &str) -> bool {
+    webhook_under(
+        url,
+        &[
+            "https://discord.com/api/webhooks/",
+            "https://discordapp.com/api/webhooks/",
+        ],
+    )
 }
 
 /// A provider credential: printable ASCII without spaces.
@@ -905,6 +959,14 @@ fn kind_of(type_name: &str, settings: &Value) -> Result<ChannelKind> {
             };
             Ok(ChannelKind::Sms { provider, to })
         }
+        "slack" => {
+            shape(&[])?;
+            Ok(ChannelKind::Slack {})
+        }
+        "discord" => {
+            shape(&[])?;
+            Ok(ChannelKind::Discord {})
+        }
         "webhook" => {
             shape(&["url"])?;
             Ok(ChannelKind::Webhook {
@@ -919,7 +981,9 @@ fn kind_of(type_name: &str, settings: &Value) -> Result<ChannelKind> {
                     .to_owned(),
             })
         }
-        _ => Err(invalid("type must be email, telegram, sms or webhook")),
+        _ => Err(invalid(
+            "type must be email, telegram, sms, webhook, slack or discord",
+        )),
     }
 }
 
@@ -951,6 +1015,8 @@ fn secret_of(kind: &ChannelKind, value: Option<&Value>) -> Result<SecretInput> {
         })?;
     let ok = match kind {
         ChannelKind::Telegram { .. } => is_telegram_token(raw),
+        ChannelKind::Slack {} => is_slack_webhook(raw),
+        ChannelKind::Discord {} => is_discord_webhook(raw),
         _ => token_ok(raw),
     };
     if !ok {
@@ -1263,6 +1329,101 @@ mod tests {
         assert!(email.wants(Severity::Critical, Category::Security, false));
         assert!(!email.wants(Severity::Info, Category::Security, false));
         assert!(!email.wants(Severity::Critical, Category::Security, true));
+    }
+
+    #[test]
+    fn slack_and_discord_keep_their_webhook_url_as_the_secret() {
+        let mut slack = base("slack", json!({}));
+        slack["secret"] = json!({ "webhookUrl": "https://hooks.slack.com/services/T0/B0/x" });
+        let (c, secret) = channel(slack, false).unwrap();
+        assert_eq!(c.kind, ChannelKind::Slack {});
+        assert_eq!(c.kind.secret_field(), Some("webhookUrl"));
+        assert!(matches!(secret, Some(Some(_))));
+        let saved = serde_json::to_value(&c).unwrap();
+        assert_eq!(saved["type"], "slack");
+        assert_eq!(saved["settings"], json!({}));
+        assert!(!saved.to_string().contains("hooks.slack.com"));
+        assert_eq!(serde_json::from_value::<Channel>(saved).unwrap(), c);
+        let mut discord = base("discord", json!({}));
+        discord["secret"] = json!({ "webhookUrl": "https://discord.com/api/webhooks/1/abc" });
+        assert_eq!(
+            channel(discord, false).unwrap().0.kind,
+            ChannelKind::Discord {}
+        );
+        for (t, url) in [
+            ("slack", "https://discord.com/api/webhooks/1/abc"),
+            ("slack", "https://hooks.slack.com/services/"),
+            ("slack", "http://hooks.slack.com/services/T0/B0/x"),
+            (
+                "discord",
+                "https://discord.com.evil.example/api/webhooks/1/abc",
+            ),
+            ("discord", "https://u@discord.com/api/webhooks/1/abc"),
+        ] {
+            let mut bad = base(t, json!({}));
+            bad["secret"] = json!({ "webhookUrl": url });
+            assert!(channel(bad, false).is_err(), "{t} {url}");
+        }
+        assert!(
+            channel(
+                base(
+                    "slack",
+                    json!({ "url": "https://hooks.slack.com/services/x" })
+                ),
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_secret_is_bound_to_its_field_and_receiver() {
+        let twilio = |sid: &str| ChannelKind::Sms {
+            provider: SmsProvider::Twilio {
+                account_sid: sid.into(),
+                from: "+15005550006".into(),
+            },
+            to: vec!["+15005550001".into()],
+        };
+        let gateway = |url: &str| ChannelKind::Sms {
+            provider: SmsProvider::Http { url: url.into() },
+            to: vec!["+15005550001".into()],
+        };
+        let hook = |url: &str| ChannelKind::Webhook { url: url.into() };
+        let sid = format!("AC{}", "a".repeat(32));
+        assert_eq!(twilio(&sid).secret_binding(), twilio(&sid).secret_binding());
+        assert_ne!(
+            twilio(&sid).secret_binding(),
+            twilio(&format!("AC{}", "b".repeat(32))).secret_binding()
+        );
+        assert_ne!(
+            twilio(&sid).secret_binding(),
+            gateway("https://sms.example.com/send").secret_binding()
+        );
+        assert_eq!(
+            gateway("https://sms.example.com/a").secret_binding(),
+            gateway("https://SMS.example.com:443/b").secret_binding(),
+            "the same receiver on another path"
+        );
+        assert_ne!(
+            gateway("https://sms.example.com/a").secret_binding(),
+            gateway("https://sms.example.net/a").secret_binding()
+        );
+        assert_ne!(
+            hook("https://a.example.com/x").secret_binding(),
+            hook("https://a.example.com:8443/x").secret_binding()
+        );
+        let telegram = |chat: &str| ChannelKind::Telegram {
+            chat_id: chat.into(),
+        };
+        assert_eq!(
+            telegram("1").secret_binding(),
+            telegram("2").secret_binding()
+        );
+        assert_eq!(
+            ChannelKind::Email { addresses: vec![] }.secret_binding(),
+            None
+        );
     }
 
     #[test]

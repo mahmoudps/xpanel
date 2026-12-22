@@ -6320,7 +6320,7 @@
             ]
           }
         ],
-        "summary": "Alerting: channel update",
+        "summary": "Change a channel; give every field as on create, and secret=@- only to replace it",
         "tags": [
           "alerting"
         ],
@@ -6504,7 +6504,9 @@
                           },
                           "channelType": {
                             "examples": [
+                              "discord",
                               "email",
+                              "slack",
                               "sms",
                               "telegram",
                               "webhook"
@@ -6531,6 +6533,12 @@
                           },
                           "noticeId": {
                             "type": "string"
+                          },
+                          "providerMessage": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "result": {
                             "examples": [
@@ -6743,7 +6751,7 @@
             ]
           }
         ],
-        "summary": "Alerting: policy get",
+        "summary": "Show the quiet hours, the escalation delay and the muted rules",
         "tags": [
           "alerting"
         ],
@@ -6796,7 +6804,7 @@
             ]
           }
         ],
-        "summary": "Alerting: policy update",
+        "summary": "Save quiet:=<json or null>, escalateAfterMinutes:=<minutes or null> and muted:=<json>",
         "tags": [
           "alerting"
         ],
@@ -7043,7 +7051,7 @@
             ]
           }
         ],
-        "summary": "Alerting: rules update",
+        "summary": "Save which rules run, their thresholds and severities; give rules:=<json>",
         "tags": [
           "alerting"
         ],

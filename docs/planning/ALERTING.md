@@ -3,7 +3,7 @@
 xPanel turns what the server already detects into alerts: security events (sign-ins, lockouts, malware, bans) and
 monitoring conditions (health checks, quotas, certificates, backups, failed configuration). An alert has a state the
 operator can act on, and it reaches the people responsible for it, inside their permission boundary, by email,
-Telegram, SMS or a signed webhook.
+Telegram, SMS, Slack, Discord or a signed webhook.
 
 This document records what exists, what mature tools do, and the design that replaces the server-only alert rules and
 notification channels with one pipeline.
@@ -121,9 +121,17 @@ the agent; the API never receives a secret back.
 | SMS, Twilio | account SID, sender, up to 5 numbers (E.164) | auth token | `POST https://api.twilio.com/2010-04-01/Accounts/<sid>/Messages.json`, form body, Basic auth |
 | SMS, HTTP gateway | https URL, up to 5 numbers | bearer token | `POST <url>`, JSON `{ "to", "text" }` |
 | Webhook | https URL on a public host | signing key, made by the server, shown once | `POST <url>`, JSON, `X-Xpanel-Signature` |
+| Slack | — | incoming-webhook URL (`https://hooks.slack.com/services/…`) | `POST <url>`, JSON `{ "text" }`, `&`, `<`, `>` escaped |
+| Discord | — | channel webhook URL (`https://discord.com/api/webhooks/…`) | `POST <url>`, JSON `{ "content" }`, mentions off |
 
 A channel without its secret is saved and shown as **not configured**; nothing is sent to it and the log says so.
-Every channel has **Send test**, which reports the real outcome.
+Every channel has **Send test**, which reports the real outcome. Slack and Discord addresses are secrets: the API
+never returns them, only whether one is set.
+
+A saved secret belongs to its field and its receiver: the Twilio account SID, or the host and port of a gateway or
+webhook URL. An update that changes either (another SMS provider, account or host) drops the saved secret unless it
+sends a new one, so a token never reaches a receiver it was not given for; the form then asks for the new one. A
+webhook moved to another host gets a new signing key, shown once.
 
 ### 3.5 Delivery
 
@@ -136,14 +144,24 @@ Every channel has **Send test**, which reports the real outcome.
 - **Log results:** `sent` (the provider answered 2xx, or the local MTA accepted the message), `failed` (will retry),
   `gave_up`, `held` (quiet hours or rate limit), `not_configured`. A timeout or a refused connection is a failure,
   never `sent`. `sent` does not prove that a person read the message.
+- **Permanent refusals:** an answer of 400, 401, 403, 404, 410 or 422, or an address the local mail server will not
+  take, gives up at once; 429, 5xx and network failures retry on the backoff schedule.
+- **The provider's words:** a refusal keeps the provider's own error text (Telegram's `description`, Twilio's and
+  Discord's `message`, Slack's plain answer) on one line of at most 200 characters, with the channel's secret masked;
+  an HTML page keeps nothing. Each mail recipient has its own result; a refusal by the local mail server is
+  `mail_refused`.
 - The log keeps the last 500 entries; each owner sees only its own.
 
 ### 3.6 Pipeline and budget
 
 One agent scheduler every 60 seconds: event sources each run, condition sources every 5 minutes, then merge, route
-and deliver under one lock, then one live event per changed scope (`alert.changed`). Reads are indexed SQLite queries
-after a saved cursor, small files and one `repquota` per filesystem. At most 20 sends a minute. Files are rewritten
-only when something changed.
+and take the due deliveries under one lock, then one live event per changed scope (`alert.changed`). The sends run
+without the lock, 5 at a time, and their results are recorded under it again, so a slow provider never holds up a
+route or the next pass. A taken delivery stays in the outbox, out of other passes for 5 minutes, until its result is
+recorded, so a crash while sending retries it instead of losing it. Send test works the same way, all recipients at
+once. Reads are indexed SQLite queries after a saved cursor, small files and one `repquota` per filesystem. At most 20
+sends a minute. Files are rewritten only when something changed. Evaluate now and Send test wait up to 180 seconds
+for the providers.
 
 ### 3.7 Interface, API and CLI
 
@@ -152,10 +170,13 @@ only when something changed.
 - xPanel **Alerts** for the account owner: the same five tabs for the account.
 - The xWHM Notifications page keeps the message templates; its channels move to Alerts.
 - API: `/api/alerting/…` on xWHM (root and resellers; saving rules and Evaluate now are root only) and
-  `/api/account/alerting/…` on xPanel. Every change is audited without secrets.
-- CLI: `xwhmapi alert list`, `alert acknowledge <id>`, `alert resolve <id>`, `alert-channel list`, `alert-channel test
-  <id>`, `alert-rule list`, `alert-delivery list`; `xuapi` has the same commands for the account. Each command prints the API
-  answer as one JSON document.
+  `/api/account/alerting/…` on xPanel. Every change is audited without secrets, also when the host refused it or
+  its outcome is unknown.
+- CLI: `xwhmapi alert list`, `alert acknowledge <id>`, `alert resolve <id>`, `alert evaluate`, `alert-rule list`,
+  `alert-rule save`, `alert-channel list`, `alert-channel create`, `alert-channel update <id>`, `alert-channel delete
+  <id>`, `alert-channel test <id>`, `alert-policy show`, `alert-policy save`, `alert-delivery list`; `xuapi` has the
+  same commands for the account except `alert evaluate` and `alert-rule save`. Each command prints the API answer as
+  one JSON document.
 
 ## 4. Replaced
 

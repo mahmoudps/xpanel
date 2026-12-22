@@ -79,11 +79,39 @@ describe('alerting', () => {
       entries: [{
         at: '2026-12-21T09:31:00.000Z', noticeId: 'n1', kind: 'fired', alertIds: ['al_1'], rule: 'ssh-ban', severity: 'warning',
         channel: 'ch_2', channelType: 'webhook', channelName: 'Hook', to: null, result: 'failed', attempt: 2, error: 'timed_out', status: null,
+        providerMessage: null,
       }],
     }} />)
     expect(html).toContain('Failed, will retry')
     expect(html).toContain('the outcome is unknown')
     expect(html).not.toContain('>Sent<')
+  })
+
+  it('shows the provider’s own words beside a refusal, isolated as a technical value', () => {
+    const html = wrap(<DeliveriesTab view={{
+      pending: 0, held: 0,
+      entries: [{
+        at: '2026-12-21T09:31:00.000Z', noticeId: 'n1', kind: 'fired', alertIds: ['al_1'], rule: 'ssh-ban', severity: 'warning',
+        channel: 'ch_1', channelType: 'telegram', channelName: 'Ops chat', to: null, result: 'gave_up', attempt: 1,
+        error: 'rejected_status', status: 400, providerMessage: 'Bad Request: chat not found',
+      }],
+    }} />)
+    expect(html).toContain('the receiver rejected the message (HTTP 400)')
+    expect(html).toContain('Provider said: <bdi dir="ltr">Bad Request: chat not found</bdi>')
+    expect(deliveryError(t, 'mail_refused', null)).toBe('the local mail server did not accept the message')
+  })
+
+  it('never shows a Slack or Discord address, which is the channel’s secret', () => {
+    const slack: AlertChannel = {
+      ...telegram, id: 'ch_3', name: 'Team Slack', type: 'slack', settings: {}, configured: true,
+      secret: { field: 'webhookUrl', set: true, updatedAt: '2026-12-21T10:00:00.000Z', fingerprint: null },
+    }
+    const html = wrap(<ChannelsTab base="/api/alerting" scope="server" view={{ channels: [slack], limit: 10 }} onChanged={() => {}} />)
+    expect(html).toContain('Team Slack')
+    expect(html).toContain('Webhook address')
+    expect(html).toContain('Ready')
+    expect(html).not.toContain('Sends to')
+    expect(html).not.toContain('hooks.slack.com')
   })
 
   it('names rules, errors and recipient lists from the catalog', () => {

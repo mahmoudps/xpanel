@@ -1,6 +1,7 @@
 //! One pass of the alert pipeline, every minute: the event sources after their cursors, the
-//! condition sources every five minutes, then merge, escalate, route and deliver under the alerting
-//! lock, then one live event per changed scope. Files are rewritten only when they changed.
+//! condition sources every five minutes, then merge, escalate, route and take the due deliveries
+//! under the alerting lock; the sends run without it and their results are recorded under it
+//! again; then one live event per changed scope. Files are rewritten only when they changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -13,7 +14,7 @@ use xpanel_state::monitoring_alerts::{
 };
 use xpanel_state::paths::{AlertingFile, server_alerting_file};
 
-use super::delivery::{Owners, deliver, flush_held, route};
+use super::delivery::{Job, Owners, flush_held, record_results, route, send_jobs, take_due};
 use super::engine::{Change, Reading, RuleBook, escalations, merge};
 use super::model::{
     AlertState, AlertsFile, Cursors, read_alerts, read_cursors, read_deliveries, write_alerts,
@@ -232,6 +233,24 @@ fn escalate(file: &mut AlertsFile, owners: &mut Owners<'_>, now: OffsetDateTime)
     out
 }
 
+/// Sends the taken deliveries without the alerting lock, then records their results under it, so
+/// a slow receiver never holds up a route or the next pass.
+pub(crate) async fn send_and_record<T: AlertTransport>(
+    root: &Path,
+    jobs: Vec<Job>,
+    t: &T,
+    now: OffsetDateTime,
+) -> Result<()> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let done = send_jobs(t, jobs).await;
+    let _guard = ALERTING_LOCK.lock().await;
+    let mut deliveries = read_deliveries(root)?;
+    record_results(&mut deliveries, done, now);
+    write_deliveries(root, &deliveries)
+}
+
 /// The live event of an alert change, in the scope that may see it.
 pub fn emit_changed(st: &AgentAppState, account_id: Option<&str>, reseller_id: Option<&str>) {
     st.reconciler.emit_event(LiveEvent {
@@ -300,7 +319,7 @@ pub async fn run<T: AlertTransport>(
     let deliveries_before = deliveries.clone();
     route(&mut deliveries, &changes, &mut owners, now);
     flush_held(&mut deliveries, &mut owners, now);
-    deliver(&mut deliveries, &mut owners, t, server, locale, now).await;
+    let jobs = take_due(&mut deliveries, &mut owners, server, locale, now);
     if file != before {
         write_alerts(&root, &file)?;
     }
@@ -335,5 +354,6 @@ pub async fn run<T: AlertTransport>(
     for id in accounts {
         emit_changed(st, Some(id), None);
     }
+    send_and_record(&root, jobs, t, now).await?;
     Ok(outcome)
 }

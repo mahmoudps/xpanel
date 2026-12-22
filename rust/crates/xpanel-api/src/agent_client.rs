@@ -449,6 +449,9 @@ fn route_timeout(path: &str) -> Option<Duration> {
         || clean.starts_with("/host/software-center/")
         // A cleanup dry run checks every path the cleanup would remove.
         || clean.starts_with("/host/inplace/")
+        // An alert evaluation or a channel test waits for each provider's answer.
+        || clean == "/host/alerting/evaluate"
+        || (clean.starts_with("/host/alerting/channels/") && clean.ends_with("/test"))
     {
         return Some(Duration::from_secs(180));
     }
@@ -563,5 +566,12 @@ mod tests {
             route_timeout("/host/software/containers/scope?account=a"),
             None
         );
+        for path in [
+            "/host/alerting/evaluate",
+            "/host/alerting/channels/ch_1/test",
+        ] {
+            assert_eq!(route_timeout(path), route_timeout("/reconcile"), "{path}");
+        }
+        assert_eq!(route_timeout("/host/alerting/channels/ch_1"), None);
     }
 }

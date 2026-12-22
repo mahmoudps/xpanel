@@ -294,12 +294,15 @@ fn new_id() -> String {
     format!("ch_{}", &uuid::Uuid::new_v4().simple().to_string()[..16])
 }
 
-/// Applies a secret change; a new webhook gets its signing key, returned this once.
+/// Applies a secret change. `rebound` is true for a new channel and for one moved to another
+/// receiver or credential (`ChannelKind::secret_binding`): such a channel keeps no saved secret,
+/// so the request sets a new one or the channel is not configured, and a webhook gets a new
+/// signing key, returned this once.
 fn apply_secret(
     s: &mut OwnerSettings,
     c: &Channel,
     input: xpanel_state::monitoring_alerts::SecretInput,
-    created: bool,
+    rebound: bool,
     now: &str,
 ) -> Result<Option<String>> {
     let set = |s: &mut OwnerSettings, value: String| {
@@ -312,7 +315,7 @@ fn apply_secret(
         );
     };
     if matches!(c.kind, ChannelKind::Webhook { .. }) {
-        if !created {
+        if !rebound {
             return Ok(None);
         }
         let key = new_signing_key()?;
@@ -320,8 +323,8 @@ fn apply_secret(
         return Ok(Some(key));
     }
     match input {
-        None => {}
-        Some(None) => {
+        None if !rebound => {}
+        None | Some(None) => {
             s.secrets.remove(&c.id);
         }
         Some(Some(v)) => set(s, v),
@@ -379,20 +382,15 @@ pub async fn update_channel(
     let _guard = ALERTING_LOCK.lock().await;
     let mut s = read_owner(st.store.root_dir(), &owner)?;
     let at = find(&s, id)?;
-    let (channel, input) = parse_channel(
-        body,
-        Some(&s.channels[at]),
-        owner.is_account(),
-        id,
-        &by,
-        &now,
-    )?;
-    apply_secret(&mut s, &channel, input, false, &now)?;
+    let saved = &s.channels[at];
+    let (channel, input) = parse_channel(body, Some(saved), owner.is_account(), id, &by, &now)?;
+    let rebound = saved.kind.secret_binding() != channel.kind.secret_binding();
+    let key = apply_secret(&mut s, &channel, input, rebound, &now)?;
     s.channels[at] = channel.clone();
     save(st, &owner, &s)?;
     drop(_guard);
     scope_event(st, &owner, caller);
-    Ok(json!({ "channel": channel_view(&channel, &s) }))
+    Ok(json!({ "channel": channel_view(&channel, &s), "signingKey": key }))
 }
 
 pub async fn delete_channel(
@@ -438,7 +436,8 @@ pub async fn rotate_signing_key(
     Ok(json!({ "signingKey": key, "fingerprint": key_fingerprint(&key), "createdAt": now }))
 }
 
-/// One test message on a channel now; each recipient's real result.
+/// One test message on a channel now; each recipient's real result. The sends run without the
+/// alerting lock; only recording them in the log takes it.
 pub async fn test_channel(
     st: &AgentAppState,
     caller: &AgentCallerIdentity,
@@ -448,12 +447,9 @@ pub async fn test_channel(
     let root = st.store.root_dir();
     let (transport, server) = crate::alerts::host_transport(st);
     let locale = crate::alerts::panel_locale(&root.join(xpanel_state::paths::SERVER_DIR));
-    let _guard = ALERTING_LOCK.lock().await;
     let s = read_owner(root, &owner)?;
     let channel = s.channels[find(&s, id)?].clone();
-    let mut d = read_deliveries(root)?;
     let results = send_test(
-        &mut d,
         &owner,
         &s,
         &channel,
@@ -463,12 +459,21 @@ pub async fn test_channel(
         OffsetDateTime::now_utc(),
     )
     .await;
-    write_deliveries(root, &d)?;
-    drop(_guard);
+    {
+        let _guard = ALERTING_LOCK.lock().await;
+        let mut d = read_deliveries(root)?;
+        d.record(results.clone());
+        write_deliveries(root, &d)?;
+    }
     scope_event(st, &owner, caller);
     let results: Vec<Value> = results
         .iter()
-        .map(|e| json!({ "to": e.to, "result": e.result, "error": e.error, "status": e.status }))
+        .map(|e| {
+            json!({
+                "to": e.to, "result": e.result, "error": e.error, "status": e.status,
+                "providerMessage": e.provider_message,
+            })
+        })
         .collect();
     Ok(json!({ "results": results }))
 }
