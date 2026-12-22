@@ -6,9 +6,10 @@ import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { toAsciiDigits } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import type { LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { getDefaultHomeRoute } from '../../manifests.ts'
+import './messages.ts'
 
 export interface WorkspacePageProps {
   readonly surface: Surface
@@ -56,10 +57,6 @@ export const ARCHIVE_FILE_RE = /\.(?:zip|tar|tar\.gz|tgz|tar\.bz2|tbz2|tar\.zst|
 export const SINGLE_COMPRESSED_RE = /\.(?:zip|tar|tar\.gz|tgz|tar\.bz2|tbz2|tar\.zst|tzst|gz|bz2|zst)$/i
 export const IMAGE_FILE_RE = /\.(?:png|jpe?g|gif|webp|ico|bmp|avif)$/i
 
-export function bi(locale: LocaleCode, en: string, ar: string): string {
-  return toAsciiDigits(locale === 'ar' ? ar : en)
-}
-
 export function useFilePageMeta({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
   const pageTitle = tPage(surface, page.id, page.name)
@@ -103,7 +100,7 @@ export function formatApiError(err: unknown, locale: LocaleCode): {
     }
   }
   return {
-    message: bi(locale, 'The request could not be completed.', 'تعذر إكمال الطلب.'),
+    message: translate(locale, 'xpanelFiles.shared.requestCouldNotCompleted'),
     unknownOutcome: false,
     hostGated: false,
     code: 'ERROR',
@@ -290,9 +287,9 @@ export function CopyValueButton({
       onClick={() => {
         void handleCopy()
       }}
-      aria-label={label ?? bi(locale, 'Copy', 'نسخ')}
+      aria-label={label ?? translate(locale, 'xpanelFiles.common.copy')}
     >
-      {copied ? bi(locale, 'Copied', 'تم النسخ') : bi(locale, 'Copy', 'نسخ')}
+      {copied ? translate(locale, 'xpanelFiles.shared.copied') : translate(locale, 'xpanelFiles.common.copy')}
     </Button>
   )
 }

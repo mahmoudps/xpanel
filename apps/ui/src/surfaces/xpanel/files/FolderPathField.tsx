@@ -7,11 +7,12 @@ import { Input } from '../../../components/Input.tsx'
 import { ApiError, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import type { FileEntry } from './FileManagerPage.tsx'
-import { bi, DIR_MAX_MODE, formatApiError, leafName, normalizeAccountPath, parentAccountPath } from './shared.tsx'
+import { DIR_MAX_MODE, formatApiError, leafName, normalizeAccountPath, parentAccountPath } from './shared.tsx'
+import './messages.ts'
 
 const MAX_ROWS = 100
 
@@ -75,29 +76,29 @@ export function withoutHome(raw: string, home: string): string {
 }
 
 function statusText(locale: LocaleCode, state: FolderState, path: string, expect: FolderExpectation): string {
-  if (state === 'checking') return bi(locale, 'Checking the folder', 'جارٍ التحقق من المجلد')
-  if (state === 'unknown') return bi(locale, 'The folder could not be checked now', 'تعذّر التحقق من المجلد الآن')
-  if (state === 'invalid') return bi(locale, 'Enter a path inside the account, without . or ..', 'أدخل مساراً داخل الحساب من دون . أو ..')
+  if (state === 'checking') return translate(locale, 'xpanelFiles.folderPathField.checkingFolder')
+  if (state === 'unknown') return translate(locale, 'xpanelFiles.folderPathField.folderCouldNotCheckedNow')
+  if (state === 'invalid') return translate(locale, 'xpanelFiles.folderPathField.enterPathInsideAccountWithout')
   if (state === 'no-parent') {
     return expect === 'any'
-      ? bi(locale, 'These folders will be created', 'ستُنشأ هذه المجلدات')
-      : bi(locale, 'The folder above this one does not exist', 'المجلد الذي فوقه غير موجود')
+      ? translate(locale, 'xpanelFiles.folderPathField.foldersCreated')
+      : translate(locale, 'xpanelFiles.folderPathField.folderAboveOneDoesNot')
   }
   if (expect === 'new') {
     return state === 'missing'
-      ? bi(locale, 'This name is free', 'هذا الاسم متاح')
+      ? translate(locale, 'xpanelFiles.folderPathField.nameFree')
       : path
-        ? bi(locale, 'This name is already used; add a new one', 'هذا الاسم مستخدم؛ أضف اسماً جديداً')
-        : bi(locale, 'Choose a folder, then add a new name', 'اختر مجلداً ثم أضف اسماً جديداً')
+        ? translate(locale, 'xpanelFiles.folderPathField.nameAlreadyUsedAddNew')
+        : translate(locale, 'xpanelFiles.folderPathField.chooseFolderAddNewName')
   }
   if (state === 'missing') {
     return expect === 'any'
-      ? bi(locale, 'This folder will be created', 'سيُنشأ هذا المجلد')
-      : bi(locale, 'This folder does not exist', 'هذا المجلد غير موجود')
+      ? translate(locale, 'xpanelFiles.folderPathField.folderCreated')
+      : translate(locale, 'xpanelFiles.folderPathField.folderDoesNotExist')
   }
-  if (state === 'file') return bi(locale, 'This is a file, not a folder', 'هذا ملف وليس مجلداً')
-  if (state === 'link') return bi(locale, 'This is a link; choose the folder it points to', 'هذا رابط؛ اختر المجلد الذي يشير إليه')
-  return path ? bi(locale, 'This folder exists', 'هذا المجلد موجود') : bi(locale, 'Account home folder', 'المجلد الرئيسي للحساب')
+  if (state === 'file') return translate(locale, 'xpanelFiles.folderPathField.fileNotFolder')
+  if (state === 'link') return translate(locale, 'xpanelFiles.folderPathField.linkChooseFolderPoints')
+  return path ? translate(locale, 'xpanelFiles.folderPathField.folderExists') : translate(locale, 'xpanelFiles.folderPathField.accountHomeFolder')
 }
 
 export interface FolderPathFieldProps {
@@ -269,8 +270,8 @@ export function FolderPathField({
               <Button
                 iconOnly
                 disabled={disabled}
-                aria-label={bi(locale, 'Browse folders', 'تصفّح المجلدات')}
-                title={bi(locale, 'Browse folders', 'تصفّح المجلدات')}
+                aria-label={translate(locale, 'xpanelFiles.folderPathField.browseFolders')}
+                title={translate(locale, 'xpanelFiles.folderPathField.browseFolders')}
                 aria-expanded={shown}
                 aria-controls={listId}
                 onClick={() => setOpen(!shown)}
@@ -287,7 +288,7 @@ export function FolderPathField({
               </p>
               {state === 'missing' && expect === 'folder' && !disabled && (
                 <Button size="sm" loading={creating} leadingIcon={<FolderPlus className="size-3.5" />} onClick={() => { void createFolder() }}>
-                  {bi(locale, 'Create folder', 'إنشاء المجلد')}
+                  {translate(locale, 'xpanelFiles.folderPathField.createFolder')}
                 </Button>
               )}
             </div>
@@ -297,7 +298,7 @@ export function FolderPathField({
               <ul
                 id={listId}
                 role="listbox"
-                aria-label={bi(locale, 'Folders', 'المجلدات')}
+                aria-label={translate(locale, 'xpanelFiles.common.folders')}
                 className="max-h-56 list-none space-y-1 overflow-y-auto overscroll-contain p-2"
               >
                 {options.map((option, index) => (
@@ -318,7 +319,7 @@ export function FolderPathField({
                       {index === 0 && up !== null ? (
                         <>
                           <CornerLeftUp className="size-4 shrink-0 rtl:-scale-x-100" aria-hidden="true" />
-                          <span>{bi(locale, 'Parent folder', 'المجلد الأعلى')}</span>
+                          <span>{translate(locale, 'xpanelFiles.folderPathField.parentFolder')}</span>
                         </>
                       ) : (
                         <>
@@ -333,12 +334,8 @@ export function FolderPathField({
               {(rows.length === 0 && current) || known.length > rows.length ? (
                 <p className="px-3 pb-3 text-[13px] leading-(--ds-lh-13) text-muted">
                   {known.length > rows.length
-                    ? bi(
-                        locale,
-                        `${formatNumber(known.length - rows.length, locale)} more folders; type to narrow the list`,
-                        `مجلدات أخرى: ${formatNumber(known.length - rows.length, locale)}؛ اكتب لتضييق القائمة`,
-                      )
-                    : bi(locale, 'No folders here', 'لا توجد مجلدات هنا')}
+                    ? translate(locale, 'xpanelFiles.folderPathField.knowncountMoreFoldersTypeNarrow', { knownCount: formatNumber(known.length - rows.length, locale) })
+                    : translate(locale, 'xpanelFiles.folderPathField.noFoldersHere')}
                 </p>
               ) : null}
             </div>

@@ -18,18 +18,10 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
-import {
-  bi,
-  CopyValueButton,
-  downloadTextFile,
-  FactRow,
-  FilesLoadError,
-  FilesTableLoading,
-  formatApiError,
-  useFilePageMeta,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { CopyValueButton, downloadTextFile, FactRow, FilesLoadError, FilesTableLoading, formatApiError, useFilePageMeta, type WorkspacePageProps } from './shared.tsx'
 import { FolderPathField } from './FolderPathField.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface WebDiskAddress {
   readonly domain: string
@@ -196,12 +188,12 @@ export function WebDiskPage(props: WorkspacePageProps) {
     setFormError(null)
     const cleanDir = directory.trim()
     if (!DIRECTORY_RE.test(cleanDir)) {
-      setFormError(bi(locale, 'Enter a valid account-relative directory without leading slashes or spaces.', 'أدخل مسار مجلد نسبي صالح بدون شرطة مائلة في البداية أو مسافات.'))
+      setFormError(translate(locale, 'xpanelFiles.common.enterValidAccountrelativeDirectoryWithout'))
       return
     }
     if (editingLogin) {
       if (password && password.length < 8) {
-        setFormError(bi(locale, 'Password must be at least 8 characters.', 'كلمة المرور يجب أن تكون 8 أحرف على الأقل.'))
+        setFormError(translate(locale, 'xpanelFiles.common.passwordMustLeast8Characters'))
         return
       }
       setFormBusy(true)
@@ -213,7 +205,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
         })
         setFormOpen(false)
         await loadWebDisk()
-        pushToast({ title: bi(locale, 'Web Disk account updated', 'تم تحديث حساب Web Disk'), description: editingLogin.login, tone: 'ok' })
+        pushToast({ title: translate(locale, 'xpanelFiles.webDisk.webDiskAccountUpdated'), description: editingLogin.login, tone: 'ok' })
       } catch (err) {
         setFormError(formatApiError(err, locale).message)
       } finally {
@@ -224,15 +216,15 @@ export function WebDiskPage(props: WorkspacePageProps) {
 
     const cleanLocal = localPart.trim().toLowerCase()
     if (!LOCAL_PART_RE.test(cleanLocal)) {
-      setFormError(bi(locale, 'Enter a valid username (letters, digits, dot, dash, underscore).', 'أدخل اسم مستخدم صالحاً.'))
+      setFormError(translate(locale, 'xpanelFiles.webDisk.enterValidUsernameLettersDigits'))
       return
     }
     if (!domainName) {
-      setFormError(bi(locale, 'Select a domain.', 'اختر نطاقاً.'))
+      setFormError(translate(locale, 'xpanelFiles.common.selectDomain'))
       return
     }
     if (password.length < 8) {
-      setFormError(bi(locale, 'Password must be at least 8 characters.', 'كلمة المرور يجب أن تكون 8 أحرف على الأقل.'))
+      setFormError(translate(locale, 'xpanelFiles.common.passwordMustLeast8Characters'))
       return
     }
 
@@ -249,7 +241,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
       })
       setFormOpen(false)
       await loadWebDisk()
-      pushToast({ title: bi(locale, 'Web Disk account created', 'تم إنشاء حساب Web Disk'), description: login, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelFiles.webDisk.webDiskAccountCreated'), description: login, tone: 'ok' })
     } catch (err) {
       setFormError(formatApiError(err, locale).message)
     } finally {
@@ -272,7 +264,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
     }
     await loadWebDisk()
     pushToast({
-      title: bi(locale, 'Web Disk access removed', 'تمت إزالة صلاحية Web Disk'),
+      title: translate(locale, 'xpanelFiles.webDisk.webDiskAccessRemoved'),
       description: deleteTarget.login,
       tone: 'ok',
     })
@@ -283,19 +275,19 @@ export function WebDiskPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<WebDiskLogin>[]>(() => [
     {
       id: 'login',
-      header: bi(locale, 'Login', 'اسم الدخول'),
+      header: translate(locale, 'xpanelFiles.webDisk.login'),
       sortValue: row => row.login,
       mobileRole: 'primary',
       cell: row => (
         <div className="flex flex-wrap items-center gap-2">
           <Bdi className="font-mono text-[13px] leading-[20px] font-semibold text-text">{row.login}</Bdi>
-          {row.kind === 'main' && <StatusBadge tone="info" label={bi(locale, 'Main account', 'الحساب الرئيسي')} />}
+          {row.kind === 'main' && <StatusBadge tone="info" label={translate(locale, 'xpanelFiles.webDisk.mainAccount')} />}
         </div>
       ),
     },
     {
       id: 'directory',
-      header: bi(locale, 'Directory', 'المجلد'),
+      header: translate(locale, 'xpanelFiles.common.directory'),
       sortValue: row => row.directory,
       mobileRole: 'secondary',
       cell: row => (
@@ -306,13 +298,13 @@ export function WebDiskPage(props: WorkspacePageProps) {
     },
     {
       id: 'access',
-      header: bi(locale, 'Access', 'الصلاحية'),
+      header: translate(locale, 'xpanelFiles.webDisk.access'),
       sortValue: row => row.access,
       mobileRole: 'metric',
       cell: row => (
         <StatusBadge
           tone={row.access === 'read-only' ? 'warn' : 'ok'}
-          label={row.access === 'read-only' ? bi(locale, 'Read-only', 'للقراءة فقط') : bi(locale, 'Read & write', 'قراءة وكتابة')}
+          label={row.access === 'read-only' ? translate(locale, 'xpanelFiles.webDisk.readonly') : translate(locale, 'xpanelFiles.webDisk.readWrite')}
         />
       ),
     },
@@ -328,14 +320,14 @@ export function WebDiskPage(props: WorkspacePageProps) {
             size="sm"
             onClick={() => setSetupLogin(row)}
           >
-            {bi(locale, 'Configure client', 'إعداد العميل')}
+            {translate(locale, 'xpanelFiles.webDisk.configureClient')}
           </Button>
           {row.kind === 'user' && (
             <>
               <Button
                 variant="ghost"
                 size="sm"
-                aria-label={bi(locale, `Edit ${row.login}`, `تعديل ${row.login}`)}
+                aria-label={translate(locale, 'xpanelFiles.common.editLogin', { login: row.login })}
                 onClick={() => openEditDrawer(row)}
               >
                 <Pencil className="size-3.5" />
@@ -344,7 +336,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                 variant="ghost"
                 size="sm"
                 className="text-bad hover:bg-bad-soft"
-                aria-label={bi(locale, `Remove ${row.login}`, `إزالة ${row.login}`)}
+                aria-label={translate(locale, 'xpanelFiles.webDisk.removeLogin', { login: row.login })}
                 onClick={() => setDeleteTarget(row)}
               >
                 <Trash2 className="size-3.5" />
@@ -363,7 +355,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Create Web Disk account', 'إنشاء حساب Web Disk'),
+          label: translate(locale, 'xpanelFiles.webDisk.createWebDiskAccount'),
           icon: <Plus className="size-4" />,
           disabled: domainOptions.length === 0,
           onClick: openCreateDrawer,
@@ -371,7 +363,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'download-settings',
-            label: bi(locale, 'Download connection settings', 'تنزيل إعدادات الاتصال'),
+            label: translate(locale, 'xpanelFiles.webDisk.downloadConnectionSettings'),
             icon: <Download className="size-4" />,
             disabled: !view || view.addresses.length === 0,
             onSelect: () => {
@@ -409,13 +401,13 @@ export function WebDiskPage(props: WorkspacePageProps) {
             getRowId={row => row.id ?? `main-${row.login}`}
             getRowLabel={row => row.login}
             searchable
-            searchPlaceholder={bi(locale, 'Search Web Disk accounts...', 'بحث في حسابات Web Disk...')}
+            searchPlaceholder={translate(locale, 'xpanelFiles.webDisk.searchWebDiskAccounts')}
             searchMatcher={(row, q) => row.login.toLowerCase().includes(q) || row.directory.toLowerCase().includes(q)}
             pageSize={25}
             toolbarExtra={
               view ? (
                 <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-                  {bi(locale, `Port ${formatNumber(view.port, locale)} · HTTPS`, `المنفذ ${formatNumber(view.port, locale)} · HTTPS`)}
+                  {translate(locale, 'xpanelFiles.webDisk.portPortHttps', { port: formatNumber(view.port, locale) })}
                 </span>
               ) : undefined
             }
@@ -425,25 +417,25 @@ export function WebDiskPage(props: WorkspacePageProps) {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <Card className="lg:col-span-7">
                 <CardHeader
-                  title={bi(locale, 'WebDAV Endpoints & TLS Connection', 'نقاط اتصال WebDAV والتشفير')}
-                  subtitle={bi(locale, 'Connect your operating system file browser over HTTPS using Basic authentication.', 'اتصل عبر HTTPS من مدير الملفات في نظام التشغيل.')}
+                  title={translate(locale, 'xpanelFiles.webDisk.webdavEndpointsTlsConnection')}
+                  subtitle={translate(locale, 'xpanelFiles.webDisk.connectOperatingSystemFileBrowser')}
                 />
                 <CardBody className="space-y-1">
                   <FactRow
-                    label={bi(locale, 'Server port & authentication', 'المنفذ ونوع المصادقة')}
+                    label={translate(locale, 'xpanelFiles.webDisk.serverPortAuthentication')}
                     value={
                       <span className="inline-flex flex-wrap items-center gap-2">
-                        <StatusBadge tone="ok" label={bi(locale, 'Basic over TLS (HTTPS)', 'Basic عبر TLS (HTTPS)')} icon={<Lock className="size-3.5" />} />
+                        <StatusBadge tone="ok" label={translate(locale, 'xpanelFiles.webDisk.basicOverTlsHttps')} icon={<Lock className="size-3.5" />} />
                         <Bdi className="font-mono text-[13px]">{`:${formatNumber(view.port, locale)}`}</Bdi>
                       </span>
                     }
                   />
                   {view.addresses.length === 0 ? (
                     <FactRow
-                      label={bi(locale, 'Served WebDAV endpoints', 'عناوين WebDAV المتاحة')}
+                      label={translate(locale, 'xpanelFiles.webDisk.servedWebdavEndpoints')}
                       value={
                         <span className="text-warn text-[13px]">
-                          {bi(locale, 'No domain has an active SSL certificate yet. Install SSL to serve Web Disk.', 'لا يوجد نطاق بشهادة SSL نشطة بعد. ثبّت شهادة SSL لتفعيل Web Disk.')}
+                          {translate(locale, 'xpanelFiles.webDisk.noDomainHasActiveSsl')}
                         </span>
                       }
                     />
@@ -459,7 +451,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                   )}
                   {view.unsecuredDomains.length > 0 && (
                     <FactRow
-                      label={bi(locale, 'Domains without SSL certificate (not served)', 'نطاقات بدون شهادة SSL (غير مفعّلة)')}
+                      label={translate(locale, 'xpanelFiles.webDisk.domainsWithoutSslCertificateNot')}
                       value={<Bdi className="font-mono text-[12px] text-muted">{view.unsecuredDomains.join(', ')}</Bdi>}
                     />
                   )}
@@ -468,8 +460,8 @@ export function WebDiskPage(props: WorkspacePageProps) {
 
               <Card className="lg:col-span-5">
                 <CardHeader
-                  title={bi(locale, 'Quick Client Scripts & Profiles', 'ملفات الإعداد السريع للعملاء')}
-                  subtitle={bi(locale, 'Download OS connection helpers for the primary WebDAV endpoint.', 'نزّل ملفات الاتصال لنظام التشغيل الخاص بك.')}
+                  title={translate(locale, 'xpanelFiles.webDisk.quickClientScriptsProfiles')}
+                  subtitle={translate(locale, 'xpanelFiles.webDisk.downloadOsConnectionHelpersPrimary')}
                 />
                 <CardBody className="space-y-3">
                   <div className="flex flex-wrap gap-2">
@@ -486,7 +478,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                         )
                       }}
                     >
-                      {bi(locale, 'Windows (.vbs)', 'ويندوز (.vbs)')}
+                      {translate(locale, 'xpanelFiles.webDisk.windowsVbs')}
                     </Button>
                     <Button
                       variant="secondary"
@@ -502,7 +494,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                         )
                       }}
                     >
-                      {bi(locale, 'Apple (.mobileconfig)', 'أبل (.mobileconfig)')}
+                      {translate(locale, 'xpanelFiles.webDisk.appleMobileconfig')}
                     </Button>
                     {davProfileUrl && (
                       <a
@@ -511,28 +503,20 @@ export function WebDiskPage(props: WorkspacePageProps) {
                         className="ds-btn ds-btn--ghost ds-btn--sm"
                       >
                         <Globe className="size-3.5" aria-hidden="true" />
-                        <span>{bi(locale, 'CalDAV/CardDAV .mobileconfig', 'ملف CalDAV/CardDAV')}</span>
+                        <span>{translate(locale, 'xpanelFiles.webDisk.caldavCarddavMobileconfig')}</span>
                       </a>
                     )}
                   </div>
                   <div className="rounded-control bg-subtle border border-line p-3 text-[13px] leading-[20px] text-text-2 space-y-1.5">
                     <div className="font-semibold text-text flex items-center gap-1.5">
                       <HardDrive className="size-4 text-accent" aria-hidden="true" />
-                      <span>{bi(locale, 'Desktop connection steps', 'خطوات الاتصال من سطح المكتب')}</span>
+                      <span>{translate(locale, 'xpanelFiles.webDisk.desktopConnectionSteps')}</span>
                     </div>
                     <p>
-                      {bi(
-                        locale,
-                        'macOS Finder: Go -> Connect to Server (Cmd+K) -> enter the HTTPS WebDAV URL.',
-                        'macOS Finder: انتقل إلى Connect to Server (Cmd+K) وأدخل رابط HTTPS WebDAV.',
-                      )}
+                      {translate(locale, 'xpanelFiles.webDisk.macosFinderGoConnectServer')}
                     </p>
                     <p>
-                      {bi(
-                        locale,
-                        'Windows: Run the downloaded .vbs script or Map Network Drive with the HTTPS URL.',
-                        'Windows: شغّل ملف .vbs المُنزّل أو استخدم Map Network Drive برابط HTTPS.',
-                      )}
+                      {translate(locale, 'xpanelFiles.webDisk.windowsRunDownloadedVbsScript')}
                     </p>
                   </div>
                 </CardBody>
@@ -550,10 +534,10 @@ export function WebDiskPage(props: WorkspacePageProps) {
         }}
         title={
           editingLogin
-            ? bi(locale, `Edit ${editingLogin.login}`, `تعديل ${editingLogin.login}`)
-            : bi(locale, 'Create Web Disk account', 'إنشاء حساب Web Disk')
+            ? translate(locale, 'xpanelFiles.common.editLogin', { login: editingLogin.login })
+            : translate(locale, 'xpanelFiles.webDisk.createWebDiskAccount')
         }
-        description={bi(locale, 'Web Disk accounts share directory settings cleanly without granting panel login.', 'تتيح حسابات Web Disk الوصول للملفات دون منح صلاحية دخول لوحة التحكم.')}
+        description={translate(locale, 'xpanelFiles.webDisk.webDiskAccountsShareDirectory')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setFormOpen(false)} disabled={formBusy}>
@@ -568,7 +552,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
         <div className="ds-form">
           {!editingLogin && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Username', 'اسم المستخدم')} required>
+              <Field label={translate(locale, 'xpanelFiles.common.username')} required>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -579,7 +563,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={bi(locale, 'Domain', 'النطاق')} required>
+              <Field label={translate(locale, 'xpanelFiles.common.domain')} required>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -595,14 +579,14 @@ export function WebDiskPage(props: WorkspacePageProps) {
           <Field
             label={
               editingLogin
-                ? bi(locale, 'New password (optional)', 'كلمة مرور جديدة (اختياري)')
-                : bi(locale, 'Password', 'كلمة المرور')
+                ? translate(locale, 'xpanelFiles.common.newPasswordOptional')
+                : translate(locale, 'xpanelFiles.common.password')
             }
             required={!editingLogin}
             hint={
               editingLogin
-                ? bi(locale, 'Leave empty to keep the current password.', 'اتركه فارغاً للإبقاء على كلمة المرور الحالية.')
-                : bi(locale, 'Minimum 8 characters.', '8 أحرف على الأقل.')
+                ? translate(locale, 'xpanelFiles.webDisk.leaveEmptyKeepCurrentPassword')
+                : translate(locale, 'xpanelFiles.common.minimum8Characters')
             }
           >
             {({ id, describedBy }) => (
@@ -619,9 +603,9 @@ export function WebDiskPage(props: WorkspacePageProps) {
           </Field>
 
           <FolderPathField
-            label={bi(locale, 'Home directory', 'المجلد الرئيسي')}
+            label={translate(locale, 'xpanelFiles.common.homeDirectory')}
             required
-            hint={bi(locale, 'Relative to account home.', 'مسار نسبي داخل مجلد الحساب.')}
+            hint={translate(locale, 'xpanelFiles.common.relativeAccountHome')}
             value={directory}
             onChange={setDirectory}
           />
@@ -629,8 +613,8 @@ export function WebDiskPage(props: WorkspacePageProps) {
           <Switch
             checked={readOnly}
             onCheckedChange={setReadOnly}
-            label={bi(locale, 'Read-only access', 'صلاحية القراءة فقط')}
-            description={bi(locale, 'Prevents uploading, modifying, or deleting files over WebDAV.', 'يمنع رفع أو تعديل أو حذف الملفات عبر WebDAV.')}
+            label={translate(locale, 'xpanelFiles.webDisk.readonlyAccess')}
+            description={translate(locale, 'xpanelFiles.webDisk.preventsUploadingModifyingDeletingFiles')}
           />
 
           {formError && <ErrorState message={formError} />}
@@ -644,7 +628,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
           if (!open) setSetupLogin(null)
         }}
         title={setupLogin ? setupLogin.login : ''}
-        description={bi(locale, 'WebDAV connection details and downloadable scripts.', 'تفاصيل اتصال WebDAV وملفات التهيئة.')}
+        description={translate(locale, 'xpanelFiles.webDisk.webdavConnectionDetailsDownloadableScripts')}
         footer={
           <Button variant="primary" onClick={() => setSetupLogin(null)}>
             {t('common.close')}
@@ -654,21 +638,21 @@ export function WebDiskPage(props: WorkspacePageProps) {
         {setupLogin && view && (
           <div className="space-y-4">
             <FactRow
-              label={bi(locale, 'Server URL', 'رابط الخادم')}
+              label={translate(locale, 'xpanelFiles.webDisk.serverUrl')}
               value={<Bdi className="font-mono">{primaryAddress?.url ?? '—'}</Bdi>}
               actions={primaryAddress ? <CopyValueButton value={primaryAddress.url} locale={locale} /> : undefined}
             />
             <FactRow
-              label={bi(locale, 'Username', 'اسم المستخدم')}
+              label={translate(locale, 'xpanelFiles.common.username')}
               value={<Bdi className="font-mono">{setupLogin.login}</Bdi>}
               actions={<CopyValueButton value={setupLogin.login} locale={locale} />}
             />
             <FactRow
-              label={bi(locale, 'Directory', 'المجلد')}
+              label={translate(locale, 'xpanelFiles.common.directory')}
               value={<Bdi className="font-mono">{setupLogin.kind === 'main' ? '/' : (setupLogin.directory || '/')}</Bdi>}
             />
             <FactRow
-              label={bi(locale, 'Port & TLS', 'المنفذ والتشفير')}
+              label={translate(locale, 'xpanelFiles.webDisk.portTls')}
               value={<Bdi className="font-mono">{`${formatNumber(view.port, locale)} (HTTPS)`}</Bdi>}
             />
 
@@ -683,7 +667,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                     `${setupLogin.login.replace(/[^a-z0-9._-]/gi, '_')}.vbs`,
                   )}
                 >
-                  {bi(locale, 'Download .vbs script', 'تنزيل سكربت .vbs')}
+                  {translate(locale, 'xpanelFiles.webDisk.downloadVbsScript')}
                 </Button>
                 <Button
                   variant="secondary"
@@ -695,7 +679,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
                     'application/x-apple-aspen-config',
                   )}
                 >
-                  {bi(locale, 'Download .mobileconfig', 'تنزيل .mobileconfig')}
+                  {translate(locale, 'xpanelFiles.webDisk.downloadMobileconfig')}
                 </Button>
               </div>
             )}
@@ -708,19 +692,11 @@ export function WebDiskPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={bi(locale, 'Remove Web Disk account?', 'إزالة حساب Web Disk؟')}
+        title={translate(locale, 'xpanelFiles.webDisk.removeWebDiskAccount')}
         description={
           deleteTarget?.otherServices.length
-            ? bi(
-                locale,
-                'This login can no longer use Web Disk. Its email and FTP keep working and the files stay in place. This cannot be undone.',
-                'لن يتمكن هذا الحساب من استخدام Web Disk، ويستمر بريده وFTP وتبقى الملفات في مكانها. لا يمكن التراجع.',
-              )
-            : bi(
-                locale,
-                'The Web Disk account is deleted and its login stops working. The files stay in place. This cannot be undone.',
-                'يُحذف حساب Web Disk ويتوقف الدخول به، وتبقى الملفات في مكانها. لا يمكن التراجع.',
-              )
+            ? translate(locale, 'xpanelFiles.webDisk.loginNoLongerUseWeb')
+            : translate(locale, 'xpanelFiles.webDisk.webDiskAccountDeletedLogin')
         }
         targetLabel={deleteTarget?.login}
         confirmLabel={t('common.delete')}

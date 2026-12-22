@@ -21,7 +21,6 @@ import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { LeechProtectionSection } from '../ops/SecurityPages.tsx'
 import {
-  bi,
   FilesLoadError,
   FilesTableLoading,
   formatApiError,
@@ -30,6 +29,8 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { FolderPathField } from './FolderPathField.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface DirectoryPrivacyRoot {
   readonly domain: string
@@ -84,7 +85,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
 
   const { data: view, loading, error: rawLoadError, reload: loadDirectories } = useLiveResource(async (signal) => {
     if (!validUsername) {
-      throw new Error(bi(locale, 'Directory privacy requires an active hosting account context.', 'تتطلب خصوصية المجلدات سياق حساب استضافة نشط.'))
+      throw new Error(translate(locale, 'xpanelFiles.directoryPrivacy.directoryPrivacyRequiresActiveHosting'))
     }
     return apiGet<DirectoryPrivacyView>(endpoint, { signal })
   }, { topics: ['state', 'job'], deps: [endpoint, validUsername] })
@@ -134,24 +135,20 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
     setEditError(null)
     const prompt = editAuthName.trim()
     if (editEnabled && (!prompt || prompt.length > 128 || /["\\]/.test(prompt))) {
-      setEditError(bi(
-        locale,
-        'Enter a protected area label (1 to 128 characters without quotes or backslashes).',
-        'أدخل عنوان المنطقة المحمية (1 إلى 128 حرفاً بدون علامات اقتباس أو شرطة مائلة عكسية).',
-      ))
+      setEditError(translate(locale, 'xpanelFiles.directoryPrivacy.enterProtectedAreaLabel1'))
       return
     }
     for (const user of editUsers) {
       if (!USERNAME_RE.test(user.username)) {
-        setEditError(bi(locale, `Invalid username: ${user.username}`, `اسم مستخدم غير صالح: ${user.username}`))
+        setEditError(translate(locale, 'xpanelFiles.directoryPrivacy.invalidUsernameUsername', { username: user.username }))
         return
       }
       if (!user.existing && user.password.length < 8) {
-        setEditError(bi(locale, `Enter a password of at least 8 characters for ${user.username}.`, `أدخل كلمة مرور من 8 أحرف على الأقل للمستخدم ${user.username}.`))
+        setEditError(translate(locale, 'xpanelFiles.directoryPrivacy.enterPasswordLeast8Characters', { username: user.username }))
         return
       }
       if (user.password && user.password.length < 8) {
-        setEditError(bi(locale, `New password for ${user.username} must be at least 8 characters.`, `يجب أن تكون كلمة المرور الجديدة للمستخدم ${user.username} من 8 أحرف على الأقل.`))
+        setEditError(translate(locale, 'xpanelFiles.directoryPrivacy.newPasswordUsernameMustLeast', { username: user.username }))
         return
       }
     }
@@ -169,9 +166,9 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       setEditingDir(null)
       await loadDirectories()
       pushToast({
-        title: bi(locale, 'Directory privacy updated', 'تم تحديث خصوصية المجلد'),
+        title: translate(locale, 'xpanelFiles.directoryPrivacy.directoryPrivacyUpdated'),
         description: saved.application.protectionVerified === true
-          ? bi(locale, 'Verified: Apache requires authentication (HTTP 401).', 'تم التحقق: يطلب الخادم مصادقة (HTTP 401).')
+          ? translate(locale, 'xpanelFiles.directoryPrivacy.verifiedApacheRequiresAuthenticationHttp')
           : editingDir.path,
         tone: saved.application.protectionVerified === false ? 'warn' : 'ok',
       })
@@ -189,25 +186,25 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
     try {
       cleanPath = normalizeAccountPath(addPath)
     } catch {
-      setAddError(bi(locale, 'Enter a valid account-relative folder path.', 'أدخل مسار مجلد نسبي صالح داخل الحساب.'))
+      setAddError(translate(locale, 'xpanelFiles.directoryPrivacy.enterValidAccountrelativeFolderPath'))
       return
     }
     if (!cleanPath) {
-      setAddError(bi(locale, 'Folder path is required (for example public_html/private).', 'مسار المجلد مطلوب (مثال: public_html/private).'))
+      setAddError(translate(locale, 'xpanelFiles.directoryPrivacy.folderPathRequiredExamplePublic'))
       return
     }
     const prompt = addAuthName.trim()
     if (!prompt || prompt.length > 128 || /["\\]/.test(prompt)) {
-      setAddError(bi(locale, 'Enter a protected area label without quotes or backslashes.', 'أدخل عنواناً صالحاً بدون علامات اقتباس أو شرطة مائلة عكسية.'))
+      setAddError(translate(locale, 'xpanelFiles.directoryPrivacy.enterProtectedAreaLabelWithout'))
       return
     }
     const htUser = addUser.trim()
     if (!USERNAME_RE.test(htUser)) {
-      setAddError(bi(locale, 'Username may contain letters, digits, dot, dash, or underscore.', 'اسم المستخدم يجب أن يحتوي على أحرف أو أرقام أو نقطة أو شرطة.'))
+      setAddError(translate(locale, 'xpanelFiles.directoryPrivacy.usernameMayContainLettersDigits'))
       return
     }
     if (addPass.length < 8) {
-      setAddError(bi(locale, 'Password must be at least 8 characters.', 'كلمة المرور يجب أن تكون 8 أحرف على الأقل.'))
+      setAddError(translate(locale, 'xpanelFiles.common.passwordMustLeast8Characters'))
       return
     }
 
@@ -216,10 +213,10 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       const probed = await apiGet<DirectoryPrivacyView>(`${endpoint}?path=${encodeURIComponent(cleanPath)}`)
       const target = probed.directories[0]
       if (!target) {
-        throw new Error(bi(locale, 'Folder inspection returned no target.', 'لم يُعثر على بيانات المجلد.'))
+        throw new Error(translate(locale, 'xpanelFiles.directoryPrivacy.folderInspectionReturnedNoTarget'))
       }
       if (target.conflict) {
-        throw new Error(bi(locale, `Folder has an existing conflict: ${target.conflict.code}`, `يوجد تعارض في المجلد: ${target.conflict.code}`))
+        throw new Error(translate(locale, 'xpanelFiles.directoryPrivacy.folderHasExistingConflictCode', { code: target.conflict.code }))
       }
       const saved = await apiPut<DirectoryPrivacyView>(endpoint, {
         path: target.path,
@@ -235,7 +232,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       setAddPass('')
       await loadDirectories()
       pushToast({
-        title: bi(locale, 'Directory protected', 'تمت حماية المجلد'),
+        title: translate(locale, 'xpanelFiles.directoryPrivacy.directoryProtected'),
         description: target.path,
         tone: 'ok',
       })
@@ -250,15 +247,15 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
     setEditError(null)
     const u = newHtUser.trim()
     if (!USERNAME_RE.test(u)) {
-      setEditError(bi(locale, 'Username may contain letters, digits, dot, dash, or underscore.', 'اسم المستخدم غير صالح.'))
+      setEditError(translate(locale, 'xpanelFiles.directoryPrivacy.usernameMayContainLettersDigitsDot'))
       return
     }
     if (editUsers.some(item => item.username === u)) {
-      setEditError(bi(locale, 'That user is already in the list.', 'هذا المستخدم موجود بالفعل.'))
+      setEditError(translate(locale, 'xpanelFiles.directoryPrivacy.userAlreadyList'))
       return
     }
     if (newHtPass.length < 8) {
-      setEditError(bi(locale, 'Password must be at least 8 characters.', 'كلمة المرور يجب أن تكون 8 أحرف على الأقل.'))
+      setEditError(translate(locale, 'xpanelFiles.common.passwordMustLeast8Characters'))
       return
     }
     setEditUsers(prev => [...prev, { username: u, password: newHtPass, existing: false }])
@@ -278,7 +275,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
     setLastVerification(saved.application)
     await loadDirectories()
     pushToast({
-      title: bi(locale, 'Directory protection removed', 'تمت إزالة حماية المجلد'),
+      title: translate(locale, 'xpanelFiles.directoryPrivacy.directoryProtectionRemoved'),
       description: removeTarget.path,
       tone: 'ok',
     })
@@ -289,7 +286,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<DirectoryPrivacyEntry>[]>(() => [
     {
       id: 'path',
-      header: bi(locale, 'Directory', 'المجلد'),
+      header: translate(locale, 'xpanelFiles.common.directory'),
       sortValue: row => row.path,
       mobileRole: 'primary',
       cell: row => (
@@ -307,14 +304,14 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
     },
     {
       id: 'authName',
-      header: bi(locale, 'Prompt label', 'عنوان المصادقة'),
+      header: translate(locale, 'xpanelFiles.directoryPrivacy.promptLabel'),
       sortValue: row => row.authName,
       mobileRole: 'secondary',
       cell: row => <span className="text-[13px] leading-[20px] text-text-2">{row.authName || '—'}</span>,
     },
     {
       id: 'users',
-      header: bi(locale, '.htpasswd users', 'مستخدمو .htpasswd'),
+      header: translate(locale, 'xpanelFiles.directoryPrivacy.htpasswdUsers'),
       sortValue: row => row.users.length,
       align: 'end',
       numeric: true,
@@ -331,10 +328,10 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       sortValue: row => (row.conflict ? 'conflict' : row.enabled ? 'enabled' : 'disabled'),
       cell: row => {
         if (row.conflict) {
-          return <StatusBadge tone="warn" label={bi(locale, `Review: ${row.conflict.code}`, `مراجعة: ${row.conflict.code}`)} />
+          return <StatusBadge tone="warn" label={translate(locale, 'xpanelFiles.directoryPrivacy.reviewCode', { code: row.conflict.code })} />
         }
         return row.enabled
-          ? <StatusBadge tone="ok" label={bi(locale, 'Protected', 'محمي')} icon={<Lock className="size-3.5" />} />
+          ? <StatusBadge tone="ok" label={translate(locale, 'xpanelFiles.directoryPrivacy.protected')} icon={<Lock className="size-3.5" />} />
           : <StatusBadge tone="neutral" label={t('common.disabled')} icon={<Unlock className="size-3.5" />} />
       },
     },
@@ -351,7 +348,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
             disabled={!canSave || row.conflict !== null}
             onClick={() => openEditorDrawer(row)}
           >
-            {bi(locale, 'Manage users', 'إدارة المستخدمين')}
+            {translate(locale, 'xpanelFiles.directoryPrivacy.manageUsers')}
           </Button>
           {row.directives.length > 0 && (
             <Button
@@ -359,7 +356,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
               size="sm"
               onClick={() => setPreviewDir(row)}
             >
-              {bi(locale, '.htaccess', '.htaccess')}
+              <Bdi>.htaccess</Bdi>
             </Button>
           )}
           <Button
@@ -367,7 +364,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
             size="sm"
             className="text-bad hover:bg-bad-soft"
             disabled={!canSave || row.conflict !== null}
-            aria-label={bi(locale, `Remove protection for ${row.path}`, `إزالة الحماية عن ${row.path}`)}
+            aria-label={translate(locale, 'xpanelFiles.directoryPrivacy.removeProtectionPath', { path: row.path })}
             onClick={() => setRemoveTarget(row)}
           >
             <Trash2 className="size-3.5" />
@@ -390,18 +387,18 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                 tone="warn"
                 label={
                   view.capabilities.reason === 'engine'
-                    ? bi(locale, 'Requires Apache engine', 'يتطلب خادم Apache')
-                    : bi(locale, 'Account inactive', 'الحساب غير نشط')
+                    ? translate(locale, 'xpanelFiles.directoryPrivacy.requiresApacheEngine')
+                    : translate(locale, 'xpanelFiles.directoryPrivacy.accountInactive')
                 }
               />
             )}
             {lastVerification?.protectionVerified === true && (
-              <StatusBadge tone="ok" label={bi(locale, 'HTTP 401 verified', 'تم التحقق HTTP 401')} />
+              <StatusBadge tone="ok" label={translate(locale, 'xpanelFiles.directoryPrivacy.http401Verified')} />
             )}
           </div>
         }
         primaryAction={{
-          label: bi(locale, 'Protect a directory', 'حماية مجلد'),
+          label: translate(locale, 'xpanelFiles.directoryPrivacy.protectDirectory'),
           icon: <Plus className="size-4" />,
           disabled: !validUsername || !canSave,
           onClick: () => {
@@ -436,15 +433,11 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           getRowId={row => row.path}
           getRowLabel={row => row.path}
           searchable
-          searchPlaceholder={bi(locale, 'Search protected folders...', 'بحث في المجلدات المحمية...')}
+          searchPlaceholder={translate(locale, 'xpanelFiles.directoryPrivacy.searchProtectedFolders')}
           searchMatcher={(row, q) => row.path.toLowerCase().includes(q) || row.authName.toLowerCase().includes(q)}
           pageSize={25}
-          emptyTitle={bi(locale, 'No protected directories', 'لا توجد مجلدات محمية')}
-          emptyDescription={bi(
-            locale,
-            'Password-protect a folder inside your site root to require .htpasswd credentials.',
-            'احمِ أي مجلد بكلمة مرور لطلب بيانات اعتماد .htpasswd عند زيارته.',
-          )}
+          emptyTitle={translate(locale, 'xpanelFiles.directoryPrivacy.noProtectedDirectories')}
+          emptyDescription={translate(locale, 'xpanelFiles.directoryPrivacy.passwordprotectFolderInsideSiteRoot')}
           emptyAction={
             <Button
               variant="primary"
@@ -456,13 +449,13 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                 setAddOpen(true)
               }}
             >
-              {bi(locale, 'Protect a directory', 'حماية مجلد')}
+              {translate(locale, 'xpanelFiles.directoryPrivacy.protectDirectory')}
             </Button>
           }
           toolbarExtra={
             view?.roots.length ? (
               <span className="text-[12px] leading-[18px] text-muted">
-                {bi(locale, `${formatNumber(view.roots.length, locale)} document root(s)`, `${formatNumber(view.roots.length, locale)} جذور مواقع`)}
+                {translate(locale, 'xpanelFiles.directoryPrivacy.rootscountDocumentRootS', { rootsCount: formatNumber(view.roots.length, locale) })}
               </span>
             ) : undefined
           }
@@ -477,19 +470,15 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!addBusy) setAddOpen(open)
         }}
-        title={bi(locale, 'Protect a directory', 'حماية مجلد بكلمة مرور')}
-        description={bi(
-          locale,
-          'Writes the folder .htaccess authentication block and stores hashed credentials in ~/.htpasswds.',
-          'يكتب إعدادات المصادقة في .htaccess ويحفظ كلمات المرور المشفرة في ~/.htpasswds.',
-        )}
+        title={translate(locale, 'xpanelFiles.directoryPrivacy.protectDirectoryTitle')}
+        description={translate(locale, 'xpanelFiles.directoryPrivacy.writesFolderHtaccessAuthenticationBlock')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={addBusy}>
               {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={addBusy} onClick={() => { void handleAddDirectory() }}>
-              {bi(locale, 'Enable protection', 'تفعيل الحماية')}
+              {translate(locale, 'xpanelFiles.directoryPrivacy.enableProtection')}
             </Button>
           </>
         }
@@ -511,28 +500,28 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           )}
 
           <FolderPathField
-            label={bi(locale, 'Folder path', 'مسار المجلد')}
+            label={translate(locale, 'xpanelFiles.directoryPrivacy.folderPath')}
             required
-            hint={bi(locale, 'Account-relative path inside a site document root.', 'مسار نسبي داخل جذر الموقع.')}
+            hint={translate(locale, 'xpanelFiles.directoryPrivacy.accountrelativePathInsideSiteDocument')}
             value={addPath}
             onChange={setAddPath}
             placeholder="public_html/admin"
             autoFocus
           />
 
-          <Field label={bi(locale, 'Authentication prompt name', 'اسم منطقة المصادقة')} required>
+          <Field label={translate(locale, 'xpanelFiles.directoryPrivacy.authenticationPromptName')} required>
             {({ id }) => (
               <Input
                 id={id}
                 value={addAuthName}
                 onChange={e => setAddAuthName(e.target.value)}
-                placeholder={bi(locale, 'Protected Area', 'منطقة محمية')}
+                placeholder={translate(locale, 'xpanelFiles.directoryPrivacy.protectedArea')}
               />
             )}
           </Field>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Authorized username', 'اسم المستخدم المصرح له')} required>
+            <Field label={translate(locale, 'xpanelFiles.directoryPrivacy.authorizedUsername')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -543,7 +532,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Password (min 8 chars)', 'كلمة المرور (8 أحرف على الأقل)')} required>
+            <Field label={translate(locale, 'xpanelFiles.directoryPrivacy.passwordMin8Chars')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -568,7 +557,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           if (!open && !editBusy) setEditingDir(null)
         }}
         title={editingDir ? editingDir.path : ''}
-        description={bi(locale, 'Manage password protection and .htpasswd user accounts.', 'إدارة حماية المجلد وحسابات مستخدمي .htpasswd.')}
+        description={translate(locale, 'xpanelFiles.directoryPrivacy.managePasswordProtectionHtpasswdUser')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEditingDir(null)} disabled={editBusy}>
@@ -584,11 +573,11 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           <Switch
             checked={editEnabled}
             onCheckedChange={setEditEnabled}
-            label={bi(locale, 'Require password authentication', 'تفعيل المصادقة بكلمة مرور')}
-            description={bi(locale, 'Disabling keeps the .htpasswd user list saved.', 'التعطيل يحتفظ بقائمة المستخدمين في .htpasswd.')}
+            label={translate(locale, 'xpanelFiles.directoryPrivacy.requirePasswordAuthentication')}
+            description={translate(locale, 'xpanelFiles.directoryPrivacy.disablingKeepsHtpasswdUserList')}
           />
 
-          <Field label={bi(locale, 'Authentication prompt label', 'عنوان نافذة المصادقة')} required={editEnabled}>
+          <Field label={translate(locale, 'xpanelFiles.directoryPrivacy.authenticationPromptLabel')} required={editEnabled}>
             {({ id }) => (
               <Input
                 id={id}
@@ -602,12 +591,12 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           <div className="space-y-3 pt-2 border-t border-line">
             <h2 className="text-[16px] leading-[24px] font-semibold text-text flex items-center gap-2">
               <Shield className="size-4 text-accent" aria-hidden="true" />
-              <span>{bi(locale, 'Authorized .htpasswd users', 'المستخدمون المصرح لهم (.htpasswd)')}</span>
+              <span>{translate(locale, 'xpanelFiles.directoryPrivacy.authorizedHtpasswdUsers')}</span>
             </h2>
 
             {editUsers.length === 0 ? (
               <p className="text-[13px] leading-[20px] text-muted">
-                {bi(locale, 'No users configured yet. Add a user below.', 'لا يوجد مستخدمون بعد. أضف مستخدماً أدناه.')}
+                {translate(locale, 'xpanelFiles.directoryPrivacy.noUsersConfiguredYetAdd')}
               </p>
             ) : (
               <div className="space-y-3">
@@ -629,8 +618,8 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                     <Field
                       label={
                         user.existing
-                          ? bi(locale, 'New password (optional)', 'كلمة مرور جديدة (اختياري)')
-                          : bi(locale, 'Password (required)', 'كلمة المرور (مطلوب)')
+                          ? translate(locale, 'xpanelFiles.common.newPasswordOptional')
+                          : translate(locale, 'xpanelFiles.directoryPrivacy.passwordRequired')
                       }
                     >
                       {({ id }) => (
@@ -642,8 +631,8 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                           technicalLtr
                           placeholder={
                             user.existing
-                              ? bi(locale, 'Leave empty to keep current password', 'اتركه فارغاً للإبقاء على الحالية')
-                              : bi(locale, 'Minimum 8 characters', '8 أحرف على الأقل')
+                              ? translate(locale, 'xpanelFiles.directoryPrivacy.leaveEmptyKeepCurrentPassword')
+                              : translate(locale, 'xpanelFiles.directoryPrivacy.minimum8Characters')
                           }
                           onChange={(e) => {
                             const nextVal = e.target.value
@@ -662,9 +651,9 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
 
             <div className="rounded-card border border-line p-3 space-y-3">
               <div className="text-[13px] leading-[20px] font-semibold text-text">
-                {bi(locale, 'Add .htpasswd user', 'إضافة مستخدم .htpasswd')}
+                {translate(locale, 'xpanelFiles.directoryPrivacy.addHtpasswdUser')}
               </div>
-              <Field label={bi(locale, 'Username', 'اسم المستخدم')}>
+              <Field label={translate(locale, 'xpanelFiles.common.username')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -675,7 +664,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={bi(locale, 'Password', 'كلمة المرور')}>
+              <Field label={translate(locale, 'xpanelFiles.common.password')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -693,7 +682,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                 leadingIcon={<UserPlus className="size-3.5" />}
                 onClick={handleAddDrawerUser}
               >
-                {bi(locale, 'Add user to list', 'إضافة للقائمة')}
+                {translate(locale, 'xpanelFiles.directoryPrivacy.addUserList')}
               </Button>
             </div>
           </div>
@@ -715,7 +704,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           </Button>
         }
       >
-        <CodeBlock title={bi(locale, 'Directory protection', 'حماية المجلد')} language="Apache" code={previewDir?.directives.join('\n') ?? ''} />
+        <CodeBlock title={translate(locale, 'xpanelFiles.directoryPrivacy.directoryProtection')} language="Apache" code={previewDir?.directives.join('\n') ?? ''} />
       </Dialog>
 
       <ConfirmDialog
@@ -723,14 +712,10 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null)
         }}
-        title={bi(locale, 'Remove directory protection?', 'إزالة حماية المجلد؟')}
-        description={bi(
-          locale,
-          'Anyone can open this folder without a password, and its users are deleted. This cannot be undone, but you can protect the folder again.',
-          'يصبح هذا المجلد متاحًا للجميع دون كلمة مرور، ويُحذف مستخدموه. لا يمكن التراجع، لكن يمكنك حماية المجلد من جديد.',
-        )}
+        title={translate(locale, 'xpanelFiles.directoryPrivacy.removeDirectoryProtection')}
+        description={translate(locale, 'xpanelFiles.directoryPrivacy.anyoneOpenFolderWithoutPassword')}
         targetLabel={removeTarget?.path}
-        confirmLabel={bi(locale, 'Remove protection', 'إزالة الحماية')}
+        confirmLabel={translate(locale, 'xpanelFiles.directoryPrivacy.removeProtection')}
         destructive
         onConfirm={handleConfirmRemove}
       />

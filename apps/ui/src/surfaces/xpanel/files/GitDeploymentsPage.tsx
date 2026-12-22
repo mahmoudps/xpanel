@@ -32,18 +32,10 @@ import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  CopyValueButton,
-  FactRow,
-  FilesCardLoading,
-  FilesLoadError,
-  FilesTableLoading,
-  formatApiError,
-  useFilePageMeta,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { CopyValueButton, FactRow, FilesCardLoading, FilesLoadError, FilesTableLoading, formatApiError, useFilePageMeta, type WorkspacePageProps } from './shared.tsx'
 import { FolderPathField } from './FolderPathField.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface GitBranchInfo {
   readonly name: string
@@ -246,7 +238,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
     const failure = inspectErrorRef.current
     if (failure) {
       pushToast({
-        title: bi(locale, 'Could not inspect repository', 'تعذر فحص المستودع'),
+        title: translate(locale, 'xpanelFiles.gitDeployments.couldNotInspectRepository'),
         description: formatApiError(failure, locale).message,
         tone: 'bad',
       })
@@ -262,15 +254,15 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
     setCreateError(null)
     const cleanPath = repoPath.trim()
     if (!GIT_PATH_RE.test(cleanPath)) {
-      setCreateError(bi(locale, 'Enter a valid repository path relative to home (for example repositories/app).', 'أدخل مسار مستودع صالحاً نسبياً للمجلد الرئيسي.'))
+      setCreateError(translate(locale, 'xpanelFiles.gitDeployments.enterValidRepositoryPathRelative'))
       return
     }
     if (createMode === 'clone' && !isValidGitHttpsUrl(repoUrl.trim())) {
-      setCreateError(bi(locale, 'Enter a valid public HTTPS repository URL without credentials or query parameters.', 'أدخل رابط HTTPS عام صالح للمستودع.'))
+      setCreateError(translate(locale, 'xpanelFiles.gitDeployments.enterValidPublicHttpsRepository'))
       return
     }
     if (createMode === 'init' && !GIT_BRANCH_RE.test(initialBranch.trim())) {
-      setCreateError(bi(locale, 'Enter a valid branch name (for example main).', 'أدخل اسم فرع صالحاً (مثل main).'))
+      setCreateError(translate(locale, 'xpanelFiles.gitDeployments.enterValidBranchNameExample'))
       return
     }
 
@@ -286,8 +278,8 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       setRepoUrl('')
       pushToast({
         title: createMode === 'clone'
-          ? bi(locale, 'Repository cloned', 'تم استنساخ المستودع')
-          : bi(locale, 'Repository initialized', 'تم تهيئة المستودع'),
+          ? translate(locale, 'xpanelFiles.gitDeployments.repositoryCloned')
+          : translate(locale, 'xpanelFiles.gitDeployments.repositoryInitialized'),
         description: cleanPath,
         tone: 'ok',
       })
@@ -320,13 +312,13 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       await syncSelectedFromView(res)
       pushToast({
         title: op === 'checkout'
-          ? bi(locale, 'Branch switched', 'تم تبديل الفرع')
-          : bi(locale, 'Pulled latest changes', 'تم سحب أحدث التغييرات'),
+          ? translate(locale, 'xpanelFiles.gitDeployments.branchSwitched')
+          : translate(locale, 'xpanelFiles.gitDeployments.pulledLatestChanges'),
         tone: 'ok',
       })
     } catch (err) {
       pushToast({
-        title: bi(locale, 'Git operation failed', 'فشلت عملية Git'),
+        title: translate(locale, 'xpanelFiles.gitDeployments.gitOperationFailed'),
         description: formatApiError(err, locale).message,
         tone: 'bad',
       })
@@ -357,12 +349,12 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
     }
     pushToast({
       title: request.op === 'deploy'
-        ? bi(locale, 'Deployment succeeded', 'تم النشر بنجاح')
+        ? translate(locale, 'xpanelFiles.gitDeployments.deploymentSucceeded')
         : request.op === 'rollback'
-          ? bi(locale, 'Rollback succeeded', 'تم التراجع بنجاح')
+          ? translate(locale, 'xpanelFiles.gitDeployments.rollbackSucceeded')
           : request.op === 'webhook-rotate'
-            ? bi(locale, 'Webhook URL rotated', 'تم تدوير رابط Webhook')
-            : bi(locale, 'Repository removed from list', 'تمت إزالة المستودع من القائمة'),
+            ? translate(locale, 'xpanelFiles.gitDeployments.webhookUrlRotated')
+            : translate(locale, 'xpanelFiles.gitDeployments.repositoryRemovedList'),
       tone: 'ok',
     })
   }
@@ -373,7 +365,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
     try {
       await runGitOp({ op: 'deploy', path })
     } catch (err) {
-      pushToast({ title: bi(locale, 'Deployment failed', 'فشل النشر'), description: formatApiError(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xpanelFiles.gitDeployments.deploymentFailed'), description: formatApiError(err, locale).message, tone: 'bad' })
     } finally {
       setActionBusy(false)
     }
@@ -393,7 +385,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       setTreeResult(res)
       setBlobResult(null)
     } catch (err) {
-      pushToast({ title: bi(locale, 'Could not load repository files', 'تعذر تحميل ملفات المستودع'), description: formatApiError(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xpanelFiles.gitDeployments.couldNotLoadRepositoryFiles'), description: formatApiError(err, locale).message, tone: 'bad' })
     } finally {
       setViewerBusy(false)
     }
@@ -429,7 +421,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       const res = await apiGet<GitGrepResult>(`/api/account/git/view?${params.toString()}`)
       setGrepResult(res)
     } catch (err) {
-      pushToast({ title: bi(locale, 'Search failed', 'فشل البحث'), description: formatApiError(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xpanelFiles.gitDeployments.searchFailed'), description: formatApiError(err, locale).message, tone: 'bad' })
     } finally {
       setViewerBusy(false)
     }
@@ -446,7 +438,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       })
       await loadGitList()
       setNewSshKey('')
-      pushToast({ title: bi(locale, 'SSH deploy key added', 'تمت إضافة مفتاح SSH'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelFiles.gitDeployments.sshDeployKeyAdded'), tone: 'ok' })
     } catch (err) {
       setSshError(formatApiError(err, locale).message)
     } finally {
@@ -461,7 +453,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       fingerprint: deleteKeyFp,
     })
     await loadGitList()
-    pushToast({ title: bi(locale, 'SSH key removed', 'تمت إزالة مفتاح SSH'), tone: 'ok' })
+    pushToast({ title: translate(locale, 'xpanelFiles.gitDeployments.sshKeyRemoved'), tone: 'ok' })
   }
 
   const repoRows = useMemo(
@@ -472,7 +464,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   const repoColumns = useMemo<DataTableColumn<{ readonly path: string }>[]>(() => [
     {
       id: 'path',
-      header: bi(locale, 'Repository path', 'مسار المستودع'),
+      header: translate(locale, 'xpanelFiles.gitDeployments.repositoryPath'),
       sortValue: row => row.path,
       mobileRole: 'primary',
       cell: row => {
@@ -502,14 +494,14 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       cell: row => {
         const isSelected = gitView?.selected?.path === row.path
         if (!isSelected || !gitView?.selected) {
-          return <StatusBadge tone="neutral" label={bi(locale, 'Registered', 'مسجل')} />
+          return <StatusBadge tone="neutral" label={translate(locale, 'xpanelFiles.gitDeployments.registered')} />
         }
         return (
           <StatusBadge
             tone={gitView.selected.dirty ? 'warn' : 'ok'}
             label={
               gitView.selected.dirty
-                ? bi(locale, `${formatNumber(gitView.selected.changedFiles, locale)} modified`, `${formatNumber(gitView.selected.changedFiles, locale)} معدل`)
+                ? translate(locale, 'xpanelFiles.gitDeployments.changedfilesModified', { changedFiles: formatNumber(gitView.selected.changedFiles, locale) })
                 : gitView.selected.branch
             }
           />
@@ -531,13 +523,13 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
               void inspectRepository(row.path)
             }}
           >
-            {bi(locale, 'Inspect', 'فحص')}
+            {translate(locale, 'xpanelFiles.gitDeployments.inspect')}
           </Button>
           <Button
             variant="ghost"
             size="sm"
             className="text-bad hover:bg-bad-soft"
-            aria-label={bi(locale, `Remove ${row.path}`, `إزالة ${row.path}`)}
+            aria-label={translate(locale, 'xpanelFiles.gitDeployments.removePath', { path: row.path })}
             onClick={() => setConfirmOp({ op: 'remove', path: row.path })}
           >
             <Trash2 className="size-3.5" />
@@ -558,12 +550,12 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
           <div className="inline-flex flex-wrap items-center gap-2">
             <LiveReadState state={capabilityState} />
             {gitView && !gitView.nativeAvailable && (
-              <StatusBadge tone="warn" label={bi(locale, 'Git runner unavailable', 'مشغل Git غير متاح')} />
+              <StatusBadge tone="warn" label={translate(locale, 'xpanelFiles.gitDeployments.gitRunnerUnavailable')} />
             )}
           </div>
         }
         primaryAction={{
-          label: bi(locale, 'Create repository', 'إنشاء مستودع'),
+          label: translate(locale, 'xpanelFiles.gitDeployments.createRepository'),
           icon: <Plus className="size-4" />,
           disabled: !gitView?.nativeAvailable,
           onClick: () => {
@@ -595,15 +587,11 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
             getRowId={row => row.path}
             getRowLabel={row => row.path}
             searchable
-            searchPlaceholder={bi(locale, 'Search repositories...', 'بحث في المستودعات...')}
+            searchPlaceholder={translate(locale, 'xpanelFiles.gitDeployments.searchRepositories')}
             searchMatcher={(row, q) => row.path.toLowerCase().includes(q)}
             pageSize={25}
-            emptyTitle={bi(locale, 'No Git repositories registered', 'لا توجد مستودعات Git مسجلة')}
-            emptyDescription={bi(
-              locale,
-              'Clone a public HTTPS repository or initialize a new repository inside your account home.',
-              'استنسخ مستودع HTTPS عاماً أو أنشئ مستودعاً جديداً داخل استضافتك.',
-            )}
+            emptyTitle={translate(locale, 'xpanelFiles.gitDeployments.noGitRepositoriesRegistered')}
+            emptyDescription={translate(locale, 'xpanelFiles.gitDeployments.clonePublicHttpsRepositoryInitialize')}
             emptyAction={
               <Button
                 variant="primary"
@@ -614,7 +602,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                   openCreateDialog()
                 }}
               >
-                {bi(locale, 'Create repository', 'إنشاء مستودع')}
+                {translate(locale, 'xpanelFiles.gitDeployments.createRepository')}
               </Button>
             }
           />
@@ -626,17 +614,17 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                 <Card className="lg:col-span-6">
                   <CardHeader
                     title={<Bdi className="font-mono">{selectedRepo.path}</Bdi>}
-                    subtitle={bi(locale, 'Branch switching and fast-forward pulls require a clean working tree.', 'يتطلب تبديل الفرع والسحب أن يكون المستودع نظيفاً.')}
+                    subtitle={translate(locale, 'xpanelFiles.gitDeployments.branchSwitchingFastforwardPullsRequire')}
                     actions={
                       <StatusBadge
                         tone={selectedRepo.dirty ? 'warn' : 'ok'}
-                        label={selectedRepo.dirty ? bi(locale, 'Dirty tree', 'تغييرات غير محفوظة') : bi(locale, 'Clean', 'نظيف')}
+                        label={selectedRepo.dirty ? translate(locale, 'xpanelFiles.gitDeployments.dirtyTree') : translate(locale, 'xpanelFiles.gitDeployments.clean')}
                       />
                     }
                   />
                   <CardBody className="space-y-4">
                     <FactRow
-                      label={bi(locale, 'Current branch & HEAD', 'الفرع الحالي وآخر إيداع')}
+                      label={translate(locale, 'xpanelFiles.gitDeployments.currentBranchHead')}
                       value={
                         <span className="inline-flex flex-wrap items-center gap-2">
                           <Bdi className="font-mono font-semibold">{selectedRepo.branch}</Bdi>
@@ -647,13 +635,13 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                       }
                     />
                     <FactRow
-                      label={bi(locale, 'Origin remote', 'المصدر البعيد')}
+                      label={translate(locale, 'xpanelFiles.gitDeployments.originRemote')}
                       value={selectedRepo.remote ? <Bdi className="font-mono text-[12px]">{selectedRepo.remote}</Bdi> : '—'}
                     />
 
                     <div className="flex flex-wrap items-end gap-3 pt-2">
                       <div className="flex-1 min-w-[180px]">
-                        <Field label={bi(locale, 'Switch branch', 'تبديل الفرع')}>
+                        <Field label={translate(locale, 'xpanelFiles.gitDeployments.switchBranch')}>
                           {({ id }) => (
                             <Select
                               id={id}
@@ -672,7 +660,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                           void handleQuickGitAction('checkout')
                         }}
                       >
-                        {bi(locale, 'Checkout', 'تبديل')}
+                        {translate(locale, 'xpanelFiles.gitDeployments.checkout')}
                       </Button>
                       <Button
                         variant="primary"
@@ -681,7 +669,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                           void handleQuickGitAction('pull')
                         }}
                       >
-                        {bi(locale, 'Pull (ff-only)', 'سحب التحديثات')}
+                        {translate(locale, 'xpanelFiles.gitDeployments.pullFfonly')}
                       </Button>
                     </div>
                   </CardBody>
@@ -690,12 +678,12 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                 {/* Deploy & Webhook Controls */}
                 <Card className="lg:col-span-6">
                   <CardHeader
-                    title={bi(locale, 'Deployment & Webhook', 'النشر ورابط Webhook')}
-                    subtitle={bi(locale, 'Executes deployment.tasks in .cpanel.yml inside your account jail.', 'ينفذ مهام deployment.tasks في ملف .cpanel.yml.')}
+                    title={translate(locale, 'xpanelFiles.gitDeployments.deploymentWebhook')}
+                    subtitle={translate(locale, 'xpanelFiles.gitDeployments.executesDeploymentTasksCpanelYml')}
                   />
                   <CardBody className="space-y-4">
                     <FactRow
-                      label={bi(locale, 'Last deployed release', 'آخر إصدار منشور')}
+                      label={translate(locale, 'xpanelFiles.gitDeployments.lastDeployedRelease')}
                       value={
                         gitView?.deployed ? (
                           <span className="inline-flex flex-wrap items-center gap-2">
@@ -705,19 +693,19 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                             </Bdi>
                           </span>
                         ) : (
-                          bi(locale, 'Not deployed yet', 'لم يُنشر بعد')
+                          translate(locale, 'xpanelFiles.gitDeployments.notDeployedYet')
                         )
                       }
                     />
 
                     <FactRow
-                      label={bi(locale, 'Deploy webhook URL', 'رابط Webhook للنشر')}
+                      label={translate(locale, 'xpanelFiles.gitDeployments.deployWebhookUrl')}
                       value={
                         rotatedWebhookUrl ? (
                           <div className="space-y-1">
                             <Bdi className="font-mono text-[12px] text-ok break-all block">{rotatedWebhookUrl}</Bdi>
                             <span className="text-[12px] text-muted block">
-                              {bi(locale, 'Copy this secret webhook URL now. The token is shown only once.', 'انسخ هذا الرابط الآن. يظهر الرمز السري مرة واحدة فقط.')}
+                              {translate(locale, 'xpanelFiles.gitDeployments.copySecretWebhookUrlNow')}
                             </span>
                           </div>
                         ) : gitView?.webhook?.url ? (
@@ -725,7 +713,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                             {new URL(gitView.webhook.url, window.location.origin).href}
                           </Bdi>
                         ) : (
-                          bi(locale, 'Not configured', 'غير مهيأ')
+                          translate(locale, 'xpanelFiles.gitDeployments.notConfigured')
                         )
                       }
                       actions={
@@ -744,7 +732,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                         disabled={actionBusy || selectedRepo.dirty || !selectedRepo.head}
                         onClick={() => { void handleDeploy(selectedRepo.path) }}
                       >
-                        {bi(locale, 'Deploy HEAD', 'نشر الإصدار الحالي')}
+                        {translate(locale, 'xpanelFiles.gitDeployments.deployHead')}
                       </Button>
                       <Button
                         variant="secondary"
@@ -752,14 +740,14 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                         disabled={actionBusy}
                         onClick={() => setConfirmOp({ op: 'webhook-rotate', path: selectedRepo.path })}
                       >
-                        {bi(locale, 'Rotate webhook token', 'تدوير رمز Webhook')}
+                        {translate(locale, 'xpanelFiles.gitDeployments.rotateWebhookToken')}
                       </Button>
                     </div>
 
                     {(gitView?.releases?.length ?? 0) > 0 && (
                       <div className="flex flex-wrap items-end gap-3 pt-2 border-t border-line">
                         <div className="flex-1 min-w-[200px]">
-                          <Field label={bi(locale, 'Rollback to recorded release', 'التراجع إلى إصدار مسجل')}>
+                          <Field label={translate(locale, 'xpanelFiles.gitDeployments.rollbackRecordedRelease')}>
                             {({ id }) => (
                               <Select
                                 id={id}
@@ -779,7 +767,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                           disabled={actionBusy || selectedRepo.dirty || !rollbackCommit}
                           onClick={() => setConfirmOp({ op: 'rollback', path: selectedRepo.path, targetCommit: rollbackCommit })}
                         >
-                          {bi(locale, 'Rollback', 'تراجع')}
+                          {translate(locale, 'xpanelFiles.gitDeployments.rollback')}
                         </Button>
                       </div>
                     )}
@@ -799,14 +787,14 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                 items={[
                   {
                     value: 'commits',
-                    label: bi(locale, 'Recent commits', 'الإيداعات الأخيرة'),
+                    label: translate(locale, 'xpanelFiles.gitDeployments.recentCommits'),
                     content: (
                       <DataTable
                         rows={selectedRepo.commits}
                         columns={[
                           {
                             id: 'hash',
-                            header: bi(locale, 'Commit', 'الإيداع'),
+                            header: translate(locale, 'xpanelFiles.gitDeployments.commit'),
                             mobileRole: 'metric',
                             cell: row => (
                               <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-accent">
@@ -817,13 +805,13 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                           },
                           {
                             id: 'subject',
-                            header: bi(locale, 'Message', 'الرسالة'),
+                            header: translate(locale, 'xpanelFiles.gitDeployments.message'),
                             mobileRole: 'primary',
                             cell: row => <span className="text-[13px] text-text">{row.subject}</span>,
                           },
                           {
                             id: 'at',
-                            header: bi(locale, 'Date', 'التاريخ'),
+                            header: translate(locale, 'xpanelFiles.gitDeployments.date'),
                             sortValue: row => row.at,
                             mobileRole: 'secondary',
                             cell: row => (
@@ -837,13 +825,13 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                         getRowLabel={row => row.subject}
                         searchable={false}
                         pageSize={25}
-                        emptyTitle={bi(locale, 'No commits yet', 'لا توجد إيداعات بعد')}
+                        emptyTitle={translate(locale, 'xpanelFiles.gitDeployments.noCommitsYet')}
                       />
                     ),
                   },
                   {
                     value: 'files',
-                    label: bi(locale, 'Browse tree', 'تصفح الملفات'),
+                    label: translate(locale, 'xpanelFiles.gitDeployments.browseTree'),
                     content: (
                       <Card>
                         <CardBody className="space-y-4 pt-0">
@@ -860,7 +848,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                                   void loadGitTree(idx < 0 ? '' : d.slice(0, idx))
                                 }}
                               >
-                                {bi(locale, 'Up', 'أعلى')}
+                                {translate(locale, 'xpanelFiles.common.up')}
                               </Button>
                               <Bdi className="font-mono text-[13px] text-text-2">{`/${treeResult?.dir ?? ''}`}</Bdi>
                             </div>
@@ -876,9 +864,9 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                               <table className="ds-table">
                                 <thead>
                                   <tr>
-                                    <th scope="col">{bi(locale, 'Name', 'الاسم')}</th>
-                                    <th scope="col">{bi(locale, 'Mode', 'الوضع')}</th>
-                                    <th scope="col" className="text-end">{bi(locale, 'Size', 'الحجم')}</th>
+                                    <th scope="col">{translate(locale, 'xpanelFiles.common.name')}</th>
+                                    <th scope="col">{translate(locale, 'xpanelFiles.gitDeployments.mode')}</th>
+                                    <th scope="col" className="text-end">{translate(locale, 'xpanelFiles.common.size')}</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -933,8 +921,8 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                                 {blobResult.state === 'text'
                                   ? (blobResult.text ?? '')
                                   : blobResult.state === 'binary'
-                                    ? bi(locale, 'Binary file preview unavailable.', 'معاينة الملفات الثنائية غير متاحة.')
-                                    : bi(locale, 'File exceeds inline preview limit.', 'الملف يتجاوز حد المعاينة.')}
+                                    ? translate(locale, 'xpanelFiles.gitDeployments.binaryFilePreviewUnavailable')
+                                    : translate(locale, 'xpanelFiles.gitDeployments.fileExceedsInlinePreviewLimit')}
                               </pre>
                             </div>
                           )}
@@ -944,13 +932,13 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                   },
                   {
                     value: 'search',
-                    label: bi(locale, 'Code search', 'بحث الشيفرة'),
+                    label: translate(locale, 'xpanelFiles.gitDeployments.codeSearch'),
                     content: (
                       <Card>
                         <CardBody className="space-y-4 pt-0">
                           <div className="flex flex-wrap items-end gap-3">
                             <div className="flex-1 min-w-[220px]">
-                              <Field label={bi(locale, 'Search repository text', 'البحث في نصوص المستودع')}>
+                              <Field label={translate(locale, 'xpanelFiles.gitDeployments.searchRepositoryText')}>
                                 {({ id }) => (
                                   <Input
                                     id={id}
@@ -981,13 +969,13 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                               columns={[
                                 {
                                   id: 'file',
-                                  header: bi(locale, 'File', 'الملف'),
+                                  header: translate(locale, 'xpanelFiles.gitDeployments.file'),
                                   mobileRole: 'primary',
                                   cell: row => <Bdi className="font-mono text-[12px] font-semibold">{`${row.file}:${row.line}`}</Bdi>,
                                 },
                                 {
                                   id: 'text',
-                                  header: bi(locale, 'Match', 'التطابق'),
+                                  header: translate(locale, 'xpanelFiles.gitDeployments.match'),
                                   mobileRole: 'secondary',
                                   cell: row => <Bdi className="font-mono text-[12px] text-text-2">{row.text}</Bdi>,
                                 },
@@ -995,7 +983,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                               getRowId={row => `${row.file}:${row.line}:${row.text.slice(0, 16)}`}
                               searchable={false}
                               pageSize={25}
-                              emptyTitle={bi(locale, 'No matches found', 'لم يتم العثور على نتائج')}
+                              emptyTitle={translate(locale, 'xpanelFiles.gitDeployments.noMatchesFound')}
                             />
                           )}
                         </CardBody>
@@ -1004,12 +992,12 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                   },
                   {
                     value: 'ssh',
-                    label: bi(locale, 'SSH deploy keys', 'مفاتيح نشر SSH'),
+                    label: translate(locale, 'xpanelFiles.gitDeployments.sshDeployKeys'),
                     content: (
                       <Card>
                         <CardHeader
-                          title={bi(locale, 'Account SSH keys', 'مفاتيح SSH للحساب')}
-                          subtitle={bi(locale, 'Public SSH keys authorized for this hosting account.', 'مفاتيح SSH العامة المصرح بها لهذا الحساب.')}
+                          title={translate(locale, 'xpanelFiles.gitDeployments.accountSshKeys')}
+                          subtitle={translate(locale, 'xpanelFiles.gitDeployments.publicSshKeysAuthorizedHosting')}
                           actions={
                             sshView ? (
                               <StatusBadge
@@ -1051,12 +1039,12 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                                 </div>
                               ) : (
                                 <p className="text-[13px] text-muted">
-                                  {bi(locale, 'No SSH keys authorized yet.', 'لا توجد مفاتيح SSH مضافة بعد.')}
+                                  {translate(locale, 'xpanelFiles.gitDeployments.noSshKeysAuthorizedYet')}
                                 </p>
                               )}
 
                               <div className="pt-3 border-t border-line space-y-3">
-                                <Field label={bi(locale, 'Add public SSH key', 'إضافة مفتاح SSH عام')}>
+                                <Field label={translate(locale, 'xpanelFiles.gitDeployments.addPublicSshKey')}>
                                   {({ id }) => (
                                     <textarea
                                       id={id}
@@ -1079,13 +1067,13 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                                     void handleAddSshKey()
                                   }}
                                 >
-                                  {bi(locale, 'Add SSH key', 'إضافة مفتاح SSH')}
+                                  {translate(locale, 'xpanelFiles.gitDeployments.addSshKey')}
                                 </Button>
                               </div>
                             </>
                           ) : (
                             <p className="text-[13px] text-muted">
-                              {bi(locale, 'SSH key management is unavailable on this account plan.', 'إدارة مفاتيح SSH غير متاحة في باقة هذا الحساب.')}
+                              {translate(locale, 'xpanelFiles.gitDeployments.sshKeyManagementUnavailableAccount')}
                             </p>
                           )}
                         </CardBody>
@@ -1105,42 +1093,38 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!createBusy) setCreateOpen(open)
         }}
-        title={bi(locale, 'Create or clone repository', 'إنشاء أو استنساخ مستودع')}
-        description={bi(
-          locale,
-          'Target folder must be inside an existing parent directory in your account home.',
-          'يجب أن يكون المجلد الهدف داخل مجلد أب موجود في استضافتك.',
-        )}
+        title={translate(locale, 'xpanelFiles.gitDeployments.createCloneRepository')}
+        description={translate(locale, 'xpanelFiles.gitDeployments.targetFolderMustInsideExisting')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={createBusy}>
               {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={createBusy} onClick={() => { void handleCreateOrClone() }}>
-              {createMode === 'clone' ? bi(locale, 'Clone repository', 'استنساخ المستودع') : bi(locale, 'Create repository', 'إنشاء المستودع')}
+              {createMode === 'clone' ? translate(locale, 'xpanelFiles.gitDeployments.cloneRepository') : translate(locale, 'xpanelFiles.gitDeployments.createRepositoryButton')}
             </Button>
           </>
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Setup mode', 'طريقة الإنشاء')}>
+          <Field label={translate(locale, 'xpanelFiles.gitDeployments.setupMode')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={createMode}
                 onValueChange={val => setCreateMode(val as 'clone' | 'init')}
                 options={[
-                  { value: 'clone', label: bi(locale, 'Clone public HTTPS repository', 'استنساخ مستودع HTTPS عام') },
-                  { value: 'init', label: bi(locale, 'Initialize empty repository', 'تهيئة مستودع جديد فارغ') },
+                  { value: 'clone', label: translate(locale, 'xpanelFiles.gitDeployments.clonePublicHttpsRepository') },
+                  { value: 'init', label: translate(locale, 'xpanelFiles.gitDeployments.initializeEmptyRepository') },
                 ]}
               />
             )}
           </Field>
 
           <FolderPathField
-            label={bi(locale, 'Repository path', 'مسار المستودع')}
+            label={translate(locale, 'xpanelFiles.gitDeployments.repositoryPath')}
             required
-            hint={bi(locale, 'Example: repositories/my-site', 'مثال: repositories/my-site')}
+            hint={translate(locale, 'xpanelFiles.gitDeployments.exampleRepositoriesMysite')}
             expect="new"
             value={repoPath}
             onChange={setRepoPath}
@@ -1150,9 +1134,9 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
 
           {createMode === 'clone' ? (
             <Field
-              label={bi(locale, 'Public HTTPS clone URL', 'رابط الاستنساخ HTTPS')}
+              label={translate(locale, 'xpanelFiles.gitDeployments.publicHttpsCloneUrl')}
               required
-              hint={bi(locale, 'Credentials, custom ports, and local hostnames are refused.', 'يُرفض تضمين كلمات المرور أو المنافذ المخصصة.')}
+              hint={translate(locale, 'xpanelFiles.gitDeployments.credentialsCustomPortsLocalHostnames')}
             >
               {({ id, describedBy }) => (
                 <Input
@@ -1167,7 +1151,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
               )}
             </Field>
           ) : (
-            <Field label={bi(locale, 'Initial branch', 'الفرع الأولي')} required>
+            <Field label={translate(locale, 'xpanelFiles.gitDeployments.initialBranch')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -1191,22 +1175,22 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
           if (!open) setConfirmOp(null)
         }}
         title={
-          confirmOp?.op === 'rollback' ? bi(locale, 'Rollback to release?', 'التراجع إلى هذا الإصدار؟')
-            : confirmOp?.op === 'webhook-rotate' ? bi(locale, 'Rotate webhook token?', 'تدوير رمز Webhook؟')
-              : bi(locale, 'Remove repository from list?', 'إزالة المستودع من القائمة؟')
+          confirmOp?.op === 'rollback' ? translate(locale, 'xpanelFiles.gitDeployments.rollbackRelease')
+            : confirmOp?.op === 'webhook-rotate' ? translate(locale, 'xpanelFiles.gitDeployments.rotateWebhookTokenTitle')
+              : translate(locale, 'xpanelFiles.gitDeployments.removeRepositoryList')
         }
         description={
           confirmOp?.op === 'rollback'
-            ? bi(locale, `The deployment tasks of commit ${confirmOp.targetCommit.slice(0, 12)} run again and replace the deployed files. You can deploy HEAD again to go back.`, `تُنفَّذ مهام نشر الإيداع ${confirmOp.targetCommit.slice(0, 12)} من جديد وتحل ملفاته محل الملفات المنشورة. للرجوع انشر الإصدار الحالي مرة أخرى.`)
+            ? translate(locale, 'xpanelFiles.gitDeployments.deploymentTasksCommitTargetcommitRun', { targetCommit: confirmOp.targetCommit.slice(0, 12) })
             : confirmOp?.op === 'webhook-rotate'
-              ? bi(locale, 'A new webhook URL is made and the old one stops working at once. The old URL cannot be brought back.', 'يُنشأ رابط Webhook جديد ويتوقف الرابط السابق فورًا، ولا يمكن إعادته.')
-              : bi(locale, 'The repository leaves this list. Its files stay on disk, and you can add it again.', 'يخرج المستودع من هذه القائمة، وتبقى ملفاته على القرص ويمكنك إضافته من جديد.')
+              ? translate(locale, 'xpanelFiles.gitDeployments.newWebhookUrlMadeOld')
+              : translate(locale, 'xpanelFiles.gitDeployments.repositoryLeavesListFilesStay')
         }
         targetLabel={confirmOp?.path}
         confirmLabel={
-          confirmOp?.op === 'rollback' ? bi(locale, 'Rollback', 'تراجع')
-            : confirmOp?.op === 'webhook-rotate' ? bi(locale, 'Rotate token', 'تدوير الرمز')
-              : bi(locale, 'Remove', 'إزالة')
+          confirmOp?.op === 'rollback' ? translate(locale, 'xpanelFiles.gitDeployments.rollback')
+            : confirmOp?.op === 'webhook-rotate' ? translate(locale, 'xpanelFiles.gitDeployments.rotateToken')
+              : translate(locale, 'xpanelFiles.gitDeployments.remove')
         }
         destructive={confirmOp?.op === 'remove'}
         onConfirm={() => confirmOp ? runGitOp(confirmOp) : undefined}
@@ -1217,8 +1201,8 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteKeyFp(null)
         }}
-        title={bi(locale, 'Remove SSH deploy key?', 'إزالة مفتاح SSH؟')}
-        description={bi(locale, 'Whoever uses this key can no longer connect. This cannot be undone, but you can add the key again.', 'لن يتمكن من يستخدم هذا المفتاح من الاتصال. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.')}
+        title={translate(locale, 'xpanelFiles.gitDeployments.removeSshDeployKey')}
+        description={translate(locale, 'xpanelFiles.gitDeployments.whoeverUsesKeyNoLonger')}
         targetLabel={deleteKeyFp ?? undefined}
         confirmLabel={t('common.delete')}
         destructive
