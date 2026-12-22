@@ -78,7 +78,7 @@ run the measurement is checked on a page with known gaps.
 | `orphan-card` | A card alone on the last row of a grid. |
 | `uneven-peers` | Cards of a `peers` band or a number strip that differ by more than 1 pixel in width or height, or other neighbouring cards that differ by 2 to 48 pixels in height. A wizard's step beside its summary and a form beside its code preview are not cards of one kind. |
 | `crowding` | Less than 8 pixels between two cards. |
-| `header-edge` | A table column whose header and cells share no edge within 2 pixels: neither the start, nor the end, nor the middle of what they show. It fails on every page. |
+| `header-edge` | A table column whose header and cells share no edge within 2 pixels: neither the start, nor the end, nor the middle of what they show. A label for screen readers only does not count, and the actions of a table count with the places of all rows. It fails on every page. |
 | `action-edge` | The same action of a table starts more than 2 pixels apart in two rows. Pages with it are listed at the end of the run and do not fail until every table declares its `rowActions`. |
 | `broken-word` | A badge, a cell or a button breaks a word across two lines. |
 | `nested-scroll` | On a phone, an area inside the page scrolls. |
