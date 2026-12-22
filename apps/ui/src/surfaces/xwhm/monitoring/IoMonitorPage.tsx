@@ -58,7 +58,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
       {
         id: 'io-rate',
         label: translate(locale, 'xwhmMonitoring.ioMonitor.aggregateAccountIO'),
-        value: view && view.state !== 'unavailable' ? <Bdi>{formatRate(totalRead + totalWrite, locale)}</Bdi> : '—',
+        value: view && view.state !== 'unavailable' ? formatRate(totalRead + totalWrite, locale) : '—',
         helper: view ? <Bdi>{`${formatRate(totalRead, locale)} R · ${formatRate(totalWrite, locale)} W`}</Bdi> : undefined,
         sparkline: ioThroughputSeries,
       },
@@ -66,7 +66,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
         id: 'await',
         label: translate(locale, 'xwhmMonitoring.ioMonitor.diskAwaitLatency'),
         value: view?.disk.awaitMs !== null && view?.disk.awaitMs !== undefined
-          ? <Bdi>{`${formatNumber(view.disk.awaitMs, locale, { maximumFractionDigits: 1 })} ms`}</Bdi>
+          ? `${formatNumber(view.disk.awaitMs, locale, { maximumFractionDigits: 1 })} ms`
           : '—',
         helper: h?.psiSomeAvg10 !== null && h?.psiSomeAvg10 !== undefined
           ? <Bdi>{`PSI some ${formatNumber(h.psiSomeAvg10, locale, { maximumFractionDigits: 2 })}%`}</Bdi>

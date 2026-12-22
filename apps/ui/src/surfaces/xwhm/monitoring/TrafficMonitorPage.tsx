@@ -67,14 +67,14 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
       {
         id: 'rx',
         label: translate(locale, 'xwhmMonitoring.trafficMonitor.inboundThroughput'),
-        value: totalRx !== null ? <Bdi>{formatRate(totalRx, locale)}</Bdi> : '—',
+        value: totalRx !== null ? formatRate(totalRx, locale) : '—',
         helper: report ? translate(locale, 'xwhmMonitoring.trafficMonitor.nInterfaces').replace('{n}', formatNumber(report.interfaces.items.length, locale)) : undefined,
         sparkline: rxSeries,
       },
       {
         id: 'tx',
         label: translate(locale, 'xwhmMonitoring.trafficMonitor.outboundThroughput'),
-        value: totalTx !== null ? <Bdi>{formatRate(totalTx, locale)}</Bdi> : '—',
+        value: totalTx !== null ? formatRate(totalTx, locale) : '—',
         sparkline: txSeries,
       },
       {

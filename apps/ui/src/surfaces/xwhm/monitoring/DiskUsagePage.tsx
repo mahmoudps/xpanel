@@ -49,7 +49,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
       {
         id: 'capacity',
         label: translate(locale, 'xwhmMonitoring.diskUsage.totalCapacity'),
-        value: data && totalBytes > 0 ? <Bdi>{formatBytes(totalBytes, locale)}</Bdi> : '—',
+        value: data && totalBytes > 0 ? formatBytes(totalBytes, locale) : '—',
         helper: data && totalBytes > 0 ? diskSplit({ totalBytes, usedBytes, availableBytes: availBytes }, locale) : undefined,
       },
       {

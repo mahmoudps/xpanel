@@ -108,7 +108,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       {
         id: 'rss',
         label: translate(locale, 'xwhmMonitoring.processes.hostedAccountRss'),
-        value: data ? <Bdi>{formatBytes(totalAccountRss, locale)}</Bdi> : '—',
+        value: data ? formatBytes(totalAccountRss, locale) : '—',
       },
     ]
   }, [data, locale])

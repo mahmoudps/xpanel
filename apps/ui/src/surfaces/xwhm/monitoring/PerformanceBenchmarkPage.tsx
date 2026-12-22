@@ -60,7 +60,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     {
       id: 'cpu',
       label: translate(locale, 'xwhmMonitoring.performanceBenchmark.cpuSha256'),
-      value: latest?.cpuBytesPerSecond ? <Bdi>{formatRate(latest.cpuBytesPerSecond, locale)}</Bdi> : '—',
+      value: latest?.cpuBytesPerSecond ? formatRate(latest.cpuBytesPerSecond, locale) : '—',
       helper: latest ? (
         <span data-ds-ts="true">
           <Bdi>{formatDateTime(latest.finishedAt, locale)}</Bdi>
@@ -70,12 +70,12 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     {
       id: 'disk-write',
       label: translate(locale, 'xwhmMonitoring.performanceBenchmark.diskWrite64Mib'),
-      value: latest?.diskWriteBytesPerSecond ? <Bdi>{formatRate(latest.diskWriteBytesPerSecond, locale)}</Bdi> : '—',
+      value: latest?.diskWriteBytesPerSecond ? formatRate(latest.diskWriteBytesPerSecond, locale) : '—',
     },
     {
       id: 'disk-read',
       label: translate(locale, 'xwhmMonitoring.performanceBenchmark.diskRead64Mib'),
-      value: latest?.diskReadBytesPerSecond ? <Bdi>{formatRate(latest.diskReadBytesPerSecond, locale)}</Bdi> : '—',
+      value: latest?.diskReadBytesPerSecond ? formatRate(latest.diskReadBytesPerSecond, locale) : '—',
     },
     {
       id: 'network',
