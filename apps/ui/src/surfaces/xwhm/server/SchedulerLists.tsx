@@ -106,7 +106,7 @@ const two = (value: number) => String(value).padStart(2, '0')
 
 /** When a task runs, in words; the server's timers use UTC. */
 function scheduleText(task: Task, locale: LocaleCode): string {
-  const clock = `${two(task.hour)}:${two(task.minute)} UTC`
+  const clock = translate(locale, 'xwhmServer.schedulerLists.clock', { time: `${two(task.hour)}:${two(task.minute)}` })
   switch (task.cycle) {
     case 'seconds': return translate(locale, 'xwhmServer.schedulerLists.everyEveryS', { every: task.every })
     case 'minutes': return translate(locale, 'xwhmServer.schedulerLists.everyEveryMin', { every: task.every })

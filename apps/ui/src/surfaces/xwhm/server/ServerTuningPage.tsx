@@ -147,11 +147,8 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
   }, [locale, t])
 
   const reasonText = useCallback((item: PlanItem) => {
-    const vars: Record<string, string | number> = {}
-    for (const [k, v] of Object.entries(item.reason.params)) {
-      vars[k] = typeof v === 'number' ? formatNumber(v, locale) : v === null ? t('xwhmServer.tuning.unknown') : String(v)
-    }
-    return t(reasonMessageKey(item.reason.key), vars)
+    const vars = Object.entries(item.reason.params).map(([name, v]) => [name, v === null ? t('xwhmServer.tuning.unknown') : reasonValue(name, v, locale)])
+    return t(reasonMessageKey(item.reason.key), Object.fromEntries(vars))
   }, [locale, t])
 
   const review = useCallback(async () => {
@@ -433,6 +430,12 @@ function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; sit
       </div>
     </div>
   )
+}
+
+/** A value inside a reason. The planner counts memory and disks in MiB, and ends the name of such a number in `Mib`. */
+export function reasonValue(name: string, value: string | number | boolean, locale: LocaleCode): string {
+  if (typeof value !== 'number') return String(value)
+  return name.endsWith('Mib') ? formatBytes(value * 1024 * 1024, locale) : formatNumber(value, locale)
 }
 
 /** The API names a reason by its key in the tuning page's catalog (`tuning.reason.<code>`). */
