@@ -481,7 +481,6 @@ const UNCONVERTED = {
     /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf
     /whm/security/isolation /whm/security/antivirus /whm/security/ssh /whm/security/panel-access
     /whm/security/sign-in`,
-  'xwhm/server': `/whm/panel/api-tokens`,
   'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
   'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
   'xmail/settings': `/mail/settings/filters /mail/settings/spam /mail/settings/autoresponder /mail/settings/forwarders /mail/overview
