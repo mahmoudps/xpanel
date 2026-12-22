@@ -15,14 +15,9 @@ import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  CopyButton,
-  EmailPageShell,
-  getErrorDetail,
-  LtrCode,
-  useEmailTx,
-} from './shared.tsx'
+import { CopyButton, EmailPageShell, getErrorDetail, LtrCode } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface PgpKey {
   readonly fingerprint: string
@@ -48,8 +43,7 @@ interface PgpView {
 }
 
 export function EncryptionPage(props: WorkspacePageProps) {
-  const { t } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
   const { data: view, loading, error: loadError, reload: loadKeys } = useLiveResource(
@@ -102,7 +96,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
     e.preventDefault()
     if (!view || genPending) return
     if (genPassphrase.length < 12) {
-      setGenError(tx('Passphrase must be at least 12 characters.', 'يجب أن تتكون عبارة المرور من 12 حرفاً على الأقل.'))
+      setGenError(t('xpanelEmail.encryption.passphraseMustLeast12Characters'))
       return
     }
     setGenPending(true)
@@ -119,7 +113,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
       })
       await loadKeys()
       pushToast({
-        title: tx('OpenPGP key pair generated', 'تم توليد زوج مفاتيح OpenPGP'),
+        title: t('xpanelEmail.encryption.openpgpKeyPairGenerated'),
         description: genAddress,
         tone: 'ok',
       })
@@ -145,7 +139,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
         armor: importArmor.trim(),
       })
       await loadKeys()
-      pushToast({ title: tx('OpenPGP key imported', 'تم استيراد مفتاح OpenPGP'), tone: 'ok' })
+      pushToast({ title: t('xpanelEmail.encryption.openpgpKeyImported'), tone: 'ok' })
       setImportOpen(false)
       setImportArmor('')
     } catch (err) {
@@ -159,7 +153,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
     const file = e.target.files?.[0]
     if (!file) return
     if (file.size > 256 * 1024) {
-      setImportError(tx('Key file exceeds 256 KiB limit.', 'يتجاوز حجم ملف المفتاح الحد الأقصى 256 KiB.'))
+      setImportError(t('xpanelEmail.encryption.keyFileExceeds256Kib'))
       return
     }
     setImportArmor(await file.text())
@@ -184,7 +178,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<PgpKey>[]>(() => [
     {
       id: 'identity',
-      header: tx('Identity & Fingerprint', 'الهوية والبصمة'),
+      header: t('xpanelEmail.encryption.identityFingerprint'),
       sortValue: row => row.uids[0] ?? row.fingerprint,
       mobileRole: 'primary',
       cell: row => (
@@ -198,7 +192,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
     },
     {
       id: 'algorithm',
-      header: tx('Algorithm', 'الخوارزمية'),
+      header: t('xpanelEmail.encryption.algorithm'),
       sortValue: row => row.algorithm,
       mobileRole: 'secondary',
       cell: row => (
@@ -209,24 +203,24 @@ export function EncryptionPage(props: WorkspacePageProps) {
     },
     {
       id: 'dates',
-      header: tx('Created / Expires', 'الإنشاء / الانتهاء'),
+      header: t('xpanelEmail.encryption.createdExpires'),
       cell: row => (
         <div className="text-[12px] text-text-2 tabular-nums space-y-0.5" data-ds-ts="true">
           <div><LtrCode>{formatDateTime(row.created, locale)}</LtrCode></div>
           <div className="text-muted">
-            {row.expires ? <LtrCode>{formatDateTime(row.expires, locale)}</LtrCode> : tx('No expiration', 'بدون انتهاء')}
+            {row.expires ? <LtrCode>{formatDateTime(row.expires, locale)}</LtrCode> : t('xpanelEmail.encryption.noExpiration')}
           </div>
         </div>
       ),
     },
     {
       id: 'kind',
-      header: tx('Key type', 'نوع المفتاح'),
+      header: t('xpanelEmail.encryption.keyType'),
       mobileRole: 'metric',
       cell: row => (
         <StatusBadge
           tone={row.hasSecret ? 'ok' : 'info'}
-          label={row.hasSecret ? tx('Public + Private', 'عام + خاص') : tx('Public only', 'عام فقط')}
+          label={row.hasSecret ? t('xpanelEmail.encryption.publicPrivate') : t('xpanelEmail.encryption.publicOnly')}
         />
       ),
     },
@@ -243,7 +237,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
             leadingIcon={<Eye className="size-3.5" />}
             onClick={() => { void openPublicKey(row) }}
           >
-            {tx('Public key', 'المفتاح العام')}
+            {t('xpanelEmail.encryption.publicKey')}
           </Button>
           <Button
             variant="ghost"
@@ -257,13 +251,13 @@ export function EncryptionPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, t, tx])
+  ], [locale, t])
 
   return (
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: tx('Generate key', 'توليد مفتاح'),
+        label: t('xpanelEmail.encryption.generateKey'),
         icon: <Plus className="size-4" />,
         disabled: !view?.capabilities.generate,
         onClick: () => {
@@ -274,7 +268,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'import',
-          label: tx('Import key (.asc)', 'استيراد مفتاح (.asc)'),
+          label: t('xpanelEmail.encryption.importKeyAsc'),
           icon: <Upload className="size-4" />,
           disabled: !view?.capabilities.import,
           onSelect: () => {
@@ -308,15 +302,12 @@ export function EncryptionPage(props: WorkspacePageProps) {
           getRowId={r => r.fingerprint}
           getRowLabel={r => r.uids[0] ?? r.fingerprint}
           searchable
-          searchPlaceholder={tx('Search keys or fingerprints...', 'ابحث في المفاتيح أو البصمات...')}
+          searchPlaceholder={t('xpanelEmail.encryption.searchKeysFingerprints')}
           searchMatcher={(r, q) =>
             r.fingerprint.toLowerCase().includes(q) || r.uids.some(u => u.toLowerCase().includes(q))
           }
-          emptyTitle={tx('No OpenPGP keys in keyring', 'لا توجد مفاتيح OpenPGP بعد')}
-          emptyDescription={tx(
-            'Generate a new GnuPG key pair or import an existing armored key for your account mailboxes.',
-            'قم بتوليد زوج مفاتيح GnuPG جديد أو استيراد مفتاح موجود لصناديق بريد حسابك.',
-          )}
+          emptyTitle={t('xpanelEmail.encryption.noOpenpgpKeysKeyring')}
+          emptyDescription={t('xpanelEmail.encryption.generateNewGnupgKeyPair')}
           emptyAction={
             <div className="flex flex-wrap gap-2">
               <Button
@@ -326,7 +317,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
                 disabled={!view?.capabilities.generate}
                 onClick={() => openGenerate()}
               >
-                {tx('Generate key', 'توليد مفتاح')}
+                {t('xpanelEmail.encryption.generateKey')}
               </Button>
               <Button
                 variant="secondary"
@@ -335,7 +326,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
                 disabled={!view?.capabilities.import}
                 onClick={() => openImport()}
               >
-                {tx('Import key', 'استيراد مفتاح')}
+                {t('xpanelEmail.encryption.importKey')}
               </Button>
             </div>
           }
@@ -346,36 +337,33 @@ export function EncryptionPage(props: WorkspacePageProps) {
       <Drawer
         open={genOpen}
         onOpenChange={setGenOpen}
-        title={tx('Generate OpenPGP key pair', 'توليد زوج مفاتيح OpenPGP')}
-        description={tx(
-          'Private keys remain in your account GnuPG keyring; the passphrase is never stored by the panel.',
-          'تبقى المفاتيح الخاصة في حلقة مفاتيح GnuPG للحساب؛ ولا تحفظ اللوحة عبارة المرور.',
-        )}
+        title={t('xpanelEmail.encryption.generateOpenpgpKeyPair')}
+        description={t('xpanelEmail.encryption.privateKeysRemainAccountGnupg')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setGenOpen(false)} disabled={genPending}>
               {t('common.cancel')}
             </Button>
             <Button type="submit" form="pgp-gen-form" variant="primary" loading={genPending}>
-              {tx('Generate key', 'توليد المفتاح')}
+              {t('xpanelEmail.encryption.generateKeyButton')}
             </Button>
           </>
         }
       >
         <form id="pgp-gen-form" className="ds-form" onSubmit={e => { void handleGenerate(e) }}>
-          <Field label={tx('Identity name', 'الاسم')} required>
+          <Field label={t('xpanelEmail.encryption.identityName')} required>
             {({ id }) => (
               <Input
                 id={id}
                 value={genName}
                 onChange={e => setGenName(e.target.value)}
-                placeholder={tx('Security Team', 'فريق الأمان')}
+                placeholder={t('xpanelEmail.encryption.securityTeam')}
                 required
               />
             )}
           </Field>
 
-          <Field label={tx('Mailbox address', 'عنوان البريد')} required>
+          <Field label={t('xpanelEmail.encryption.mailboxAddress')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -386,7 +374,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={tx('Algorithm', 'الخوارزمية')}>
+          <Field label={t('xpanelEmail.encryption.algorithm')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -400,7 +388,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={tx('Expires in (days)', 'ينتهي خلال (أيام)')} required>
+          <Field label={t('xpanelEmail.encryption.expiresDays')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -416,9 +404,9 @@ export function EncryptionPage(props: WorkspacePageProps) {
           </Field>
 
           <Field
-            label={tx('Passphrase', 'عبارة المرور')}
+            label={t('xpanelEmail.encryption.passphrase')}
             required
-            hint={tx('At least 12 characters.', '12 حرفاً على الأقل.')}
+            hint={t('xpanelEmail.encryption.least12Characters')}
           >
             {({ id }) => (
               <Input
@@ -442,24 +430,21 @@ export function EncryptionPage(props: WorkspacePageProps) {
       <Drawer
         open={importOpen}
         onOpenChange={setImportOpen}
-        title={tx('Import OpenPGP key', 'استيراد مفتاح OpenPGP')}
-        description={tx(
-          'Import an ASCII-armored public or private key matching one of your account mailboxes.',
-          'استورد مفتاحاً عاماً أو خاصاً بتنسيق ASCII يتطابق مع أحد صناديق بريد حسابك.',
-        )}
+        title={t('xpanelEmail.encryption.importOpenpgpKey')}
+        description={t('xpanelEmail.encryption.importAsciiarmoredPublicPrivateKey')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setImportOpen(false)} disabled={importPending}>
               {t('common.cancel')}
             </Button>
             <Button type="submit" form="pgp-import-form" variant="primary" loading={importPending}>
-              {tx('Import key', 'استيراد المفتاح')}
+              {t('xpanelEmail.encryption.importKeyButton')}
             </Button>
           </>
         }
       >
         <form id="pgp-import-form" className="ds-form" onSubmit={e => { void handleImport(e) }}>
-          <Field label={tx('Upload .asc file (optional)', 'رفع ملف .asc (اختياري)')}>
+          <Field label={t('xpanelEmail.encryption.uploadAscFileOptional')}>
             {({ id }) => (
               <input
                 id={id}
@@ -471,7 +456,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={tx('Armored PGP key block', 'نص المفتاح (ASCII Armor)')} required>
+          <Field label={t('xpanelEmail.encryption.armoredPgpKeyBlock')} required>
             {({ id }) => (
               <textarea
                 id={id}
@@ -495,19 +480,19 @@ export function EncryptionPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setExportKey(null)
         }}
-        title={tx('Public key export', 'تصدير المفتاح العام')}
+        title={t('xpanelEmail.encryption.publicKeyExport')}
         description={exportKey?.fingerprint}
         footer={
           exportArmor && exportKey ? (
             <div className="flex flex-wrap gap-2">
-              <CopyButton value={exportArmor} label={tx('Copy public key', 'نسخ المفتاح العام')} size="md" />
+              <CopyButton value={exportArmor} label={t('xpanelEmail.encryption.copyPublicKey')} size="md" />
               <a
                 href={`/api/account/pgp/${encodeURIComponent(exportKey.fingerprint)}/public`}
                 download={`openpgp-${exportKey.fingerprint}.asc`}
                 className="ds-btn ds-btn--primary"
               >
                 <Download className="size-4" aria-hidden="true" />
-                <span>{tx('Download .asc', 'تحميل .asc')}</span>
+                <span>{t('xpanelEmail.encryption.downloadAsc')}</span>
               </a>
             </div>
           ) : undefined
@@ -534,11 +519,8 @@ export function EncryptionPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={tx('Delete OpenPGP key', 'حذف مفتاح OpenPGP')}
-        description={tx(
-          'The key is deleted, with its private part if it has one. Without another copy, messages encrypted to it can no longer be read. This cannot be undone.',
-          'يُحذف المفتاح مع جزئه الخاص إن وُجد. إن لم تكن لديك نسخة أخرى فلن يمكن قراءة الرسائل المشفّرة به. لا يمكن التراجع.',
-        )}
+        title={t('xpanelEmail.encryption.deleteOpenpgpKey')}
+        description={t('xpanelEmail.encryption.keyDeletedPrivatePartHas')}
         targetLabel={deleteTarget?.fingerprint}
         destructive
         confirmLabel={t('common.delete')}
@@ -552,7 +534,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
           })
           await loadKeys()
           pushToast({
-            title: tx('OpenPGP key deleted', 'تم حذف مفتاح OpenPGP'),
+            title: t('xpanelEmail.encryption.openpgpKeyDeleted'),
             description: deleteTarget.fingerprint,
             tone: 'ok',
           })

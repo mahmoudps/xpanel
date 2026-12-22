@@ -16,15 +16,9 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  ApplicationBadge,
-  EmailPageShell,
-  extractDomainList,
-  getErrorDetail,
-  LtrCode,
-  useEmailTx,
-} from './shared.tsx'
+import { ApplicationBadge, EmailPageShell, extractDomainList, getErrorDetail, LtrCode } from './shared.tsx'
 import type { DomainItem, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface ForwarderRecord {
   readonly id: string
@@ -55,8 +49,7 @@ interface DefaultAddressRecord {
 }
 
 export function ForwardersPage(props: WorkspacePageProps) {
-  const { t } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
   const [activeTab, setActiveTab] = useState('address')
@@ -135,7 +128,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         })
       }
       pushToast({
-        title: tx('Forwarder added', 'تمت إضافة الموحِّل'),
+        title: t('xpanelEmail.forwarders.forwarderAdded'),
         description: fwdSource.trim().toLowerCase(),
         tone: 'ok',
       })
@@ -162,7 +155,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         targetDomain: domTarget.trim().toLowerCase(),
       })
       pushToast({
-        title: tx('Domain forwarder added', 'تمت إضافة محوّل النطاق'),
+        title: t('xpanelEmail.forwarders.domainForwarderAdded'),
         description: `${domSource} -> ${domTarget.trim().toLowerCase()}`,
         tone: 'ok',
       })
@@ -188,7 +181,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         ...(defaultKind === 'forward' ? { destination: defaultDest.trim().toLowerCase() } : {}),
       })
       pushToast({
-        title: tx('Default address updated', 'تم تحديث العنوان الافتراضي'),
+        title: t('xpanelEmail.forwarders.defaultAddressUpdated'),
         description: editDefault.domain,
         tone: 'ok',
       })
@@ -211,17 +204,17 @@ export function ForwardersPage(props: WorkspacePageProps) {
           for (const row of selected) {
             await apiDelete(`/api/mail/forwarders/${encodeURIComponent(row.id)}`)
           }
-          pushToast({ title: tx('Forwarders deleted', 'تم حذف الموحِّلات'), tone: 'ok' })
+          pushToast({ title: t('xpanelEmail.forwarders.forwardersDeleted'), tone: 'ok' })
           await loadAll()
         })()
       },
     },
-  ], [t, tx, pushToast, loadAll])
+  ], [t, pushToast, loadAll])
 
   const fwdColumns = useMemo<DataTableColumn<ForwarderRecord>[]>(() => [
     {
       id: 'source',
-      header: tx('Source address', 'العنوان المصدر'),
+      header: t('xpanelEmail.forwarders.sourceAddress'),
       sortValue: row => row.sourceAddress,
       mobileRole: 'primary',
       cell: row => (
@@ -232,12 +225,12 @@ export function ForwardersPage(props: WorkspacePageProps) {
     },
     {
       id: 'target',
-      header: tx('Action / Destinations', 'الإجراء / الوجهات'),
+      header: t('xpanelEmail.forwarders.actionDestinations'),
       mobileRole: 'secondary',
       cell: row =>
         row.action === 'reject' ? (
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge tone="bad" label={tx('Reject', 'رفض')} />
+            <StatusBadge tone="bad" label={t('xpanelEmail.forwarders.reject')} />
             <span className="text-[13px] text-text-2 break-all">
               <LtrCode>{row.rejectMessage ?? ''}</LtrCode>
             </span>
@@ -253,7 +246,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
     },
     {
       id: 'created',
-      header: tx('Created', 'تاريخ الإنشاء'),
+      header: t('xpanelEmail.forwarders.created'),
       sortValue: row => row.createdAt,
       cell: row => (
         <span className="text-[13px] text-muted tabular-nums" data-ds-ts="true">
@@ -283,12 +276,12 @@ export function ForwardersPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [t, tx, locale])
+  ], [t, locale])
 
   const domFwdColumns = useMemo<DataTableColumn<DomainForwarderRecord>[]>(() => [
     {
       id: 'source',
-      header: tx('Source domain', 'النطاق المصدر'),
+      header: t('xpanelEmail.forwarders.sourceDomain'),
       sortValue: row => row.sourceDomain,
       mobileRole: 'primary',
       cell: row => (
@@ -299,7 +292,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
     },
     {
       id: 'target',
-      header: tx('Target domain', 'النطاق الهدف'),
+      header: t('xpanelEmail.forwarders.targetDomain'),
       sortValue: row => row.targetDomain,
       mobileRole: 'secondary',
       cell: row => (
@@ -331,30 +324,30 @@ export function ForwardersPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [t, tx])
+  ], [t])
 
   const defaultColumns = useMemo<DataTableColumn<DefaultAddressRecord>[]>(() => [
     {
       id: 'domain',
-      header: tx('Domain', 'النطاق'),
+      header: t('xpanelEmail.common.domain'),
       sortValue: row => row.domain,
       mobileRole: 'primary',
       cell: row => <span className="font-medium text-text"><LtrCode>{row.domain}</LtrCode></span>,
     },
     {
       id: 'behavior',
-      header: tx('Unrouted mail handling', 'معالجة الرسائل غير المعرفة'),
+      header: t('xpanelEmail.forwarders.unroutedMailHandling'),
       mobileRole: 'secondary',
       cell: row =>
         row.kind === 'forward' ? (
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge tone="info" label={tx('Forward', 'توجيه')} />
+            <StatusBadge tone="info" label={t('xpanelEmail.forwarders.forward')} />
             <LtrCode>{row.destination ?? ''}</LtrCode>
           </div>
         ) : row.kind === 'discard' ? (
-          <StatusBadge tone="warn" label={tx('Discard silently', 'حذف صامت')} />
+          <StatusBadge tone="warn" label={t('xpanelEmail.forwarders.discardSilently')} />
         ) : (
-          <StatusBadge tone="ok" label={tx('Reject with error', 'رفض مع رسالة خطأ')} />
+          <StatusBadge tone="ok" label={t('xpanelEmail.forwarders.rejectError')} />
         ),
     },
     {
@@ -384,12 +377,12 @@ export function ForwardersPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [t, tx])
+  ], [t])
 
   const primaryAction =
     activeTab === 'domain'
       ? {
-          label: tx('Add domain forwarder', 'إضافة محوّل نطاق'),
+          label: t('xpanelEmail.forwarders.addDomainForwarder'),
           icon: <Plus className="size-4" />,
           disabled: domains.length === 0,
           onClick: () => {
@@ -399,7 +392,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         }
       : activeTab === 'address'
         ? {
-            label: tx('Add forwarder', 'إضافة موحِّل'),
+            label: t('xpanelEmail.forwarders.addForwarder'),
             icon: <Plus className="size-4" />,
             disabled: domains.length === 0,
             onClick: () => {
@@ -439,7 +432,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'address',
-              label: tx('Email forwarders', 'محوّلات البريد'),
+              label: t('xpanelEmail.forwarders.emailForwarders'),
               content: (
                 <DataTable
                   rows={forwarders}
@@ -449,22 +442,19 @@ export function ForwardersPage(props: WorkspacePageProps) {
                   selectable
                   bulkActions={fwdBulkActions}
                   searchable
-                  searchPlaceholder={tx('Search forwarders...', 'ابحث في المحوّلات...')}
+                  searchPlaceholder={t('xpanelEmail.forwarders.searchForwarders')}
                   searchMatcher={(r, q) =>
                     r.sourceAddress.toLowerCase().includes(q) ||
                     r.destinations.some(d => d.toLowerCase().includes(q))
                   }
-                  emptyTitle={tx('No email forwarders configured', 'لا توجد محوّلات بريد')}
-                  emptyDescription={tx(
-                    'Forward incoming mail from an address to external or local recipients.',
-                    'قم بتوجيه الرسائل الواردة من عنوان إلى مستلمين محليين أو خارجيين.',
-                  )}
+                  emptyTitle={t('xpanelEmail.forwarders.noEmailForwardersConfigured')}
+                  emptyDescription={t('xpanelEmail.forwarders.forwardIncomingMailAddressExternal')}
                 />
               ),
             },
             {
               value: 'domain',
-              label: tx('Domain forwarders', 'محوّلات النطاقات'),
+              label: t('xpanelEmail.forwarders.domainForwarders'),
               content: (
                 <DataTable
                   rows={domainForwarders}
@@ -472,21 +462,18 @@ export function ForwardersPage(props: WorkspacePageProps) {
                   getRowId={r => r.id}
                   getRowLabel={r => r.sourceDomain}
                   searchable
-                  searchPlaceholder={tx('Search domain forwarders...', 'ابحث في محوّلات النطاقات...')}
+                  searchPlaceholder={t('xpanelEmail.forwarders.searchDomainForwarders')}
                   searchMatcher={(r, q) =>
                     r.sourceDomain.toLowerCase().includes(q) || r.targetDomain.toLowerCase().includes(q)
                   }
-                  emptyTitle={tx('No domain forwarders configured', 'لا توجد محوّلات نطاقات')}
-                  emptyDescription={tx(
-                    'Forward all unrouted addresses of a domain to the matching user on another domain.',
-                    'توجيه جميع العناوين غير المعرفة في نطاق إلى العنوان المقابل في نطاق آخر.',
-                  )}
+                  emptyTitle={t('xpanelEmail.forwarders.noDomainForwardersConfigured')}
+                  emptyDescription={t('xpanelEmail.forwarders.forwardAllUnroutedAddressesDomain')}
                 />
               ),
             },
             {
               value: 'default',
-              label: tx('Default address', 'العنوان الافتراضي'),
+              label: t('xpanelEmail.forwarders.defaultAddress'),
               content: (
                 <DataTable
                   rows={defaultAddresses}
@@ -494,9 +481,9 @@ export function ForwardersPage(props: WorkspacePageProps) {
                   getRowId={r => r.domain}
                   getRowLabel={r => r.domain}
                   searchable
-                  searchPlaceholder={tx('Search domains...', 'ابحث في النطاقات...')}
+                  searchPlaceholder={t('xpanelEmail.common.searchDomains')}
                   searchMatcher={(r, q) => r.domain.toLowerCase().includes(q)}
-                  emptyTitle={tx('No domains found', 'لا توجد نطاقات')}
+                  emptyTitle={t('xpanelEmail.forwarders.noDomainsFound')}
                 />
               ),
             },
@@ -508,23 +495,23 @@ export function ForwardersPage(props: WorkspacePageProps) {
       <Drawer
         open={addFwdOpen}
         onOpenChange={setAddFwdOpen}
-        title={tx('Add email forwarder', 'إضافة محوّل بريد')}
+        title={t('xpanelEmail.forwarders.addEmailForwarder')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddFwdOpen(false)} disabled={fwdPending}>
               {t('common.cancel')}
             </Button>
             <Button type="submit" form="add-forwarder-form" variant="primary" loading={fwdPending}>
-              {tx('Add forwarder', 'إضافة المحوّل')}
+              {t('xpanelEmail.forwarders.addForwarderButton')}
             </Button>
           </>
         }
       >
         <form id="add-forwarder-form" className="ds-form" onSubmit={e => { void handleCreateForwarder(e) }}>
           <Field
-            label={tx('Source address', 'العنوان المصدر')}
+            label={t('xpanelEmail.forwarders.sourceAddress')}
             required
-            hint={tx('Must use one of your hosted domains.', 'يجب أن يستخدم أحد نطاقات حسابك.')}
+            hint={t('xpanelEmail.forwarders.mustUseOneHostedDomains')}
           >
             {({ id }) => (
               <Input
@@ -539,15 +526,15 @@ export function ForwardersPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={tx('Action', 'الإجراء')}>
+          <Field label={t('xpanelEmail.forwarders.action')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={fwdAction}
                 onValueChange={v => setFwdAction(v === 'reject' ? 'reject' : 'forward')}
                 options={[
-                  { value: 'forward', label: tx('Forward to destination addresses', 'توجيه إلى عناوين وجهة') },
-                  { value: 'reject', label: tx('Reject with SMTP error', 'رفض مع رسالة خطأ') },
+                  { value: 'forward', label: t('xpanelEmail.forwarders.forwardDestinationAddresses') },
+                  { value: 'reject', label: t('xpanelEmail.forwarders.rejectSmtpError') },
                 ]}
               />
             )}
@@ -555,9 +542,9 @@ export function ForwardersPage(props: WorkspacePageProps) {
 
           {fwdAction === 'forward' ? (
             <Field
-              label={tx('Destination addresses', 'عناوين الوجهة')}
+              label={t('xpanelEmail.forwarders.destinationAddresses')}
               required
-              hint={tx('Separate multiple addresses with commas or new lines.', 'افصل بين العناوين بفواصل أو أسطر جديدة.')}
+              hint={t('xpanelEmail.forwarders.separateMultipleAddressesCommasNew')}
             >
               {({ id }) => (
                 <textarea
@@ -574,9 +561,9 @@ export function ForwardersPage(props: WorkspacePageProps) {
             </Field>
           ) : (
             <Field
-              label={tx('Rejection message', 'رسالة الرفض')}
+              label={t('xpanelEmail.forwarders.rejectionMessage')}
               required
-              hint={tx('Up to 200 printable ASCII characters.', 'حتى 200 حرف إنجليزي قياسي.')}
+              hint={t('xpanelEmail.forwarders.up200PrintableAsciiCharacters')}
             >
               {({ id }) => (
                 <Input
@@ -585,7 +572,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
                   maxLength={200}
                   value={fwdRejectMsg}
                   onChange={e => setFwdRejectMsg(e.target.value)}
-                  placeholder={tx('This address is no longer monitored', 'لم يعد هذا العنوان قيد المتابعة')}
+                  placeholder={t('xpanelEmail.forwarders.addressNoLongerMonitored')}
                   required
                 />
               )}
@@ -599,20 +586,20 @@ export function ForwardersPage(props: WorkspacePageProps) {
       <Drawer
         open={addDomOpen}
         onOpenChange={setAddDomOpen}
-        title={tx('Add domain forwarder', 'إضافة محوّل نطاق')}
+        title={t('xpanelEmail.forwarders.addDomainForwarder')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddDomOpen(false)} disabled={domPending}>
               {t('common.cancel')}
             </Button>
             <Button type="submit" form="add-domain-forwarder-form" variant="primary" loading={domPending}>
-              {tx('Add domain forwarder', 'إضافة محوّل النطاق')}
+              {t('xpanelEmail.forwarders.addDomainForwarderButton')}
             </Button>
           </>
         }
       >
         <form id="add-domain-forwarder-form" className="ds-form" onSubmit={e => { void handleCreateDomainForwarder(e) }}>
-          <Field label={tx('Source domain', 'النطاق المصدر')} required>
+          <Field label={t('xpanelEmail.forwarders.sourceDomain')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -622,7 +609,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={tx('Target domain', 'النطاق الهدف')} required>
+          <Field label={t('xpanelEmail.forwarders.targetDomain')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -644,7 +631,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setEditDefault(null)
         }}
-        title={tx('Default address policy', 'سياسة العنوان الافتراضي')}
+        title={t('xpanelEmail.forwarders.defaultAddressPolicy')}
         description={editDefault?.domain}
         footer={
           <>
@@ -658,23 +645,23 @@ export function ForwardersPage(props: WorkspacePageProps) {
         }
       >
         <form id="default-address-form" className="ds-form" onSubmit={e => { void handleSaveDefaultAddress(e) }}>
-          <Field label={tx('Behavior for unrouted addresses', 'السلوك للعناوين غير المعرفة')}>
+          <Field label={t('xpanelEmail.forwarders.behaviorUnroutedAddresses')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={defaultKind}
                 onValueChange={v => setDefaultKind(v as 'reject' | 'forward' | 'discard')}
                 options={[
-                  { value: 'reject', label: tx('Reject with error (recommended)', 'رفض مع خطأ (موصى به)') },
-                  { value: 'forward', label: tx('Forward to an email address', 'توجيه إلى عنوان بريد') },
-                  { value: 'discard', label: tx('Discard silently', 'حذف صامت') },
+                  { value: 'reject', label: t('xpanelEmail.forwarders.rejectErrorRecommended') },
+                  { value: 'forward', label: t('xpanelEmail.forwarders.forwardEmailAddress') },
+                  { value: 'discard', label: t('xpanelEmail.forwarders.discardSilently') },
                 ]}
               />
             )}
           </Field>
 
           {defaultKind === 'forward' && (
-            <Field label={tx('Forward destination', 'عنوان الوجهة')} required>
+            <Field label={t('xpanelEmail.forwarders.forwardDestination')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -698,15 +685,15 @@ export function ForwardersPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteFwd(null)
         }}
-        title={tx('Delete forwarder', 'حذف الموحِّل')}
-        description={tx('Mail sent to this address is no longer forwarded. This cannot be undone, but you can add the forwarder again.', 'لن يُعاد توجيه البريد المرسل إلى هذا العنوان. لا يمكن التراجع، لكن يمكنك إضافة الموحِّل من جديد.')}
+        title={t('xpanelEmail.forwarders.deleteForwarder')}
+        description={t('xpanelEmail.forwarders.mailSentAddressNoLonger')}
         targetLabel={deleteFwd?.sourceAddress}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteFwd) return
           await apiDelete(`/api/mail/forwarders/${encodeURIComponent(deleteFwd.id)}`)
-          pushToast({ title: tx('Forwarder deleted', 'تم حذف الموحِّل'), description: deleteFwd.sourceAddress, tone: 'ok' })
+          pushToast({ title: t('xpanelEmail.forwarders.forwarderDeleted'), description: deleteFwd.sourceAddress, tone: 'ok' })
           await loadAll()
         }}
       />
@@ -717,15 +704,15 @@ export function ForwardersPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteDomFwd(null)
         }}
-        title={tx('Delete domain forwarder', 'حذف محوّل النطاق')}
-        description={tx('Unrouted mail of this domain is no longer forwarded to the target domain. This cannot be undone, but you can add the forwarder again.', 'لن يُعاد توجيه بريد هذا النطاق غير المعرّف إلى النطاق الهدف. لا يمكن التراجع، لكن يمكنك إضافة المحوّل من جديد.')}
+        title={t('xpanelEmail.forwarders.deleteDomainForwarder')}
+        description={t('xpanelEmail.forwarders.unroutedMailDomainNoLonger')}
         targetLabel={deleteDomFwd ? `${deleteDomFwd.sourceDomain} -> ${deleteDomFwd.targetDomain}` : undefined}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteDomFwd) return
           await apiDelete(`/api/mail/domain-forwarders/${encodeURIComponent(deleteDomFwd.id)}`)
-          pushToast({ title: tx('Domain forwarder deleted', 'تم حذف محوّل النطاق'), tone: 'ok' })
+          pushToast({ title: t('xpanelEmail.forwarders.domainForwarderDeleted'), tone: 'ok' })
           await loadAll()
         }}
       />

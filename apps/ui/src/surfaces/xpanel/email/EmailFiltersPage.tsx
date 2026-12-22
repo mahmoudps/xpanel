@@ -27,13 +27,9 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  ApplicationBadge,
-  EmailPageShell,
-  getErrorDetail,
-  useEmailTx,
-} from './shared.tsx'
+import { ApplicationBadge, EmailPageShell, getErrorDetail } from './shared.tsx'
 import type { ServiceUserItem, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 type ConditionField = 'from' | 'to' | 'subject' | 'header' | 'size' | 'body'
 type ConditionComparator = 'contains' | 'is' | 'matches' | 'over' | 'under'
@@ -92,8 +88,7 @@ interface FilterTraceResult {
 }
 
 export function EmailFiltersPage(props: WorkspacePageProps) {
-  const { t } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
   const [scopeKey, setScopeKey] = useState('global')
@@ -226,7 +221,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           actions: normalizedActions,
           ...(editorRevision ? { expectedRevision: editorRevision } : {}),
         })
-        pushToast({ title: tx('Filter rule updated', 'تم تحديث قاعدة التصفية'), description: ruleName.trim(), tone: 'ok' })
+        pushToast({ title: t('xpanelEmail.emailFilters.filterRuleUpdated'), description: ruleName.trim(), tone: 'ok' })
       } else {
         await apiPost('/api/mail/filters', {
           ...scopePayload,
@@ -237,7 +232,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           actions: normalizedActions,
           ...(editorRevision ? { expectedRevision: editorRevision } : {}),
         })
-        pushToast({ title: tx('Filter rule created', 'تم إنشاء قاعدة التصفية'), description: ruleName.trim(), tone: 'ok' })
+        pushToast({ title: t('xpanelEmail.emailFilters.filterRuleCreated'), description: ruleName.trim(), tone: 'ok' })
       }
       setEditorOpen(false)
       await loadMailboxesAndFilters()
@@ -260,11 +255,11 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         orderedIds: nextOrder.map(r => r.id),
         expectedRevision: revision,
       })
-      pushToast({ title: tx('Filter order updated', 'تم تحديث ترتيب الفلاتر'), tone: 'ok' })
+      pushToast({ title: t('xpanelEmail.emailFilters.filterOrderUpdated'), tone: 'ok' })
       await loadMailboxesAndFilters()
     } catch (err) {
       pushToast({
-        title: tx('Could not reorder filters', 'تعذر إعادة ترتيب الفلاتر'),
+        title: t('xpanelEmail.emailFilters.couldNotReorderFilters'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -279,14 +274,14 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         expectedRevision: revision,
       })
       pushToast({
-        title: !rule.enabled ? tx('Rule enabled', 'تم تفعيل القاعدة') : tx('Rule disabled', 'تم تعطيل القاعدة'),
+        title: !rule.enabled ? t('xpanelEmail.emailFilters.ruleEnabled') : t('xpanelEmail.emailFilters.ruleDisabled'),
         description: rule.name,
         tone: 'ok',
       })
       await loadMailboxesAndFilters()
     } catch (err) {
       pushToast({
-        title: tx('Could not update rule', 'تعذر تحديث القاعدة'),
+        title: t('xpanelEmail.emailFilters.couldNotUpdateRule'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -319,16 +314,16 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
 
   const scopeOptions = useMemo(
     () => [
-      { value: 'global', label: tx('Account-wide filters (Global)', 'فلاتر على مستوى الحساب (عام)') },
+      { value: 'global', label: t('xpanelEmail.emailFilters.accountwideFiltersGlobal') },
       ...mailboxes.map(mb => ({ value: `mailbox:${mb}`, label: mb })),
     ],
-    [mailboxes, tx],
+    [mailboxes, t],
   )
 
   const columns = useMemo<DataTableColumn<FilterRule>[]>(() => [
     {
       id: 'priority',
-      header: tx('Order', 'الترتيب'),
+      header: t('xpanelEmail.emailFilters.order'),
       numeric: true,
       sortValue: row => row.priority,
       cell: row => {
@@ -340,7 +335,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
               variant="ghost"
               size="sm"
               iconOnly
-              aria-label={tx(`Move ${row.name} up`, `نقل ${row.name} للأعلى`)}
+              aria-label={t('xpanelEmail.emailFilters.moveNameUp', { name: row.name })}
               disabled={idx <= 0}
               onClick={() => { void handleMove(idx, -1) }}
             >
@@ -350,7 +345,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
               variant="ghost"
               size="sm"
               iconOnly
-              aria-label={tx(`Move ${row.name} down`, `نقل ${row.name} للأسفل`)}
+              aria-label={t('xpanelEmail.emailFilters.moveNameDown', { name: row.name })}
               disabled={idx < 0 || idx >= filters.length - 1}
               onClick={() => { void handleMove(idx, 1) }}
             >
@@ -362,16 +357,16 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
     },
     {
       id: 'name',
-      header: tx('Filter rule', 'قاعدة التصفية'),
+      header: t('xpanelEmail.emailFilters.filterRule'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
         <div className="space-y-0.5">
           <div className="font-medium text-text">{row.name}</div>
           <div className="text-[12px] text-muted">
-            {row.matchAll ? tx('Match all (AND)', 'تطابق الكل (AND)') : tx('Match any (OR)', 'تطابق أي شرط (OR)')}
+            {row.matchAll ? t('xpanelEmail.emailFilters.matchAll') : t('xpanelEmail.emailFilters.matchAny')}
             {' · '}
-            {formatNumber(row.conditions.length, locale)} {tx('conditions', 'شروط')}
+            {formatNumber(row.conditions.length, locale)} {t('xpanelEmail.emailFilters.conditions')}
             {' → '}
             {row.actions.map(a => (a.target ? `${a.type}: ${a.target}` : a.type)).join(', ')}
           </div>
@@ -404,7 +399,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
             size="sm"
             onClick={() => { void handleToggleRule(row) }}
           >
-            {row.enabled ? tx('Disable', 'تعطيل') : tx('Enable', 'تفعيل')}
+            {row.enabled ? t('xpanelEmail.emailFilters.disable') : t('xpanelEmail.emailFilters.enable')}
           </Button>
           <Button
             variant="secondary"
@@ -426,20 +421,20 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [t, tx, locale, filters])
+  ], [t, locale, filters])
 
   return (
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: tx('Create filter', 'إنشاء فلتر'),
+        label: t('xpanelEmail.emailFilters.createFilter'),
         icon: <Plus className="size-4" />,
         onClick: openNewEditor,
       }}
       secondaryActions={[
         {
           id: 'test',
-          label: tx('Test rules (dry run)', 'اختبار القواعد'),
+          label: t('xpanelEmail.emailFilters.testRulesDryRun'),
           icon: <FlaskConical className="size-4" />,
           onSelect: () => {
             setTestResult(null)
@@ -449,7 +444,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         },
         {
           id: 'sieve',
-          label: tx('View compiled Sieve', 'عرض نص Sieve المترجم'),
+          label: t('xpanelEmail.emailFilters.viewCompiledSieve'),
           icon: <Code2 className="size-4" />,
           onSelect: () => setSieveOpen(true),
         },
@@ -478,21 +473,18 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           getRowId={r => r.id}
           getRowLabel={r => r.name}
           searchable
-          searchPlaceholder={tx('Search filter rules...', 'ابحث في قواعد التصفية...')}
+          searchPlaceholder={t('xpanelEmail.emailFilters.searchFilterRules')}
           searchMatcher={(r, q) => r.name.toLowerCase().includes(q)}
-          emptyTitle={tx('No filter rules in this scope', 'لا توجد قواعد تصفية في هذا النطاق')}
-          emptyDescription={tx(
-            'Create Sieve rules to route, label, redirect, or discard incoming messages automatically.',
-            'أنشئ قواعد Sieve لتوجيه الرسائل الواردة أو تصنيفها أو إعادة توجيهها تلقائياً.',
-          )}
+          emptyTitle={t('xpanelEmail.emailFilters.noFilterRulesScope')}
+          emptyDescription={t('xpanelEmail.emailFilters.createSieveRulesRouteLabel')}
           emptyAction={
             <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={openNewEditor}>
-              {tx('Create filter', 'إنشاء فلتر')}
+              {t('xpanelEmail.emailFilters.createFilter')}
             </Button>
           }
           toolbarExtra={
             <Select
-              ariaLabel={tx('Filter scope', 'نطاق الفلاتر')}
+              ariaLabel={t('xpanelEmail.emailFilters.filterScope')}
               value={scopeKey}
               onValueChange={setScopeKey}
               options={scopeOptions}
@@ -506,7 +498,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
       <Drawer
         open={editorOpen}
         onOpenChange={setEditorOpen}
-        title={editingRule ? tx('Edit filter rule', 'تعديل قاعدة التصفية') : tx('Create filter rule', 'إنشاء قاعدة تصفية')}
+        title={editingRule ? t('xpanelEmail.emailFilters.editFilterRule') : t('xpanelEmail.emailFilters.createFilterRule')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEditorOpen(false)} disabled={savePending}>
@@ -519,13 +511,13 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         }
       >
         <form id="sieve-filter-form" className="ds-form" onSubmit={e => { void handleSaveRule(e) }}>
-          <Field label={tx('Rule name', 'اسم القاعدة')} required>
+          <Field label={t('xpanelEmail.emailFilters.ruleName')} required>
             {({ id }) => (
               <Input
                 id={id}
                 value={ruleName}
                 onChange={e => setRuleName(e.target.value)}
-                placeholder={tx('e.g. Receipts to Finance', 'مثال: فواتير إلى المالية')}
+                placeholder={t('xpanelEmail.emailFilters.eGReceiptsFinance')}
                 required
               />
             )}
@@ -534,18 +526,18 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           <Switch
             checked={ruleEnabled}
             onCheckedChange={setRuleEnabled}
-            label={tx('Rule enabled', 'تفعيل القاعدة')}
+            label={t('xpanelEmail.emailFilters.ruleEnabledLabel')}
           />
 
-          <Field label={tx('Condition matching', 'مطابقة الشروط')}>
+          <Field label={t('xpanelEmail.emailFilters.conditionMatching')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={ruleMatchAll ? 'all' : 'any'}
                 onValueChange={v => setRuleMatchAll(v === 'all')}
                 options={[
-                  { value: 'all', label: tx('All conditions match (AND)', 'تطابق جميع الشروط (AND)') },
-                  { value: 'any', label: tx('Any condition matches (OR)', 'تطابق أي شرط (OR)') },
+                  { value: 'all', label: t('xpanelEmail.emailFilters.allConditionsMatch') },
+                  { value: 'any', label: t('xpanelEmail.emailFilters.anyConditionMatches') },
                 ]}
               />
             )}
@@ -553,20 +545,20 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
 
           <div className="space-y-3 pt-2 border-t border-line">
             <div className="flex items-center justify-between">
-              <h3 className="text-[14px] font-semibold text-text">{tx('Conditions', 'الشروط')}</h3>
+              <h3 className="text-[14px] font-semibold text-text">{t('xpanelEmail.emailFilters.conditionsH3')}</h3>
               <Button
                 variant="secondary"
                 size="sm"
                 leadingIcon={<Plus className="size-3.5" />}
                 onClick={() => setConditions(prev => [...prev, { field: 'subject', comparator: 'contains', value: '' }])}
               >
-                {tx('Add condition', 'إضافة شرط')}
+                {t('xpanelEmail.emailFilters.addCondition')}
               </Button>
             </div>
             {conditions.map((cond, idx) => (
               <Card key={idx} className="space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Field label={tx('Field', 'الحقل')}>
+                  <Field label={t('xpanelEmail.emailFilters.field')}>
                     {({ id }) => (
                       <Select
                         id={id}
@@ -587,18 +579,18 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                           )
                         }}
                         options={[
-                          { value: 'from', label: tx('From', 'من') },
-                          { value: 'to', label: tx('To', 'إلى') },
-                          { value: 'subject', label: tx('Subject', 'الموضوع') },
-                          { value: 'header', label: tx('Header', 'ترويسة مخصصة') },
-                          { value: 'body', label: tx('Body', 'محتوى الرسالة') },
-                          { value: 'size', label: tx('Message size', 'حجم الرسالة') },
+                          { value: 'from', label: t('xpanelEmail.emailFilters.from') },
+                          { value: 'to', label: t('xpanelEmail.emailFilters.to') },
+                          { value: 'subject', label: t('xpanelEmail.emailFilters.subject') },
+                          { value: 'header', label: t('xpanelEmail.emailFilters.header') },
+                          { value: 'body', label: t('xpanelEmail.emailFilters.body') },
+                          { value: 'size', label: t('xpanelEmail.emailFilters.messageSize') },
                         ]}
                       />
                     )}
                   </Field>
 
-                  <Field label={tx('Operator', 'المعامل')}>
+                  <Field label={t('xpanelEmail.emailFilters.operator')}>
                     {({ id }) => (
                       <Select
                         id={id}
@@ -611,13 +603,13 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                         options={
                           cond.field === 'size'
                             ? [
-                                { value: 'over', label: tx('Over (bytes/K/M)', 'أكبر من') },
-                                { value: 'under', label: tx('Under (bytes/K/M)', 'أصغر من') },
+                                { value: 'over', label: t('xpanelEmail.emailFilters.overBytesKM') },
+                                { value: 'under', label: t('xpanelEmail.emailFilters.underBytesKM') },
                               ]
                             : [
-                                { value: 'contains', label: tx('Contains', 'يحتوي') },
-                                { value: 'is', label: tx('Equals', 'يساوي') },
-                                { value: 'matches', label: tx('Matches wildcard (*, ?)', 'يطابق نمط (*، ?)') },
+                                { value: 'contains', label: t('xpanelEmail.emailFilters.contains') },
+                                { value: 'is', label: t('xpanelEmail.emailFilters.equals') },
+                                { value: 'matches', label: t('xpanelEmail.emailFilters.matchesWildcard') },
                               ]
                         }
                       />
@@ -626,7 +618,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                 </div>
 
                 {cond.field === 'header' && (
-                  <Field label={tx('Header name', 'اسم الترويسة')} required>
+                  <Field label={t('xpanelEmail.emailFilters.headerName')} required>
                     {({ id }) => (
                       <Input
                         id={id}
@@ -644,7 +636,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                   </Field>
                 )}
 
-                <Field label={tx('Value', 'القيمة')} required>
+                <Field label={t('xpanelEmail.emailFilters.value')} required>
                   {({ id }) => (
                     <div className="flex items-center gap-2">
                       <Input
@@ -665,7 +657,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                           variant="ghost"
                           size="sm"
                           iconOnly
-                          aria-label={tx('Remove condition', 'إزالة الشرط')}
+                          aria-label={t('xpanelEmail.emailFilters.removeCondition')}
                           onClick={() => setConditions(prev => prev.filter((_, i) => i !== idx))}
                         >
                           <Trash2 className="size-4 text-bad" />
@@ -680,14 +672,14 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
 
           <div className="space-y-3 pt-2 border-t border-line">
             <div className="flex items-center justify-between">
-              <h3 className="text-[14px] font-semibold text-text">{tx('Actions', 'الإجراءات')}</h3>
+              <h3 className="text-[14px] font-semibold text-text">{t('xpanelEmail.emailFilters.actions')}</h3>
               <Button
                 variant="secondary"
                 size="sm"
                 leadingIcon={<Plus className="size-3.5" />}
                 onClick={() => setActions(prev => [...prev, { type: 'stop' }])}
               >
-                {tx('Add action', 'إضافة إجراء')}
+                {t('xpanelEmail.emailFilters.addAction')}
               </Button>
             </div>
             {actions.map((act, idx) => {
@@ -695,7 +687,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
               return (
                 <Card key={idx} className="space-y-3">
                   <div className="flex items-end gap-2">
-                    <Field label={tx('Action type', 'نوع الإجراء')} className="flex-1">
+                    <Field label={t('xpanelEmail.emailFilters.actionType')} className="flex-1">
                       {({ id }) => (
                         <Select
                           id={id}
@@ -714,13 +706,13 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                             )
                           }}
                           options={[
-                            { value: 'fileinto', label: tx('Deliver to folder (fileinto)', 'نقل إلى مجلد') },
-                            { value: 'redirect', label: tx('Redirect to address', 'إعادة توجيه إلى عنوان') },
-                            { value: 'mark-read', label: tx('Mark as read', 'تعيين كمقروء') },
-                            { value: 'keep', label: tx('Keep in Inbox', 'الاحتفاظ في الوارد') },
-                            { value: 'discard', label: tx('Discard message', 'تجاهل الرسالة') },
-                            { value: 'reject', label: tx('Reject with message', 'رفض مع رسالة') },
-                            { value: 'stop', label: tx('Stop processing rules', 'إيقاف معالجة القواعد') },
+                            { value: 'fileinto', label: t('xpanelEmail.emailFilters.deliverFolderFileinto') },
+                            { value: 'redirect', label: t('xpanelEmail.emailFilters.redirectAddress') },
+                            { value: 'mark-read', label: t('xpanelEmail.emailFilters.markRead') },
+                            { value: 'keep', label: t('xpanelEmail.emailFilters.keepInbox') },
+                            { value: 'discard', label: t('xpanelEmail.emailFilters.discardMessage') },
+                            { value: 'reject', label: t('xpanelEmail.emailFilters.rejectMessage') },
+                            { value: 'stop', label: t('xpanelEmail.emailFilters.stopProcessingRules') },
                           ]}
                         />
                       )}
@@ -730,7 +722,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                         variant="ghost"
                         size="sm"
                         iconOnly
-                        aria-label={tx('Remove action', 'إزالة الإجراء')}
+                        aria-label={t('xpanelEmail.emailFilters.removeAction')}
                         onClick={() => setActions(prev => prev.filter((_, i) => i !== idx))}
                       >
                         <Trash2 className="size-4 text-bad" />
@@ -741,10 +733,10 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                     <Field
                       label={
                         act.type === 'fileinto'
-                          ? tx('Folder name', 'اسم المجلد')
+                          ? t('xpanelEmail.emailFilters.folderName')
                           : act.type === 'redirect'
-                            ? tx('Target email address', 'البريد المستهدف')
-                            : tx('Rejection reason', 'سبب الرفض')
+                            ? t('xpanelEmail.emailFilters.targetEmailAddress')
+                            : t('xpanelEmail.emailFilters.rejectionReason')
                       }
                       required
                     >
@@ -782,23 +774,20 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
       <Drawer
         open={testOpen}
         onOpenChange={setTestOpen}
-        title={tx('Test filter rules (dry run)', 'اختبار قواعد التصفية')}
-        description={tx(
-          'Simulate delivery through the saved Sieve rules without sending or storing mail.',
-          'محاكاة مسار رسالة عبر قواعد Sieve المحفوظة دون إرسال أو تخزين.',
-        )}
+        title={t('xpanelEmail.emailFilters.testFilterRulesDryRun')}
+        description={t('xpanelEmail.emailFilters.simulateDeliveryThroughSavedSieve')}
       >
         <form className="ds-form" onSubmit={e => { void handleRunTest(e) }}>
-          <Field label={tx('From', 'من')}>
+          <Field label={t('xpanelEmail.emailFilters.from')}>
             {({ id }) => <Input id={id} technicalLtr value={testFrom} onChange={e => setTestFrom(e.target.value)} />}
           </Field>
-          <Field label={tx('To', 'إلى')}>
+          <Field label={t('xpanelEmail.emailFilters.to')}>
             {({ id }) => <Input id={id} technicalLtr value={testTo} onChange={e => setTestTo(e.target.value)} />}
           </Field>
-          <Field label={tx('Subject', 'الموضوع')}>
+          <Field label={t('xpanelEmail.emailFilters.subject')}>
             {({ id }) => <Input id={id} value={testSubject} onChange={e => setTestSubject(e.target.value)} />}
           </Field>
-          <Field label={tx('Body', 'نص الرسالة')}>
+          <Field label={t('xpanelEmail.emailFilters.bodyLabel')}>
             {({ id }) => (
               <textarea
                 id={id}
@@ -810,30 +799,30 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
             )}
           </Field>
           <Button type="submit" variant="primary" leadingIcon={<FlaskConical className="size-4" />} loading={testPending}>
-            {tx('Run filter trace', 'تشغيل المحاكاة')}
+            {t('xpanelEmail.emailFilters.runFilterTrace')}
           </Button>
           {testError && <ErrorState message={testError} />}
           {testResult && (
             <Card className="space-y-3">
               <CardHeader
-                title={tx('Trace outcome', 'نتيجة المحاكاة')}
+                title={t('xpanelEmail.emailFilters.traceOutcome')}
                 subtitle={
                   testResult.outcome.discarded
-                    ? tx('Message discarded', 'تم تجاهل الرسالة')
+                    ? t('xpanelEmail.emailFilters.messageDiscarded')
                     : testResult.outcome.rejected !== null
-                      ? tx('Message rejected', 'تم رفض الرسالة')
+                      ? t('xpanelEmail.emailFilters.messageRejected')
                       : testResult.outcome.folders.length > 0
-                        ? `${tx('Delivered to folders:', 'تُسلّم إلى المجلدات:')} ${testResult.outcome.folders.join(', ')}`
-                        : tx('Delivered to Inbox', 'تُسلّم إلى صندوق الوارد')
+                        ? `${t('xpanelEmail.emailFilters.deliveredFolders')} ${testResult.outcome.folders.join(', ')}`
+                        : t('xpanelEmail.emailFilters.deliveredInbox')
                 }
               />
               <CardBody className="space-y-2">
                 {testResult.rules.map((step, i) => (
                   <div key={i} className="flex items-center justify-between gap-2 rounded-control border border-line px-3 py-2 text-[13px]">
-                    <span className="font-medium text-text">{step.hidden ? tx('Account-wide rule', 'قاعدة عامة') : step.name}</span>
+                    <span className="font-medium text-text">{step.hidden ? t('xpanelEmail.emailFilters.accountwideRule') : step.name}</span>
                     <StatusBadge
                       tone={step.matched ? 'ok' : 'neutral'}
-                      label={step.matched ? tx('Matched', 'تطابقت') : tx('Skipped', 'لم تتطابق')}
+                      label={step.matched ? t('xpanelEmail.emailFilters.matched') : t('xpanelEmail.emailFilters.skipped')}
                     />
                   </div>
                 ))}
@@ -847,12 +836,12 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
       <Drawer
         open={sieveOpen}
         onOpenChange={setSieveOpen}
-        title={tx('Compiled Sieve script', 'نص Sieve المترجم')}
-        description={`${tx('Compilation status:', 'حالة الترجمة:')} ${compilationStatus}`}
+        title={t('xpanelEmail.emailFilters.compiledSieveScript')}
+        description={`${t('xpanelEmail.emailFilters.compilationStatus')} ${compilationStatus}`}
       >
         {compiledSieve
-          ? <CodeBlock title={tx('Mail filters', 'قواعد تصفية البريد')} language="Sieve" code={compiledSieve} />
-          : <p>{tx('No active rules in this scope', 'لا توجد قواعد نشطة في هذا النطاق')}</p>}
+          ? <CodeBlock title={t('xpanelEmail.emailFilters.mailFilters')} language="Sieve" code={compiledSieve} />
+          : <p>{t('xpanelEmail.emailFilters.noActiveRulesScope')}</p>}
       </Drawer>
 
       {/* Delete Rule Confirm */}
@@ -861,8 +850,8 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={tx('Delete filter rule', 'حذف قاعدة التصفية')}
-        description={tx('New mail is no longer sorted by this rule. Delivered messages stay where they are. This cannot be undone.', 'لن يُفرز البريد الجديد بهذه القاعدة، وتبقى الرسائل المستلمة في مكانها. لا يمكن التراجع.')}
+        title={t('xpanelEmail.emailFilters.deleteFilterRule')}
+        description={t('xpanelEmail.emailFilters.newMailNoLongerSorted')}
         targetLabel={deleteTarget?.name}
         destructive
         confirmLabel={t('common.delete')}
@@ -871,7 +860,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           await apiDelete(`/api/mail/filters/${encodeURIComponent(deleteTarget.id)}`, {
             expectedRevision: revision,
           })
-          pushToast({ title: tx('Filter rule deleted', 'تم حذف القاعدة'), description: deleteTarget.name, tone: 'ok' })
+          pushToast({ title: t('xpanelEmail.emailFilters.filterRuleDeleted'), description: deleteTarget.name, tone: 'ok' })
           await loadMailboxesAndFilters()
         }}
       />

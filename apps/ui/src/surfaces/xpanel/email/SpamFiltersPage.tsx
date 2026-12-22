@@ -19,14 +19,9 @@ import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { BoxTrapperPanel } from '../../BoxTrapper.tsx'
-import {
-  ApplicationBadge,
-  EmailPageShell,
-  getErrorDetail,
-  LtrCode,
-  useEmailTx,
-} from './shared.tsx'
+import { ApplicationBadge, EmailPageShell, getErrorDetail, LtrCode } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface SpamSettingsState {
   readonly enabled: boolean
@@ -104,7 +99,6 @@ function greylistFormValues(view: GreylistingView): GreylistFormValues {
 /** Sender verification of one of the account's mailboxes. */
 function MailboxVerification() {
   const { t } = useI18n()
-  const { tx } = useEmailTx()
   const { data, error, reload } = useLiveResource(signal =>
     apiGet<{ mailboxes: { mailbox: string; enabled: boolean }[] }>('/api/mail/boxtrapper', { signal }))
   const [chosen, setChosen] = useState('')
@@ -116,11 +110,11 @@ function MailboxVerification() {
   const mailbox = data.mailboxes.find(item => item.mailbox === chosen)?.mailbox
     ?? (data.mailboxes.find(item => item.enabled) ?? data.mailboxes[0])?.mailbox
   if (!mailbox) {
-    return <EmptyState title={tx('This account has no mailbox', 'لا توجد صناديق بريد في هذا الحساب')} />
+    return <EmptyState title={t('xpanelEmail.spamFilters.accountHasNoMailbox')} />
   }
   return (
     <div className="space-y-6">
-      <Field label={tx('Mailbox', 'صندوق البريد')} className="max-w-md">
+      <Field label={t('xpanelEmail.common.mailbox')} className="max-w-md">
         {({ id }) => (
           <Select
             id={id}
@@ -139,8 +133,7 @@ function MailboxVerification() {
 }
 
 export function SpamFiltersPage(props: WorkspacePageProps) {
-  const { t } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
   const [activeTab, setActiveTab] = useState('policy')
@@ -238,12 +231,12 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
       policyForm.setValues(spamPolicyFormValues(res.settings))
       await loadAll()
       pushToast({
-        title: tx('Spam filter policy saved', 'تم حفظ سياسة مكافحة البريد المزعج'),
+        title: t('xpanelEmail.spamFilters.spamFilterPolicySaved'),
         tone: 'ok',
       })
     } catch (err) {
       pushToast({
-        title: tx('Could not save spam settings', 'تعذر حفظ إعدادات البريد المزعج'),
+        title: t('xpanelEmail.spamFilters.couldNotSaveSpamSettings'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -263,10 +256,10 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
       greylistForm.markSaved()
       greylistForm.setValues(greylistFormValues(res))
       await loadAll()
-      pushToast({ title: tx('Greylisting updated', 'تم تحديث القائمة الرمادية'), tone: 'ok' })
+      pushToast({ title: t('xpanelEmail.spamFilters.greylistingUpdated'), tone: 'ok' })
     } catch (err) {
       pushToast({
-        title: tx('Could not update greylisting', 'تعذر تحديث القائمة الرمادية'),
+        title: t('xpanelEmail.spamFilters.couldNotUpdateGreylisting'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -281,11 +274,11 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
       await apiPost('/api/account/mailx/mail-tools/apply', {
         expectedRevision: toolsView.compositeRevision,
       })
-      pushToast({ title: tx('Mailbox preferences applied', 'تم تطبيق تفضيلات صناديق البريد'), tone: 'ok' })
+      pushToast({ title: t('xpanelEmail.spamFilters.mailboxPreferencesApplied'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       pushToast({
-        title: tx('Apply failed', 'فشل التطبيق'),
+        title: t('xpanelEmail.spamFilters.applyFailed'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -302,13 +295,13 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
         expectedRevision: toolsView.compositeRevision,
       })
       pushToast({
-        title: tx('Filter training queued', 'تمت جدولة تدريب الفلتر'),
+        title: t('xpanelEmail.spamFilters.filterTrainingQueued'),
         description: `${mailbox} (${direction})`,
         tone: 'ok',
       })
     } catch (err) {
       pushToast({
-        title: tx('Could not start training', 'تعذر بدء التدريب'),
+        title: t('xpanelEmail.spamFilters.couldNotStartTraining'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -320,36 +313,36 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
   const mailboxColumns = useMemo<DataTableColumn<MailboxSpamToolRow>[]>(() => [
     {
       id: 'mailbox',
-      header: tx('Mailbox', 'صندوق البريد'),
+      header: t('xpanelEmail.common.mailbox'),
       sortValue: row => row.mailbox,
       mobileRole: 'primary',
       cell: row => <span className="font-medium text-text"><LtrCode>{row.mailbox}</LtrCode></span>,
     },
     {
       id: 'native',
-      header: tx('Server state', 'حالة الخادم'),
+      header: t('xpanelEmail.spamFilters.serverState'),
       mobileRole: 'metric',
       cell: row => <ApplicationBadge state={row.native} />,
     },
     {
       id: 'effects',
-      header: tx('Active rules', 'القواعد المفعلة'),
+      header: t('xpanelEmail.spamFilters.activeRules'),
       mobileRole: 'secondary',
       cell: row =>
         row.effects ? (
           <div className="flex flex-wrap gap-1.5">
-            {row.effects.allowlist && <StatusBadge tone="ok" label={tx('Allowlist', 'السماح')} />}
-            {row.effects.blocklist && <StatusBadge tone="bad" label={tx('Blocklist', 'الحظر')} />}
-            {row.effects.spamBox && <StatusBadge tone="info" label={tx('Spam Box', 'صندوق الرسائل المزعجة')} />}
-            {row.effects.autoDelete && <StatusBadge tone="warn" label={tx('Auto-delete', 'حذف تلقائي')} />}
+            {row.effects.allowlist && <StatusBadge tone="ok" label={t('xpanelEmail.spamFilters.allowlist')} />}
+            {row.effects.blocklist && <StatusBadge tone="bad" label={t('xpanelEmail.spamFilters.blocklist')} />}
+            {row.effects.spamBox && <StatusBadge tone="info" label={t('xpanelEmail.spamFilters.spamBox')} />}
+            {row.effects.autoDelete && <StatusBadge tone="warn" label={t('xpanelEmail.spamFilters.autodelete')} />}
           </div>
         ) : (
-          <span className="text-[13px] text-muted">{tx('Inherits account policy', 'يرث سياسة الحساب')}</span>
+          <span className="text-[13px] text-muted">{t('xpanelEmail.spamFilters.inheritsAccountPolicy')}</span>
         ),
     },
     {
       id: 'train',
-      header: tx('Train filter', 'تدريب الفلتر'),
+      header: t('xpanelEmail.spamFilters.trainFilter'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
@@ -361,7 +354,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
             loading={trainingMailbox === `${row.mailbox}:ham`}
             onClick={() => { void handleTrainMailbox(row.mailbox, 'ham') }}
           >
-            {tx('Train Ham', 'تدريب (سليم)')}
+            {t('xpanelEmail.spamFilters.trainHam')}
           </Button>
           <Button
             variant="secondary"
@@ -370,24 +363,24 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
             loading={trainingMailbox === `${row.mailbox}:spam`}
             onClick={() => { void handleTrainMailbox(row.mailbox, 'spam') }}
           >
-            {tx('Train Spam', 'تدريب (مزعج)')}
+            {t('xpanelEmail.spamFilters.trainSpam')}
           </Button>
         </div>
       ),
     },
-  ], [tx, toolsView, trainingMailbox])
+  ], [t, toolsView, trainingMailbox])
 
   const greylistColumns = useMemo<DataTableColumn<GreylistDomainRow>[]>(() => [
     {
       id: 'domain',
-      header: tx('Domain', 'النطاق'),
+      header: t('xpanelEmail.common.domain'),
       sortValue: row => row.domain,
       mobileRole: 'primary',
       cell: row => <span className="font-medium text-text"><LtrCode>{row.domain}</LtrCode></span>,
     },
     {
       id: 'enabled',
-      header: tx('Greylisting', 'القائمة الرمادية'),
+      header: t('xpanelEmail.spamFilters.greylisting'),
       align: 'end',
       mobileRole: 'metric',
       cell: row => (
@@ -404,7 +397,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [tx])
+  ], [t])
 
   return (
     <EmailPageShell
@@ -412,8 +405,8 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
       primaryAction={activeTab === 'verification' ? undefined : {
         label:
           activeTab === 'greylist'
-            ? tx('Save greylisting', 'حفظ القائمة الرمادية')
-            : tx('Review & apply', 'مراجعة وتطبيق'),
+            ? t('xpanelEmail.spamFilters.saveGreylisting')
+            : t('xpanelEmail.common.reviewApply'),
         icon: <Check className="size-4" />,
         disabled: loading || saving,
         onClick: () => {
@@ -450,16 +443,16 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'policy',
-              label: tx('Thresholds & lists', 'الحدود والقوائم'),
+              label: t('xpanelEmail.spamFilters.thresholdsLists'),
               content: (
                 <div className="space-y-6">
                   <Card>
                     <CardHeader
-                      title={tx('SpamAssassin / Rspamd filtering', 'تصفية SpamAssassin / Rspamd')}
+                      title={t('xpanelEmail.spamFilters.spamassassinRspamdFiltering')}
                       subtitle={
                         updatedAt ? (
                           <span data-ds-ts="true">
-                            {tx('Last saved:', 'آخر حفظ:')} <LtrCode>{formatDateTime(updatedAt, locale)}</LtrCode>
+                            {t('xpanelEmail.common.lastSaved')} <LtrCode>{formatDateTime(updatedAt, locale)}</LtrCode>
                           </span>
                         ) : undefined
                       }
@@ -476,25 +469,25 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                         <Switch
                           checked={enabled}
                           onCheckedChange={setEnabled}
-                          label={tx('Enable spam filtering', 'تفعيل فلتر البريد المزعج')}
-                          description={tx('Score incoming messages before delivery.', 'تقييم الرسائل الواردة قبل التسليم.')}
+                          label={t('xpanelEmail.spamFilters.enableSpamFiltering')}
+                          description={t('xpanelEmail.spamFilters.scoreIncomingMessagesBeforeDelivery')}
                         />
                         <Switch
                           checked={spamBoxEnabled}
                           onCheckedChange={setSpamBoxEnabled}
-                          label={tx('Move spam to Spam folder', 'نقل الرسائل المزعجة لمجلد Spam')}
-                          description={tx('Route flagged mail away from Inbox.', 'عزل الرسائل المصنفة عن صندوق الوارد.')}
+                          label={t('xpanelEmail.spamFilters.moveSpamSpamFolder')}
+                          description={t('xpanelEmail.spamFilters.routeFlaggedMailAwayInbox')}
                         />
                         <Switch
                           checked={autoDeleteSpam}
                           onCheckedChange={setAutoDeleteSpam}
-                          label={tx('Auto-delete high scores', 'الحذف التلقائي للدرجات المرتفعة')}
-                          description={tx('Drop messages exceeding the auto-delete score.', 'حذف الرسائل التي تتجاوز حد الحذف التلقائي.')}
+                          label={t('xpanelEmail.spamFilters.autodeleteHighScores')}
+                          description={t('xpanelEmail.spamFilters.dropMessagesExceedingAutodeleteScore')}
                         />
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-4 border-t border-line">
-                        <Field label={tx('Add header score', 'درجة إضافة الترويسة')}>
+                        <Field label={t('xpanelEmail.spamFilters.addHeaderScore')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -508,7 +501,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={tx('Rewrite subject score', 'درجة تعديل الموضوع')}>
+                        <Field label={t('xpanelEmail.spamFilters.rewriteSubjectScore')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -522,7 +515,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={tx('Greylist score', 'درجة القائمة الرمادية')}>
+                        <Field label={t('xpanelEmail.spamFilters.greylistScore')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -536,7 +529,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={tx('Reject score', 'درجة الرفض')}>
+                        <Field label={t('xpanelEmail.spamFilters.rejectScore')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -550,7 +543,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={tx('Auto-delete score', 'درجة الحذف التلقائي')}>
+                        <Field label={t('xpanelEmail.spamFilters.autodeleteScore')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -569,8 +562,8 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-line">
                         <Field
-                          label={tx('Allowlist (whitelist)', 'القائمة البيضاء (المسموحون)')}
-                          hint={tx('Addresses, domains, or CIDRs, one per line.', 'عناوين أو نطاقات أو شبكات CIDR، سطر لكل عنصر.')}
+                          label={t('xpanelEmail.spamFilters.allowlistWhitelist')}
+                          hint={t('xpanelEmail.spamFilters.addressesDomainsCidrsOnePer')}
                         >
                           {({ id }) => (
                             <textarea
@@ -585,8 +578,8 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                         <Field
-                          label={tx('Blocklist (blacklist)', 'القائمة السوداء (المحظورون)')}
-                          hint={tx('Addresses, domains, or CIDRs, one per line.', 'عناوين أو نطاقات أو شبكات CIDR، سطر لكل عنصر.')}
+                          label={t('xpanelEmail.spamFilters.blocklistBlacklist')}
+                          hint={t('xpanelEmail.spamFilters.addressesDomainsCidrsOnePer')}
                         >
                           {({ id }) => (
                             <textarea
@@ -608,7 +601,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
             },
             {
               value: 'mailboxes',
-              label: tx('Per-mailbox & training', 'صناديق البريد والتدريب'),
+              label: t('xpanelEmail.spamFilters.permailboxTraining'),
               content: (
                 <DataTable
                   rows={toolsView?.mailboxes ?? []}
@@ -616,13 +609,10 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                   getRowId={r => r.mailbox}
                   getRowLabel={r => r.mailbox}
                   searchable
-                  searchPlaceholder={tx('Search mailboxes...', 'ابحث في الصناديق...')}
+                  searchPlaceholder={t('xpanelEmail.spamFilters.searchMailboxes')}
                   searchMatcher={(r, q) => r.mailbox.toLowerCase().includes(q)}
-                  emptyTitle={tx('No mailbox spam data available', 'لا تتوفر بيانات لصناديق البريد')}
-                  emptyDescription={tx(
-                    'Connect the host agent to inspect live Rspamd / SpamAssassin status and train filters.',
-                    'قم بتوصيل وكيل الخادم لفحص حالة Rspamd / SpamAssassin وتدريب الفلاتر.',
-                  )}
+                  emptyTitle={t('xpanelEmail.spamFilters.noMailboxSpamDataAvailable')}
+                  emptyDescription={t('xpanelEmail.spamFilters.connectHostAgentInspectLive')}
                   toolbarExtra={
                     <div className="flex flex-wrap items-center gap-2">
                       {toolsView?.engine?.engine && (
@@ -635,7 +625,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                         disabled={!toolsView?.compositeRevision}
                         onClick={() => { void handleApplyMailTools() }}
                       >
-                        {tx('Apply saved preferences', 'تطبيق التفضيلات المحفوظة')}
+                        {t('xpanelEmail.spamFilters.applySavedPreferences')}
                       </Button>
                     </div>
                   }
@@ -644,7 +634,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
             },
             {
               value: 'greylist',
-              label: tx('Greylisting', 'القائمة الرمادية'),
+              label: t('xpanelEmail.spamFilters.greylisting'),
               content: (
                 <div className="space-y-6">
                   <LiveFormNotice form={greylistForm} />
@@ -654,9 +644,9 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                     getRowId={r => r.domain}
                     getRowLabel={r => r.domain}
                     searchable
-                    searchPlaceholder={tx('Search domains...', 'ابحث في النطاقات...')}
+                    searchPlaceholder={t('xpanelEmail.common.searchDomains')}
                     searchMatcher={(r, q) => r.domain.toLowerCase().includes(q)}
-                    emptyTitle={tx('No hosted domains', 'لا توجد نطاقات مستضافة')}
+                    emptyTitle={t('xpanelEmail.common.noHostedDomains')}
                     toolbarExtra={<ApplicationBadge state={greylistState} />}
                   />
                 </div>
@@ -664,7 +654,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
             },
             {
               value: 'verification',
-              label: tx('Sender verification', 'التحقق من المرسلين'),
+              label: t('xpanelEmail.spamFilters.senderVerification'),
               content: <MailboxVerification />,
             },
           ]}

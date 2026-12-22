@@ -15,8 +15,9 @@ import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { CopyButton, EmailPageShell, getErrorDetail, LtrCode, useEmailTx } from './shared.tsx'
+import { CopyButton, EmailPageShell, getErrorDetail, LtrCode } from './shared.tsx'
 import type { DnsZoneItem, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 const endpoint = '/api/account/mailx/deliverability'
 const checks = ['spf', 'dkim', 'dmarc', 'ptr', 'mx'] as const
@@ -72,27 +73,27 @@ interface Row extends Domain {
 }
 
 // The agent's fix URLs are server administration routes. Account owners get local guidance instead.
-const guidance: Record<string, [string, string]> = {
-  spf_missing: ['Publish one SPF record covering every service that sends for the domain.', 'انشر سجل SPF واحدًا يشمل جميع الجهات التي ترسل البريد باسم النطاق.'],
-  spf_multiple: ['Combine the authorized senders in a single SPF record.', 'اجمع الجهات المصرّح لها بالإرسال في سجل SPF واحد.'],
-  spf_fails: ['Check SPF syntax and make sure it allows each sending address below.', 'راجع صيغة سجل SPF وتأكد من أنه يسمح بكل عنوان إرسال أدناه.'],
-  spf_not_authorized: ['SPF does not explicitly authorize every sending address. Review the sender list.', 'لا يصرّح سجل SPF صراحةً بكل عناوين الإرسال. راجع قائمة المرسلين.'],
-  spf_not_decidable: ['The check could not evaluate SPF. Ask your DNS provider to review the policy.', 'تعذّر تقييم سجل SPF. اطلب من مزوّد DNS مراجعة السياسة.'],
-  dkim_missing: ['Publish the public signing key at the name below.', 'انشر مفتاح التوقيع العام عند الاسم أدناه.'],
-  dkim_mismatch: ['The published key differs from the signing key. Verify the selector and public key with your host.', 'المفتاح المنشور يختلف عن مفتاح التوقيع. تحقّق مع المستضيف من اسم السجل والمفتاح العام.'],
-  dkim_key_unknown: ['Ask your host to check the signing key before editing DNS.', 'اطلب من المستضيف التحقّق من مفتاح التوقيع قبل تعديل DNS.'],
-  dmarc_missing: ['Review mail from every sender, then publish a DMARC policy.', 'راجع البريد المرسل من كل جهة ثم انشر سياسة DMARC.'],
-  dmarc_multiple: ['Keep a single DMARC policy after reviewing the duplicate records.', 'راجع السجلات المكرّرة وأبقِ سياسة DMARC واحدة.'],
-  dmarc_invalid: ['Check the DMARC policy value in the p tag.', 'راجع قيمة السياسة في الحقل p في سجل DMARC.'],
-  dmarc_monitoring: ['DMARC is in monitoring mode. Review reports before enforcing a stricter policy.', 'سياسة DMARC للمراقبة فقط. راجع التقارير قبل تشديد السياسة.'],
-  ptr_missing: ['Ask the IP provider to add reverse DNS for each missing sending address.', 'اطلب من مزوّد عناوين IP إضافة سجل عكسي لكل عنوان إرسال ينقصه السجل.'],
-  ptr_not_confirmed: ['Ask your provider to verify that each reverse DNS name resolves back to the sending IP.', 'اطلب من المزوّد التحقق من أن كل اسم في السجل العكسي يشير إلى عنوان الإرسال نفسه.'],
-  ptr_hostname_mismatch: ['Ask your host to compare the reverse DNS names with the outbound HELO name.', 'اطلب من المستضيف مطابقة أسماء السجل العكسي مع اسم خادم الإرسال في HELO.'],
-  mx_missing: ['No MX was found. If you receive mail here, publish the records from your mail provider.', 'لم يُعثر على سجل MX. إذا كنت تستقبل البريد على هذا النطاق، فانشر سجلات مزوّد البريد.'],
-  mx_elsewhere: ['MX points elsewhere. Verify the destination if another provider handles incoming mail.', 'يشير سجل MX إلى وجهة أخرى. تحقّق من أنها وجهة مزوّد البريد الوارد المقصود.'],
-  no_server_address: ['Ask your host to verify the public sending addresses.', 'اطلب من المستضيف التحقّق من عناوين الإرسال العامة.'],
-  lookup_timeout: ['The DNS lookup timed out. Check again later.', 'انتهت مهلة استعلام DNS. أعد الفحص لاحقًا.'],
-  lookup_failed: ['The DNS lookup failed. Check again or contact your DNS provider.', 'تعذّر استعلام DNS. أعد الفحص أو تواصل مع مزوّد DNS.'],
+const guidance: Record<string, string> = {
+  spf_missing: 'xpanelEmail.deliverability.guidance.spfMissing',
+  spf_multiple: 'xpanelEmail.deliverability.guidance.spfMultiple',
+  spf_fails: 'xpanelEmail.deliverability.guidance.spfFails',
+  spf_not_authorized: 'xpanelEmail.deliverability.guidance.spfNotAuthorized',
+  spf_not_decidable: 'xpanelEmail.deliverability.guidance.spfNotDecidable',
+  dkim_missing: 'xpanelEmail.deliverability.guidance.dkimMissing',
+  dkim_mismatch: 'xpanelEmail.deliverability.guidance.dkimMismatch',
+  dkim_key_unknown: 'xpanelEmail.deliverability.guidance.dkimKeyUnknown',
+  dmarc_missing: 'xpanelEmail.deliverability.guidance.dmarcMissing',
+  dmarc_multiple: 'xpanelEmail.deliverability.guidance.dmarcMultiple',
+  dmarc_invalid: 'xpanelEmail.deliverability.guidance.dmarcInvalid',
+  dmarc_monitoring: 'xpanelEmail.deliverability.guidance.dmarcMonitoring',
+  ptr_missing: 'xpanelEmail.deliverability.guidance.ptrMissing',
+  ptr_not_confirmed: 'xpanelEmail.deliverability.guidance.ptrNotConfirmed',
+  ptr_hostname_mismatch: 'xpanelEmail.deliverability.guidance.ptrHostnameMismatch',
+  mx_missing: 'xpanelEmail.deliverability.guidance.mxMissing',
+  mx_elsewhere: 'xpanelEmail.deliverability.guidance.mxElsewhere',
+  no_server_address: 'xpanelEmail.deliverability.guidance.noServerAddress',
+  lookup_timeout: 'xpanelEmail.deliverability.guidance.lookupTimeout',
+  lookup_failed: 'xpanelEmail.deliverability.guidance.lookupFailed',
 }
 
 export function inspectResults(targets: readonly Pick<Row, 'domain' | 'revision'>[], report: Report) {
@@ -170,8 +171,7 @@ export function repairConfirmed(domains: readonly string[], reply: RepairReply) 
 }
 
 export function DeliverabilityPage(props: WorkspacePageProps) {
-  const { t } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t } = useI18n()
   const { pushToast } = useToast()
   const [params, setParams] = useSearchParams()
   const [observations, setObservations] = useState(new Map<string, Observation>())
@@ -190,7 +190,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
       apiGet<{ zones: DnsZoneItem[] }>('/api/dns/zones', { signal }).catch(() => null),
     ])
     if (!Array.isArray(account?.domains) || !Number.isSafeInteger(account.maxCheck) || account.maxCheck < 1) {
-      throw new Error(tx('The domain list is unavailable.', 'قائمة النطاقات غير متاحة.'))
+      throw new Error(t('xpanelEmail.deliverability.domainListUnavailable'))
     }
     const zones = Array.isArray(dns?.zones) ? new Map(dns.zones.map(zone => [bare(zone.name), zone])) : null
     return { ...account, zones }
@@ -244,7 +244,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
       }
     } catch (err) {
       if (!controller.signal.aborted) {
-        const detail = getErrorDetail(err, tx('DNS checks stopped. Retry unchecked domains.', 'توقّف فحص DNS. أعد فحص النطاقات التي لم تُفحص.'))
+        const detail = getErrorDetail(err, t('xpanelEmail.deliverability.dnsChecksStoppedRetryUnchecked'))
         setNotice({ kind: 'error', message: detail.message })
       }
     } finally {
@@ -258,8 +258,8 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
     const eligible = targets.filter(row => row.canRepair)
     if (!eligible.length || eligible.length > 500) {
       pushToast({ tone: 'warn', title: eligible.length
-        ? tx('Choose up to 500 domains.', 'اختر 500 نطاق على الأكثر.')
-        : tx('No selected domain has a DNS change available. Review its details.', 'لا توجد تغييرات متاحة للنطاقات المحددة. راجع تفاصيل الفحص.') })
+        ? t('xpanelEmail.deliverability.chooseUp500Domains')
+        : t('xpanelEmail.deliverability.noSelectedDomainHasDns') })
       return
     }
     setPending(eligible)
@@ -268,7 +268,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   const apply = async () => {
     if (busy || stale || !pending.length || pending.some(target =>
       !rows.some(row => row.domain === target.domain && row.revision === target.revision && row.canRepair))) {
-      throw new Error(tx('The domain list or DNS data changed. Check again.', 'تغيّرت قائمة النطاقات أو بيانات DNS. أعد الفحص.'))
+      throw new Error(t('xpanelEmail.deliverability.domainListDnsDataChanged'))
     }
     setRepairing(true)
     setNotice(null)
@@ -277,9 +277,9 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
     try {
       const response = await apiPost<RepairReply>('/api/dns/email-auth/batch', { domains })
       if (!repairConfirmed(domains, response)) {
-        throw new ApiError(200, tx('The server did not confirm every DNS change.', 'لم يؤكد الخادم جميع تغييرات DNS.'), { unknownOutcome: true })
+        throw new ApiError(200, t('xpanelEmail.deliverability.serverDidNotConfirmEvery'), { unknownOutcome: true })
       }
-      setNotice({ kind: 'saved', message: tx('DNS records saved. Check public DNS again after propagation.', 'حُفظت السجلات. أعد فحص DNS بعد انتشار التغييرات.') })
+      setNotice({ kind: 'saved', message: t('xpanelEmail.deliverability.dnsRecordsSavedCheckPublic') })
     } finally {
       clearResults(pending)
       await reload()
@@ -288,15 +288,15 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   }
 
   const label = {
-    fail: tx('Failed', 'فشل'),
-    warn: tx('Review', 'للمراجعة'),
-    unknown: tx('Incomplete', 'غير مكتمل'),
-    unchecked: tx('Unchecked', 'لم يُفحص'),
-    pass: tx('Passed', 'اجتاز الفحص'),
+    fail: t('common.failed'),
+    warn: t('xpanelEmail.deliverability.review'),
+    unknown: t('xpanelEmail.deliverability.incomplete'),
+    unchecked: t('xpanelEmail.deliverability.unchecked'),
+    pass: t('xpanelEmail.deliverability.passed'),
   }
   const filters = [
-    { value: 'all', label: tx('All domains', 'كل النطاقات'), match: (_row: Row) => true },
-    { value: 'review', label: tx('Needs review', 'تحتاج إلى مراجعة'), match: (row: Row) => row.state === 'fail' || row.state === 'warn' },
+    { value: 'all', label: t('xpanelEmail.deliverability.allDomains'), match: (_row: Row) => true },
+    { value: 'review', label: t('xpanelEmail.deliverability.needsReview'), match: (row: Row) => row.state === 'fail' || row.state === 'warn' },
     { value: 'incomplete', label: label.unknown, match: (row: Row) => row.state === 'unknown' },
     { value: 'unchecked', label: label.unchecked, match: (row: Row) => row.state === 'unchecked' },
     { value: 'passed', label: label.pass, match: (row: Row) => row.state === 'pass' },
@@ -311,20 +311,20 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
     setParams(next, { replace: true })
   }
   const recommendation = (finding: Verdict) => {
-    if (Object.hasOwn(guidance, finding.cause)) return tx(...guidance[finding.cause]!)
-    return tx('No conclusive result. Check again.', 'لم تتوفر نتيجة حاسمة. أعد الفحص.')
+    if (Object.hasOwn(guidance, finding.cause)) return t(guidance[finding.cause]!)
+    return t('xpanelEmail.deliverability.noConclusiveResultCheckAgain')
   }
-  const reviewLabel = tx('Review DNS changes', 'مراجعة تغييرات DNS')
-  const checkLabel = tx('Check domain', 'فحص النطاق')
-  const checkingLabel = tx('Checking…', 'جارٍ الفحص…')
-  const detailsLabel = tx('Details', 'التفاصيل')
+  const reviewLabel = t('xpanelEmail.deliverability.reviewDnsChanges')
+  const checkLabel = t('xpanelEmail.deliverability.checkDomain')
+  const checkingLabel = t('xpanelEmail.deliverability.checking')
+  const detailsLabel = t('common.details')
   const bulkActions: DataTableBulkAction<Row>[] = busy ? [] : [
-    { id: 'check', label: tx('Check selected', 'فحص المحدد'), onAction: selected => void checkDomains(selected) },
+    { id: 'check', label: t('xpanelEmail.deliverability.checkSelected'), onAction: selected => void checkDomains(selected) },
     ...(rows.some(row => row.canRepair) ? [{ id: 'review', label: reviewLabel, onAction: review }] : []),
   ]
   const columns: DataTableColumn<Row>[] = [
     {
-      id: 'domain', header: tx('Domain', 'النطاق'), mobileRole: 'primary', sortValue: multiple ? row => row.domain : undefined,
+      id: 'domain', header: t('xpanelEmail.common.domain'), mobileRole: 'primary', sortValue: multiple ? row => row.domain : undefined,
       cell: row => (
         <div className="space-y-1 wrap-anywhere">
           <LtrCode className="font-medium">{row.domain}</LtrCode>
@@ -337,16 +337,16 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
       ),
     },
     {
-      id: 'result', header: tx('Result', 'النتيجة'), mobileRole: 'metric', sortValue: multiple ? row => priority[row.state] : undefined,
+      id: 'result', header: t('xpanelEmail.deliverability.result'), mobileRole: 'metric', sortValue: multiple ? row => priority[row.state] : undefined,
       cell: row => checking(row)
         ? <StatusBadge tone="info" label={checkingLabel} />
         : <StatusBadge tone={tone[row.state]} label={label[row.state]} />,
     },
     {
-      id: 'next', header: tx('DNS checks', 'فحوص DNS'), className: 'max-sm:col-span-full',
+      id: 'next', header: t('xpanelEmail.deliverability.dnsChecks'), className: 'max-sm:col-span-full',
       cell: row => {
         const first = row.observation?.findings[0]
-        if (!first) return checking(row) ? t('common.pending') : tx('Check this domain for recommendations.', 'افحص النطاق لعرض التوصيات.')
+        if (!first) return checking(row) ? t('common.pending') : t('xpanelEmail.deliverability.checkDomainRecommendations')
         return (
           <div className="space-y-2">
             <div className="flex flex-wrap gap-x-3 gap-y-2">
@@ -393,7 +393,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
     <p role={notice.kind === 'error' ? 'alert' : 'status'}
       className={notice.kind === 'error' ? 'text-warn wrap-anywhere' : 'text-ok wrap-anywhere'}>{notice.message}</p>
   )
-  const retryMessage = tx('The domain list could not be refreshed. Reload it before checking or changing DNS.', 'تعذّر تحديث قائمة النطاقات. أعد تحميلها قبل فحص DNS أو تعديله.')
+  const retryMessage = t('xpanelEmail.deliverability.domainListCouldNotRefreshed')
   return (
     <EmailPageShell
       {...props}
@@ -401,19 +401,19 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
         : error || stale ? <LiveReadState state="unavailable" />
         : loading || (!multiple && !progress && !timedOut) ? false : (
         <span className="text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums" role="status" aria-atomic="true">
-          {progress ? checkingLabel : multiple ? tx('Checked', 'تم الفحص') : null}
+          {progress ? checkingLabel : multiple ? t('xpanelEmail.deliverability.checked') : null}
           {multiple && <> <LtrCode>{progress ? progress.done + ' / ' + progress.total : checked + ' / ' + rows.length}</LtrCode></>}
-          {timedOut && <span className="text-warn">{multiple && ' · '}{tx('Some lookups timed out', 'انتهت مهلة بعض الاستعلامات')}</span>}
+          {timedOut && <span className="text-warn">{multiple && ' · '}{t('xpanelEmail.deliverability.someLookupsTimedOut')}</span>}
         </span>
       )}
       primaryAction={rows.length ? {
-        label: multiple ? tx('Check all domains', 'فحص كل النطاقات') : checkLabel,
+        label: multiple ? t('xpanelEmail.deliverability.checkAllDomains') : checkLabel,
         icon: <RefreshCw className={progress ? 'size-4 motion-safe:animate-spin' : 'size-4'} aria-hidden="true" />,
         disabled: busy,
         onClick: () => void checkDomains(rows),
       } : undefined}
       secondaryActions={multiple && rows.some(row => row.canRepair) ? [{
-        id: 'review', label: tx('Review all available DNS changes', 'مراجعة كل تغييرات DNS المتاحة'),
+        id: 'review', label: t('xpanelEmail.deliverability.reviewAllAvailableDnsChanges'),
         icon: <Wrench className="size-4" aria-hidden="true" />,
         disabled: busy, onSelect: () => review(rows),
       }] : []}
@@ -429,13 +429,13 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
             getRowId={row => row.domain}
             selectable={multiple}
             searchable={multiple}
-            scrollRegionLabel={tx('DNS checks', 'فحوص DNS')}
+            scrollRegionLabel={t('xpanelEmail.deliverability.dnsChecks')}
             bulkActions={bulkActions}
-            searchPlaceholder={tx('Search domains', 'ابحث عن نطاق')}
+            searchPlaceholder={t('xpanelEmail.deliverability.searchDomains')}
             toolbarExtra={(multiple || filter.value !== 'all') &&
               <>
                 <Select
-                  ariaLabel={tx('Filter by result', 'تصفية حسب النتيجة')}
+                  ariaLabel={t('xpanelEmail.deliverability.filterResult')}
                   value={filter.value}
                   onValueChange={changeFilter}
                   options={filters.map(item => ({
@@ -445,12 +445,11 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
                 {filter.value !== 'all' && <Button size="sm" onClick={() => changeFilter('all')}>{t('common.clear')}</Button>}
               </>
             }
-            emptyTitle={rows.length ? t('states.noResultsTitle') : tx('No hosted domains', 'لا توجد نطاقات مستضافة')}
-            emptyDescription={rows.length ? tx('Try another result filter.', 'جرّب تصفية أخرى.') : tx('Add a domain to check its DNS records.', 'أضف نطاقًا لفحص سجلات DNS.')}
+            emptyTitle={rows.length ? t('states.noResultsTitle') : t('xpanelEmail.common.noHostedDomains')}
+            emptyDescription={rows.length ? t('xpanelEmail.deliverability.tryAnotherResultFilter') : t('xpanelEmail.deliverability.addDomainCheckDnsRecords')}
           />
           <p className="text-[13px] leading-(--ds-lh-13) text-muted">
-            {tx('DNS only. TLS, sender reputation and inbox placement are not measured.',
-              'يشمل الفحص DNS فقط. لا يقيس تشفير TLS أو سمعة المرسل أو وصول الرسائل إلى صندوق الوارد.')}
+            {t('xpanelEmail.deliverability.dnsOnlyTlsSenderReputation')}
           </p>
         </>
       )}
@@ -458,7 +457,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
       <Drawer
         open={!!active}
         onOpenChange={open => { if (!open) setInspecting(null) }}
-        title={tx('DNS checks and next steps', 'فحوص DNS والخطوات التالية')}
+        title={t('xpanelEmail.deliverability.dnsChecksNextSteps')}
         description={active && <LtrCode className="wrap-anywhere">{active.domain}</LtrCode>}
         footer={active && (
           <>
@@ -470,9 +469,9 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
         {active && (
           <div className="space-y-6 wrap-anywhere">
             <section className="space-y-2">
-              <h3 className="font-semibold">{tx('Public DNS', 'سجلات DNS العامة')}</h3>
+              <h3 className="font-semibold">{t('xpanelEmail.deliverability.publicDns')}</h3>
               {active.observation?.checkedAt && (
-                <p className="text-[13px] text-muted">{tx('Checked', 'وقت الفحص')} <LtrCode>{formatDateTime(active.observation.checkedAt, locale)}</LtrCode></p>
+                <p className="text-[13px] text-muted">{t('xpanelEmail.deliverability.checkedP')} <LtrCode>{formatDateTime(active.observation.checkedAt, locale)}</LtrCode></p>
               )}
               {message}
               {active.observation ? (
@@ -488,27 +487,27 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
                     </li>
                   ))}
                 </ol>
-              ) : <p role="status">{checking(active) ? checkingLabel : tx('Check this domain to see public DNS results.', 'افحص هذا النطاق لعرض سجلات DNS العامة.')}</p>}
+              ) : <p role="status">{checking(active) ? checkingLabel : t('xpanelEmail.deliverability.checkDomainSeePublicDns')}</p>}
             </section>
 
             <section className="space-y-3">
-              <h3 className="font-semibold">{tx('Saved TXT records', 'سجلات TXT المحفوظة')}</h3>
+              <h3 className="font-semibold">{t('xpanelEmail.deliverability.savedTxtRecords')}</h3>
               {!data?.zones ? (
-                <p>{tx('DNS management is unavailable. Contact your DNS provider.', 'إدارة DNS غير متاحة. تواصل مع مزوّد DNS.')}</p>
+                <p>{t('xpanelEmail.deliverability.dnsManagementUnavailableContactDns')}</p>
               ) : (
                 <>
                   {zone && (
                     <Link to={'/domains/zone-editor?zone=' + encodeURIComponent(zone.name)}
                       className="inline-flex items-center gap-2 min-h-11 text-accent underline underline-offset-4">
-                      {tx('Open zone editor', 'فتح محرّر السجلات')} <LtrCode>{zone.name}</LtrCode>
+                      {t('xpanelEmail.deliverability.openZoneEditor')} <LtrCode>{zone.name}</LtrCode>
                     </Link>
                   )}
-                  {!records.length && <p>{tx('No saved authentication records were found for this domain.', 'لم يُعثر على سجلات مصادقة محفوظة لهذا النطاق.')}</p>}
+                  {!records.length && <p>{t('xpanelEmail.deliverability.noSavedAuthenticationRecordsFound')}</p>}
                   {records.map(record => (
                     <div className="border-t border-line pt-4 space-y-2" key={record.id}>
                       <div className="flex flex-wrap gap-2 items-center">
                         <LtrCode className="font-semibold">{record.label}</LtrCode>
-                        <CopyButton value={record.value} label={tx('Copy value', 'نسخ القيمة')} />
+                        <CopyButton value={record.value} label={t('xpanelEmail.deliverability.copyValue')} />
                       </div>
                       <p><LtrCode>{record.host}</LtrCode></p>
                       <pre dir="ltr" className="rounded-control bg-subtle p-3 whitespace-pre-wrap text-[12px] break-all font-mono">{record.value}</pre>
@@ -524,12 +523,9 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
         open={pending.length > 0}
         onOpenChange={open => { if (!open) setPending([]) }}
         title={reviewLabel + ' (' + pending.length + ')'}
-        description={tx(
-          'Only the listed domains will change. This replaces the DKIM record for the server’s selector and adds missing SPF and DMARC records. The new DMARC policy requests quarantine and could affect legitimate mail. Check all sending services before applying. A missing zone will be created locally. External DNS providers need separate updates. The replaced records do not come back automatically.',
-          'سيقتصر التعديل على النطاقات المدرجة. سيُستبدل سجل DKIM الخاص بمفتاح الخادم، وتُضاف سجلات SPF وDMARC المفقودة. تطلب سياسة DMARC الجديدة عزل الرسائل المخالفة، وقد يؤثر ذلك في رسائل سليمة. تحقّق من جميع جهات الإرسال قبل التطبيق. ستُنشأ منطقة DNS محلية إذا لم توجد. حدّث السجلات لدى مزوّد DNS الخارجي بشكل منفصل. لا تعود السجلات المستبدلة تلقائيًا.',
-        )}
+        description={t('xpanelEmail.deliverability.onlyListedDomainsChangeReplaces')}
         targetLabel={pending.map(row => row.domain).join(', ')}
-        confirmLabel={tx('Apply DNS changes', 'تطبيق تغييرات DNS')}
+        confirmLabel={t('xpanelEmail.deliverability.applyDnsChanges')}
         onConfirm={apply}
       />
     </EmailPageShell>
