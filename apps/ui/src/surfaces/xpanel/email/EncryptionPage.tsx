@@ -13,7 +13,7 @@ import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
-import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
@@ -203,7 +203,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
       mobileRole: 'secondary',
       cell: row => (
         <span className="tabular-nums text-[13px]">
-          <LtrCode>{row.algorithm} ({formatNumber(row.bits, locale)})</LtrCode>
+          <LtrCode>{row.algorithm} ({row.bits})</LtrCode>
         </span>
       ),
     },

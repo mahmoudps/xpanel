@@ -166,7 +166,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'status',
       header: translate(locale, 'common.status'),
-      cell: row => <StatusBadge tone={statusTone(row.status)} label={formatNumber(row.status, locale)} />,
+      cell: row => <StatusBadge tone={statusTone(row.status)} label={String(row.status)} />,
       sortValue: row => row.status,
       mobileRole: 'metric',
     },
@@ -564,7 +564,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'status',
       header: translate(locale, 'common.status'),
-      cell: row => <StatusBadge tone={statusTone(row.status)} label={formatNumber(row.status, locale)} />,
+      cell: row => <StatusBadge tone={statusTone(row.status)} label={String(row.status)} />,
       sortValue: row => row.status,
       mobileRole: 'metric',
     },

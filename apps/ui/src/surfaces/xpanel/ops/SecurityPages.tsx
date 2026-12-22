@@ -565,7 +565,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             { label: translate(locale, 'xpanelOps.security.challenge'), value: <Bdi>HTTP-01</Bdi> },
             {
               label: translate(locale, 'xpanelOps.security.revision'),
-              value: formatNumber(targetRevision ?? data.revision, locale),
+              value: String(targetRevision ?? data.revision),
             },
           ]}
           submitLabel={translate(locale, 'xpanelOps.security.issueCertificate')}
@@ -1754,7 +1754,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'bits',
       header: translate(locale, 'xpanelOps.security.bits'),
-      cell: r => r.bits ? formatNumber(r.bits, locale) : '—',
+      cell: r => r.bits || '—',
       numeric: true,
       mobileRole: 'metric',
     },
