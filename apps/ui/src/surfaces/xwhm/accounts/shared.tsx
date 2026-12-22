@@ -190,7 +190,7 @@ export function extractErrorMessage(err: unknown, locale: LocaleCode): {
     return { message: err.message, unknownOutcome: false }
   }
   return {
-    message: translate(locale, 'xwhmAccounts.shared.requestCouldNotCompleted'),
+    message: translate(locale, 'common.requestNotCompleted'),
     unknownOutcome: false,
   }
 }

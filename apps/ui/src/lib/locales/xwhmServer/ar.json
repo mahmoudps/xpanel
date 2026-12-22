@@ -1151,7 +1151,6 @@
   "shared": {
     "standardInterface": "الواجهة القياسية",
     "toolsInterface": "واجهة الأدوات",
-    "requestCouldNotCompleted": "تعذر إكمال الطلب.",
     "configurationAppliedHost": "تم تطبيق الإعدادات على الخادم.",
     "hostConfigurationAlreadySync": "إعدادات الخادم متطابقة بالفعل.",
     "hostConfigurationCheckFailed": "فشل التحقق من إعدادات الخادم.",

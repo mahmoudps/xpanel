@@ -45,7 +45,8 @@
     "showPassword": "إظهار كلمة المرور",
     "hidePassword": "إخفاء كلمة المرور",
     "generatePassword": "توليد كلمة مرور قوية",
-    "listSeparator": "، "
+    "listSeparator": "، ",
+    "requestNotCompleted": "تعذر إكمال الطلب."
   },
   "softwareCenter": {
     "choose": "اختيار الحزم",

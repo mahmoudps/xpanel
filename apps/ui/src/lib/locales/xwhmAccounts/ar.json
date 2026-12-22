@@ -304,9 +304,6 @@
     "accountWebsitesMailboxesDatabasesDeleted": "يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته، ولا يمكن التراجع.",
     "accountTerminated": "تم إنهاء الحساب"
   },
-  "shared": {
-    "requestCouldNotCompleted": "تعذر إكمال الطلب."
-  },
   "bulkChangeDialog": {
     "changePlanSelectedAccounts": "تغيير خطة الحسابات المحددة",
     "changeOwnerSelectedAccounts": "تغيير مالك الحسابات المحددة",

@@ -100,7 +100,7 @@ export function formatApiError(err: unknown, locale: LocaleCode): {
     }
   }
   return {
-    message: translate(locale, 'xpanelFiles.shared.requestCouldNotCompleted'),
+    message: translate(locale, 'common.requestNotCompleted'),
     unknownOutcome: false,
     hostGated: false,
     code: 'ERROR',

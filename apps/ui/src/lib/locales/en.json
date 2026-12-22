@@ -45,7 +45,8 @@
     "showPassword": "Show password",
     "hidePassword": "Hide password",
     "generatePassword": "Generate a strong password",
-    "listSeparator": ", "
+    "listSeparator": ", ",
+    "requestNotCompleted": "The request could not be completed."
   },
   "softwareCenter": {
     "choose": "Choose packages",

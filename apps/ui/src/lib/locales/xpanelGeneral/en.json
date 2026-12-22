@@ -103,7 +103,6 @@
     "runFolderScanInspectDisk": "Run a folder scan to inspect disk usage inside your home directory."
   },
   "shared": {
-    "requestCouldNotCompleted": "The request could not be completed.",
     "unlimited": "Unlimited"
   },
   "serverInfo": {

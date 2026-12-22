@@ -333,7 +333,6 @@
     "restoreHomeFilesConfirmlabel": "استعادة الملفات"
   },
   "shared": {
-    "requestCouldNotCompleted": "تعذر إكمال الطلب.",
     "copied": "تم النسخ"
   },
   "gitDeployments": {

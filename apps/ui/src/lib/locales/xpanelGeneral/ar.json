@@ -103,7 +103,6 @@
     "runFolderScanInspectDisk": "شغّل فحص المجلدات لمعرفة توزيع المساحة في مجلدك الرئيسي."
   },
   "shared": {
-    "requestCouldNotCompleted": "تعذر إكمال الطلب.",
     "unlimited": "غير محدود"
   },
   "serverInfo": {

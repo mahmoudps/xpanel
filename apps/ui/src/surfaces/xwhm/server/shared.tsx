@@ -76,7 +76,7 @@ export function extractErrorInfo(err: unknown, locale: LocaleCode): ParsedErrorI
     }
   }
   return {
-    message: translate(locale, 'xwhmServer.shared.requestCouldNotCompleted'),
+    message: translate(locale, 'common.requestNotCompleted'),
     unknownOutcome: false,
     code: null,
     reason: null,

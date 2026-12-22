@@ -1151,7 +1151,6 @@
   "shared": {
     "standardInterface": "Standard interface",
     "toolsInterface": "Tools interface",
-    "requestCouldNotCompleted": "The request could not be completed.",
     "configurationAppliedHost": "Configuration applied to host.",
     "hostConfigurationAlreadySync": "Host configuration is already in sync.",
     "hostConfigurationCheckFailed": "Host configuration check failed.",

@@ -304,9 +304,6 @@
     "accountWebsitesMailboxesDatabasesDeleted": "The account, its websites, mailboxes and databases are deleted. This cannot be undone.",
     "accountTerminated": "Account terminated"
   },
-  "shared": {
-    "requestCouldNotCompleted": "The request could not be completed."
-  },
   "bulkChangeDialog": {
     "changePlanSelectedAccounts": "Change the plan of the selected accounts",
     "changeOwnerSelectedAccounts": "Change the owner of the selected accounts",
