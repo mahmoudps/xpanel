@@ -1621,7 +1621,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
       header: translate(locale, 'xpanelOps.common.size'),
       cell: r => formatBytes(r.sizeBytes, locale, 'iec'),
       numeric: true,
-      mobileRole: 'secondary',
+      mobileRole: 'metric',
     },
   ], [locale, t])
 
