@@ -503,7 +503,15 @@
   font-weight: 600;
 }
 
+/* The page and the panel's footer under it: a short page still ends at the bottom of the window. */
+.tg-column {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
 .tg-main {
+  flex: 1 0 auto;
   inline-size: 100%;
   min-inline-size: 0;
   max-inline-size: var(--ds-max-width);

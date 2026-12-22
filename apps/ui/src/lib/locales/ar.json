@@ -54,6 +54,8 @@
     }
   },
   "shell": {
+    "technologyBy": "تقنية من",
+    "opensInNewTab": "(يفتح في تبويب جديد)",
     "searchResultCount": "عدد النتائج: {count}",
     "openMenu": "فتح قائمة التنقل",
     "closeMenu": "إغلاق قائمة التنقل",
@@ -143,7 +145,6 @@
     "notFoundMessage": "الوجهة المطلوبة غير مسجلة في هذه اللوحة.",
     "returnHome": "العودة إلى الرئيسية",
     "sessionExpired": "انتهت صلاحية جلستك. يُرجى تسجيل الدخول مرة أخرى.",
-    "poweredBy": "مشغّل بواسطة xPanel",
     "questionsTitle": "أجب عن أسئلة الأمان",
     "questionsSubtitle": "لم يسبق لك تسجيل الدخول من هذا العنوان.",
     "answerRequired": "أدخل إجابتك.",

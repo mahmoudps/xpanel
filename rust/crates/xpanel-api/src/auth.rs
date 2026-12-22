@@ -1037,6 +1037,7 @@ async fn caller_to_me_json(
         "personalPreferences": personal_prefs,
         "adminPreferences": admin_prefs,
         "qualificationMode": state.qualification_mode(),
+        "release": xpanel_os::panel_release::installed(),
         "activeGeneration": active_generation,
     });
     if let Some(obj) = out.as_object_mut() {

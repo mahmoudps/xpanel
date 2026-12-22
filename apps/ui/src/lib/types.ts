@@ -117,6 +117,8 @@ export interface AuthMeResponse {
   readonly personalPreferences?: PersonalPreferencesData | null
   readonly adminPreferences?: AdminPreferencesData | null
   readonly qualificationMode?: boolean
+  /** The installed release; null on a server that runs a build outside an installation. */
+  readonly release?: string | null
   readonly opsAssistant?: boolean
   /** xWHM: the registered applications this administrator may open. */
   readonly applications?: readonly { readonly name: string; readonly label: string; readonly url: string }[]

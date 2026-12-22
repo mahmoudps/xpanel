@@ -13,6 +13,7 @@ import { Button } from './Button.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
 import { surfaceIcon, useSurfaceName } from './surface-brand.ts'
 import { NavigationDrawer, useNavigationDrawer } from './NavigationDrawer.tsx'
+import { PanelFooter } from './PanelFooter.tsx'
 
 const SECTION_ICONS: Readonly<Record<string, ReactNode>> = {
   LayoutDashboard: <LayoutDashboard className="size-4 shrink-0" aria-hidden="true" />,
@@ -406,6 +407,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
           )}
           {children}
         </main>
+        <PanelFooter />
       </div>
 
       {!signingOut && (
