@@ -1190,6 +1190,8 @@ async fn account_home(
         .and_then(|g| g.get("activatedAt"))
         .cloned()
         .unwrap_or(Value::Null);
+    let mut audit = recent_audit.unwrap_or_default();
+    super::label_audit_entries(&mut audit, super::reader_locale(&headers));
 
     Ok(json_response(json!({
         "account": account,
@@ -1204,7 +1206,7 @@ async fn account_home(
         "databaseUsers": database_users,
         "serviceUsers": safe_service_users,
         "lastSignInAt": last_sign_in_at,
-        "recentAudit": if caller.team.is_some() { json!([]) } else { recent_audit.ok().and_then(|v| v.get("entries").cloned()).unwrap_or_else(|| json!([])) },
+        "recentAudit": if caller.team.is_some() { json!([]) } else { audit.get("entries").cloned().unwrap_or_else(|| json!([])) },
         "announcements": announcements.ok().and_then(|v| v.get("announcements").cloned()).unwrap_or_else(|| json!([])),
         "plugins": plugins.ok().and_then(|v| v.get("items").cloned()).unwrap_or_else(|| json!([])),
     })))

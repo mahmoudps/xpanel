@@ -529,7 +529,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                       >
                         <div className="min-w-0 flex-1">
                           <div className="text-[13px] leading-[20px] font-medium text-text wrap-anywhere">
-                            <Bdi>{entry.action}</Bdi>
+                            {entry.label}
                           </div>
                           <div className="text-[12px] leading-[18px] text-muted wrap-anywhere" data-ds-ts="true">
                             <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi> · <Bdi>{formatDateTime(entry.at, locale)}</Bdi>

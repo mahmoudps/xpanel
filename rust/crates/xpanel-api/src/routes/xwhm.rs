@@ -1533,6 +1533,8 @@ async fn server_overview(
 
     let active_val = active_gen.ok().and_then(|v| v.get("generation").cloned());
     let rollback_val = rollback_gen.ok().and_then(|v| v.get("generation").cloned());
+    let mut audit = audit_res.unwrap_or_default();
+    super::label_audit_entries(&mut audit, super::reader_locale(&headers));
 
     Ok(json_response(json!({
         "hostname": hostname,
@@ -1547,7 +1549,7 @@ async fn server_overview(
         "generationActivatedAt": active_val.as_ref().and_then(|g| g.get("activatedAt")).cloned().unwrap_or(Value::Null),
         "rollbackGenerationId": rollback_val.as_ref().and_then(|g| g.get("id")).cloned().unwrap_or(Value::Null),
         "performanceHistory": perf_res.as_ref().ok().map(crate::workspace_views::performance::overview),
-        "recentAudit": audit_res.ok().and_then(|v| v.get("entries").cloned()).unwrap_or_else(|| json!([])),
+        "recentAudit": audit.get("entries").cloned().unwrap_or_else(|| json!([])),
     })))
 }
 

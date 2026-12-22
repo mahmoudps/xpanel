@@ -6146,6 +6146,55 @@ async fn a_reseller_takes_a_free_login_name_and_refuses_an_accounts() {
     assert_ne!(ids[0], ids[1]);
 }
 
+/// The xWHM overview and the account home name an audit entry in the reader's language.
+#[tokio::test]
+async fn both_home_pages_name_their_audit_entries_in_words() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    for (ep, who, path) in [
+        (EntryPoint::Xwhm, "root", "/api/server/overview"),
+        (EntryPoint::Xpanel, "alice", "/api/account/home"),
+    ] {
+        xpanel_db::repos::audit::append_audit(
+            fix.base_state.db.as_deref().unwrap(),
+            &xpanel_db::NewAuditEntry {
+                actor: who.into(),
+                action: "accounts.trash".into(),
+                target: format!("account:{who}"),
+                detail: BTreeMap::new(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: None,
+                ip: None,
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let (_, cookie, _, _) = sign_in(&fix, ep, who);
+        let resp = build_router(fix.base_state.with_entry_point(ep))
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(
+                        header::HOST,
+                        origin_for(ep).strip_prefix("https://").unwrap(),
+                    )
+                    .header(header::COOKIE, cookie.unwrap())
+                    .header(header::ACCEPT_LANGUAGE, "ar")
+                    .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+                    .header("x-forwarded-proto", "https")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let entry = &body["recentAudit"][0];
+        assert_eq!(entry["action"], "accounts.trash", "{path}: {entry}");
+        assert_eq!(entry["label"], "نقل حسابًا إلى السلة", "{path}");
+    }
+}
+
 /// The audit log is searched, counted, exported and checked on the server, over the whole log.
 #[tokio::test]
 async fn the_audit_log_is_searched_exported_and_verified_on_the_server() {
