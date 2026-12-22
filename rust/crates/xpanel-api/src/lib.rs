@@ -7078,13 +7078,14 @@ fn dispatch_store_mutate(
         }
         "accounts.delete" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            if let Some(account) = store.get_account_by_id(aid)? {
-                if account.trash.is_some() {
-                    return Err(XpanelError::new(
-                        ErrorCode::Conflict,
-                        "account is in the trash",
-                    ));
-                }
+            if store
+                .get_account_by_id(aid)?
+                .is_some_and(|a| a.trash.is_some())
+            {
+                return Err(XpanelError::new(
+                    ErrorCode::Conflict,
+                    "account is in the trash",
+                ));
             }
             assert_no_reseller_access(store, aid)?;
             live_transfer::forget(store, aid)?;
