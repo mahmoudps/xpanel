@@ -23,7 +23,6 @@ import { apiDelete, apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DnsRecordItem,
@@ -33,6 +32,7 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 import { RECORD_TYPES, VALUE_EXAMPLE } from './types.ts'
+import './messages.ts'
 
 const RECORD_NAME_RE = /^(@|\*|(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*)$/
 const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
@@ -71,8 +71,7 @@ function serializeRecords(records: readonly DnsRecordItem[], zoneName: string): 
 
 export function ZoneEditorPage(props: WorkspacePageProps) {
   const { page } = props
-  const { t } = useI18n()
-  const { locale, copy } = useDomainCopy()
+  const { locale, t } = useI18n()
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -172,33 +171,33 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
   const validateRecordForm = useCallback((): { ok: true; record: DnsRecordItem } | { ok: false; message: string } => {
     const name = recName.trim().toLowerCase()
     if (!RECORD_NAME_RE.test(name)) {
-      return { ok: false, message: copy.zoneEditor.invalidName }
+      return { ok: false, message: t('xpanelDomains.zoneEditor.invalidName') }
     }
     const ttlNum = Number(recTtl.trim() || String(DEFAULT_TTL))
     if (!Number.isSafeInteger(ttlNum) || ttlNum < 0 || ttlNum > TTL_MAX) {
-      return { ok: false, message: copy.zoneEditor.invalidTtl }
+      return { ok: false, message: t('xpanelDomains.zoneEditor.invalidTtl') }
     }
     const needsPriority = recType === 'MX' || recType === 'SRV'
     let priority: number | null = null
     if (needsPriority) {
       const pNum = Number(recPriority.trim())
       if (!Number.isSafeInteger(pNum) || pNum < 0 || pNum > PRIORITY_MAX) {
-        return { ok: false, message: copy.zoneEditor.invalidPriority }
+        return { ok: false, message: t('xpanelDomains.zoneEditor.invalidPriority') }
       }
       priority = pNum
     }
     const content = recContent.trim()
     if (!content) {
-      return { ok: false, message: copy.zoneEditor.invalidValue }
+      return { ok: false, message: t('xpanelDomains.zoneEditor.invalidValue') }
     }
     if (recType === 'A' && !IPV4_RE.test(content)) {
-      return { ok: false, message: copy.zoneEditor.invalidIpv4 }
+      return { ok: false, message: t('xpanelDomains.zoneEditor.invalidIpv4') }
     }
     if (recType === 'AAAA' && !isValidIpv6(content)) {
-      return { ok: false, message: copy.zoneEditor.invalidIpv6 }
+      return { ok: false, message: t('xpanelDomains.zoneEditor.invalidIpv6') }
     }
     if ((recType === 'CNAME' || recType === 'MX' || recType === 'NS' || recType === 'PTR') && !HOST_RE.test(content.toLowerCase())) {
-      return { ok: false, message: copy.zoneEditor.invalidHost }
+      return { ok: false, message: t('xpanelDomains.zoneEditor.invalidHost') }
     }
     return {
       ok: true,
@@ -212,7 +211,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         priority,
       },
     }
-  }, [recName, recTtl, recType, recPriority, recContent, editingRecord?.id, selectedZoneName, copy.zoneEditor])
+  }, [recName, recTtl, recType, recPriority, recContent, editingRecord?.id, selectedZoneName, t])
 
   const handleSaveRecord = async () => {
     if (!selectedZoneName) return
@@ -230,9 +229,9 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         : [...currentRecords, check.record]
       await saveZoneRecords(selectedZoneName, nextRecords, drawerRevision)
       setDrawerOpen(false)
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setFormError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -247,15 +246,15 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     const nextRecords = previousRecords.filter(r => !ids.has(r.id))
     const updated = await saveZoneRecords(activeZone.name, nextRecords, activeZone.revision)
     pushToast({
-      title: copy.common.deleted,
+      title: t('xpanelDomains.common.deleted'),
       description: deleteRecordTargets.map(r => `${r.name} (${r.type})`).join(', '),
       tone: 'ok',
       onUndo: async () => {
         try {
           await saveZoneRecords(updated.name, previousRecords, updated.revision)
-          pushToast({ title: copy.common.saved, tone: 'ok' })
+          pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
         } catch (err) {
-          pushToast({ title: parseApiError(err, copy.common.saveFailed).message, tone: 'bad' })
+          pushToast({ title: parseApiError(err, t('xpanelDomains.common.saveFailed')).message, tone: 'bad' })
         }
       },
     })
@@ -267,7 +266,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       expectedZoneRevision: activeZone.revision,
     })
     await loadAll()
-    pushToast({ title: copy.common.deleted, description: activeZone.name, tone: 'ok' })
+    pushToast({ title: t('xpanelDomains.common.deleted'), description: activeZone.name, tone: 'ok' })
   }
 
   const bulkActions = useMemo<DataTableBulkAction<DnsRecordItem>[]>(() => [
@@ -282,14 +281,14 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<DnsRecordItem>[]>(() => [
     {
       id: 'name',
-      header: copy.zoneEditor.recordName,
+      header: t('xpanelDomains.zoneEditor.recordName'),
       sortValue: r => r.name,
       mobileRole: 'primary',
       cell: r => <span className="font-mono font-semibold text-text"><Bdi>{r.name}</Bdi></span>,
     },
     {
       id: 'type',
-      header: copy.zoneEditor.recordType,
+      header: t('xpanelDomains.zoneEditor.recordType'),
       sortValue: r => r.type,
       mobileRole: 'secondary',
       cell: r => <StatusBadge tone="info" label={r.type} />,
@@ -308,7 +307,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     },
     {
       id: 'content',
-      header: copy.zoneEditor.recordValue,
+      header: t('xpanelDomains.zoneEditor.recordValue'),
       sortValue: r => r.content,
       cell: r => (
         <div className="font-mono text-[13px] text-text break-all">
@@ -323,7 +322,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: copy.common.actions,
+      header: t('xpanelDomains.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => (
@@ -349,7 +348,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [copy.zoneEditor, copy.common.actions, locale, t, openEditDrawer])
+  ], [t, locale, openEditDrawer])
 
   const needsPriority = recType === 'MX' || recType === 'SRV'
 
@@ -361,11 +360,11 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         statusPill={
           <LiveReadState
             state={page.disposition ?? 'verified'}
-            detail={activeZone ? `${copy.zoneEditor.serialLabel}: ${formatNumber(activeZone.serial, locale)}` : undefined}
+            detail={activeZone ? `${t('xpanelDomains.zoneEditor.serialLabel')}: ${formatNumber(activeZone.serial, locale)}` : undefined}
           />
         }
         primaryAction={{
-          label: copy.zoneEditor.addRecord,
+          label: t('xpanelDomains.zoneEditor.addRecord'),
           icon: <Plus className="size-4" />,
           disabled: !selectedZoneName,
           onClick: openAddDrawer,
@@ -381,7 +380,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
           },
           {
             id: 'delete-zone',
-            label: copy.zoneEditor.deleteZone,
+            label: t('xpanelDomains.zoneEditor.deleteZone'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
             disabled: !activeZone,
@@ -406,13 +405,13 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
           selectable
           bulkActions={bulkActions}
           searchable
-          searchPlaceholder={copy.zoneEditor.searchPlaceholder}
+          searchPlaceholder={t('xpanelDomains.zoneEditor.searchPlaceholder')}
           searchMatcher={(r, q) => r.name.toLowerCase().includes(q) || r.content.toLowerCase().includes(q) || r.type.toLowerCase().includes(q)}
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
               <div className="min-w-[190px]">
                 <Select
-                  ariaLabel={copy.zoneEditor.zoneLabel}
+                  ariaLabel={t('xpanelDomains.zoneEditor.zoneLabel')}
                   value={selectedZoneName}
                   onValueChange={(next) => {
                     setSelectedZoneName(next)
@@ -423,23 +422,23 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
               </div>
               <div className="min-w-[130px]">
                 <Select
-                  ariaLabel={copy.zoneEditor.recordType}
+                  ariaLabel={t('xpanelDomains.zoneEditor.recordType')}
                   value={typeFilter}
                   onValueChange={v => setTypeFilter(v as 'ALL' | DnsRecordType)}
                   options={[
-                    { value: 'ALL', label: copy.zoneEditor.filterAll },
+                    { value: 'ALL', label: t('xpanelDomains.zoneEditor.filterAll') },
                     ...RECORD_TYPES.map(rt => ({ value: rt, label: rt })),
                   ]}
                 />
               </div>
             </div>
           }
-          emptyTitle={activeZone ? t('states.emptyDefaultTitle') : copy.zoneEditor.uncreatedZoneTitle}
-          emptyDescription={activeZone ? copy.zoneEditor.emptyZoneDesc : copy.zoneEditor.uncreatedZoneDesc}
+          emptyTitle={activeZone ? t('states.emptyDefaultTitle') : t('xpanelDomains.zoneEditor.uncreatedZoneTitle')}
+          emptyDescription={activeZone ? t('xpanelDomains.zoneEditor.emptyZoneDesc') : t('xpanelDomains.zoneEditor.uncreatedZoneDesc')}
           emptyAction={
             selectedZoneName ? (
               <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={openAddDrawer}>
-                {copy.zoneEditor.addRecord}
+                {t('xpanelDomains.zoneEditor.addRecord')}
               </Button>
             ) : undefined
           }
@@ -451,7 +450,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open && !saving) setDrawerOpen(false)
         }}
-        title={editingRecord ? copy.zoneEditor.editRecord : copy.zoneEditor.addRecord}
+        title={editingRecord ? t('xpanelDomains.zoneEditor.editRecord') : t('xpanelDomains.zoneEditor.addRecord')}
         description={selectedZoneName}
         footer={
           <>
@@ -472,7 +471,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       >
         <div className="ds-form">
           {formError && <ErrorState message={formError} />}
-          <Field label={copy.zoneEditor.recordType} required>
+          <Field label={t('xpanelDomains.zoneEditor.recordType')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -482,7 +481,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={copy.zoneEditor.recordName} required hint={copy.zoneEditor.recordNameHint}>
+          <Field label={t('xpanelDomains.zoneEditor.recordName')} required hint={t('xpanelDomains.zoneEditor.recordNameHint')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -494,7 +493,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={copy.zoneEditor.ttlSeconds} required>
+          <Field label={t('xpanelDomains.zoneEditor.ttlSeconds')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -508,7 +507,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
             )}
           </Field>
           {needsPriority && (
-            <Field label={copy.zoneEditor.priority} required>
+            <Field label={t('xpanelDomains.zoneEditor.priority')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -522,7 +521,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
               )}
             </Field>
           )}
-          <Field label={copy.zoneEditor.recordValue} required>
+          <Field label={t('xpanelDomains.zoneEditor.recordValue')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -541,8 +540,8 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteRecordTargets(null)
         }}
-        title={copy.zoneEditor.deleteRecordTitle}
-        description={copy.zoneEditor.deleteRecordDesc}
+        title={t('xpanelDomains.zoneEditor.deleteRecordTitle')}
+        description={t('xpanelDomains.zoneEditor.deleteRecordDesc')}
         targetLabel={deleteRecordTargets?.map(r => `${r.name} (${r.type})`).join(', ')}
         destructive
         confirmLabel={t('common.delete')}
@@ -552,11 +551,11 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       <ConfirmDialog
         open={deleteZoneOpen}
         onOpenChange={setDeleteZoneOpen}
-        title={copy.zoneEditor.deleteZoneTitle}
-        description={copy.zoneEditor.deleteZoneDesc}
+        title={t('xpanelDomains.zoneEditor.deleteZoneTitle')}
+        description={t('xpanelDomains.zoneEditor.deleteZoneDesc')}
         targetLabel={activeZone?.name}
         destructive
-        confirmLabel={copy.zoneEditor.deleteZone}
+        confirmLabel={t('xpanelDomains.zoneEditor.deleteZone')}
         onConfirm={handleDeleteZone}
       />
     </div>

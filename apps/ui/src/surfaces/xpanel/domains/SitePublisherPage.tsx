@@ -22,7 +22,6 @@ import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { useDomainCopy } from './labels.ts'
 import { TextareaField, parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DomainWorkspaceResponse,
@@ -30,6 +29,7 @@ import type {
   SitePublisherView,
   WorkspacePageProps,
 } from './types.ts'
+import './messages.ts'
 
 interface PublisherDraft {
   readonly template: SitePublisherTemplateId
@@ -47,8 +47,7 @@ function selectedDomainName(domains: readonly { readonly id: string; readonly na
 
 export function SitePublisherPage(props: WorkspacePageProps) {
   const { page } = props
-  const { t } = useI18n()
-  const { locale, copy } = useDomainCopy()
+  const { locale, t } = useI18n()
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
@@ -144,11 +143,11 @@ export function SitePublisherPage(props: WorkspacePageProps) {
       )
       setPreviewHtml(res.html)
     } catch (err) {
-      setActionError(parseApiError(err, copy.common.saveFailed).message)
+      setActionError(parseApiError(err, t('xpanelDomains.common.saveFailed')).message)
     } finally {
       setPreviewing(false)
     }
-  }, [selectedDomainId, draftPayload, copy.common.saveFailed])
+  }, [selectedDomainId, draftPayload, t])
 
   const handlePublish = async () => {
     if (!selectedDomainId || !publisherView) return
@@ -164,9 +163,9 @@ export function SitePublisherPage(props: WorkspacePageProps) {
       )
       draft.markSaved()
       await loadPublisherView()
-      pushToast({ title: copy.sitePublisher.publishedToast, description: selectedDomain?.name, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.sitePublisher.publishedToast'), description: selectedDomain?.name, tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setActionError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -181,32 +180,32 @@ export function SitePublisherPage(props: WorkspacePageProps) {
       { expectedRevision: publisherView.revision },
     )
     await loadPublisherView()
-    pushToast({ title: copy.sitePublisher.rolledBackToast, description: selectedDomain?.name, tone: 'ok' })
+    pushToast({ title: t('xpanelDomains.sitePublisher.rolledBackToast'), description: selectedDomain?.name, tone: 'ok' })
   }
 
   const recoveryLabel = useCallback((status: SitePublisherView['recovery']['status']): string => {
     switch (status) {
       case 'none':
-        return copy.sitePublisher.recoveryNone
+        return t('xpanelDomains.sitePublisher.recoveryNone')
       case 'prepared':
-        return copy.sitePublisher.recoveryPrepared
+        return t('xpanelDomains.sitePublisher.recoveryPrepared')
       case 'published':
-        return copy.sitePublisher.recoveryPublished
+        return t('xpanelDomains.sitePublisher.recoveryPublished')
       case 'restored':
-        return copy.sitePublisher.recoveryRestored
+        return t('xpanelDomains.sitePublisher.recoveryRestored')
     }
-  }, [copy.sitePublisher])
+  }, [t])
 
   const templateLabel = useCallback((id: SitePublisherTemplateId): string => {
     switch (id) {
       case 'coming-soon':
-        return copy.sitePublisher.tplComingSoon
+        return t('xpanelDomains.sitePublisher.tplComingSoon')
       case 'maintenance':
-        return copy.sitePublisher.tplMaintenance
+        return t('xpanelDomains.sitePublisher.tplMaintenance')
       case 'business-card':
-        return copy.sitePublisher.tplBusinessCard
+        return t('xpanelDomains.sitePublisher.tplBusinessCard')
     }
-  }, [copy.sitePublisher])
+  }, [t])
 
   const preflightKey = `${selectedDomainId}|${template}|${pageLang}|${title}|${message}|${email}|${phone}`
   const runPreflight = useCallback(async () => {
@@ -237,7 +236,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
           },
           {
             id: 'rollback',
-            label: copy.sitePublisher.restoreBackup,
+            label: t('xpanelDomains.sitePublisher.restoreBackup'),
             icon: <RotateCcw className="size-4" />,
             disabled: !publisherView?.capabilities.canRollback,
             onSelect: () => setRollbackOpen(true),
@@ -257,7 +256,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
         <Card>
           <EmptyState
             title={t('states.emptyDefaultTitle')}
-            description={copy.sitePublisher.noEligibleDomains}
+            description={t('xpanelDomains.sitePublisher.noEligibleDomains')}
           />
         </Card>
       ) : (
@@ -268,27 +267,27 @@ export function SitePublisherPage(props: WorkspacePageProps) {
           <Wizard
             preflightKey={preflightKey}
             onPreflight={runPreflight}
-            submitLabel={copy.sitePublisher.publishNow}
+            submitLabel={t('xpanelDomains.sitePublisher.publishNow')}
             submitting={publishing}
             onSubmit={handlePublish}
             summaryItems={[
-              { label: copy.common.domain, value: selectedDomain ? <Bdi>{selectedDomain.name}</Bdi> : '—' },
-              { label: copy.sitePublisher.templateLabel, value: templateLabel(template) },
-              { label: copy.sitePublisher.pageLanguage, value: pageLang === 'ar' ? copy.sitePublisher.langAr : copy.sitePublisher.langEn },
-              { label: copy.sitePublisher.recoveryStatus, value: publisherView ? recoveryLabel(publisherView.recovery.status) : '—' },
+              { label: t('xpanelDomains.common.domain'), value: selectedDomain ? <Bdi>{selectedDomain.name}</Bdi> : '—' },
+              { label: t('xpanelDomains.sitePublisher.templateLabel'), value: templateLabel(template) },
+              { label: t('xpanelDomains.sitePublisher.pageLanguage'), value: pageLang === 'ar' ? t('xpanelDomains.sitePublisher.langAr') : t('xpanelDomains.sitePublisher.langEn') },
+              { label: t('xpanelDomains.sitePublisher.recoveryStatus'), value: publisherView ? recoveryLabel(publisherView.recovery.status) : '—' },
             ]}
             dryRunPlan={[
-              copy.sitePublisher.dryRunArchive,
-              copy.sitePublisher.dryRunWriteIndex,
+              t('xpanelDomains.sitePublisher.dryRunArchive'),
+              t('xpanelDomains.sitePublisher.dryRunWriteIndex'),
             ]}
             steps={[
               {
                 id: 'site',
-                title: copy.sitePublisher.stepSite,
+                title: t('xpanelDomains.sitePublisher.stepSite'),
                 validate: () => Boolean(selectedDomainId && publisherView),
                 content: (
                   <div className="space-y-4">
-                    <Field label={copy.common.selectDomain} required>
+                    <Field label={t('xpanelDomains.common.selectDomain')} required>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -305,13 +304,13 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                       <div className="space-y-4">
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-control border border-line bg-subtle p-4">
                           <div>
-                            <div className="text-[12px] leading-[18px] text-muted">{copy.sitePublisher.docRootPath}</div>
+                            <div className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.sitePublisher.docRootPath')}</div>
                             <div className="mt-1 font-mono text-[13px] text-text break-all">
                               <Bdi>{publisherView.context.path}</Bdi>
                             </div>
                           </div>
                           <div>
-                            <div className="text-[12px] leading-[18px] text-muted">{copy.sitePublisher.recoveryStatus}</div>
+                            <div className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.sitePublisher.recoveryStatus')}</div>
                             <div className="mt-1">
                               <StatusBadge
                                 tone={publisherView.recovery.status === 'published' ? 'ok' : 'neutral'}
@@ -320,7 +319,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                             </div>
                           </div>
                           <div>
-                            <div className="text-[12px] leading-[18px] text-muted">{copy.sitePublisher.backupCreated}</div>
+                            <div className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.sitePublisher.backupCreated')}</div>
                             <div className="mt-1 text-[13px] text-text-2" data-ds-ts={publisherView.recovery.createdAt ? 'true' : undefined}>
                               {publisherView.recovery.createdAt ? <Bdi>{formatDateTime(publisherView.recovery.createdAt, locale)}</Bdi> : '—'}
                             </div>
@@ -329,7 +328,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
 
                         <div className="space-y-2">
                           <div className="text-[13px] leading-[20px] font-semibold text-text">
-                            {copy.sitePublisher.indexFilesTitle}
+                            {t('xpanelDomains.sitePublisher.indexFilesTitle')}
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                             {publisherView.files.map(file => (
@@ -338,7 +337,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                                   <span className="font-mono text-[13px] font-medium text-text"><Bdi>{file.name}</Bdi></span>
                                   <StatusBadge
                                     tone={file.exists ? 'info' : 'neutral'}
-                                    label={file.exists ? copy.sitePublisher.filePresent : copy.sitePublisher.fileMissing}
+                                    label={file.exists ? t('xpanelDomains.sitePublisher.filePresent') : t('xpanelDomains.sitePublisher.fileMissing')}
                                   />
                                 </div>
                                 <div className="text-[12px] leading-[18px] text-muted tabular-nums">
@@ -357,7 +356,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                               leadingIcon={<RotateCcw className="size-4" />}
                               onClick={() => setRollbackOpen(true)}
                             >
-                              {copy.sitePublisher.restoreBackup}
+                              {t('xpanelDomains.sitePublisher.restoreBackup')}
                             </Button>
                           </div>
                         )}
@@ -368,41 +367,41 @@ export function SitePublisherPage(props: WorkspacePageProps) {
               },
               {
                 id: 'template',
-                title: copy.sitePublisher.stepTemplate,
+                title: t('xpanelDomains.sitePublisher.stepTemplate'),
                 validate: () => Boolean(title.trim() && message.trim()),
                 content: (
                   <div className="ds-form">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <Field label={copy.sitePublisher.templateLabel} required>
+                      <Field label={t('xpanelDomains.sitePublisher.templateLabel')} required>
                         {({ id }) => (
                           <Select
                             id={id}
                             value={template}
                             onValueChange={v => setTemplate(v as SitePublisherTemplateId)}
                             options={[
-                              { value: 'coming-soon', label: copy.sitePublisher.tplComingSoon },
-                              { value: 'maintenance', label: copy.sitePublisher.tplMaintenance },
-                              { value: 'business-card', label: copy.sitePublisher.tplBusinessCard },
+                              { value: 'coming-soon', label: t('xpanelDomains.sitePublisher.tplComingSoon') },
+                              { value: 'maintenance', label: t('xpanelDomains.sitePublisher.tplMaintenance') },
+                              { value: 'business-card', label: t('xpanelDomains.sitePublisher.tplBusinessCard') },
                             ]}
                           />
                         )}
                       </Field>
-                      <Field label={copy.sitePublisher.pageLanguage} required>
+                      <Field label={t('xpanelDomains.sitePublisher.pageLanguage')} required>
                         {({ id }) => (
                           <Select
                             id={id}
                             value={pageLang}
                             onValueChange={v => setPageLang(v as 'en' | 'ar')}
                             options={[
-                              { value: 'en', label: copy.sitePublisher.langEn },
-                              { value: 'ar', label: copy.sitePublisher.langAr },
+                              { value: 'en', label: t('xpanelDomains.sitePublisher.langEn') },
+                              { value: 'ar', label: t('xpanelDomains.sitePublisher.langAr') },
                             ]}
                           />
                         )}
                       </Field>
                     </div>
 
-                    <Field label={copy.sitePublisher.pageTitle} required>
+                    <Field label={t('xpanelDomains.sitePublisher.pageTitle')} required>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -414,7 +413,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                     </Field>
 
                     <TextareaField
-                      label={copy.sitePublisher.pageMessage}
+                      label={t('xpanelDomains.sitePublisher.pageMessage')}
                       required
                       value={message}
                       onChange={setMessage}
@@ -423,7 +422,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                     />
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <Field label={copy.sitePublisher.contactEmail}>
+                      <Field label={t('xpanelDomains.sitePublisher.contactEmail')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -435,7 +434,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={copy.sitePublisher.contactPhone}>
+                      <Field label={t('xpanelDomains.sitePublisher.contactPhone')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -453,12 +452,12 @@ export function SitePublisherPage(props: WorkspacePageProps) {
               },
               {
                 id: 'preview',
-                title: copy.sitePublisher.stepPreview,
+                title: t('xpanelDomains.sitePublisher.stepPreview'),
                 content: (
                   <div className="space-y-4">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[14px] leading-[22px] text-text-2">
-                        {copy.sitePublisher.previewEmpty}
+                        {t('xpanelDomains.sitePublisher.previewEmpty')}
                       </span>
                       <Button
                         variant="secondary"
@@ -469,13 +468,13 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                           void handleGeneratePreview()
                         }}
                       >
-                        {copy.sitePublisher.generatePreview}
+                        {t('xpanelDomains.sitePublisher.generatePreview')}
                       </Button>
                     </div>
 
                     {previewHtml && (
                       <iframe
-                        title={copy.sitePublisher.previewTitle}
+                        title={t('xpanelDomains.sitePublisher.previewTitle')}
                         sandbox=""
                         referrerPolicy="no-referrer"
                         srcDoc={previewHtml}
@@ -493,10 +492,10 @@ export function SitePublisherPage(props: WorkspacePageProps) {
       <ConfirmDialog
         open={rollbackOpen}
         onOpenChange={setRollbackOpen}
-        title={copy.sitePublisher.restoreTitle}
-        description={copy.sitePublisher.restoreDesc}
+        title={t('xpanelDomains.sitePublisher.restoreTitle')}
+        description={t('xpanelDomains.sitePublisher.restoreDesc')}
         targetLabel={selectedDomain?.name}
-        confirmLabel={copy.sitePublisher.restoreBackup}
+        confirmLabel={t('xpanelDomains.sitePublisher.restoreBackup')}
         onConfirm={handleRollback}
       />
     </div>
