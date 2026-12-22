@@ -80,7 +80,6 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
     if (!limits.enabled) return t('xwhmSecurity.floodProtection.off')
     return limits[key] === null ? t('xwhmSecurity.floodProtection.noLimit') : <Bdi>{formatNum(limits[key])}</Bdi>
   }
-  const warning = t('xwhmSecurity.floodProtection.peopleBehindProxyNatMay')
 
   const preview = async (reset: boolean, adapt?: Adjustment) => {
     if (!data || locked || (!reset && !canReview)) return
@@ -312,7 +311,6 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
                     {input('webRequestBurst')}
                   </div>
                 </fieldset>
-                <p className="text-[14px] text-text-2">{warning}</p>
               </div>
               <CardFooter>
                 <Button type="submit" variant="primary" loading={busy} disabled={!canReview}>{reviewLabel}</Button>
@@ -326,7 +324,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
         open={Boolean(currentReview)}
         onOpenChange={open => { if (!open && !busy) setReview(null) }}
         title={currentReview?.change.policy ? t('xwhmSecurity.floodProtection.reviewFloodLimits') : t('xwhmSecurity.floodProtection.restoreServerDefaults')}
-        description={warning}
+        description={t('xwhmSecurity.floodProtection.peopleBehindProxyNatMay')}
         footer={
           <>
             <Button disabled={busy} onClick={() => setReview(null)}>{t('common.cancel')}</Button>

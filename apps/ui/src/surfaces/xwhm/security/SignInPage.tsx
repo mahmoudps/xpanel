@@ -753,7 +753,7 @@ export function SignInPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <div className="grid grid-cols-1 items-end sm:grid-cols-2 gap-4">
+                        <div className="grid grid-cols-1 items-end gap-4 border-t border-line pt-4 sm:grid-cols-2">
                           <Field label={t('xwhmSecurity.signIn.sessionIdleTimeoutMinMax')}>
                             {({ id }) => (
                               <Input
@@ -767,7 +767,7 @@ export function SignInPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={t('xwhmSecurity.signIn.absoluteSessionLifetimeHoursMax')}>
+                          <Field label={t('xwhmSecurity.signIn.absoluteLifetimeHoursMax')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -781,17 +781,19 @@ export function SignInPage(props: WorkspacePageProps) {
                             )}
                           </Field>
                         </div>
-                        <Switch
-                          checked={verifiedIpSignIn}
-                          disabled={!questionsResp}
-                          description={questionsResp ? undefined : t('xwhmSecurity.signIn.settingCouldNotRead')}
-                          onCheckedChange={setVerifiedIpSignIn}
-                          label={t('xwhmSecurity.signIn.requireSecurityQuestionsUnverifiedIp')}
-                        />
-                        <div>
-                          <Button variant="secondary" size="sm" disabled={saving} onClick={() => setResetOpen(true)}>
-                            {t('xwhmSecurity.signIn.clearUsersSecurityQuestions')}
-                          </Button>
+                        <div className="ds-form border-t border-line pt-4">
+                          <Switch
+                            checked={verifiedIpSignIn}
+                            disabled={!questionsResp}
+                            description={questionsResp ? undefined : t('xwhmSecurity.signIn.settingCouldNotRead')}
+                            onCheckedChange={setVerifiedIpSignIn}
+                            label={t('xwhmSecurity.signIn.requireSecurityQuestionsUnverifiedIp')}
+                          />
+                          <div>
+                            <Button variant="secondary" size="sm" disabled={saving} onClick={() => setResetOpen(true)}>
+                              {t('xwhmSecurity.signIn.clearUsersSecurityQuestions')}
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     </CardBody>

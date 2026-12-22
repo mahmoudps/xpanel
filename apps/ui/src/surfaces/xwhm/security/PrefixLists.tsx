@@ -229,7 +229,7 @@ export function PrefixListForm({ lists, rules, draft: kept, onDraft, revision, l
             hint={name && !draft.text.trim() ? t('xwhmSecurity.prefixLists.emptyList') : undefined}
             placeholder={'203.0.113.0/24\n2001:db8::/32'}
             disabled={saving}
-            rows={4}
+            rows={8}
           />
           <p role="status" className="text-[13px] font-medium text-warn empty:hidden">
             {removed.length > 0 && t('xwhmSecurity.prefixLists.removesCount', { count: formatNum(removed.length) })}

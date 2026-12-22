@@ -18,7 +18,8 @@ export function TrafficEvidence({ data, now, disabled, dirty, review }: Props) {
   const traffic = data.traffic
   const heading = t('xwhmSecurity.trafficEvidence.observedTraffic')
   const missing = t('common.unavailable')
-  if (!hasTrafficReport(traffic)) return <Card><CardHeader title={heading} /><CardBody className="text-sm text-text-2">{missing}</CardBody></Card>
+  const shared = <p className="text-sm text-text-2">{t('xwhmSecurity.floodProtection.peopleBehindProxyNatMay')}</p>
+  if (!hasTrafficReport(traffic)) return <Card><CardHeader title={heading} subtitle={missing} /><CardBody>{shared}</CardBody></Card>
   const old = traffic.observedAt !== null && (now < traffic.observedAt || now - traffic.observedAt > 90)
   const actions = adjustments.filter(action => trafficChange(data, action, now))
   const names = {
@@ -75,6 +76,7 @@ export function TrafficEvidence({ data, now, disabled, dirty, review }: Props) {
             onClick={() => review(action)}>{labels[action]}</Button>)}
         </div>
       </>}
+      {shared}
     </CardBody>
   </Card>
 }

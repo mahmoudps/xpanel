@@ -162,7 +162,7 @@ function JailExceptions({
           {t('xwhmSecurity.accountIsolation.addException')}
         </Button>
       </div>
-      {exceptions.length > 0 && (
+      {exceptions.length === 0 ? <p className="text-[13px] text-muted">{t('xwhmSecurity.accountIsolation.noExceptions')}</p> : (
         <ScrollRegion label={t('xwhmSecurity.accountIsolation.exceptionAccount')} count={found.length} query={query} onQuery={setQuery}>
           <ul className="flex flex-col gap-2">
             {found.map((item) => (

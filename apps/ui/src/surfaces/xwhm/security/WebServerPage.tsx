@@ -765,7 +765,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       <CardBody className="space-y-2 text-[13px]">
                         {previewResult.summary && <p className="text-text-2">{previewResult.summary}</p>}
                         {previewResult.warnings && previewResult.warnings.length > 0 && (
-                          <ul className="ps-5 text-warn">
+                          <ul className="text-warn">
                             {previewResult.warnings.map((w, i) => (
                               <li key={i}>{w}</li>
                             ))}

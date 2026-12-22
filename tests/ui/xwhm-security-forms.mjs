@@ -101,15 +101,28 @@ async function headerSavesTheFormOnTheScreen(browser, language, width) {
 
 async function stackIsSavedByItsOwnButton(browser, language, width) {
   const text = TEXT[language]
-  const { context, page, sent } = await open(browser, language, width)
+  const plan = { summary: 'nginx 1.29, Apache 2.4.66, PHP 8.4', warnings: ['mod_security is installed with Apache.'] }
+  const { context, page, sent } = await open(browser, language, width, { 'POST /api/server/web-stack/preview': plan })
   await page.goto(`${origin}/whm/services/web`)
   const tabs = page.getByRole('main').getByRole('tab')
   const timeout = page.getByLabel(text.webServer.requestTimeoutSeconds)
   await tabs.nth(1).click()
   await timeout.fill('77')
   await tabs.nth(2).click()
-  await page.getByRole('tabpanel').getByRole('button', { name: text.webServer.applyStack, exact: true }).click()
-  await expect.poll(() => sent.map(({ key }) => key)).toEqual(['POST /api/server/web-stack/apply'])
+  const panel = page.getByRole('tabpanel')
+  const apply = panel.getByRole('button', { name: text.webServer.applyStack, exact: true })
+  // The plan stands beside the form, or under it on a phone, and never moves the buttons away.
+  const { y } = await apply.boundingBox()
+  await panel.getByRole('button', { name: text.webServer.previewPlan, exact: true }).click()
+  const summary = panel.getByText(plan.summary)
+  await expect(summary).toBeVisible()
+  await expect(panel.getByText(plan.warnings[0])).toBeVisible()
+  const [shown, button] = [await summary.boundingBox(), await apply.boundingBox()]
+  if (width < 600) assert.ok(shown.y > button.y, 'the plan is under the form')
+  else assert.ok(language === 'ar' ? shown.x + shown.width < button.x : shown.x > button.x + button.width, 'the plan is beside the form')
+  assert.ok(Math.abs(button.y - y) < 60, `the buttons moved from ${y} to ${button.y}`)
+  await apply.click()
+  await expect.poll(() => sent.map(({ key }) => key)).toEqual(['POST /api/server/web-stack/preview', 'POST /api/server/web-stack/apply'])
   // The unsaved edit of the other form is still there.
   await tabs.nth(1).click()
   await expect(timeout).toHaveValue('77')
