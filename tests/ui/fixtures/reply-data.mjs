@@ -130,6 +130,7 @@ function time(name, ctx) {
 const TEXT = [
   [/(Id|^id)$/, (n, c) => (n === 'id' && !c.depth ? c.param : null)
     ?? uuid(n === 'id' ? `${entity(c.list) || 'record'}:${c.path}` : `${n.slice(0, -2).replace(/^.*(?=(Domain|Account|Plan)$)/, '').toLowerCase()}:${1 + c.i % (c.mode === 'long' ? 20 : 1)}`)],
+  [/^(day|bandwidthReliefDate|reliefThrough)$/, (n, c) => new Date(c.now - c.i * 86400_000).toISOString().slice(0, 10)],
   [/(At|Date|^at|^since|^until|^mtime|^time|^date|^created|^dtstart|^dtend|^expires|^notAfter|^notBefore|Seen|^lastUpdate|^oldest|^from[A-Z].*Time)$/, time],
   [/^(en|ar)$/, (n, c) => pick(n === 'en' ? SENTENCES : ARABIC, c.i)],
   [/^siteType$/, (n, c) => pick(['php', 'static', 'node'], c.i)],
@@ -138,7 +139,6 @@ const TEXT = [
   [/^(action|op|operation)$/, (n, c) => pick(['auth.login', 'handoff.issued', 'team.login', 'server.web_stack.applied', 'team.password_set'], c.i)],
   [/^target$/, (n, c) => domain(c.i)],
   [/month$/i, (n, c) => new Date(c.now - c.i * 30 * 86400_000).toISOString().slice(0, 7)],
-  [/^day$/, (n, c) => new Date(c.now - c.i * 86400_000).toISOString().slice(0, 10)],
   [/revision|checksum|sha256|digest|entryHash|prevHash|^hash|commit|^rev$|^head$/i, (n, c) => hash(`${n}:${c.path}`).slice(0, /commit|rev$|head/.test(n) ? 12 : 64)],
   [/fingerprint|^pin$/i, (n, c) => hash(c.path).slice(0, 40).toUpperCase().match(/../g).join(':')],
   [/publicKey|^key$/i, (n, c) => (n === 'key' && c.depth ? `${pick(['memory_limit', 'max_connections', 'upload_max_filesize', 'query_cache_size'], c.i)}${c.i > 3 ? `_${c.i}` : ''}` : `ssh-ed25519 ${hash(c.path)} admin@example.com`)],
