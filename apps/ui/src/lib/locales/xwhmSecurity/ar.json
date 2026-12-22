@@ -1058,7 +1058,9 @@
     "startsSshed25519Sshrsa": "الصق المفتاح العام كاملًا في سطر واحد. يبدأ بـ ssh-ed25519 أو ssh-rsa أو ecdsa-sha2.",
     "removeRootSshKey": "إزالة مفتاح SSH لحساب root",
     "whoeverUsesKeyNoLonger": "لن يتمكن من يستخدم هذا المفتاح من الدخول بحساب root. أبقِ مفتاحًا آخر يعمل. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.",
-    "newestAttemptsShown": "أحدث 200 محاولة خلال آخر 24 ساعة"
+    "newestAttemptsShown": "أحدث 200 محاولة خلال آخر 24 ساعة",
+    "closeSignInTitle": "إغلاق طرق الدخول هذه عبر SSH؟",
+    "closeSignInEffect": "يفقد كل من يدخل بهذه الطريقة وصوله، ومنهم root. تبقى الجلسات المفتوحة. تأكد أولًا من أن طريقة دخول أخرى تعمل."
   },
   "firewallDraft": {
     "rulesWaitingReview": "قواعد بانتظار المراجعة",

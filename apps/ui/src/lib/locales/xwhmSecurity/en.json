@@ -1058,7 +1058,9 @@
     "startsSshed25519Sshrsa": "Paste the whole public key on one line. It starts with ssh-ed25519, ssh-rsa or ecdsa-sha2.",
     "removeRootSshKey": "Remove root SSH key",
     "whoeverUsesKeyNoLonger": "Whoever uses this key can no longer sign in as root. Keep another working key. This cannot be undone, but you can add the key again.",
-    "newestAttemptsShown": "The newest 200 of the last 24 hours"
+    "newestAttemptsShown": "The newest 200 of the last 24 hours",
+    "closeSignInTitle": "Close these ways to sign in over SSH?",
+    "closeSignInEffect": "Anyone who signs in this way loses access, root included. Open sessions stay. Make sure another way in works first."
   },
   "firewallDraft": {
     "rulesWaitingReview": "Rules waiting for review",
