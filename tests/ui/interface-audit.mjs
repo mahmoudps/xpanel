@@ -483,12 +483,9 @@ const UNCONVERTED = {
     /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf
     /whm/security/isolation /whm/security/antivirus /whm/security/ssh /whm/security/panel-access
     /whm/security/sign-in`,
-  'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
-  'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
-  'xmail/settings': `/mail/settings/filters /mail/settings/spam /mail/settings/autoresponder /mail/settings/forwarders /mail/overview
-    /mail/tools/disk-usage /mail/tools/connect-devices /mail/tools/track-delivery /mail/tools/mailing-lists
-    /mail/settings/preferences /mail/settings/identities /mail/settings/security`,
-  'router': `/account/password`,
+  'xmail/mail': `/mail/inbox`,
+  'xmail/pim': `/mail/calendar /mail/settings/calendars`,
+  'xmail/settings': `/mail/overview`,
 }
 const PAGE_SPACE = ['inner-gap', 'outer-gap', 'orphan-card', 'uneven-peers', 'crowding', 'broken-word', 'nested-scroll']
 const waiting = new Set(Object.values(UNCONVERTED).flatMap(routes => routes.split(/\s+/)))
