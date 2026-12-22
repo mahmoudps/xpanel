@@ -16,7 +16,6 @@
   --color-focus: var(--focus);
   --color-accent: var(--accent);
   --color-accent-fill: var(--accent-fill);
-  --color-accent-fill-hover: var(--accent-fill-hover);
   --color-accent-soft: var(--accent-soft);
   --color-accent-line: var(--accent-line);
   --color-on-accent: var(--on-accent);
@@ -35,9 +34,6 @@
   --color-code: var(--code);
   --color-code-text: var(--code-text);
   --color-code-muted: var(--code-muted);
-  --color-chart-2: var(--chart-2);
-  --color-nav: var(--nav);
-  --color-nav-2: var(--nav-2);
   --color-nav-line: var(--nav-line);
 
   --radius-control: var(--radius-control-val);
@@ -46,8 +42,6 @@
 
   --font-sans: var(--font-sans-stack);
   --font-mono: var(--font-mono-stack);
-
-  --ease-standard: var(--ease-out);
 }
 
 :root {
@@ -84,7 +78,6 @@
   --code: #0B1220;
   --code-text: #E2E8F0;
   --code-muted: #94A3B8;
-  --chart-2: #B45309;
 
   --nav: #FFFFFF;
   --nav-2: #F1F5F9;
@@ -106,9 +99,7 @@
   --ds-text-13: 13px;
   --ds-text-14: 14px;
   --ds-text-16: 16px;
-  --ds-text-20: 20px;
   --ds-text-26: 26px;
-  --ds-text-32: 32px;
   --ds-lh-12: 18px;
   --ds-lh-13: 20px;
   --ds-lh-14: 22px;
@@ -124,7 +115,6 @@
   --ds-space-24: 24px;
   --ds-space-32: 32px;
   --ds-space-48: 48px;
-  --ds-space-64: 64px;
 
   --radius-control-val: 8px;
   --radius-card-val: 12px;
@@ -136,8 +126,6 @@
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   --ds-max-width: 1680px;
-  --ds-gutter: 24px;
-  --ds-gutter-mobile: 16px;
   --ds-topbar-h: 64px;
   --ds-sidebar-w: 264px;
   --ds-sidebar-collapsed-w: 72px;
@@ -216,7 +204,6 @@ html[data-theme="dark"] {
   --code: #060A12;
   --code-text: #E2E8F0;
   --code-muted: #94A3B8;
-  --chart-2: #2DD4BF;
   --nav: #070B13;
   --nav-2: #131C2E;
   --nav-line: #1E293B;
