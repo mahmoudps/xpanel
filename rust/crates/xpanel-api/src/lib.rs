@@ -811,14 +811,16 @@ impl AppState {
         if let Some(reads) = demo_mode::request_reads(method, uri.path()) {
             self.assert_demo_mode_admits(&caller, uri.path(), reads)?;
         }
-        // A token's privileges were checked with its scopes.
-        if caller.is_reseller() && caller.api_token_id.is_none() {
-            let policy =
-                policy_for_request(uri.path(), method.as_str()).map_err(ApiError::from_xpanel)?;
-            if policy.acl.is_some() {
-                self.assert_reseller_privilege(&caller.principal, policy.acl)
-                    .await?;
-            }
+        // A token's privileges were checked with its scopes. The sign-in routes and the listener's
+        // gate ask only who the caller is; they are the ones that allow an unverified second factor.
+        if caller.is_reseller()
+            && caller.api_token_id.is_none()
+            && !opts.allow_unverified_mfa
+            && let Ok(policy) = policy_for_request(uri.path(), method.as_str())
+            && policy.acl.is_some()
+        {
+            self.assert_reseller_privilege(&caller.principal, policy.acl)
+                .await?;
         }
         Ok(caller)
     }
