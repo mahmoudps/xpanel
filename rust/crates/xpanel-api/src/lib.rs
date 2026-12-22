@@ -10996,7 +10996,7 @@ fn dispatch_db_op(
             params["window"].as_str().unwrap_or("24h"),
             session::now_ms(),
         ),
-        "sessions.list" | "sessions.list_for_principal" => {
+        "sessions.list_for_principal" => {
             let pid = params
                 .get("principalId")
                 .and_then(Value::as_str)
