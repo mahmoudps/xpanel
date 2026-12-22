@@ -121,7 +121,7 @@ Every workspace must bring the user's primary goal (data table, live metrics, ac
 - **Single-row unified toolbars and contextual bulk bars:** Combine quick status segments, search, and compact filter controls into one horizontal toolbar directly attached to the data table. Place `Select all` inside the table header column and render the bulk action bar only when at least one row is selected (`0 selected` must occupy zero vertical space above the table).
 - **Above-the-fold Y-budget (desktop `1440x900`):** On list/table pages, the table header must begin at `y <= 290px` and the first data row at `y <= 340px`. On dashboards, wizards, and focused workspaces, primary content (KPIs, active wizard step, file/mail list) must begin at `y <= 260px`.
 - **Arranging a page:** follow [the design system](DESIGN-SYSTEM.md), section 4.3.
-- **Guided disclosure over vertical dumps:** Multi-step flows use true progressive wizards (one active step visible with its live change summary under it), and multi-domain configuration pages use tabs or slide-over drawers rather than stacking ten or more cards vertically.
+- **Guided disclosure over vertical dumps:** Multi-step flows use true progressive wizards (one active step visible with its live change summary beside it, under it on a narrow screen), and multi-domain configuration pages use tabs or slide-over drawers rather than stacking ten or more cards vertically.
 
 ### Account actions and table access
 
