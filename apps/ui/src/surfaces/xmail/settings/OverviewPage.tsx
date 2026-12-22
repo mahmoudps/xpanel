@@ -9,6 +9,7 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { mailFolderLabel } from '../../../lib/mail-folders.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import {
   formatApiError,
@@ -219,7 +220,7 @@ export function OverviewPage(props: WorkspacePageProps) {
                         <div key={folder.folder} className="rounded-control border border-line bg-subtle p-3">
                           <div className="flex items-center gap-1.5 text-[12px] leading-[18px] text-muted">
                             <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
-                            <Bdi className="wrap-anywhere font-medium text-text">{folder.folder}</Bdi>
+                            <Bdi className="wrap-anywhere font-medium text-text">{mailFolderLabel(folder.folder, locale)}</Bdi>
                           </div>
                           <div className="mt-1 text-[14px] leading-[22px] font-semibold text-text tabular-nums">
                             {formatNumber(folder.total, locale)}

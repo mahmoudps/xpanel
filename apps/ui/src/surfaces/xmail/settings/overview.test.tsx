@@ -32,7 +32,7 @@ function renderOverview(folders: string[]) {
 
 it('shows the system folders first, whatever the order of the mail server, and says that there are more', () => {
   const html = renderOverview(['Clients', 'Invoices', 'Trash', 'Archive', 'Sent', 'INBOX', 'Drafts', 'Junk'])
-  const at = ['INBOX', 'Sent', 'Drafts', 'Junk', 'Trash', 'Archive'].map(name => html.indexOf(`>${name}</bdi>`))
+  const at = ['Inbox', 'Sent', 'Drafts', 'Junk', 'Trash', 'Archive'].map(name => html.indexOf(`>${name}</bdi>`))
   expect(at).not.toContain(-1)
   expect(at).toEqual([...at].sort((a, b) => a - b))
   expect(html).not.toContain('>Clients</bdi>')

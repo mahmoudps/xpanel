@@ -36,6 +36,7 @@ import { ApiError, apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { mailFolderLabel } from '../../../lib/mail-folders.ts'
 import { AddressImport } from './AddressImport.tsx'
 import {
   CopyButton,
@@ -970,7 +971,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
                   <div key={folder.name} className="flex items-center justify-between rounded-control border border-line px-3 py-2 text-[13px]">
                     <div className="flex items-center gap-2">
                       <Mail className="size-4 text-muted" aria-hidden="true" />
-                      <LtrCode>{folder.name}</LtrCode>
+                      <LtrCode>{mailFolderLabel(folder.name, locale)}</LtrCode>
                     </div>
                     <div className="flex items-center gap-4 tabular-nums text-text-2">
                       <span>{t('xpanelEmail.emailAccounts.messagesCount', { count: formatNumber(folder.messages, locale) })}</span>

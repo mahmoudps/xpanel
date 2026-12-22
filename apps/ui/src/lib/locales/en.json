@@ -51,6 +51,14 @@
       "hours": "{count}h",
       "minutes": "{count}m",
       "seconds": "{count}s"
+    },
+    "mailFolders": {
+      "inbox": "Inbox",
+      "sent": "Sent",
+      "drafts": "Drafts",
+      "junk": "Junk",
+      "trash": "Trash",
+      "archive": "Archive"
     }
   },
   "shell": {

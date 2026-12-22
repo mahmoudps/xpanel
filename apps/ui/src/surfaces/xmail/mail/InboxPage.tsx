@@ -44,13 +44,13 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { LiveRefreshController } from '../../../lib/live-refresh.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { mailFolderLabel } from '../../../lib/mail-folders.ts'
 import { liveWsClient } from '../../../lib/ws-client.ts'
 import { endedEarly, sendEach } from '../bulk.ts'
 import {
   formatMailBytes,
   formatMailCount,
   formatMailTimestamp,
-  mailFolderLabel,
   ROW_EDGE,
 } from './i18n-mail.ts'
 import {

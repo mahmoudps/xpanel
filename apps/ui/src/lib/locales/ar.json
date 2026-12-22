@@ -51,6 +51,14 @@
       "hours": "{count} س",
       "minutes": "{count} د",
       "seconds": "{count} ث"
+    },
+    "mailFolders": {
+      "inbox": "البريد الوارد",
+      "sent": "المرسل",
+      "drafts": "المسودات",
+      "junk": "الرسائل المزعجة",
+      "trash": "سلة المهملات",
+      "archive": "الأرشيف"
     }
   },
   "shell": {

@@ -37,11 +37,11 @@ import {
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { mailFolderLabel } from '../../../lib/mail-folders.ts'
 import {
   formatMailBytes,
   formatMailCount,
   formatMailTimestamp,
-  mailFolderLabel,
   ROW_EDGE,
 } from './i18n-mail.ts'
 import {
@@ -661,7 +661,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                     rows={usageView.folders}
                     columns={storageColumns}
                     getRowId={row => row.folder}
-                    getRowLabel={row => row.name}
+                    getRowLabel={row => mailFolderLabel(row.name, locale)}
                     searchable
                   />
                 )}

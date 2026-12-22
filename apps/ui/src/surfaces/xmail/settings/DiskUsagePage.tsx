@@ -17,6 +17,7 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { mailFolderLabel } from '../../../lib/mail-folders.ts'
 import { formatBytes, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import {
   formatApiError,
@@ -26,6 +27,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
+import '../mail/messages.ts'
 import './messages.ts'
 
 type FolderSize =
@@ -258,8 +260,8 @@ export function DiskUsagePage(props: WorkspacePageProps) {
       sortValue: row => row.name,
       cell: row => (
         <div className="flex flex-wrap items-center gap-2">
-          <Bdi className="font-medium text-text">{row.name}</Bdi>
-          {row.specialUse && <StatusBadge tone="neutral" label={row.specialUse} />}
+          <Bdi className="font-medium text-text">{mailFolderLabel(row.name, locale)}</Bdi>
+          {row.specialUse && <StatusBadge tone="neutral" label={translate(locale, 'xmailMail.folderSystem')} />}
         </div>
       ),
     },
@@ -360,9 +362,8 @@ export function DiskUsagePage(props: WorkspacePageProps) {
             columns={columns}
             rowActions={rowActions}
             getRowId={row => row.folder}
-            getRowLabel={row => row.name}
+            getRowLabel={row => mailFolderLabel(row.name, locale)}
             searchable
-            searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.folder.toLowerCase().includes(q)}
             emptyTitle={translate(locale, 'xmailSettings.diskUsage.noFoldersFound')}
           />
         </div>
@@ -410,7 +411,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
                     setSelectedFolder(val)
                     setPreview(null)
                   }}
-                  options={(view?.folders ?? []).map(f => ({ value: f.folder, label: f.name }))}
+                  options={(view?.folders ?? []).map(f => ({ value: f.folder, label: mailFolderLabel(f.name, locale) }))}
                   disabled={previewing || executing}
                 />
               )}

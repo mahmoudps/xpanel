@@ -22,6 +22,7 @@ import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useJobRun } from '../../../lib/jobs.ts';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
+import { mailFolderLabel } from '../../../lib/mail-folders.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts';
@@ -396,7 +397,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
               ) : (
                 report.folders.folders.map((folder) => (
                   <div key={folder.name} className="flex items-center justify-between gap-2">
-                    <Bdi>{folder.name}</Bdi>
+                    <Bdi>{mailFolderLabel(folder.name, locale)}</Bdi>
                     <span className="text-muted text-[12px]">
                       {`${formatNumber(folder.messages, locale)} • ${formatBytes(folder.vsizeBytes, locale)}`}
                     </span>
