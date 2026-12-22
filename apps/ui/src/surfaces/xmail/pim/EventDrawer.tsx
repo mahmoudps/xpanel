@@ -26,7 +26,8 @@ import {
   type RecurrenceRule,
   type ReminderLead,
 } from './pim-api.ts'
-import { usePimI18n } from './pim-i18n.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export interface EventDrawerProps {
   readonly open: boolean
@@ -51,7 +52,7 @@ export function EventDrawer({
   onSaved,
   onConflict,
 }: EventDrawerProps) {
-  const { t, pt } = usePimI18n()
+  const { t } = useI18n()
   const { pushToast } = useToast()
 
   const writableCalendars = useMemo(() => calendars.filter(cal => cal.canWrite), [calendars])
@@ -149,7 +150,7 @@ export function EventDrawer({
     const nextErrors: Record<string, string> = {}
     const cleanSummary = summary.trim()
     if (!cleanSummary) {
-      nextErrors.summary = pt('cal.errSummaryRequired')
+      nextErrors.summary = t('xmailPim.cal.errSummaryRequired')
     }
 
     const parsedDates = formInputsToIcalDates({
@@ -161,7 +162,7 @@ export function EventDrawer({
       timezone,
     })
     if (!parsedDates) {
-      nextErrors.endDate = pt('cal.errDatesInvalid')
+      nextErrors.endDate = t('xmailPim.cal.errDatesInvalid')
     }
 
     const attendees = attendeesInput
@@ -169,7 +170,7 @@ export function EventDrawer({
       .map(item => item.trim().toLowerCase())
       .filter(Boolean)
     if (attendees.some(addr => !EMAIL_RE.test(addr))) {
-      nextErrors.attendees = pt('cal.errAttendeesInvalid')
+      nextErrors.attendees = t('xmailPim.cal.errAttendeesInvalid')
     }
 
     if (Object.keys(nextErrors).length > 0 || !parsedDates) {
@@ -203,7 +204,7 @@ export function EventDrawer({
         : await createCalendarEvent(selectedCalendar.id, payload)
 
       pushToast({
-        title: editingEvent ? pt('cal.eventUpdated') : pt('cal.eventCreated'),
+        title: editingEvent ? t('xmailPim.cal.eventUpdated') : t('xmailPim.cal.eventCreated'),
         description: cleanSummary,
         tone: 'ok',
       })
@@ -212,11 +213,11 @@ export function EventDrawer({
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 409) {
-          setFormError({ message: pt('pim.conflictError'), unknownOutcome: false })
+          setFormError({ message: t('xmailPim.pim.conflictError'), unknownOutcome: false })
           onConflict()
         } else {
           setFormError({
-            message: err.unknownOutcome ? pt('pim.unknownOutcome') : err.message,
+            message: err.unknownOutcome ? t('xmailPim.pim.unknownOutcome') : err.message,
             unknownOutcome: err.unknownOutcome,
           })
         }
@@ -236,7 +237,7 @@ export function EventDrawer({
       editingEvent.calendar.revision,
     )
     pushToast({
-      title: pt('cal.eventDeleted'),
+      title: t('xmailPim.cal.eventDeleted'),
       description: editingEvent.event.summary,
       tone: 'ok',
     })
@@ -251,8 +252,8 @@ export function EventDrawer({
         onOpenChange={(next) => {
           if (!saving) onOpenChange(next)
         }}
-        title={editingEvent ? pt('cal.editEvent') : pt('cal.newEvent')}
-        description={editingEvent ? pt('cal.eventDrawerEditDesc') : pt('cal.eventDrawerCreateDesc')}
+        title={editingEvent ? t('xmailPim.cal.editEvent') : t('xmailPim.cal.newEvent')}
+        description={editingEvent ? t('xmailPim.cal.eventDrawerEditDesc') : t('xmailPim.cal.eventDrawerCreateDesc')}
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-3">
             <div>
@@ -296,8 +297,8 @@ export function EventDrawer({
         >
           {readOnly && (
             <div className="rounded-control border border-warn-line bg-warn-soft p-3 flex items-center justify-between gap-2">
-              <span className="text-[13px] leading-[20px] text-text">{pt('cal.eventDrawerReadOnly')}</span>
-              <StatusBadge tone="warn" label={pt('pim.readOnly')} />
+              <span className="text-[13px] leading-[20px] text-text">{t('xmailPim.cal.eventDrawerReadOnly')}</span>
+              <StatusBadge tone="warn" label={t('xmailPim.pim.readOnly')} />
             </div>
           )}
 
@@ -308,7 +309,7 @@ export function EventDrawer({
             />
           )}
 
-          <Field label={pt('cal.fieldCalendar')} required>
+          <Field label={t('xmailPim.cal.fieldCalendar')} required>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -326,13 +327,13 @@ export function EventDrawer({
             )}
           </Field>
 
-          <Field label={pt('cal.fieldSummary')} required error={fieldErrors.summary}>
+          <Field label={t('xmailPim.cal.fieldSummary')} required error={fieldErrors.summary}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
-                placeholder={pt('cal.fieldSummaryPlaceholder')}
+                placeholder={t('xmailPim.cal.fieldSummaryPlaceholder')}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
                 disabled={readOnly || saving}
@@ -343,14 +344,14 @@ export function EventDrawer({
           </Field>
 
           <Switch
-            label={pt('cal.fieldAllDay')}
+            label={t('xmailPim.cal.fieldAllDay')}
             checked={allDay}
             onCheckedChange={setAllDay}
             disabled={readOnly || saving}
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={pt('cal.fieldStartDate')} required>
+            <Field label={t('xmailPim.cal.fieldStartDate')} required>
               {({ id, describedBy, invalid }) => (
                 <Input
                   id={id}
@@ -371,7 +372,7 @@ export function EventDrawer({
             </Field>
 
             {!allDay && (
-              <Field label={pt('cal.fieldStartTime')} required>
+              <Field label={t('xmailPim.cal.fieldStartTime')} required>
                 {({ id, describedBy, invalid }) => (
                   <Input
                     id={id}
@@ -388,7 +389,7 @@ export function EventDrawer({
               </Field>
             )}
 
-            <Field label={pt('cal.fieldEndDate')} required error={fieldErrors.endDate}>
+            <Field label={t('xmailPim.cal.fieldEndDate')} required error={fieldErrors.endDate}>
               {({ id, describedBy, invalid }) => (
                 <Input
                   id={id}
@@ -405,7 +406,7 @@ export function EventDrawer({
             </Field>
 
             {!allDay && (
-              <Field label={pt('cal.fieldEndTime')} required>
+              <Field label={t('xmailPim.cal.fieldEndTime')} required>
                 {({ id, describedBy, invalid }) => (
                   <Input
                     id={id}
@@ -423,7 +424,7 @@ export function EventDrawer({
             )}
           </div>
 
-          <Field label={pt('cal.fieldTimezone')}>
+          <Field label={t('xmailPim.cal.fieldTimezone')}>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -437,13 +438,13 @@ export function EventDrawer({
             )}
           </Field>
 
-          <Field label={pt('cal.fieldLocation')}>
+          <Field label={t('xmailPim.cal.fieldLocation')}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
-                placeholder={pt('cal.fieldLocationPlaceholder')}
+                placeholder={t('xmailPim.cal.fieldLocationPlaceholder')}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
                 disabled={readOnly || saving}
@@ -453,18 +454,18 @@ export function EventDrawer({
           </Field>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={pt('cal.fieldRecurrence')}>
+            <Field label={t('xmailPim.cal.fieldRecurrence')}>
               {({ id, describedBy, invalid }) => (
                 <Select
                   id={id}
                   value={recurrence}
                   onValueChange={(val) => setRecurrence(val as RecurrenceRule)}
                   options={[
-                    { value: 'none', label: pt('cal.recurrenceNone') },
-                    { value: 'daily', label: pt('cal.recurrenceDaily') },
-                    { value: 'weekly', label: pt('cal.recurrenceWeekly') },
-                    { value: 'monthly', label: pt('cal.recurrenceMonthly') },
-                    { value: 'yearly', label: pt('cal.recurrenceYearly') },
+                    { value: 'none', label: t('xmailPim.cal.recurrenceNone') },
+                    { value: 'daily', label: t('xmailPim.cal.recurrenceDaily') },
+                    { value: 'weekly', label: t('xmailPim.cal.recurrenceWeekly') },
+                    { value: 'monthly', label: t('xmailPim.cal.recurrenceMonthly') },
+                    { value: 'yearly', label: t('xmailPim.cal.recurrenceYearly') },
                   ]}
                   ariaDescribedBy={describedBy}
                   invalid={invalid}
@@ -473,19 +474,19 @@ export function EventDrawer({
               )}
             </Field>
 
-            <Field label={pt('cal.fieldReminder')}>
+            <Field label={t('xmailPim.cal.fieldReminder')}>
               {({ id, describedBy, invalid }) => (
                 <Select
                   id={id}
                   value={reminder}
                   onValueChange={(val) => setReminder(val as ReminderLead)}
                   options={[
-                    { value: 'none', label: pt('cal.reminderNone') },
-                    { value: '5m', label: pt('cal.reminder5m') },
-                    { value: '15m', label: pt('cal.reminder15m') },
-                    { value: '30m', label: pt('cal.reminder30m') },
-                    { value: '1h', label: pt('cal.reminder1h') },
-                    { value: '1d', label: pt('cal.reminder1d') },
+                    { value: 'none', label: t('xmailPim.cal.reminderNone') },
+                    { value: '5m', label: t('xmailPim.cal.reminder5m') },
+                    { value: '15m', label: t('xmailPim.cal.reminder15m') },
+                    { value: '30m', label: t('xmailPim.cal.reminder30m') },
+                    { value: '1h', label: t('xmailPim.cal.reminder1h') },
+                    { value: '1d', label: t('xmailPim.cal.reminder1d') },
                   ]}
                   ariaDescribedBy={describedBy}
                   invalid={invalid}
@@ -496,8 +497,8 @@ export function EventDrawer({
           </div>
 
           <Field
-            label={pt('cal.fieldAttendees')}
-            hint={pt('cal.fieldAttendeesHint')}
+            label={t('xmailPim.cal.fieldAttendees')}
+            hint={t('xmailPim.cal.fieldAttendeesHint')}
             error={fieldErrors.attendees}
           >
             {({ id, describedBy, invalid }) => (
@@ -505,7 +506,7 @@ export function EventDrawer({
                 id={id}
                 value={attendeesInput}
                 onChange={(e) => setAttendeesInput(e.target.value)}
-                placeholder={pt('cal.fieldAttendeesPlaceholder')}
+                placeholder={t('xmailPim.cal.fieldAttendeesPlaceholder')}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
                 disabled={readOnly || saving}
@@ -514,14 +515,14 @@ export function EventDrawer({
             )}
           </Field>
 
-          <Field label={pt('cal.fieldDescription')}>
+          <Field label={t('xmailPim.cal.fieldDescription')}>
             {({ id, describedBy, invalid }) => (
               <textarea
                 id={id}
                 rows={3}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder={pt('cal.fieldDescriptionPlaceholder')}
+                placeholder={t('xmailPim.cal.fieldDescriptionPlaceholder')}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
                 disabled={readOnly || saving}
@@ -533,7 +534,7 @@ export function EventDrawer({
 
           {editingEvent && (
             <div className="pt-2 border-t border-line flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[18px] text-muted">
-              <span>{pt('cal.fieldCalendar')}: {editingEvent.calendar.name}</span>
+              <span>{t('xmailPim.cal.fieldCalendar')}: {editingEvent.calendar.name}</span>
               <Bdi className="font-mono">{editingEvent.event.uid}</Bdi>
             </div>
           )}
@@ -544,8 +545,8 @@ export function EventDrawer({
         <ConfirmDialog
           open={confirmDeleteOpen}
           onOpenChange={setConfirmDeleteOpen}
-          title={pt('cal.deleteEventTitle')}
-          description={pt('cal.deleteEventBody')}
+          title={t('xmailPim.cal.deleteEventTitle')}
+          description={t('xmailPim.cal.deleteEventBody')}
           targetLabel={editingEvent.event.summary}
           confirmLabel={t('common.delete')}
           destructive
