@@ -2,6 +2,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use bzip2::bufread::BzDecoder;
 use bzip2::write::BzEncoder;
@@ -10,14 +12,17 @@ use flate2::write::GzEncoder;
 use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, RenameFlags};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use nix::sys::stat::{FileStat, Mode, fchmod, fstat, fstatat, futimens, mkdirat};
 use nix::sys::time::TimeSpec;
-use nix::unistd::{UnlinkatFlags, fsync, getegid, geteuid, getpid, syncfs, unlinkat};
+use nix::unistd::{
+    UnlinkatFlags, Whence, fsync, getegid, geteuid, getpid, lseek, syncfs, unlinkat,
+};
 use serde_json::Value;
 use tar::{Builder as TarBuilder, EntryType as TarEntryType, Header as TarHeader};
 use time::OffsetDateTime;
 use xpanel_core::ErrorCode;
-use xpanel_core::protocol::{ArchiveExtraction, MAX_ARCHIVE_BYTES};
+use xpanel_core::protocol::{ArchiveExtraction, HelperProgress, MAX_ARCHIVE_BYTES};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime as ZipDateTime, ZipArchive, ZipWriter};
 
@@ -38,6 +43,119 @@ const XP_MAX_ARCHIVE_RATIO: u64 = 250;
 const XP_MAX_ZIP_DIRECTORY_BYTES: u64 = 8 * 1024 * 1024;
 const XP_MAX_PAX_BYTES: usize = 65536;
 const XP_IO_CHUNK: usize = 65536;
+/// How often an archive run writes its progress at most.
+const XP_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+const XP_STOPPED_MESSAGE: &str = "stopped as asked; nothing was written";
+
+/// Set by `SIGUSR1`, which the agent sends when the job of this run is asked to stop.
+pub static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_stop(_: libc::c_int) {
+    STOP_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+/// Takes `SIGUSR1` as a request to stop before the next whole archive entry, instead of the
+/// signal's default end of the process.
+pub fn install_stop_handler() {
+    let action = SigAction::new(
+        SigHandler::Handler(request_stop),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    // SAFETY: the handler only stores into an atomic, which is async-signal-safe.
+    let _ = unsafe { sigaction(Signal::SIGUSR1, &action) };
+}
+
+/// Writes how far a compress or extract got as one [`HelperProgress`] JSON line at a time (at
+/// most every [`XP_PROGRESS_INTERVAL`]) and takes a stop between whole entries. A stopped run
+/// answers an error with the reason `stopped`; its staging entry is removed, so nothing is
+/// published.
+pub struct ArchiveProgress<'a> {
+    out: &'a mut dyn Write,
+    stop: &'a AtomicBool,
+    line: HelperProgress,
+    /// A streamed archive's file: the bytes done are its read offset, of its size.
+    offset_of: Option<File>,
+    last: Option<Instant>,
+}
+
+impl<'a> ArchiveProgress<'a> {
+    pub fn new(out: &'a mut dyn Write, stop: &'a AtomicBool) -> Self {
+        Self {
+            out,
+            stop,
+            line: HelperProgress::default(),
+            offset_of: None,
+            last: None,
+        }
+    }
+
+    /// The checks passed and the work begins: the first line, at once. Unknown totals are `None`.
+    fn start(&mut self, entries_total: Option<u64>, bytes_total: Option<u64>) {
+        self.line.entries_total = entries_total;
+        self.line.bytes_total = bytes_total;
+        self.emit(true);
+    }
+
+    fn stop_point(&self) -> HelperResult<()> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(HelperError::with_reason(
+                ErrorCode::Conflict,
+                libc::ECANCELED,
+                "stopped",
+                XP_STOPPED_MESSAGE,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Begins the entry `item`, unless a stop was asked.
+    fn entry(&mut self, item: &str) -> HelperResult<()> {
+        self.stop_point()?;
+        let current = self.line.item.get_or_insert_with(String::new);
+        current.clear();
+        current.push_str(item);
+        self.emit(false);
+        Ok(())
+    }
+
+    fn entry_done(&mut self) {
+        self.line.entries += 1;
+        self.emit(false);
+    }
+
+    fn add_bytes(&mut self, n: u64) {
+        self.line.bytes = self.line.bytes.saturating_add(n);
+        self.emit(false);
+    }
+
+    /// The last line, once the work is published.
+    fn finish(&mut self) {
+        self.line.item = None;
+        self.emit(true);
+    }
+
+    fn emit(&mut self, force: bool) {
+        let now = Instant::now();
+        if !force
+            && self
+                .last
+                .is_some_and(|at| now.duration_since(at) < XP_PROGRESS_INTERVAL)
+        {
+            return;
+        }
+        self.last = Some(now);
+        if let Some(file) = &self.offset_of
+            && let Ok(offset) = lseek(file, 0, Whence::SeekCur)
+        {
+            self.line.bytes = offset.max(0) as u64;
+        }
+        if let Ok(mut text) = serde_json::to_vec(&self.line) {
+            text.push(b'\n');
+            let _ = self.out.write_all(&text);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Codec {
@@ -182,13 +300,14 @@ impl TarStreamWriter {
     }
 }
 
-struct ExactSizeReader<R> {
+struct ExactSizeReader<'p, 'o, R> {
     inner: R,
     expected: u64,
     read_so_far: u64,
+    progress: &'p mut ArchiveProgress<'o>,
 }
 
-impl<R: Read> Read for ExactSizeReader<R> {
+impl<R: Read> Read for ExactSizeReader<'_, '_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
         if n == 0 {
@@ -210,6 +329,7 @@ impl<R: Read> Read for ExactSizeReader<R> {
                 "a file changed while it was being archived",
             ));
         }
+        self.progress.add_bytes(n as u64);
         Ok(n)
     }
 }
@@ -221,6 +341,7 @@ fn open_source_dir_stream(dir_fd: BorrowedFd<'_>) -> HelperResult<Dir> {
     Dir::from_fd(scan_fd).map_err(|e| HelperError::from_nix(e, "read archive source folder failed"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn archive_add_zip(
     zw: &mut ZipWriter<File>,
     parent_fd: BorrowedFd<'_>,
@@ -229,6 +350,7 @@ fn archive_add_zip(
     uid: u32,
     depth: usize,
     budget: &mut CopyBudget,
+    progress: &mut ArchiveProgress<'_>,
 ) -> HelperResult<()> {
     if depth > XP_MAX_TREE_DEPTH {
         return Err(HelperError::new(
@@ -237,6 +359,7 @@ fn archive_add_zip(
             "directory nesting exceeds the archive limit",
         ));
     }
+    progress.entry(rel)?;
     let fd = xp_openat2(
         parent_fd,
         name,
@@ -283,6 +406,7 @@ fn archive_add_zip(
                 format!("write archive output failed: {e}"),
             )
         })?;
+        progress.entry_done();
         let mut dir = open_source_dir_stream(fd.as_fd())?;
         for entry_res in dir.iter() {
             let entry = entry_res
@@ -305,7 +429,16 @@ fn archive_add_zip(
                 ));
             }
             let child_rel = format!("{rel}/{child}");
-            archive_add_zip(zw, fd.as_fd(), child, &child_rel, uid, depth + 1, budget)?;
+            archive_add_zip(
+                zw,
+                fd.as_fd(),
+                child,
+                &child_rel,
+                uid,
+                depth + 1,
+                budget,
+                progress,
+            )?;
         }
         return Ok(());
     }
@@ -347,6 +480,7 @@ fn archive_add_zip(
                 format!("write archive output failed: {e}"),
             )
         })?;
+        progress.add_bytes(n as u64);
     }
     if total != st.st_size {
         return Err(HelperError::new(
@@ -355,9 +489,11 @@ fn archive_add_zip(
             "a file changed while it was being archived",
         ));
     }
+    progress.entry_done();
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn archive_add_tar(
     builder: &mut TarBuilder<TarStreamWriter>,
     parent_fd: BorrowedFd<'_>,
@@ -366,6 +502,7 @@ fn archive_add_tar(
     uid: u32,
     depth: usize,
     budget: &mut CopyBudget,
+    progress: &mut ArchiveProgress<'_>,
 ) -> HelperResult<()> {
     if depth > XP_MAX_TREE_DEPTH {
         return Err(HelperError::new(
@@ -374,6 +511,7 @@ fn archive_add_tar(
             "directory nesting exceeds the archive limit",
         ));
     }
+    progress.entry(rel)?;
     let fd = xp_openat2(
         parent_fd,
         name,
@@ -417,6 +555,7 @@ fn archive_add_tar(
         builder
             .append_data(&mut header, Path::new(&dir_rel), std::io::empty())
             .map_err(|e| HelperError::from_io(&e, "write archive output failed"))?;
+        progress.entry_done();
 
         let mut dir = open_source_dir_stream(fd.as_fd())?;
         for entry_res in dir.iter() {
@@ -448,6 +587,7 @@ fn archive_add_tar(
                 uid,
                 depth + 1,
                 budget,
+                progress,
             )?;
         }
         return Ok(());
@@ -460,6 +600,7 @@ fn archive_add_tar(
         inner: File::from(fd),
         expected: expected_size,
         read_so_far: 0,
+        progress: &mut *progress,
     };
     builder
         .append_data(&mut header, Path::new(rel), reader)
@@ -474,9 +615,13 @@ fn archive_add_tar(
                 HelperError::from_io(&e, "write archive output failed")
             }
         })?;
+    progress.entry_done();
     Ok(())
 }
 
+/// Writes the archive `destination` of `paths` (one folder's items). The checks and the scan of
+/// the sources come first; the first progress line follows them, and a stop is taken between
+/// entries and before the archive is published under its name.
 pub fn op_compress(
     home_dirfd: BorrowedFd<'_>,
     uid: u32,
@@ -484,6 +629,7 @@ pub fn op_compress(
     max_file_mode: i64,
     max_list_entries: usize,
     archive_quota_bytes: u64,
+    progress: &mut ArchiveProgress<'_>,
 ) -> HelperResult<Value> {
     let Some(paths_arr) = req.get("paths").and_then(Value::as_array) else {
         return Err(HelperError::new(
@@ -609,6 +755,7 @@ pub fn op_compress(
     )
     .map_err(|e| HelperError::from_nix(e, "create archive staging entry failed"))?;
     let mut guard = StagingGuard::new(dst_fd.as_fd(), staging_name.clone());
+    progress.start(Some(scanned.entries), Some(scanned.bytes));
 
     let mut budget = CopyBudget {
         entries: 0,
@@ -622,7 +769,16 @@ pub fn op_compress(
     let finished_file = if is_zip {
         let mut zw = ZipWriter::new(out_file);
         for name in &names {
-            archive_add_zip(&mut zw, src_fd.as_fd(), name, name, uid, 0, &mut budget)?;
+            archive_add_zip(
+                &mut zw,
+                src_fd.as_fd(),
+                name,
+                name,
+                uid,
+                0,
+                &mut budget,
+                progress,
+            )?;
         }
         zw.finish().map_err(|e| {
             HelperError::new(
@@ -643,6 +799,7 @@ pub fn op_compress(
                 uid,
                 0,
                 &mut budget,
+                progress,
             )?;
         }
         let stream_writer = builder
@@ -650,6 +807,7 @@ pub fn op_compress(
             .map_err(|e| HelperError::from_io(&e, "write archive output failed"))?;
         stream_writer.finish()?
     };
+    progress.stop_point()?;
 
     let archive_mode = (max_file_mode & 0o640) as libc::mode_t;
     fchmod(
@@ -672,6 +830,7 @@ pub fn op_compress(
     .map_err(|e| HelperError::from_nix(e, "publish archive failed"))?;
     guard.disarm();
     let _ = fsync(dst_fd.as_fd());
+    progress.finish();
     respond_entry_at(dst_fd.as_fd(), dst_name, destination)
 }
 
@@ -1208,7 +1367,12 @@ fn cstr_prefix(slice: &[u8]) -> &[u8] {
     }
 }
 
-fn extract_tar(x: &mut ExtractState, r: &mut RatioReader, first: &[u8; 512]) -> HelperResult<()> {
+fn extract_tar(
+    x: &mut ExtractState,
+    r: &mut RatioReader,
+    first: &[u8; 512],
+    progress: &mut ArchiveProgress<'_>,
+) -> HelperResult<()> {
     let mut h = [0u8; 512];
     let mut use_first = true;
     let mut override_path: Option<Vec<u8>> = None;
@@ -1320,11 +1484,14 @@ fn extract_tar(x: &mut ExtractState, r: &mut RatioReader, first: &[u8; 512]) -> 
 
         let Some((path, trailing_slash)) = archive_entry_name(&raw_name)? else {
             r.skip_exact(size + pad)?;
+            progress.entry_done();
             continue;
         };
+        progress.entry(&path)?;
         if kind == b'5' || trailing_slash {
             x.extract_dir(&path, mode_u64 as u32)?;
             r.skip_exact(size + pad)?;
+            progress.entry_done();
             continue;
         }
         let mut out = x.extract_file_open(&path, size)?;
@@ -1337,15 +1504,22 @@ fn extract_tar(x: &mut ExtractState, r: &mut RatioReader, first: &[u8; 512]) -> 
             }
             x.extract_write(&mut out, &buf[..got])?;
             left -= got as u64;
+            progress.emit(false);
         }
         r.skip_exact(pad)?;
         extract_file_close(out, mode_u64 as u32, mtime_sec)?;
+        progress.entry_done();
     }
 }
 
 /* --- Zip extraction --- */
 
-fn extract_zip(x: &mut ExtractState, mut file: File, archive_size: u64) -> HelperResult<()> {
+fn extract_zip(
+    x: &mut ExtractState,
+    mut file: File,
+    archive_size: u64,
+    progress: &mut ArchiveProgress<'_>,
+) -> HelperResult<()> {
     file.seek(SeekFrom::Start(0))
         .map_err(|_| archive_malformed())?;
     let mut archive = ZipArchive::new(file).map_err(|e| match e {
@@ -1465,13 +1639,17 @@ fn extract_zip(x: &mut ExtractState, mut file: File, archive_size: u64) -> Helpe
         ));
     }
 
+    progress.start(Some(entry_meta.len() as u64), Some(declared_total));
     let mut buf = [0u8; XP_IO_CHUNK];
     for (i, (raw_name, is_dir, mode, expected_size, mtime)) in entry_meta.into_iter().enumerate() {
         let Some((path, trailing_slash)) = archive_entry_name(&raw_name)? else {
+            progress.entry_done();
             continue;
         };
+        progress.entry(&path)?;
         if is_dir || trailing_slash {
             x.extract_dir(&path, mode)?;
+            progress.entry_done();
             continue;
         }
         let mut out = x.extract_file_open(&path, expected_size)?;
@@ -1489,11 +1667,13 @@ fn extract_zip(x: &mut ExtractState, mut file: File, archive_size: u64) -> Helpe
             }
             total += n as u64;
             x.extract_write(&mut out, &buf[..n])?;
+            progress.add_bytes(n as u64);
         }
         if total != expected_size {
             return Err(archive_malformed());
         }
         extract_file_close(out, mode, mtime)?;
+        progress.entry_done();
     }
     Ok(())
 }
@@ -1506,6 +1686,7 @@ fn extract_single(
     archive_name: &str,
     first: &[u8],
     mtime_sec: i64,
+    progress: &mut ArchiveProgress<'_>,
 ) -> HelperResult<()> {
     let mut base_name: Option<&str> = None;
     for suffix in [".gz", ".bz2", ".zst"] {
@@ -1536,6 +1717,7 @@ fn extract_single(
             "the extracted file name is not valid",
         ));
     }
+    progress.entry(&path)?;
     let mut out = x.extract_file_open(&path, 0)?;
     x.extract_write(&mut out, first)?;
     let mut buf = [0u8; XP_IO_CHUNK];
@@ -1545,8 +1727,11 @@ fn extract_single(
             break;
         }
         x.extract_write(&mut out, &buf[..n])?;
+        progress.emit(false);
     }
-    extract_file_close(out, 0o640, mtime_sec)
+    extract_file_close(out, 0o640, mtime_sec)?;
+    progress.entry_done();
+    Ok(())
 }
 
 fn publish_staged_children(
@@ -1641,12 +1826,16 @@ fn publish_staged_children(
     Ok(())
 }
 
+/// Extracts the archive `path` into `destination` through a staging folder. The checks of the
+/// archive and the destination (and a zip's whole directory) come first; the first progress line
+/// follows them, and a stop is taken between entries and before anything is published.
 pub fn op_extract(
     home_dirfd: BorrowedFd<'_>,
     uid: u32,
     req: &Value,
     max_list_entries: usize,
     archive_quota_bytes: u64,
+    progress: &mut ArchiveProgress<'_>,
 ) -> HelperResult<Value> {
     let (Some(path), Some(destination)) = (
         req.get("path").and_then(Value::as_str),
@@ -1770,7 +1959,7 @@ pub fn op_extract(
         && head[1] == b'K'
         && ((head[2] == 3 && head[3] == 4) || (head[2] == 5 && head[3] == 6))
     {
-        extract_zip(&mut state, archive_file, archive_size)?;
+        extract_zip(&mut state, archive_file, archive_size, progress)?;
     } else {
         let codec = if head[0] == 0x1f && head[1] == 0x8b {
             Codec::Gzip
@@ -1786,12 +1975,15 @@ pub fn op_extract(
         } else {
             archive_size
         };
+        // A dup shares the file offset: how much of the streamed archive has been read.
+        progress.offset_of = archive_file.try_clone().ok();
         let stream = CodecStream::open(codec, archive_file)?;
         let mut r = RatioReader::new(stream, ratio_base);
         let mut first = [0u8; 512];
         let n = r.read_full(&mut first)?;
         if n == 512 && tar_checksum_ok(&first) {
-            extract_tar(&mut state, &mut r, &first)?;
+            progress.start(None, Some(archive_size));
+            extract_tar(&mut state, &mut r, &first, progress)?;
         } else if codec == Codec::None {
             return Err(HelperError::new(
                 ErrorCode::Validation,
@@ -1799,9 +1991,18 @@ pub fn op_extract(
                 "the file is not a supported archive",
             ));
         } else {
-            extract_single(&mut state, &mut r, archive_name, &first[..n], ast.st_mtime)?;
+            progress.start(Some(1), Some(archive_size));
+            extract_single(
+                &mut state,
+                &mut r,
+                archive_name,
+                &first[..n],
+                ast.st_mtime,
+                progress,
+            )?;
         }
     }
+    progress.stop_point()?;
 
     // Flush cached parent fd before syncfs & publish.
     state.cached_parent_fd = None;
@@ -1839,6 +2040,7 @@ pub fn op_extract(
         );
     }
     let _ = fsync(stage_parent.as_fd());
+    progress.finish();
 
     let out = ArchiveExtraction {
         destination: destination.to_string(),
@@ -1852,4 +2054,183 @@ pub fn op_extract(
             "failed to serialize extraction result",
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+    use xpanel_core::protocol::{MAX_FILE_MODE, MAX_LIST_ENTRIES_CEILING};
+
+    /// A temporary account home owned by the test user.
+    struct Home {
+        root: PathBuf,
+        fd: File,
+        uid: u32,
+    }
+
+    impl Home {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("xp-archive-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(root.join("site/assets")).expect("create home");
+            std::fs::write(root.join("site/index.html"), vec![b'x'; 3000]).expect("write");
+            std::fs::write(root.join("site/assets/app.js"), vec![b'y'; 70_000]).expect("write");
+            let fd = File::open(&root).expect("open home");
+            let uid = std::fs::metadata(&root).expect("home metadata").uid();
+            Self { root, fd, uid }
+        }
+
+        fn compress(
+            &self,
+            destination: &str,
+            stop: bool,
+        ) -> (HelperResult<Value>, Vec<HelperProgress>) {
+            let stop = AtomicBool::new(stop);
+            let mut out = Vec::new();
+            let res = op_compress(
+                self.fd.as_fd(),
+                self.uid,
+                &serde_json::json!({ "paths": ["site"], "destination": destination }),
+                i64::from(MAX_FILE_MODE),
+                MAX_LIST_ENTRIES_CEILING,
+                0,
+                &mut ArchiveProgress::new(&mut out, &stop),
+            );
+            (res, lines(&out))
+        }
+
+        fn extract(
+            &self,
+            path: &str,
+            destination: &str,
+            stop: bool,
+        ) -> (HelperResult<Value>, Vec<HelperProgress>) {
+            let stop = AtomicBool::new(stop);
+            let mut out = Vec::new();
+            let res = op_extract(
+                self.fd.as_fd(),
+                self.uid,
+                &serde_json::json!({ "path": path, "destination": destination }),
+                MAX_LIST_ENTRIES_CEILING,
+                0,
+                &mut ArchiveProgress::new(&mut out, &stop),
+            );
+            (res, lines(&out))
+        }
+
+        /// The names in the home's top folder.
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&self.root)
+                .expect("read home")
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn lines(out: &[u8]) -> Vec<HelperProgress> {
+        out.split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_slice(l).expect("a progress line"))
+            .collect()
+    }
+
+    fn reason(res: HelperResult<Value>) -> Option<String> {
+        res.expect_err("the run ends early").into_payload().reason
+    }
+
+    #[test]
+    fn compress_reports_entries_and_bytes_of_the_scanned_totals() {
+        let home = Home::new();
+        let (res, progress) = home.compress("site.tar.gz", false);
+        res.expect("compress");
+        let first = progress.first().expect("a first line");
+        assert_eq!((first.entries, first.bytes), (0, 0));
+        assert_eq!(
+            first.entries_total,
+            Some(4),
+            "site, its folder and two files"
+        );
+        assert_eq!(first.bytes_total, Some(73_000));
+        let last = progress.last().expect("a last line");
+        assert_eq!((last.entries, last.bytes), (4, 73_000));
+        assert_eq!(last.item, None);
+        assert_eq!(home.names(), ["site", "site.tar.gz"]);
+    }
+
+    #[test]
+    fn a_refused_compress_reports_nothing() {
+        let home = Home::new();
+        let (res, progress) = home.compress("site", false);
+        assert!(res.is_err(), "a name without an archive suffix is refused");
+        assert!(progress.is_empty(), "no line before the checks pass");
+    }
+
+    #[test]
+    fn a_stopped_compress_leaves_no_archive_behind() {
+        let home = Home::new();
+        let (res, progress) = home.compress("site.zip", true);
+        assert_eq!(reason(res).as_deref(), Some("stopped"));
+        assert_eq!(progress.len(), 1, "the checks passed, then the run stopped");
+        assert_eq!(progress[0].entries, 0);
+        assert_eq!(home.names(), ["site"], "no archive and no staging file");
+    }
+
+    #[test]
+    fn extract_reports_a_zip_by_entries_and_a_tar_by_the_archive_read() {
+        let home = Home::new();
+        home.compress("site.zip", false).0.expect("zip");
+        home.compress("site.tar.zst", false).0.expect("tar");
+
+        let (res, progress) = home.extract("site.zip", "from-zip", false);
+        assert_eq!(res.expect("extract zip")["entries"], 4);
+        assert_eq!(progress[0].entries_total, Some(4));
+        assert_eq!(progress[0].bytes_total, Some(73_000));
+        let last = progress.last().expect("a last line");
+        assert_eq!((last.entries, last.bytes), (4, 73_000));
+
+        let size = std::fs::metadata(home.root.join("site.tar.zst"))
+            .expect("tar size")
+            .len();
+        let (res, progress) = home.extract("site.tar.zst", "from-tar", false);
+        assert_eq!(res.expect("extract tar")["entries"], 4);
+        assert_eq!(
+            progress[0].entries_total, None,
+            "a stream has no entry count"
+        );
+        assert_eq!(progress[0].bytes_total, Some(size));
+        let last = progress.last().expect("a last line");
+        assert_eq!(last.entries, 4);
+        assert!(
+            last.bytes > 0 && last.bytes <= size,
+            "{} of {size}",
+            last.bytes
+        );
+        assert_eq!(
+            std::fs::read(home.root.join("from-tar/site/assets/app.js")).expect("extracted"),
+            vec![b'y'; 70_000]
+        );
+    }
+
+    #[test]
+    fn a_stopped_extract_publishes_nothing() {
+        let home = Home::new();
+        home.compress("site.tar.gz", false).0.expect("tar");
+        let (res, progress) = home.extract("site.tar.gz", "out", true);
+        assert_eq!(reason(res).as_deref(), Some("stopped"));
+        assert_eq!(progress.len(), 1);
+        assert_eq!(
+            home.names(),
+            ["site", "site.tar.gz"],
+            "no folder and no staging"
+        );
+    }
 }

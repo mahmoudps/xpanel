@@ -667,11 +667,19 @@
       "restore_mail": "Mail restore",
       "restore_databases": "Database restore",
       "restore_panel": "Panel settings restore",
-      "transfer_account": "Moving {account}",
+      "transfer_run": "Server transfer",
       "backup_website": "Website backup",
       "restore_website": "Website restore",
       "restore_website-extract": "Website copy to a new folder",
-      "ssl_autossl_run": "AutoSSL run"
+      "ssl_autossl_run": "AutoSSL run",
+      "files_compress": "Archive creation",
+      "files_extract": "Archive extraction",
+      "restore_cpanel-import": "Archive import restore",
+      "ssl_issue": "Certificate request",
+      "application_install": "Application install",
+      "application_update": "Application update",
+      "application_rollback": "Application rollback",
+      "application_remove": "Application removal"
     },
     "phase": {
       "waiting": "Waiting for the running backup",
@@ -692,7 +700,23 @@
       "verifying": "Checking the sites",
       "freezing": "Freezing the source",
       "syncing": "Syncing the latest changes",
-      "cutting-over": "Switching over"
+      "cutting-over": "Switching over",
+      "extract": "Extracting the files",
+      "check-archive": "Checking the archive",
+      "unpack": "Unpacking the archive",
+      "certificates": "Installing the archive certificates",
+      "dkim": "Mail signing keys",
+      "cleanup": "Moving the cleared items to the trash",
+      "names": "Checking the names point here",
+      "order": "Ordering and validating with the certificate authority",
+      "install": "Installing the certificate",
+      "reload": "Reloading the web server",
+      "release": "Checking the signed release",
+      "snapshot": "Saving the current files",
+      "apply": "Writing the application files",
+      "readback": "Checking the written files",
+      "commit": "Committing the change",
+      "recover": "Restoring the previous files"
     },
     "step": {
       "pending": "not started",
@@ -707,7 +731,8 @@
       "files": "Files",
       "steps": "Steps",
       "domains": "Domains",
-      "mailboxes": "Mailboxes"
+      "mailboxes": "Mailboxes",
+      "items": "Items"
     },
     "of": "{done} of {total}",
     "item": "Working on",

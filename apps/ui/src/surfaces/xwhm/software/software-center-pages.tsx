@@ -26,7 +26,6 @@ import type { CapabilityState } from '../../../lib/types.ts'
 import {
   ApiErrorBanner,
   FactGrid,
-  JobReceiptBanner,
   parseApiFailure,
   ServiceStateBadge,
   Tech,
@@ -971,7 +970,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
 
   const [busy, setBusy] = useState(false)
   const [actionError, setError] = useState<ParsedApiFailure | null>(null)
-  const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
+  const run = useJobRun()
 
   const { data, loading, error: loadError, reload } = useLiveResource(
     async (signal) => {
@@ -994,6 +993,11 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
   const load = async () => {
     setError(null)
     await reload()
+  }
+  // The request answers once the change is checked; the meter shows how its job goes and why it
+  // failed, and the lists read the outcome when it ends.
+  const followChange = (reply: { readonly job: { readonly id: string } }) => {
+    void run.follow(Promise.resolve(reply)).catch(() => {}).finally(() => void reload())
   }
 
   const [catalogFile, setCatalogFile] = useState<File | null>(null)
@@ -1113,17 +1117,14 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       if (!targetInfo.target.revision || !targetInfo.target.writesAvailable) {
         throw new Error(translate(locale, 'xwhmSoftware.softwareCenter.targetDomainNotReadyDeployment'))
       }
-      const res = await apiPost<{ job: { id: string } }>('/api/server/software/one-click/deploy', {
+      followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/server/software/one-click/deploy', {
         domainId: deployDomainId,
         appId: deployAppId,
         version: deployVersion,
         path: deployPath.trim(),
         expectedRevision: targetInfo.target.revision,
         expectedCatalogRevision: catalogRev,
-      })
-      setJobReceipt(res.job)
-      pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.oneclickDeploymentJobSubmitted'), tone: 'ok' })
-      await load()
+      }))
     } catch (err) {
       setError(parseApiFailure(err, locale))
     } finally {
@@ -1273,7 +1274,8 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       />
 
       <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
-      {jobReceipt && <JobReceiptBanner jobId={jobReceipt.id} locale={locale} />}
+      {run.job && <JobProgress job={run.job} />}
+      <RunningJobs kindPrefix="application." except={run.job?.id} />
 
       {loading && !siteView ? (
         <TableSkeleton rows={5} columns={4} />
@@ -1507,17 +1509,14 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         onConfirm={async () => {
           if (!confirmInstance) return
           const { row, action, nextVersion } = confirmInstance
-          const res = await apiPost<{ job: { id: string } }>('/api/server/site-software/instances/jobs', {
+          followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/server/site-software/instances/jobs', {
             username: row.username,
             domainId: row.domainId,
             path: row.path,
             action,
             expectedRecord: row.revision,
             ...(action === 'update' && nextVersion ? { version: nextVersion } : {}),
-          })
-          setJobReceipt(res.job)
-          pushToast({ title: translate(locale, 'xwhmSoftware.softwareCenter.applicationJobSubmitted'), tone: 'ok' })
-          await load()
+          }))
         }}
       />
     </div>

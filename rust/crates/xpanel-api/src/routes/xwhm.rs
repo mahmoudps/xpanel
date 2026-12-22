@@ -2534,14 +2534,19 @@ async fn jobs_cancel(
         "jobs.cancel",
     )
     .await?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/jobs/{id}/cancel"),
-            Some(json!({})),
-        )
-        .await?;
+    // A server transfer runs in this process and stops after its current account.
+    let res = if crate::transfer_runs::stop_job(&state, &caller, &id).await? {
+        json!({ "job": { "id": id } })
+    } else {
+        state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                &format!("/jobs/{id}/cancel"),
+                Some(json!({})),
+            )
+            .await?
+    };
     super::job_reply(&state, &caller, &headers, res).await
 }
 
@@ -8873,21 +8878,10 @@ async fn transfers_sessions_update(
         Some("run" | "retry") => {
             let res =
                 crate::transfer_runs::start(&state, &caller, &id, &Value::Object(parsed)).await?;
-            return Ok(json_status(res, StatusCode::ACCEPTED));
+            return super::agent_reply(&state, &caller, &headers, res, StatusCode::ACCEPTED).await;
         }
         Some("stop") => {
-            let res = crate::transfer_runs::stop(&state.store, &id, &Value::Object(parsed))
-                .map_err(ApiError::from_xpanel)?;
-            crate::transfer_runs::audit(
-                state.clone(),
-                caller.clone(),
-                "transfer.run.stop_requested".to_owned(),
-                format!("transfer:{id}"),
-                json!({ "session": id }),
-                true,
-            )
-            .await;
-            res
+            crate::transfer_runs::stop(&state, &caller, &id, &Value::Object(parsed)).await?
         }
         Some("revert-preview" | "revert") => {
             crate::live_transfer::revert_cutover(&state, &caller, &id, &Value::Object(parsed))
@@ -9649,16 +9643,34 @@ async fn transfers_cpanel_imports_patch(
             state.store_mutate(&caller, op, params).await?,
         ));
     }
-    match state.store_mutate(&caller, op, params).await {
-        Ok(res) => {
-            tokio::spawn(crate::cpanel_imports::restore(state.clone(), caller, id));
-            Ok(json_status(
-                json!({ "cpanelImport": res["cpanelImport"] }),
+    let started = match state.store_mutate(&caller, op, params).await {
+        Ok(res) => crate::cpanel_imports::start_restore(&state, &caller, &id)
+            .await
+            .map(|started| (res, started)),
+        Err(err) if err.detail.get("stateChanged") == Some(&Value::Bool(true)) => Err(err),
+        Err(err) => return Err(err),
+    };
+    match started {
+        // The restore runs as a job: the reply names it, and the import finishes when it ends.
+        Ok((res, started)) => {
+            tokio::spawn(crate::cpanel_imports::restore(
+                state.clone(),
+                caller.clone(),
+                id,
+                started.clone(),
+            ));
+            agent_reply(
+                &state,
+                &caller,
+                &headers,
+                json!({ "cpanelImport": res["cpanelImport"], "job": started["job"] }),
                 StatusCode::ACCEPTED,
-            ))
+            )
+            .await
         }
-        // The account was saved but the host did not apply it: remove it, then say so.
-        Err(mut err) if err.detail.get("stateChanged") == Some(&Value::Bool(true)) => {
+        // The account was saved but the host did not apply it or refused its restore: remove
+        // it, then say so.
+        Err(mut err) => {
             if !crate::cpanel_imports::rollback(&state, &caller, &id, err.message.clone()).await {
                 crate::cpanel_imports::stop(&id);
             }
@@ -9670,7 +9682,6 @@ async fn transfers_cpanel_imports_patch(
                 .insert("verificationRequired".to_owned(), Value::Bool(true));
             Err(err)
         }
-        Err(err) => Err(err),
     }
 }
 
@@ -12218,7 +12229,7 @@ async fn server_software_post(
             detail,
         )
         .await;
-        return Ok(json_response(out?));
+        return agent_reply(&state, &caller, &headers, out?, StatusCode::OK).await;
     }
     let agent_path = if rest == "center" || rest.starts_with("center/") {
         format!(
@@ -16658,9 +16669,10 @@ async fn server_site_software_sub_post(
                 json!({ "received": received, "complete": complete, "bytes": bytes }),
             ))
         }
-        "instances/jobs" => Ok(json_response(
-            site_software_instance_job(&state, &caller, &parsed).await?,
-        )),
+        "instances/jobs" => {
+            let res = site_software_instance_job(&state, &caller, &parsed).await?;
+            agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
+        }
         _ => Err(ApiError::from_xpanel(xpanel_core::XpanelError::new(
             ErrorCode::NotFound,
             "site software route not found",

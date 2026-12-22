@@ -4,10 +4,12 @@
 //! offered, and withdrawing never needs the catalog.
 //!
 //! Installs, updates, rollbacks and removals run on the agent as the account
-//! (`site_applications`). The database a release asks for is desired state, so it is created
-//! here through the normal database path before the agent renders the application's config,
-//! purged when the install did not happen, and moved to the trash when its application is
-//! removed.
+//! (`site_applications`), each as a job the request starts. The database a release asks for is
+//! desired state, so it is created here through the normal database path before the agent
+//! renders the application's config, purged when the install did not happen, and moved to the
+//! trash when its application is removed, once the job says so.
+
+use std::time::Duration;
 
 use axum::http::Method;
 use base64::Engine as _;
@@ -21,6 +23,10 @@ use crate::routes::{ApiError, CallerContext};
 
 const FILE: &str = "site-software.json";
 const MAX_OFFERED: usize = 64;
+/// How often the job of a change is read until it ends, and how many times at most: changes
+/// run one at a time on a server, so a job may wait behind others.
+const JOB_READ_INTERVAL: Duration = Duration::from_secs(2);
+const JOB_READS: u32 = 3600;
 
 fn invalid(message: &str) -> XpanelError {
     XpanelError::new(ErrorCode::Validation, message)
@@ -281,21 +287,22 @@ async fn application_database(
         .await
 }
 
-/// Runs one application change on the agent at `agent_path`. When the release asks for a
-/// database, the agent names it; it is created here with a generated password that only the
-/// agent's request body carries, and purged again when the change did not happen. A removal
-/// moves its database to the trash.
+/// Starts one application change on the agent at `agent_path`, which answers its job. When the
+/// release asks for a database, the agent names it; it is created here with a generated password
+/// that only the agent's request body carries, and purged again when the change did not happen.
+/// A removal moves the database it returns to the trash.
 pub(crate) async fn run_job(
     state: &AppState,
     caller: &CallerContext,
     agent_path: &str,
     body: Value,
 ) -> std::result::Result<Value, ApiError> {
+    let removal = body["action"] == "remove";
     let first = state
         .forward_agent_json(Some(caller), Method::POST, agent_path, Some(body.clone()))
         .await;
-    let mut reply = match first {
-        Ok(r) => r,
+    let (reply, created) = match first {
+        Ok(r) => (r, None),
         Err(e) if e.detail.get("reason") == Some(&json!("application_database_required")) => {
             let account_id = e
                 .detail
@@ -319,7 +326,7 @@ pub(crate) async fn run_job(
                 .forward_agent_json(Some(caller), Method::POST, agent_path, Some(body))
                 .await
             {
-                Ok(r) => r,
+                Ok(r) => (r, Some((account_id, names))),
                 Err(err) => {
                     if err.detail.get("stateChanged") == Some(&json!(false)) {
                         let _ = application_database(
@@ -338,22 +345,80 @@ pub(crate) async fn run_job(
         }
         Err(e) => return Err(e),
     };
-    let retired = reply
-        .as_object_mut()
-        .and_then(|o| o.remove("retired"))
-        .as_ref()
-        .and_then(database_names);
-    if let (Some(names), Some(account_id)) = (
-        retired,
-        reply["job"]["accountId"].as_str().map(str::to_owned),
-    ) {
-        // The files are already removed; a database left behind stays on the Databases page.
-        let done = application_database(state, caller, "retire", &account_id, &names, None)
-            .await
-            .is_ok();
-        reply["job"]["detail"]["databaseRetired"] = json!(done);
+    if let Some(job) = reply["job"]["id"].as_str()
+        && (created.is_some() || removal)
+    {
+        settle_database(state, caller, job, created);
     }
     Ok(reply)
+}
+
+/// Settles the database of a change once its job ended: an install that did not happen purges
+/// the database created for it, and a removal moves the one it returned to the trash. A database
+/// left unsettled (the API stopped first) stays on the account's Databases page.
+fn settle_database(
+    state: &AppState,
+    caller: &CallerContext,
+    job: &str,
+    created: Option<(String, (String, String))>,
+) {
+    let Some(db) = state.db.clone() else {
+        return;
+    };
+    let (state, caller, job) = (state.clone(), caller.clone(), job.to_owned());
+    tokio::spawn(async move {
+        let mut ended = None;
+        for _ in 0..JOB_READS {
+            let (db, id) = (db.clone(), job.clone());
+            match tokio::task::spawn_blocking(move || xpanel_db::repos::jobs::get_job(&db, &id))
+                .await
+            {
+                Ok(Ok(Some(row)))
+                    if !matches!(
+                        row.status,
+                        xpanel_db::repos::jobs::JobStatus::Queued
+                            | xpanel_db::repos::jobs::JobStatus::Running
+                    ) =>
+                {
+                    ended = Some(row);
+                    break;
+                }
+                Ok(Ok(Some(_))) => tokio::time::sleep(JOB_READ_INTERVAL).await,
+                _ => return,
+            }
+        }
+        let Some(row) = ended else {
+            tracing::warn!(job = %job, "an application job did not end; its database stays as it is");
+            return;
+        };
+        let detail = |key: &str| row.detail.get(key).cloned().unwrap_or(Value::Null);
+        let settled = match (row.status, created) {
+            (xpanel_db::repos::jobs::JobStatus::Failed, Some((account_id, names)))
+                if detail("failure")["detail"]["stateChanged"] == false =>
+            {
+                Some(
+                    application_database(&state, &caller, "discard", &account_id, &names, None)
+                        .await,
+                )
+            }
+            (xpanel_db::repos::jobs::JobStatus::Succeeded, _) => {
+                match (
+                    database_names(&detail("result")["retired"]),
+                    &row.account_id,
+                ) {
+                    (Some(names), Some(account_id)) => Some(
+                        application_database(&state, &caller, "retire", account_id, &names, None)
+                            .await,
+                    ),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(Err(e)) = settled {
+            tracing::warn!(job = %job, error = %e.message, "an application database was not settled");
+        }
+    });
 }
 
 /// Recovers an interrupted change on the agent, then purges the databases of the installs it
