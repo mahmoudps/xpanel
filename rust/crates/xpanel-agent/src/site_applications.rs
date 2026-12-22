@@ -18,6 +18,11 @@
 //! The account database an application asks for is desired state, so the API creates it (and
 //! retires or discards it) through its normal database path and hands the credentials here in
 //! the request body; they reach the rendered config through the worker's standard input only.
+//!
+//! A request checks its change at once (the revisions it was reviewed against, the installed
+//! application, the stored release and the database it needs); the change itself runs as a job
+//! of the agent (`application.install`, `.update`, `.rollback`, `.remove`) whose meter follows
+//! its stages. It cannot be stopped: from the snapshot on, only recovery may put files back.
 
 use std::ffi::CString;
 use std::fs::File;
@@ -39,6 +44,7 @@ use xpanel_core::{AccountStatus, ErrorCode, Result, XpanelError};
 use crate::account_software::{AccountRun, PYTHON, account_command};
 use crate::crypto_util::sha256_hex;
 use crate::error::{host_gated, xpanel_err_detail};
+use crate::job_progress;
 use crate::ports::{AccountRecord, DomainRecord, now_iso_millis_utc};
 use crate::site_software::{
     self, Catalog, CatalogPaths, is_application_id, is_application_version, is_artifact_path,
@@ -57,6 +63,8 @@ const RESERVED: [&str; 2] = [".well-known", "cgi-bin"];
 const OBSERVE_SECS: u32 = 50;
 const APPLY_SECS: u32 = 110;
 const COMMIT_SECS: u32 = 20;
+/// The release bytes reach the worker in parts of this size, each reported as the apply's progress.
+const PAYLOAD_PART: usize = 1024 * 1024;
 const CONFIG_MODE: &str = "0640";
 
 /// Changes run one at a time on this server: each holds the account files of one site and may
@@ -692,6 +700,9 @@ pub enum Runner {
     Account(Box<AccountRecord>),
     #[cfg(test)]
     Local(PathBuf),
+    /// A worker whose script a test changed, to fail one stage.
+    #[cfg(test)]
+    Altered(PathBuf, String),
 }
 
 /// The `systemd-run` argv of one worker stage as the account: its slice, the system read-only,
@@ -756,6 +767,12 @@ impl Runner {
                 cmd.args(["-I", "-c", WORKER_SCRIPT]).current_dir(home);
                 Ok(cmd)
             }
+            #[cfg(test)]
+            Runner::Altered(home, script) => {
+                let mut cmd = Command::new("python3");
+                cmd.args(["-I", "-c", script]).current_dir(home);
+                Ok(cmd)
+            }
         }
     }
 
@@ -771,13 +788,22 @@ impl Runner {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let mut child = cmd.spawn().map_err(|_| provider_gated())?;
-        let mut input = request.to_string().into_bytes();
-        input.push(b'\n');
-        input.extend_from_slice(payload);
+        let mut head = request.to_string().into_bytes();
+        head.push(b'\n');
         let stdin = child.stdin.take();
+        // What the worker has taken of the release is the progress of the job's apply.
         let write = async move {
-            if let Some(mut pipe) = stdin {
-                let _ = pipe.write_all(&input).await;
+            let Some(mut pipe) = stdin else { return };
+            if pipe.write_all(&head).await.is_err() {
+                return;
+            }
+            let mut sent = 0;
+            for part in payload.chunks(PAYLOAD_PART) {
+                if pipe.write_all(part).await.is_err() {
+                    return;
+                }
+                sent += part.len() as u64;
+                job_progress::bytes(sent, Some(payload.len() as u64));
             }
         };
         let stdout = child.stdout.take();
@@ -1293,14 +1319,8 @@ fn find_release<'a>(
     Ok(release)
 }
 
-/// The verified release and the bytes of the files a change writes, read only after the whole
-/// release matched its signed digest again.
-fn load_release(
-    paths: &CatalogPaths,
-    release: &site_software::Release,
-    app_id: &str,
-    version: &str,
-) -> Result<(site_software::Artifact, File)> {
+/// Where a release is stored on this server; root uploads it in WHM Site Software first.
+fn stored_release(paths: &CatalogPaths, release: &site_software::Release) -> Result<PathBuf> {
     let stored = site_software::stored_path(paths, &release.artifact.sha256);
     if !stored.is_file() {
         return Err(refused(
@@ -1309,14 +1329,28 @@ fn load_release(
             "application_artifact_missing",
         ));
     }
+    Ok(stored)
+}
+
+fn artifact_invalid() -> XpanelError {
+    refused(
+        ErrorCode::PreconditionFailed,
+        "the stored application release does not match the signed catalog",
+        "application_artifact_invalid",
+    )
+}
+
+/// The verified release and the bytes of the files a change writes, read only after the whole
+/// release matched its signed digest again.
+fn load_release(
+    paths: &CatalogPaths,
+    release: &site_software::Release,
+    app_id: &str,
+    version: &str,
+) -> Result<(site_software::Artifact, File)> {
+    let stored = stored_release(paths, release)?;
     let artifact = site_software::verify_artifact(&stored, &release.artifact, app_id, version)
-        .map_err(|_| {
-            refused(
-                ErrorCode::PreconditionFailed,
-                "the stored application release does not match the signed catalog",
-                "application_artifact_invalid",
-            )
-        })?;
+        .map_err(|_| artifact_invalid())?;
     let file = File::open(&stored).map_err(|_| {
         refused(
             ErrorCode::PreconditionFailed,
@@ -1347,33 +1381,157 @@ fn conflict(message: &str) -> XpanelError {
     )
 }
 
-/// Runs one reviewed change to the end, as the account: observe, check, snapshot, apply, read
-/// back, commit. A failure after the snapshot runs recovery, and the error says what the files
-/// are now. The API names the account database of an install (`application_database_required`
-/// tells it the name to create) and retires the one a removal returns.
-pub async fn run_change(
+/// The stored catalog a change reads; a removal may use an expired one, since it reads no
+/// release from it.
+async fn read_catalog(paths: &CatalogPaths, action: Action) -> Result<Catalog> {
+    let paths = paths.clone();
+    tokio::task::spawn_blocking(move || {
+        if action == Action::Remove {
+            site_software::removal_catalog(&paths)
+        } else {
+            site_software::stored_catalog(&paths)
+        }
+    })
+    .await
+    .map_err(|_| invalid("the catalog read failed"))?
+    .map_err(catalog_gated)
+}
+
+/// The database of an install: the one the API created, exactly when the release asks for one.
+/// Without it the API is told the name to create (`application_database_required`).
+fn install_database(acc: &AccountRecord, needs: bool, grant: Option<&Grant>) -> Result<Value> {
+    let username = &acc.account.username;
+    match (needs, grant) {
+        (true, None) => {
+            let name = format!(
+                "{username}_app{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            );
+            Err(xpanel_err_detail(
+                ErrorCode::PreconditionFailed,
+                "this application needs a database; create it, then send the change again",
+                &[
+                    ("stateChanged", json!(false)),
+                    ("reason", json!("application_database_required")),
+                    ("accountId", json!(acc.account.id)),
+                    ("database", json!({ "name": name, "user": name })),
+                ],
+            ))
+        }
+        (true, Some(g)) => {
+            if !g.name.starts_with(&format!("{username}_"))
+                || !g.user.starts_with(&format!("{username}_"))
+            {
+                return Err(invalid(
+                    "the application database must belong to this account",
+                ));
+            }
+            Ok(json!({ "name": g.name, "user": g.user }))
+        }
+        (false, Some(_)) => Err(invalid(
+            "only the install of an application that needs a database takes one",
+        )),
+        (false, None) => Ok(Value::Null),
+    }
+}
+
+/// The application directories with a change checked or running. A second change of one answers
+/// at once instead of reading the first one's journal as an interrupted change.
+fn busy_targets() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static BUSY: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    BUSY.get_or_init(Default::default)
+}
+
+/// Keeps one application directory busy until its change ends.
+struct Busy(String);
+
+impl Busy {
+    fn take(acc: &AccountRecord, t: &Target) -> Result<Self> {
+        let key = format!("{}/{}", acc.account.home, t.root);
+        if !busy_targets()
+            .lock()
+            .expect("busy targets")
+            .insert(key.clone())
+        {
+            return Err(refused(
+                ErrorCode::Conflict,
+                "a change of this application directory is already running",
+                "application_change_running",
+            ));
+        }
+        Ok(Self(key))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        busy_targets().lock().expect("busy targets").remove(&self.0);
+    }
+}
+
+/// A change that passed the checks its request answers at once, ready to run as a job.
+pub struct Checked {
+    change: Change,
+    target: Target,
+    /// The target as the request read it; the job snapshots only this state.
+    before: Value,
+    version: Option<String>,
+    release: Option<site_software::Release>,
+    busy: Busy,
+}
+
+impl Checked {
+    /// The kind of the change's job.
+    pub fn kind(&self) -> &'static str {
+        match self.change.action {
+            Action::Install => "application.install",
+            Action::Update => "application.update",
+            Action::Rollback => "application.rollback",
+            Action::Remove => "application.remove",
+        }
+    }
+
+    /// The job's planned steps; a removal reads no release.
+    pub fn steps(&self) -> &'static [&'static str] {
+        if self.release.is_some() {
+            &["release", "snapshot", "apply", "readback", "commit"]
+        } else {
+            &["snapshot", "apply", "readback", "commit"]
+        }
+    }
+
+    /// One English line for the jobs list.
+    pub fn summary(&self) -> String {
+        let (c, t) = (&self.change, &self.target);
+        let at = if t.path.is_empty() {
+            t.domain.clone()
+        } else {
+            format!("{}/{}", t.domain, t.path)
+        };
+        let version = self.version.as_deref().unwrap_or_default();
+        match c.action {
+            Action::Install => format!("Install {} {version} on {at}", c.app_id),
+            Action::Update => format!("Update {} to {version} on {at}", c.app_id),
+            Action::Rollback => format!("Roll back {} to {version} on {at}", c.app_id),
+            Action::Remove => format!("Remove {} from {at}", c.app_id),
+        }
+    }
+}
+
+/// The checks of one reviewed change that its request answers at once, before any file
+/// changes: the catalog and target revisions it was reviewed against, the installed
+/// application, the signed release stored on this server, and the database the API names for an
+/// install (`application_database_required` tells it the name to create).
+pub async fn check_change(
     runner: &Runner,
     paths: &CatalogPaths,
     acc: &AccountRecord,
     t: &Target,
     change: Change,
-) -> Result<Value> {
-    let _held = change_lock().lock().await;
+) -> Result<Checked> {
+    let busy = Busy::take(acc, t)?;
     let action = change.action;
-    let catalog = {
-        let paths = paths.clone();
-        let removal = action == Action::Remove;
-        tokio::task::spawn_blocking(move || {
-            if removal {
-                site_software::removal_catalog(&paths)
-            } else {
-                site_software::stored_catalog(&paths)
-            }
-        })
-        .await
-        .map_err(|_| invalid("the catalog read failed"))?
-        .map_err(catalog_gated)?
-    };
+    let catalog = read_catalog(paths, action).await?;
     if change.expected_catalog_revision != catalog.revision {
         return Err(conflict(
             "the signed application catalog changed; review it again",
@@ -1439,7 +1597,7 @@ pub async fn run_change(
         }
         Action::Remove => None,
     };
-    let loaded = match &version {
+    let release = match &version {
         Some(v) => {
             let release = find_release(&catalog, &change.app_id, v)?.clone();
             if action == Action::Rollback
@@ -1449,7 +1607,72 @@ pub async fn run_change(
                     "the prior application release no longer matches the signed catalog",
                 ));
             }
-            let (paths, app, v) = (paths.clone(), change.app_id.clone(), v.clone());
+            stored_release(paths, &release)?;
+            Some(release)
+        }
+        None => None,
+    };
+    match (action, &release) {
+        (Action::Install, Some(r)) => {
+            // The header names the database; the job verifies the whole release before use.
+            let stored = stored_release(paths, r)?;
+            let needs =
+                tokio::task::spawn_blocking(move || site_software::stored_needs_database(&stored))
+                    .await
+                    .map_err(|_| invalid("the release read failed"))?
+                    .map_err(|_| artifact_invalid())?;
+            install_database(acc, needs, change.grant.as_ref())?;
+        }
+        _ if change.grant.is_some() => {
+            return Err(invalid(
+                "only the install of an application that needs a database takes one",
+            ));
+        }
+        _ => {}
+    }
+    Ok(Checked {
+        change,
+        target: t.clone(),
+        before,
+        version,
+        release,
+        busy,
+    })
+}
+
+/// Runs a checked change to the end, as the account, in the job its request started: verify the
+/// release, snapshot, apply, read back, commit. Changes run one at a time on this server, and
+/// the catalog and the target must still be what the request checked. A failure after the
+/// snapshot runs recovery, and the error says what the files are now. The result is the
+/// application as the change left it, and the database a removal returns to the API to retire.
+pub async fn run_change(
+    runner: &Runner,
+    paths: &CatalogPaths,
+    acc: &AccountRecord,
+    checked: Checked,
+) -> Result<Value> {
+    let _held = change_lock().lock().await;
+    let Checked {
+        change,
+        target: t,
+        before,
+        version,
+        release,
+        busy: _busy,
+    } = checked;
+    let t = &t;
+    let action = change.action;
+    if read_catalog(paths, action).await?.revision != change.expected_catalog_revision {
+        return Err(conflict(
+            "the signed application catalog changed; review it again",
+        ));
+    }
+    let installed = &before["installation"];
+    let loaded = match release {
+        Some(release) => {
+            job_progress::phase("release");
+            let (paths, app) = (paths.clone(), change.app_id.clone());
+            let v = version.clone().unwrap_or_default();
             Some(
                 tokio::task::spawn_blocking(move || {
                     load_release(&paths, &release, &app, &v).map(|(a, f)| (a, f, release))
@@ -1460,38 +1683,9 @@ pub async fn run_change(
         }
         None => None,
     };
-    let username = &acc.account.username;
     let database = match (action, &loaded) {
-        (Action::Install, Some((artifact, _, _))) if artifact.database => {
-            let Some(g) = &change.grant else {
-                let name = format!(
-                    "{username}_app{}",
-                    &uuid::Uuid::new_v4().simple().to_string()[..8]
-                );
-                return Err(xpanel_err_detail(
-                    ErrorCode::PreconditionFailed,
-                    "this application needs a database; create it, then send the change again",
-                    &[
-                        ("stateChanged", json!(false)),
-                        ("reason", json!("application_database_required")),
-                        ("accountId", json!(acc.account.id)),
-                        ("database", json!({ "name": name, "user": name })),
-                    ],
-                ));
-            };
-            if !g.name.starts_with(&format!("{username}_"))
-                || !g.user.starts_with(&format!("{username}_"))
-            {
-                return Err(invalid(
-                    "the application database must belong to this account",
-                ));
-            }
-            json!({ "name": g.name, "user": g.user })
-        }
-        _ if change.grant.is_some() => {
-            return Err(invalid(
-                "only the install of an application that needs a database takes one",
-            ));
+        (Action::Install, Some((artifact, _, _))) => {
+            install_database(acc, artifact.database, change.grant.as_ref())?
         }
         (Action::Remove, _) => installed["database"].clone(),
         _ => Value::Null,
@@ -1608,7 +1802,8 @@ pub async fn run_change(
         m.extend(extra.as_object().cloned().unwrap_or_default());
         Value::Object(m)
     };
-    // The target must still be what was reviewed when the snapshot starts.
+    // The target must still be what the request checked when the snapshot starts.
+    job_progress::phase("snapshot");
     if runner.observe(t, None).await? != before {
         return Err(conflict(
             "the application target changed before the snapshot",
@@ -1628,6 +1823,7 @@ pub async fn run_change(
         .await?;
     let mut commit_attempted = false;
     let outcome: Result<Value> = async {
+        job_progress::phase("apply");
         if runner.observe(t, Some(&tx)).await? != before {
             return Err(conflict(
                 "the application target changed after the snapshot",
@@ -1642,6 +1838,7 @@ pub async fn run_change(
                 APPLY_SECS,
             )
             .await?;
+        job_progress::phase("readback");
         let readback = runner.observe(t, Some(&tx)).await?;
         if !is_expected(&readback, &plan, &before) {
             return Err(refused(
@@ -1651,6 +1848,7 @@ pub async fn run_change(
             ));
         }
         commit_attempted = true;
+        job_progress::phase("commit");
         runner
             .call(&with(json!({ "op": "commit" })), &[], COMMIT_SECS)
             .await?;
@@ -1678,17 +1876,10 @@ pub async fn run_change(
         }
     };
     Ok(json!({
-        "job": {
-            "id": tx,
-            "kind": format!("application.{}", action.name()),
-            "status": "succeeded",
-            "accountId": acc.account.id,
-            "summary": format!("{} {}{}", action.name(), change.app_id, version.as_ref().map(|v| format!(" {v}")).unwrap_or_default()),
-            "detail": {
-                "action": action.name(), "appId": change.app_id, "version": version,
-                "domainId": t.domain_id, "path": t.path, "revision": after["revision"],
-                "artifactSha256": next.as_ref().map_or(Value::Null, |n| n["artifactSha256"].clone()),
-            },
+        "application": {
+            "action": action.name(), "appId": change.app_id, "version": version,
+            "domainId": t.domain_id, "path": t.path, "revision": after["revision"],
+            "artifactSha256": next.as_ref().map_or(Value::Null, |n| n["artifactSha256"].clone()),
         },
         "retired": if action == Action::Remove { database } else { Value::Null },
     }))
@@ -1701,6 +1892,7 @@ async fn recover_after(
     commit_attempted: bool,
     error: XpanelError,
 ) -> XpanelError {
+    job_progress::phase("recover");
     let state = match runner.call(request, &[], APPLY_SECS).await {
         Ok(r) => match r["state"].as_str() {
             Some("none") if commit_attempted => "committed",
@@ -2135,6 +2327,18 @@ mod tests {
         }
     }
 
+    /// Checks a change and runs it here to its end, as the job of its request would.
+    async fn run(
+        runner: &Runner,
+        paths: &CatalogPaths,
+        acc: &AccountRecord,
+        t: &Target,
+        c: Change,
+    ) -> Result<Value> {
+        let checked = check_change(runner, paths, acc, t, c).await?;
+        run_change(runner, paths, acc, checked).await
+    }
+
     #[test]
     fn the_worker_runs_as_the_account_in_its_sandbox_with_no_secret_in_argv() {
         let acc = crate::account_software::tests::account();
@@ -2313,7 +2517,7 @@ mod tests {
         assert_eq!(before["empty"], true);
         let rev = before["revision"].as_str().unwrap().to_owned();
         // A release that asks for a database is not installed before the API created one.
-        let e = run_change(
+        let e = run(
             &runner,
             &paths,
             &acc,
@@ -2333,8 +2537,8 @@ mod tests {
 
         let mut c = change("install", Some("1.0.0"), &rev, &catalog, "blog");
         c.grant = Some(grant());
-        let out = run_change(&runner, &paths, &acc, &t, c).await.unwrap();
-        assert_eq!(out["job"]["status"], "succeeded");
+        let out = run(&runner, &paths, &acc, &t, c).await.unwrap();
+        assert_eq!(out["application"]["version"], "1.0.0");
         assert_eq!(out["retired"], Value::Null);
         let site = home.join("public_html/blog");
         assert_eq!(
@@ -2378,7 +2582,7 @@ mod tests {
         std::fs::write(site.join("lib/app.php"), b"edited").unwrap();
         let edited = runner.observe(&t, None).await.unwrap();
         assert_eq!(edited["managedClean"], false);
-        let e = run_change(
+        let e = run(
             &runner,
             &paths,
             &acc,
@@ -2400,7 +2604,7 @@ mod tests {
             rev.as_str()
         );
 
-        let out = run_change(
+        let out = run(
             &runner,
             &paths,
             &acc,
@@ -2409,7 +2613,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(out["job"]["detail"]["version"], "1.1.0");
+        assert_eq!(out["application"]["version"], "1.1.0");
         assert_eq!(
             std::fs::read(site.join("index.php")).unwrap(),
             b"<?php echo 2;\n"
@@ -2424,7 +2628,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        let out = run_change(
+        let out = run(
             &runner,
             &paths,
             &acc,
@@ -2433,7 +2637,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(out["job"]["detail"]["version"], "1.0.0");
+        assert_eq!(out["application"]["version"], "1.0.0");
 
         // The owner's own upload survives the removal; the database goes back to the API.
         std::fs::write(site.join("upload.jpg"), b"mine").unwrap();
@@ -2441,7 +2645,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        let out = run_change(
+        let out = run(
             &runner,
             &paths,
             &acc,
@@ -2488,7 +2692,7 @@ mod tests {
         let mut bad = art.clone();
         *bad.last_mut().unwrap() ^= 1;
         std::fs::write(&stored, &bad).unwrap();
-        let e = run_change(
+        let e = run(
             &runner,
             &paths,
             &acc,
@@ -2502,7 +2706,7 @@ mod tests {
         std::fs::write(&stored, &art).unwrap();
 
         // A wrong catalog revision is a conflict.
-        let e = run_change(
+        let e = run(
             &runner,
             &paths,
             &acc,
@@ -2521,6 +2725,129 @@ mod tests {
         let e = runner.observe(&linked, None).await.unwrap_err();
         assert_eq!(e.detail["reason"], "application_path_conflict");
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// The request checks the change at once; the job runs it and ends with what the files are:
+    /// a commit that fails is recovered to the preimage, and the next change installs.
+    #[tokio::test]
+    async fn a_change_runs_as_a_job_and_ends_with_its_true_state() {
+        if std::process::Command::new("python3")
+            .arg("-V")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let (_keys, paths) = sandbox();
+        let (home, acc, d) = sandbox_home();
+        let art = release("1.0.0", b"<?php echo 1;\n", false);
+        let catalog = publish(&paths, &[("1.0.0", &art)]);
+        let t = target(&acc, &d, "").unwrap();
+        let state = crate::test_dir::TestDir::new("xpanel-app-jobs");
+        let db: std::sync::Arc<dyn crate::ports::AgentDbPort> = std::sync::Arc::new(
+            crate::state_store::LocalAgentDb::new(Path::new(":memory:"), &state),
+        );
+        let jobs = crate::job_progress::TrackedJobs::new(db.clone());
+        let script = WORKER_SCRIPT.replacen(
+            "def commit(home, request):\n",
+            "def commit(home, request):\n    raise Refused('application_disk_full')\n",
+            1,
+        );
+        assert_ne!(script, WORKER_SCRIPT, "the commit stage was found");
+        let failing = Runner::Altered(home.to_path_buf(), script);
+        let runner = Runner::Local(home.to_path_buf());
+        let rev = runner.observe(&t, None).await.unwrap()["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let install = || change("install", Some("1.0.0"), &rev, &catalog, "");
+        let spec = |checked: &Checked| crate::job_progress::JobSpec {
+            kind: checked.kind(),
+            account_id: Some(acc.account.id.clone()),
+            actor: "root".to_owned(),
+            summary: checked.summary(),
+            steps: checked.steps(),
+            cancellable: false,
+        };
+        let states = |row: &crate::ports::DurableJobRecord| -> Vec<String> {
+            row.detail["meter"]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["state"].as_str().unwrap().to_owned())
+                .collect()
+        };
+
+        let checked = check_change(&failing, &paths, &acc, &t, install())
+            .await
+            .unwrap();
+        assert_eq!(checked.kind(), "application.install");
+        assert_eq!(
+            checked.summary(),
+            "Install demo 1.0.0 on alice.example.test"
+        );
+        // A second change of the same directory answers at once while the first one is pending.
+        let e = check_change(&runner, &paths, &acc, &t, install())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(e.detail["reason"], "application_change_running");
+        let (p, a) = (paths.clone(), acc.clone());
+        let e = jobs
+            .run(spec(&checked), async move {
+                run_change(&failing, &p, &a, checked).await
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(e.detail["recovery"], "restored");
+        let row = db
+            .list_durable_jobs(Some("application."), Some("failed"), 10)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(row.kind, "application.install");
+        assert_eq!(row.detail["cancellable"], false);
+        assert_eq!(
+            row.detail["failure"]["detail"]["reason"],
+            "application_disk_full"
+        );
+        assert_eq!(row.detail["failure"]["detail"]["recovery"], "restored");
+        assert_eq!(row.detail["failure"]["detail"]["stateChanged"], false);
+        assert_eq!(row.detail["meter"]["phase"], "recover");
+        assert_eq!(states(&row), ["done", "done", "done", "done", "failed"]);
+        assert!(!home.join("public_html/index.php").exists());
+        assert_eq!(
+            runner.observe(&t, None).await.unwrap()["revision"],
+            rev.as_str()
+        );
+
+        let checked = check_change(&runner, &paths, &acc, &t, install())
+            .await
+            .unwrap();
+        let (p, a, h) = (paths.clone(), acc.clone(), home.to_path_buf());
+        let out = jobs
+            .run(spec(&checked), async move {
+                run_change(&Runner::Local(h), &p, &a, checked).await
+            })
+            .await
+            .unwrap();
+        assert_eq!(out["application"]["version"], "1.0.0");
+        assert_eq!(out["application"]["artifactSha256"], sha256_hex(&art));
+        let row = db
+            .list_durable_jobs(Some("application."), Some("succeeded"), 10)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(row.detail["result"], out);
+        assert_eq!(states(&row), ["done"; 5]);
+        assert_eq!(
+            std::fs::read(home.join("public_html/index.php")).unwrap(),
+            b"<?php echo 1;\n"
+        );
+        assert_eq!(
+            out["application"]["revision"],
+            runner.observe(&t, None).await.unwrap()["revision"]
+        );
     }
 
     #[tokio::test]

@@ -30,7 +30,8 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 /// The kinds whose work runs inside the agent's own process, outside the host job runner: a row
 /// of them left running by a stopped agent is settled at start.
-pub const KIND_PREFIXES: [&str; 9] = [
+pub const KIND_PREFIXES: [&str; 11] = [
+    "application.",
     "backup.",
     "restore.",
     "files.",

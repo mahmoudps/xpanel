@@ -12247,7 +12247,7 @@ async fn server_software_post(
             detail,
         )
         .await;
-        return Ok(json_response(out?));
+        return agent_reply(&state, &caller, &headers, out?, StatusCode::OK).await;
     }
     let agent_path = if rest == "center" || rest.starts_with("center/") {
         format!(
@@ -16687,9 +16687,10 @@ async fn server_site_software_sub_post(
                 json!({ "received": received, "complete": complete, "bytes": bytes }),
             ))
         }
-        "instances/jobs" => Ok(json_response(
-            site_software_instance_job(&state, &caller, &parsed).await?,
-        )),
+        "instances/jobs" => {
+            let res = site_software_instance_job(&state, &caller, &parsed).await?;
+            agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
+        }
         _ => Err(ApiError::from_xpanel(xpanel_core::XpanelError::new(
             ErrorCode::NotFound,
             "site software route not found",

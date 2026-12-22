@@ -1390,9 +1390,16 @@ async fn ssl_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16
 
 /// The agent's notification routes, run by its own code against the sandbox's extended state;
 /// a test message answers with one delivered and one refused channel. Each call is logged.
+/// The jobs the site applications agent answers for its changes, seeded by the test as ended.
+const APP_INSTALL_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000001";
+const APP_UPDATE_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000002";
+const APP_REMOVE_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000003";
+const APP_BROKEN_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000004";
+
 /// The site applications agent: a release that asks for a database is refused until the API
-/// sends one (`application-account` holds the account id the agent names), a removal returns the
-/// database it retired, and appId `broken` fails its readback after the database was created.
+/// sends one (`application-account` holds the account id the agent names); then every change
+/// answers its job: a removal's returns the database it retired, and appId `broken`'s failed its
+/// readback after the database was created.
 fn applications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     let line = head.lines().next()?;
     let path = line.split(' ').nth(1)?;
@@ -1413,7 +1420,12 @@ fn applications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(
     let account =
         std::fs::read_to_string(drop_log.with_file_name("application-account")).unwrap_or_default();
     let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let job = |kind: &str| json!({ "job": { "id": "t1", "kind": kind, "status": "succeeded", "accountId": account, "detail": {} } });
+    let job = |id: &str| {
+        Some((
+            202,
+            json!({ "job": { "id": id, "status": "running", "accountId": account } }).to_string(),
+        ))
+    };
     let refuse = |reason: &str, extra: Value| {
         let mut details = json!({ "stateChanged": false, "reason": reason });
         details.as_object_mut()?.extend(extra.as_object()?.clone());
@@ -1443,17 +1455,14 @@ fn applications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(
             "results": [{ "transactionId": "t0", "state": "restored", "verified": true }],
             "discard": [{ "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" }],
         }).to_string())),
-        (false, _) if req["action"] == "remove" => {
-            let mut out = job("application.remove");
-            out["retired"] = json!({ "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" });
-            Some((200, out.to_string()))
-        }
+        (false, _) if req["action"] == "remove" => job(APP_REMOVE_JOB),
         (false, _) if req["action"] == "install" && req["database"].is_null() => refuse(
             "application_database_required",
             json!({ "accountId": account, "database": { "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" } }),
         ),
-        (false, _) if req["appId"] == "broken" => refuse("application_readback_unverified", json!({ "recovery": "restored" })),
-        (false, _) => Some((200, job(&format!("application.{}", req["action"].as_str()?)).to_string())),
+        (false, _) if req["appId"] == "broken" => job(APP_BROKEN_JOB),
+        (false, _) if req["action"] == "update" => job(APP_UPDATE_JOB),
+        (false, _) => job(APP_INSTALL_JOB),
         _ => None,
     }
 }
@@ -24325,6 +24334,18 @@ async fn an_account_cannot_change_or_delete_a_neighbours_cron_job() {
 }
 
 /// Saves the job a fake agent answers it started, as the real agent saves it in the shared table.
+/// Waits up to four seconds for `done`, which work the API goes on with after its reply makes
+/// true.
+async fn eventually(done: impl Fn() -> bool) -> bool {
+    for _ in 0..200 {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    done()
+}
+
 fn seed_agent_job(fix: &TestFixture, id: &str, kind: &str, account_id: Option<&str>) {
     xpanel_db::repos::jobs::enqueue_durable_job(
         fix.base_state.db.as_ref().unwrap(),
@@ -29683,6 +29704,39 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         .expect("read alice")
         .expect("alice exists");
     std::fs::write(fix._sandbox.root.join("application-account"), &alice.id).unwrap();
+    // The agent saves each change's job in the shared jobs table; these ended as the test needs.
+    let ended = |id: &str, kind: &str, status: xpanel_db::repos::jobs::JobStatus, detail: Value| {
+        let db = fix.base_state.db.as_ref().unwrap();
+        seed_agent_job(&fix, id, kind, Some(&alice.id));
+        let detail: BTreeMap<String, Value> = serde_json::from_value(detail).unwrap();
+        let error = (status == xpanel_db::repos::jobs::JobStatus::Failed)
+            .then_some("the application files did not read back as planned");
+        xpanel_db::repos::jobs::finish_job(db, id, status, error, None, Some(&detail)).unwrap();
+    };
+    let done = xpanel_db::repos::jobs::JobStatus::Succeeded;
+    let changed = |version: &str| json!({ "result": { "application": { "appId": "demo", "version": version }, "retired": null } });
+    ended(
+        APP_INSTALL_JOB,
+        "application.install",
+        done,
+        changed("1.0.0"),
+    );
+    ended(APP_UPDATE_JOB, "application.update", done, changed("1.1.0"));
+    ended(
+        APP_REMOVE_JOB,
+        "application.remove",
+        done,
+        json!({ "result": { "application": { "appId": "demo", "version": null },
+            "retired": { "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" } } }),
+    );
+    ended(
+        APP_BROKEN_JOB,
+        "application.install",
+        xpanel_db::repos::jobs::JobStatus::Failed,
+        json!({ "failure": { "status": 503, "code": "SERVICE_UNAVAILABLE",
+            "message": "the application files did not read back as planned",
+            "detail": { "stateChanged": false, "reason": "application_readback_unverified", "recovery": "restored" } } }),
+    );
     store
         .server_settings()
         .write_json(
@@ -29773,15 +29827,16 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
     assert!(!agent_log(&fix).contains("POST /accounts/alice/applications/jobs"));
 
     // The agent names the database; the API creates it with its own user, then the install runs
-    // with a generated password that only the agent request carries.
+    // as a job with a generated password that only the agent request carries.
     let (st, res) = call(
         Method::POST,
         "/api/account/applications/jobs".into(),
         Some(install("demo")),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["job"]["status"], "succeeded");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], APP_INSTALL_JOB);
+    assert_eq!(res["job"]["kind"], "application.install");
     assert_eq!(dbs(), vec![("alice_appdeadbeef".to_owned(), false)]);
     assert_eq!(users(), vec!["alice_appdeadbeef".to_owned()]);
     let log = agent_log(&fix);
@@ -29815,7 +29870,7 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         "the database is applied to the host"
     );
 
-    // A removal moves the database it retired to the trash and deletes its user.
+    // Once its job ends, a removal moves the database it retired to the trash and deletes its user.
     let remove = json!({ "domainId": "dom-1", "path": "blog", "action": "remove", "appId": "demo",
         "expectedRevision": "c".repeat(64), "expectedCatalogRevision": "d".repeat(64) });
     let (st, res) = call(
@@ -29824,13 +29879,17 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         Some(remove),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["job"]["detail"]["databaseRetired"], true);
-    assert!(res.get("retired").is_none());
-    assert_eq!(dbs(), vec![("alice_appdeadbeef".to_owned(), true)]);
-    assert!(users().is_empty());
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["result"]["retired"]["name"], "alice_appdeadbeef");
+    assert!(
+        eventually(|| dbs() == vec![("alice_appdeadbeef".to_owned(), true)] && users().is_empty())
+            .await,
+        "{:?} {:?}",
+        dbs(),
+        users()
+    );
 
-    // An install that did not happen purges the database created for it.
+    // An install whose job failed with its files restored purges the database created for it.
     store
         .delete_database(
             &store.list_databases(Some(&alice.id)).unwrap()[0].id,
@@ -29843,10 +29902,11 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         Some(install("broken")),
     )
     .await;
-    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
-    assert_eq!(res["details"]["reason"], "application_readback_unverified");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["status"], "failed");
+    assert_eq!(res["job"]["failure"]["detail"]["recovery"], "restored");
     assert!(
-        dbs().is_empty() && users().is_empty(),
+        eventually(|| dbs().is_empty() && users().is_empty()).await,
         "{:?} {:?}",
         dbs(),
         users()
@@ -29935,7 +29995,8 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         Some(update("e".repeat(64))),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], APP_UPDATE_JOB);
     assert_eq!(res["job"]["kind"], "application.update");
     let log = agent_log(&fix);
     assert!(
@@ -29962,7 +30023,8 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
         Some(deploy),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], APP_INSTALL_JOB);
     assert_eq!(res["job"]["kind"], "application.install");
     assert_eq!(dbs(), vec![("alice_appdeadbeef".to_owned(), false)]);
 }

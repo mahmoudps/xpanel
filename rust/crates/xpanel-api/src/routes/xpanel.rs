@@ -12166,7 +12166,7 @@ async fn account_applications_jobs(
         Value::Object(parsed),
     )
     .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn account_applications_recover(

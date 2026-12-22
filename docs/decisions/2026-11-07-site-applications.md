@@ -37,7 +37,8 @@ descriptors, so listing every account starts no process and a list of 8192 files
 
 **Database.** Creating, retiring and discarding a database mutate desired state and then run the normal account reconcile, so they run outside the
 account lease as their own job step. Uninstall moves the database to the trash, where its usual retention applies, and deletes the generated user. A failed
-install discards what it created. A failure after the commit of an uninstall leaves the database in the Databases page, and the job reports it.
+install discards what it created. The API settles both once the change's job ended; a database it could not settle (a failure after the commit of
+an uninstall, or the API stopped first) stays in the Databases page.
 
 ## Measurements
 

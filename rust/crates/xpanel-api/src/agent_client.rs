@@ -496,12 +496,9 @@ fn route_timeout(path: &str) -> Option<Duration> {
     if clean == "/host/mail/queue/drain" {
         return Some(Duration::from_secs(90));
     }
-    // A site application change streams up to 128 MiB into the account and reads it back in
-    // up to six worker stages (110 s for the apply, 50 s for each read).
-    if (clean.starts_with("/accounts/")
-        && (clean.ends_with("/applications/jobs") || clean.ends_with("/applications/recover")))
-        || clean == "/host/site-software/jobs"
-    {
+    // A site application recovery waits for a running change, then restores each interrupted
+    // transaction (110 s each) and reads the target back.
+    if clean.starts_with("/accounts/") && clean.ends_with("/applications/recover") {
         return Some(Duration::from_secs(300));
     }
     // A Git clone (120 s) or a deployment with its 240 s task limit, each with its read-backs.

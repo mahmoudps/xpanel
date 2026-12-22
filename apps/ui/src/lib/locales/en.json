@@ -1174,7 +1174,11 @@
       "files_compress": "Archive creation",
       "files_extract": "Archive extraction",
       "restore_cpanel-import": "Archive import restore",
-      "ssl_issue": "Certificate request"
+      "ssl_issue": "Certificate request",
+      "application_install": "Application install",
+      "application_update": "Application update",
+      "application_rollback": "Application rollback",
+      "application_remove": "Application removal"
     },
     "phase": {
       "waiting": "Waiting for the running backup",
@@ -1205,7 +1209,13 @@
       "names": "Checking the names point here",
       "order": "Ordering and validating with the certificate authority",
       "install": "Installing the certificate",
-      "reload": "Reloading the web server"
+      "reload": "Reloading the web server",
+      "release": "Checking the signed release",
+      "snapshot": "Saving the current files",
+      "apply": "Writing the application files",
+      "readback": "Checking the written files",
+      "commit": "Committing the change",
+      "recover": "Restoring the previous files"
     },
     "step": {
       "pending": "not started",

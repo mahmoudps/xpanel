@@ -9802,13 +9802,16 @@ async fn account_applications_handler(
     Ok(json_no_store(StatusCode::OK, &view))
 }
 
-/// Runs one reviewed application change of `acc` to the end.
-async fn run_application_change(
-    state: &AgentAppState,
-    acc: &crate::ports::AccountRecord,
+/// Checks one reviewed application change of `acc` at once and runs it as a job, which cannot
+/// be stopped: from its snapshot on, only recovery may put the files back.
+async fn start_application_change(
+    state: &Arc<AgentAppState>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    acc: crate::ports::AccountRecord,
+    actor: String,
     body: &serde_json::Value,
     uri: &Uri,
-) -> RouteResult<serde_json::Value> {
+) -> RouteResult<Response> {
     use crate::site_applications as apps;
     if acc.account.status != xpanel_core::AccountStatus::Active {
         return Err(RouteError::from_err(
@@ -9831,16 +9834,22 @@ async fn run_application_change(
             )
         })?;
     let target =
-        apps::target(acc, &domain, &change.path).map_err(|e| RouteError::from_err(e, uri))?;
-    apps::run_change(
-        &apps::Runner::Account(Box::new(acc.clone())),
-        &Default::default(),
-        acc,
-        &target,
-        change,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, uri))
+        apps::target(&acc, &domain, &change.path).map_err(|e| RouteError::from_err(e, uri))?;
+    let runner = apps::Runner::Account(Box::new(acc.clone()));
+    let paths = crate::site_software::CatalogPaths::default();
+    let checked = apps::check_change(&runner, &paths, &acc, &target, change)
+        .await
+        .map_err(|e| RouteError::from_err(e, uri))?;
+    let spec = crate::job_progress::JobSpec {
+        kind: checked.kind(),
+        account_id: Some(acc.account.id.clone()),
+        actor,
+        summary: checked.summary(),
+        steps: checked.steps(),
+        cancellable: false,
+    };
+    let work = async move { apps::run_change(&runner, &paths, &acc, checked).await };
+    start_job(state, permit, spec, uri, work).await
 }
 
 async fn account_applications_jobs_handler(
@@ -9851,7 +9860,7 @@ async fn account_applications_jobs_handler(
     Path(username): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
         &state,
         peer.as_deref(),
@@ -9862,8 +9871,8 @@ async fn account_applications_jobs_handler(
     )
     .await?;
     let body = parse_json_value(&body, &uri)?;
-    let out = run_application_change(&state, &acc, &body, &uri).await?;
-    Ok(json_no_store(StatusCode::OK, &out))
+    let actor = job_actor(&state, &headers, &acc).await;
+    start_application_change(&state, permit, acc, actor, &body, &uri).await
 }
 
 async fn account_applications_recover_handler(
@@ -9990,13 +9999,12 @@ async fn host_site_software_jobs_handler(
     uri: Uri,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let body = parse_json_value(&body, &uri)?;
     let domain_id = body["domainId"].as_str().unwrap_or_default().to_owned();
     let (acc, _) = application_site(&state, &domain_id, &uri)?;
-    let out = run_application_change(&state, &acc, &body, &uri).await?;
-    Ok(json_no_store(StatusCode::OK, &out))
+    start_application_change(&state, permit, acc, caller.actor, &body, &uri).await
 }
 
 /// Whether git is installed; repositories and their releases are the API's saved state.
