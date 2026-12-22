@@ -192,6 +192,11 @@ function RecipientField({
 }: RecipientFieldProps) {
   const { locale } = useI18n()
   const invalid = chips.some(chip => !chip.valid)
+  const addTyped = () => {
+    if (!inputValue.trim()) return
+    onAddTokens(inputValue)
+    onInputChange('')
+  }
   return (
     <div className="ds-field">
       <label htmlFor={id} className="text-[14px] leading-[22px] font-medium text-text">
@@ -250,19 +255,15 @@ function RecipientField({
             if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter') {
               e.preventDefault()
-              if (inputValue.trim()) {
-                onAddTokens(inputValue)
-                onInputChange('')
-              }
+              addTyped()
             } else if (e.key === 'Backspace' && !inputValue) {
               onRemoveLast()
             }
           }}
           onBlur={() => {
-            if (inputValue.trim()) {
-              onAddTokens(inputValue)
-              onInputChange('')
-            }
+            // The new address makes the field taller, and a button pressed right now would move away before the press ends.
+            if (document.querySelector('button:active, a:active')) window.addEventListener('mouseup', () => window.setTimeout(addTyped), { once: true })
+            else addTyped()
           }}
           className="min-w-0 grow basis-44 self-stretch min-h-9 sm:min-h-8 bg-transparent text-[16px] sm:text-[14px] text-text outline-none font-mono placeholder:text-muted"
         />

@@ -161,7 +161,7 @@ async function checkMail(browser, language, theme) {
     const bcc = page.locator('#compose-bcc')
     await expect(bcc).toBeFocused()
     await bcc.fill(recipient)
-    const subject = form.locator('input[dir="auto"]')
+    const subject = form.getByLabel(ar ? 'الموضوع' : 'Subject')
     const text = form.locator('textarea')
     await subject.fill('Offline')
     await text.fill('Example body')
