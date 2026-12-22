@@ -1,5 +1,25 @@
 [
   {
+    "version": "0.1.240",
+    "notes": [
+      "An account with reseller access signs in to xWHM with its own login. Its privileges now hold in the interface as they did for API tokens, the unlimited plans and overselling ones included.",
+      "Accounts in the Trash no longer appear in any list, count or default choice, and can be deleted permanently, one by one or all at once.",
+      "The firewall, services and mail pages show what the server runs. A setting that is saved but does not run reads as a problem.",
+      "One alerting pipeline covers security and monitoring, with email, Telegram, SMS, Slack, Discord and signed webhooks, quiet hours and the provider's own error when a send fails.",
+      "Every long job shows its real progress and log on its page and in the command line: backups, restores, transfers, imports, archives, certificates, applications and upgrades. Those with a safe point can be stopped.",
+      "Nothing asks for a typed confirmation. A dialog appears only before a deletion or another step that cannot be undone, and names the item.",
+      "Every path field suggests real folders and files and checks the path, server paths included.",
+      "The audit log is searched, paged and exported on the server, and shows whether its chain of entries is intact.",
+      "Forms check each field before they are sent and show the server's answer on the field it is about. A page part that fails no longer takes the rest down.",
+      "A read that fails shows an error instead of an empty list, and a size nobody measured is not shown as 0.",
+      "The certificates page reads the certificate Postfix, Dovecot and Pure-FTPd really serve, and flags a self-signed one.",
+      "A saved setting no longer reloads the service manager twice, a minute of mail is read without scanning the whole journal, and the host is sampled only while a page is open.",
+      "Accounts are imported from HestiaCP, Plesk and CyberPanel with their owner, limits, mail, databases and scheduled tasks, by a backup file or a direct stream.",
+      "Every page ends with one footer that names the running release and links to the project.",
+      "xPanel installs on Ubuntu 26.04, Debian 12 and Debian 13, and a page builds the one-line install command."
+    ]
+  },
+  {
     "version": "0.1.222",
     "notes": [
       "Reseller privileges shows the saved privilege lists again, and Create control snapshot is available as soon as the snapshot list has loaded.",
