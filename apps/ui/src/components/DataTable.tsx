@@ -18,7 +18,7 @@ export interface DataTableColumn<T> {
   readonly align?: 'start' | 'end'
   /** A number or a size: digits of one width, and the value with its unit on one line of the table. */
   readonly numeric?: boolean
-  readonly mobileRole?: 'primary' | 'secondary' | 'metric' | 'actions'
+  readonly mobileRole?: 'primary' | 'secondary' | 'metric' | 'detail' | 'actions'
   /**
    * Where the value stands on a phone, without its label: under the name, one line for all of them, or opposite the
    * name. One such column turns every row into these two lines; a column without a place follows with its label. A row

@@ -653,7 +653,8 @@ export function ContainersPage(props: WorkspacePageProps) {
     {
       id: 'services',
       header: translate(locale, 'xwhmSoftware.container.services'),
-      mobileRole: 'secondary',
+      mobileRole: 'detail',
+      className: 'max-sm:col-span-full',
       cell: s => (
         <div className="flex flex-wrap gap-1.5">
           {s.services.map(svc => (

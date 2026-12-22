@@ -432,6 +432,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       header: t('xpanelEmail.common.mailbox'),
       sortValue: row => row.login,
       mobileRole: 'primary',
+      className: 'sm:min-w-36',
       cell: row => (
         <div className="min-w-0 space-y-1">
           <div className="font-medium text-text wrap-anywhere">

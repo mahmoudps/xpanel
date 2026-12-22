@@ -1155,6 +1155,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'mounts',
       header: translate(locale, 'xpanelOps.software.mounts'),
+      className: 'sm:min-w-28',
       cell: r => r.mounts.length === 0 ? '—' : (
         <ul className="space-y-1">
           {r.mounts.map(m => (

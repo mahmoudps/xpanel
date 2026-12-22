@@ -468,7 +468,8 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     {
       id: 'endpoints',
       header: t('xpanelEmail.calendarsContacts.caldavCarddavUris'),
-      mobileRole: 'secondary',
+      mobileRole: 'detail',
+      className: 'max-sm:col-span-full sm:min-w-64',
       cell: row =>
         row.principal ? (
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-[12px] sm:grid-cols-[auto_minmax(0,1fr)_auto]">
@@ -690,7 +691,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                   <Card className="space-y-4">
                     <LiveFormNotice form={colForm} />
                     <div className="flex flex-wrap items-end justify-between gap-4">
-                      <div className="flex flex-wrap items-end gap-4">
+                      <div className="flex min-w-0 flex-wrap items-end gap-4">
                         <Field label={t('xpanelEmail.common.mailbox')} className="min-w-[220px]">
                           {({ id }) => (
                             <Select

@@ -115,12 +115,14 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
     {
       id: 'candidate',
       header: translate(locale, 'xwhmSoftware.dbEngine.available'),
+      className: 'sm:min-w-24',
       cell: r => <Tech>{r.candidate}</Tech>,
       mobileRole: 'metric',
     },
     {
       id: 'origin',
       header: translate(locale, 'xwhmSoftware.common.origin'),
+      className: 'sm:min-w-24',
       cell: r => (r.origin ? stateLabel(locale, r.origin) : <span className="text-muted">—</span>),
     },
     {
