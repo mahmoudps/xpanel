@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { createBrowserFixture } from '../browser/fixture.mjs'
 import { injectTestScript } from '../browser/csp-violations.mjs'
 import { completeReply } from './fixtures/reply-data.mjs'
-import { records } from './fixtures/reply-records.mjs'
+import { pluginIcon, records } from './fixtures/reply-records.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const manifest = JSON.parse(readFileSync(resolve(root, 'rust/crates/xpanel-core/src/catalog_manifest.json'), 'utf8'))
@@ -112,7 +112,7 @@ async function completeReads(ctx, base, surface, mode) {
       return route.fallback()
     }
     // The generated records have no files on the server: their pictures and icons are one plain picture.
-    if (route.request().resourceType() === 'image') return route.fulfill({ contentType: 'image/svg+xml', body: PICTURE })
+    if (route.request().resourceType() === 'image') return route.fulfill({ contentType: 'image/svg+xml', body: pluginIcon(url.pathname) ?? PICTURE })
     const call = url.pathname + url.search
     const key = `${surface} ${call}`
     try {
