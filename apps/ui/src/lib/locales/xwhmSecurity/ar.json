@@ -540,7 +540,9 @@
     "provisionDnsZonesInspectNameserver": "أنشئ مناطق DNS لعرض تناسق تفويض خوادم الأسماء.",
     "zoneSyntaxCheck": "فحص صياغة المنطقة",
     "runningPdnsutilCheckzone": "جارٍ تشغيل pdnsutil check-zone...",
-    "recordsRecordsErrorsErrorsWarnings": "{records} سجل، {errors} خطأ، {warnings} تحذير"
+    "recordsRecordsErrorsErrorsWarnings": "{records} سجل، {errors} خطأ، {warnings} تحذير",
+    "expectedNameservers": "خوادم الأسماء المتوقعة",
+    "noNameserversSet": "لا توجد خوادم أسماء افتراضية"
   },
   "panelAddress": {
     "serverAgentDidNotReport": "لم يُبلغ وكيل الخادم عن عنوان اللوحة.",

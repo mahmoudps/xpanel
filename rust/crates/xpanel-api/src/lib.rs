@@ -5844,13 +5844,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         "server.dns_ops.mail_auth.get" => store
             .server_settings()
             .read_or_default(dns_tools::MAIL_AUTH_FILE, json!({ "job": null }))?,
-        "server.dns.nameserver_report" => {
-            let srv = store.get_server_settings()?;
-            json!({
-                "nameservers": srv.map(|s| s.settings.nameservers).unwrap_or_default(),
-                "zones": store.list_zones(None)?,
-            })
-        }
+        "server.dns.nameserver_report" => dns_tools::nameserver_report(store)?,
         "server.error_reporting.get" => integrations::error_reporting_view(store)?,
         "server.file_sharing.get" => workspace_views::build_server_file_sharing(store)?,
         "server.file_sharing.links.list" => {

@@ -14560,6 +14560,71 @@ async fn dns_ops_add_the_hostname_record_clean_up_and_publish_spf() {
 
     let (st, spf) = authed_request(
         &router,
+#[tokio::test]
+async fn the_nameserver_report_compares_each_zone_with_its_owners_nameservers() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let store = test_store(&fix);
+    let alice = store.get_account("alice").unwrap().unwrap().id;
+    let bob = store.get_account("bob").unwrap().unwrap().id;
+    let ns = |zone: &str, name: &str, host: &str| json!({ "id": Uuid::new_v4().to_string(), "zone": zone, "name": name, "type": "NS", "ttl": 300, "content": host });
+    let (own, foreign) = ("alice.example.test", "foreign.example.test");
+    // Case, the closing dot and the order are no difference; a delegation below the zone is not its own.
+    let records = json!([
+        ns(own, "@", "NS2.example.test."),
+        ns(own, "", "ns1.example.test"),
+        ns(own, "sub", "ns9.example.test."),
+    ]);
+    seed_zone(&fix, own, Some(&alice), records);
+    let records = json!([ns(foreign, "@", "ns1.example.test.")]);
+    seed_zone(&fix, foreign, Some(&bob), records);
+    let root = whm_root(&fix).await;
+    let report = async || {
+        let (st, view) = root(
+            Method::GET,
+            "/api/server/dns/nameserver-report".into(),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{view}");
+        [own, foreign].map(|name| {
+            let zones = view["zones"].as_array().unwrap();
+            zones.iter().find(|z| z["zone"] == name).unwrap().clone()
+        })
+    };
+
+    // Nothing to compare with before the server has nameservers.
+    assert!(report().await.iter().all(|z| z["state"] == "unset"));
+    seed_server_settings(&fix);
+    let [first, second] = report().await;
+    let both = json!(["ns1.example.test", "ns2.example.test"]);
+    assert_eq!(first["nameservers"], both);
+    assert_eq!(
+        (&first["state"], &first["records"]),
+        (&json!("aligned"), &json!(3))
+    );
+    assert_eq!(
+        (&second["state"], &second["expected"]),
+        (&json!("mismatch"), &both)
+    );
+
+    // A reseller's accounts are given the reseller's nameservers.
+    let owned = json!({
+        "operationId": Uuid::new_v4().to_string(),
+        "accounts": [{ "id": bob }],
+        "ownerId": fix.reseller_b_id,
+    });
+    let (st, moved) = root(
+        Method::POST,
+        "/api/accounts/bulk-actions/owner".into(),
+        Some(owned),
+    )
+    .await;
+    assert!(st.is_success(), "{moved}");
+    let [_, second] = report().await;
+    assert_eq!(second["expected"], json!(["ns1.example.test"]));
+    assert_eq!(second["state"], "aligned");
+}
+
         EntryPoint::Xwhm,
         Method::POST,
         "/api/server/dns-ops/mail-auth",
