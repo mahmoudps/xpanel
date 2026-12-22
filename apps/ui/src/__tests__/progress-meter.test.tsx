@@ -96,6 +96,18 @@ describe('ProgressMeter', () => {
     expect(failed).toContain('Disk quota exceeded')
   })
 
+  it('names a File Manager archive job and counts its entries as items', () => {
+    const html = render(<JobProgress job={job({
+      kind: 'files.extract',
+      meter: meter({ steps: [{ id: 'extract', state: 'running' }], phase: 'extract', done: 3, total: 4, unit: 'items', item: 'site/index.html', percent: 75 }),
+    })} />)
+    expect(html).toContain('Archive extraction')
+    expect(html).toContain('Extracting the files')
+    expect(html).toContain('Items')
+    expect(html).toContain('site/index.html')
+    expect(html).toContain('value="75"')
+  })
+
   it('offers stop only while a stoppable run is going on', () => {
     const stoppable = render(<JobProgress job={job()} />)
     expect(stoppable).toContain('<button')

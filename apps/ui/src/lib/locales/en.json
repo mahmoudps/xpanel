@@ -1170,7 +1170,9 @@
       "backup_website": "Website backup",
       "restore_website": "Website restore",
       "restore_website-extract": "Website copy to a new folder",
-      "ssl_autossl_run": "AutoSSL run"
+      "ssl_autossl_run": "AutoSSL run",
+      "files_compress": "Archive creation",
+      "files_extract": "Archive extraction"
     },
     "phase": {
       "waiting": "Waiting for the running backup",
@@ -1191,7 +1193,8 @@
       "verifying": "Checking the sites",
       "freezing": "Freezing the source",
       "syncing": "Syncing the latest changes",
-      "cutting-over": "Switching over"
+      "cutting-over": "Switching over",
+      "extract": "Extracting the files"
     },
     "step": {
       "pending": "not started",
@@ -1206,7 +1209,8 @@
       "files": "Files",
       "steps": "Steps",
       "domains": "Domains",
-      "mailboxes": "Mailboxes"
+      "mailboxes": "Mailboxes",
+      "items": "Items"
     },
     "of": "{done} of {total}",
     "item": "Working on",
