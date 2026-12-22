@@ -332,7 +332,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (850). */
+/** Operations of the xWHM server API (852). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -415,7 +415,9 @@ export const serverOperations = {
   "alerting.rules_update": {"method":"PUT","path":"/api/alerting/rules","scope":"alerting:write","effect":"write","idempotent":true,"roles":["root","reseller"],"summary":"Save which rules run, their thresholds and severities; give rules:=<json>"},
   "analytics.io": {"method":"GET","path":"/api/analytics/io","scope":"analytics:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Analytics: io"},
   "analytics.websites": {"method":"GET","path":"/api/analytics/websites/{domainId}","scope":"analytics:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Analytics: websites"},
+  "audit.export": {"method":"GET","path":"/api/audit/export","scope":"audit:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Audit: export"},
   "audit.get": {"method":"GET","path":"/api/audit","scope":"audit:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Audit: get"},
+  "audit.integrity": {"method":"GET","path":"/api/audit/integrity","scope":"audit:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Audit: integrity"},
   "backups.accounts_create": {"method":"POST","path":"/api/backups/accounts/{username}","scope":"backups:write","effect":"write","idempotent":false,"roles":["root","reseller"],"summary":"Backups: accounts create"},
   "backups.accounts_get": {"method":"GET","path":"/api/backups/accounts/{username}","scope":"backups:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Backups: accounts get"},
   "backups.components_inventory": {"method":"POST","path":"/api/backups/components/{username}/inventory","scope":"backups:write","effect":"write","idempotent":false,"roles":["root","reseller"],"summary":"Backups: components inventory"},
@@ -524,9 +526,9 @@ export const serverOperations = {
   "ips.update": {"method":"PATCH","path":"/api/ips/{id}","scope":"ips:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Ips: update"},
   "ips.usage": {"method":"GET","path":"/api/ips/usage","scope":"ips:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Ips: usage"},
   "jobs.cancel": {"method":"POST","path":"/api/jobs/{id}/cancel","scope":"jobs:write","effect":"destructive","idempotent":false,"roles":["root"],"summary":"Stop a job where it can stop safely; it reports how it ended"},
-  "jobs.get": {"method":"GET","path":"/api/jobs","scope":"jobs:read","effect":"read","idempotent":true,"roles":["root"],"summary":"List the jobs, newest first"},
-  "jobs.get_item": {"method":"GET","path":"/api/jobs/{id}","scope":"jobs:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Follow a job's progress until it ends"},
-  "jobs.log_list": {"method":"GET","path":"/api/jobs/{id}/log","scope":"jobs:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Show a job's log"},
+  "jobs.get": {"method":"GET","path":"/api/jobs","scope":"jobs:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"List the jobs, newest first"},
+  "jobs.get_item": {"method":"GET","path":"/api/jobs/{id}","scope":"jobs:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Follow a job's progress until it ends"},
+  "jobs.log_list": {"method":"GET","path":"/api/jobs/{id}/log","scope":"jobs:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Show a job's log"},
   "lifecycle.cpanel_import": {"method":"POST","path":"/api/lifecycle/cpanel-import","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Lifecycle: cpanel import"},
   "lifecycle.transfer": {"method":"POST","path":"/api/lifecycle/transfer","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Lifecycle: transfer"},
   "mail.boxtrapper_get": {"method":"GET","path":"/api/mail/boxtrapper/{mailbox}","scope":"mail:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Mail: boxtrapper get"},
