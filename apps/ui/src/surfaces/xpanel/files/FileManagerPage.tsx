@@ -751,6 +751,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
             title: translate(locale, 'xpanelFiles.fileManager.archiveExtracted'),
             description: translate(locale, 'xpanelFiles.fileManager.entriesItemsBytes', { entries: formatNumber(res.entries, locale), bytes: formatBytes(res.bytes, locale) }),
             tone: 'ok',
+          })
         })
       } else if (modal.kind === 'share') {
         const baseHome = (accountHome || (username ? `/home/${username}` : '')).replace(/\/+$/, '')

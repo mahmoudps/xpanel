@@ -262,7 +262,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       setIssueOpen(false)
       // Only root reads server jobs: a reseller's list shows the certificate once it is installed.
       if (!isRoot) {
-        pushToast({ title: t('certificateRequest.started'), description: t('certificateRequest.startedBody'), tone: 'info' })
+        pushToast({ title: t('xwhmMail.sslCertificates.certificateRequested'), description: t('xwhmMail.sslCertificates.certificateRequestedBody'), tone: 'info' })
         return
       }
       await issueJob.follow(Promise.resolve(started))
