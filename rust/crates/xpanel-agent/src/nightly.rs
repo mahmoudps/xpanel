@@ -26,7 +26,6 @@ const NIGHTLY_HOUR: u8 = 2;
 const LEDGER: &str = "/var/lib/xpanel/svc/nightly.json";
 const CHECK_PATH: &str = "/var/lib/xpanel/svc/package-check.json";
 const RELEASE_ROOT: &str = "/opt/xpanel/current";
-const FILES_REPORTED: usize = 50;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct PackageCheck {
@@ -96,10 +95,8 @@ fn check_release(root: &Path) -> PackageCheck {
     for file in manifest.files {
         check.checked += 1;
         match file_digest(&root.join(&file.path)) {
-            None if check.missing.len() < FILES_REPORTED => check.missing.push(file.path),
-            Some(seen) if seen != file.sha256 && check.modified.len() < FILES_REPORTED => {
-                check.modified.push(file.path);
-            }
+            None => check.missing.push(file.path),
+            Some(seen) if seen != file.sha256 => check.modified.push(file.path),
             _ => {}
         }
     }
@@ -169,21 +166,25 @@ mod tests {
     use crate::crypto_util::sha256_hex;
 
     #[test]
-    fn the_release_check_names_changed_and_missing_files() {
+    fn the_release_check_names_every_changed_and_missing_file() {
         let dir = crate::test_dir::TestDir::new("package-check");
         assert_eq!(check_release(&dir).state, "unavailable");
         fs::write(dir.join("same"), "a").unwrap();
         fs::write(dir.join("edited"), "b").unwrap();
         let digest = sha256_hex(b"a");
-        let files = ["same", "edited", "gone"]
-            .map(|path| json!({ "path": path, "sha256": digest, "mode": 420 }));
+        let gone: Vec<String> = (0..60).map(|i| format!("gone-{i}")).collect();
+        let files: Vec<Value> = ["same", "edited"]
+            .into_iter()
+            .chain(gone.iter().map(String::as_str))
+            .map(|path| json!({ "path": path, "sha256": digest, "mode": 420 }))
+            .collect();
         let manifest = json!({ "version": "1.2.3", "files": files });
         fs::write(dir.join("release-manifest.json"), manifest.to_string()).unwrap();
         let check = check_release(&dir);
-        assert_eq!((check.state.as_str(), check.checked), ("modified", 3));
+        assert_eq!((check.state.as_str(), check.checked), ("modified", 62));
         assert_eq!(
             (check.modified, check.missing),
-            (vec!["edited".to_owned()], vec!["gone".to_owned()])
+            (vec!["edited".to_owned()], gone)
         );
     }
 }
