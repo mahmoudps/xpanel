@@ -11,6 +11,7 @@ import { useI18n } from '../../lib/i18n.tsx'
 import type { AccountHomePayload, LimitValue } from '../../surfaces/xpanel/general/shared.tsx'
 import { OVERVIEW_VIEW } from './catalog.ts'
 import { ToolsHome } from './ToolsHome.tsx'
+import { useColumnCount } from './tools.ts'
 
 const MIB = 1024 * 1024
 
@@ -96,9 +97,14 @@ function keepReserved(height: number): void {
   }
 }
 
+/** How long one column holds its tools back for the notices that stand above them. */
+const NOTICES_WAIT_MS = 3000
+
 /**
  * The account's tools home. Its panels report their content together once both reads have answered; until then the
  * height of the last visit is reserved. A later live update changes a panel, never the columns of the tools beside it.
+ * In one column the notices stand above the tools, which are drawn once it is known whether there are any; an account
+ * that does not answer in time gets its tools first and the notices under them.
  */
 export function AccountHome() {
   const { locale, t } = useI18n()
@@ -134,16 +140,47 @@ export function AccountHome() {
     if (reserved.state === 'read') keepReserved(reserved.height)
   }, [reserved])
 
+  const oneColumn = useColumnCount() === 1
+  const [noticesAt, setNoticesAt] = useState<'open' | 'above' | 'below'>('open')
+  if (noticesAt === 'open' && state !== 'reserved') setNoticesAt(state === 'read' ? 'above' : 'below')
+  useEffect(() => {
+    const timer = window.setTimeout(() => setNoticesAt(at => (at === 'open' ? 'below' : at)), NOTICES_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  const read = state === 'read' ? data : null
+  const notices = read && read.announcements.length > 0 ? <Notices items={read.announcements} /> : null
+  const above = oneColumn && noticesAt === 'above'
+
   return (
     <ToolsHome
       title={t('toolsGrid.homeTitle')}
-      aside={<AccountInfo data={state === 'read' ? data : null} plugins={plugins ?? []} error={error} onRetry={() => load()} />}
+      lead={above ? notices : null}
+      waiting={oneColumn && noticesAt === 'open'}
+      aside={<>{above ? null : notices}<AccountInfo data={read} plugins={plugins ?? []} error={error} onRetry={() => load()} /></>}
       asideHeight={reserved.height}
     />
   )
 }
 
-// The panels at the head of the last column: notices, General Information, Statistics, then the plugins.
+function Notices({ items }: { readonly items: AccountHomePayload['announcements'] }) {
+  const { locale, t } = useI18n()
+  return (
+    <section className="tg-panel" aria-labelledby="tg-info-notices">
+      <h2 id="tg-info-notices" className="tg-panel__title">{t('toolsGrid.info.notices')}</h2>
+      <ul className="tg-notices">
+        {items.map(item => (
+          <li key={item.id} className="tg-notice" data-severity={item.severity}>
+            <p className="tg-notice__title">{item.title[locale] || item.title.en}</p>
+            <p className="tg-notice__body">{item.body[locale] || item.body.en}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+// The panels at the head of the last column, under the notices: General Information, Statistics, then the plugins.
 function AccountInfo({ data, plugins, error, onRetry }: {
   readonly data: AccountHomePayload | null
   readonly plugins: readonly PluginLink[]
@@ -179,20 +216,6 @@ function AccountInfo({ data, plugins, error, onRetry }: {
 
   return (
     <>
-      {data && data.announcements.length > 0 ? (
-        <section className="tg-panel" aria-labelledby="tg-info-notices">
-          <h2 id="tg-info-notices" className="tg-panel__title">{t('toolsGrid.info.notices')}</h2>
-          <ul className="tg-notices">
-            {data.announcements.map(item => (
-              <li key={item.id} className="tg-notice" data-severity={item.severity}>
-                <p className="tg-notice__title">{item.title[locale] || item.title.en}</p>
-                <p className="tg-notice__body">{item.body[locale] || item.body.en}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-
       <section className="tg-panel" aria-labelledby="tg-info-general" aria-busy={!data}>
         <h2 id="tg-info-general" className="tg-panel__title">{t('toolsGrid.info.general')}</h2>
         <dl className="tg-facts tg-facts--account">
