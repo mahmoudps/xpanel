@@ -12805,46 +12805,14 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "application": {
-                      "properties": {
-                        "applied": {
-                          "type": "boolean"
-                        },
-                        "status": {
-                          "examples": [
-                            "saved_only"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "applied",
-                        "status"
-                      ],
-                      "type": "object"
-                    },
                     "capabilities": {
                       "properties": {
                         "canSave": {
                           "type": "boolean"
-                        },
-                        "mta": {
-                          "examples": [
-                            "unverified"
-                          ],
-                          "type": "string"
-                        },
-                        "sieve": {
-                          "examples": [
-                            "unverified"
-                          ],
-                          "type": "string"
                         }
                       },
                       "required": [
-                        "canSave",
-                        "mta",
-                        "sieve"
+                        "canSave"
                       ],
                       "type": "object"
                     },
@@ -12926,7 +12894,6 @@
                     }
                   },
                   "required": [
-                    "application",
                     "capabilities",
                     "context",
                     "effective",
@@ -13035,46 +13002,14 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "application": {
-                      "properties": {
-                        "applied": {
-                          "type": "boolean"
-                        },
-                        "status": {
-                          "examples": [
-                            "saved_only"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "applied",
-                        "status"
-                      ],
-                      "type": "object"
-                    },
                     "capabilities": {
                       "properties": {
                         "canSave": {
                           "type": "boolean"
-                        },
-                        "mta": {
-                          "examples": [
-                            "unverified"
-                          ],
-                          "type": "string"
-                        },
-                        "sieve": {
-                          "examples": [
-                            "unverified"
-                          ],
-                          "type": "string"
                         }
                       },
                       "required": [
-                        "canSave",
-                        "mta",
-                        "sieve"
+                        "canSave"
                       ],
                       "type": "object"
                     },
@@ -13156,7 +13091,6 @@
                     }
                   },
                   "required": [
-                    "application",
                     "capabilities",
                     "context",
                     "effective",

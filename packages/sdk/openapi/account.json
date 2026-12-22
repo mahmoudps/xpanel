@@ -5857,20 +5857,6 @@
                           "createdAt": {
                             "type": "string"
                           },
-                          "firewall": {
-                            "examples": [
-                              "unavailable",
-                              "verified"
-                            ],
-                            "type": "string"
-                          },
-                          "grants": {
-                            "examples": [
-                              "unavailable",
-                              "verified"
-                            ],
-                            "type": "string"
-                          },
                           "host": {
                             "type": "string"
                           }
@@ -5878,8 +5864,6 @@
                         "required": [
                           "comment",
                           "createdAt",
-                          "firewall",
-                          "grants",
                           "host"
                         ],
                         "type": "object"
@@ -6069,20 +6053,6 @@
                           "createdAt": {
                             "type": "string"
                           },
-                          "firewall": {
-                            "examples": [
-                              "unavailable",
-                              "verified"
-                            ],
-                            "type": "string"
-                          },
-                          "grants": {
-                            "examples": [
-                              "unavailable",
-                              "verified"
-                            ],
-                            "type": "string"
-                          },
                           "host": {
                             "type": "string"
                           }
@@ -6090,8 +6060,6 @@
                         "required": [
                           "comment",
                           "createdAt",
-                          "firewall",
-                          "grants",
                           "host"
                         ],
                         "type": "object"
@@ -7734,25 +7702,7 @@
                   "properties": {
                     "certificate": {
                       "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "issuer": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "names": {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
                         "notAfter": {
-                          "type": "string"
-                        },
-                        "notBefore": {
                           "type": "string"
                         },
                         "source": {
@@ -7760,37 +7710,17 @@
                         }
                       },
                       "required": [
-                        "id",
-                        "issuer",
-                        "names",
                         "notAfter",
-                        "notBefore",
                         "source"
                       ],
                       "type": [
                         "object",
                         "null"
                       ]
-                    },
-                    "covered": {
-                      "type": "boolean"
-                    },
-                    "domainId": {
-                      "type": "string"
-                    },
-                    "domainName": {
-                      "type": "string"
-                    },
-                    "forceHttps": {
-                      "type": "boolean"
                     }
                   },
                   "required": [
-                    "certificate",
-                    "covered",
-                    "domainId",
-                    "domainName",
-                    "forceHttps"
+                    "certificate"
                   ],
                   "type": "object"
                 }
@@ -19526,9 +19456,6 @@
                       },
                       "type": "array"
                     },
-                    "observedAt": {
-                      "type": "string"
-                    },
                     "state": {
                       "examples": [
                         "read",
@@ -19548,7 +19475,6 @@
                   },
                   "required": [
                     "folders",
-                    "observedAt",
                     "state",
                     "totalBytes",
                     "truncated"
@@ -19716,8 +19642,7 @@
                             "ioWriteBps": {},
                             "ioWriteIops": {},
                             "maxProcesses": {},
-                            "memoryMb": {},
-                            "phpWorkers": {}
+                            "memoryMb": {}
                           },
                           "required": [
                             "bandwidthMbMonth",
@@ -19728,8 +19653,7 @@
                             "ioWriteBps",
                             "ioWriteIops",
                             "maxProcesses",
-                            "memoryMb",
-                            "phpWorkers"
+                            "memoryMb"
                           ],
                           "type": "object"
                         }
@@ -21734,8 +21658,7 @@
                       },
                       "required": [
                         "canAdd",
-                        "canRemove",
-                        "reason"
+                        "canRemove"
                       ],
                       "type": "object"
                     },
@@ -21764,7 +21687,6 @@
                         }
                       },
                       "required": [
-                        "exists",
                         "revision"
                       ],
                       "type": "object"
@@ -21802,7 +21724,6 @@
                           "bits",
                           "comment",
                           "fingerprint",
-                          "hasOptions",
                           "line",
                           "type"
                         ],
@@ -21863,8 +21784,7 @@
                     "capabilities",
                     "capacity",
                     "file",
-                    "keys",
-                    "login"
+                    "keys"
                   ],
                   "type": "object"
                 }
@@ -22146,8 +22066,7 @@
                       },
                       "required": [
                         "canAdd",
-                        "canRemove",
-                        "reason"
+                        "canRemove"
                       ],
                       "type": "object"
                     },
@@ -22176,7 +22095,6 @@
                         }
                       },
                       "required": [
-                        "exists",
                         "revision"
                       ],
                       "type": "object"
@@ -22214,7 +22132,6 @@
                           "bits",
                           "comment",
                           "fingerprint",
-                          "hasOptions",
                           "line",
                           "type"
                         ],
@@ -22275,8 +22192,7 @@
                     "capabilities",
                     "capacity",
                     "file",
-                    "keys",
-                    "login"
+                    "keys"
                   ],
                   "type": "object"
                 }
@@ -29673,9 +29589,6 @@
                       "type": "array"
                     }
                   },
-                  "required": [
-                    "entries"
-                  ],
                   "type": "object"
                 }
               }
@@ -32557,9 +32470,6 @@
                           },
                           "type": "array"
                         },
-                        "revision": {
-                          "type": "string"
-                        },
                         "serial": {
                           "type": "number"
                         }
@@ -32569,7 +32479,6 @@
                         "id",
                         "name",
                         "records",
-                        "revision",
                         "serial"
                       ],
                       "type": "object"
@@ -38540,13 +38449,6 @@
                       "type": "string"
                     }
                   },
-                  "required": [
-                    "context",
-                    "domains",
-                    "limits",
-                    "removals",
-                    "revision"
-                  ],
                   "type": "object"
                 }
               }
