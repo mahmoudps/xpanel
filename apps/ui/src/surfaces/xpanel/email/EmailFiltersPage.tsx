@@ -1,5 +1,6 @@
 import {
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   Code2,
   FlaskConical,
@@ -372,7 +373,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
             {row.matchAll ? t('xpanelEmail.emailFilters.matchAll') : t('xpanelEmail.emailFilters.matchAny')}
             {' · '}
             {formatNumber(row.conditions.length, locale)} {t('xpanelEmail.emailFilters.conditions')}
-            {' → '}
+            <ArrowRight className="mx-1 inline size-3 rtl:-scale-x-100" aria-hidden="true" />
             {row.actions.map(a => (a.target ? `${a.type}: ${a.target}` : a.type)).join(', ')}
           </div>
         </div>
