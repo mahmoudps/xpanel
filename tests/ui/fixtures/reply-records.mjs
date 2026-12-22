@@ -231,6 +231,24 @@ const daemons = (_, { mode, now }) => ({
       observed: { unit: `xpanel-daemon-${name}.service`, loadState: 'loaded', activeState, restarts: 0, startedAt: activeState === 'active' ? time(now, 80) : null },
     })),
 })
+// The file of rust/crates/xpanel-agent/src/support_summary.rs, and the kinds of jobs that can fail.
+const parts = rows => rows.map(([id, text]) => ({ id, text }))
+const SUPPORT_FILE = {
+  id: '7d1f0c5a9b3e2468',
+  sections: parts([
+    ['release', 'Installed panel release, operating system and uptime'], ['services', 'System services and their state'], ['resources', 'Load, memory and disk use'],
+    ['generation', 'Active configuration generation'], ['drift', 'Number of managed files that differ from it, by reason'], ['failedJobs', 'Last failed jobs with their redacted error'],
+  ]),
+  excluded: parts([
+    ['secrets', 'Tokens, private keys, password hashes'], ['accounts', 'Account, domain, mailbox and database records'], ['configuration', 'Configuration files and their paths'],
+  ]),
+}
+const FAILED_JOBS = [
+  ['backup.account', 'The destination refused the connection'], ['ssl.issue', 'The domain does not point to this server'], ['restore.cpanel-import', 'The archive ends early'],
+  ['system.updates.apply', 'Another package manager is running'], ['web_stack.apply', 'The new configuration did not pass its test'], ['ssl.autossl.run', 'The certificate authority did not answer in time'],
+  ['packages.install', 'The package is not in any enabled source'], ['mail.maintenance.resync', 'The mailbox is locked by another task'], ['php.pear', 'The extension needs a compiler'], ['server.swap', 'The disk has too little room'],
+]
+
 const RULES = [
   { kind: 'port', protocol: 'tcp', port: '22', source: '203.0.113.0/24', action: 'allow', comment: 'SSH from the office' }, { kind: 'port', protocol: 'tcp', port: '80,443', source: null, action: 'allow', comment: 'Web' },
   { kind: 'port', protocol: 'tcp', port: '25,465,587', source: null, action: 'allow', comment: 'Mail' }, { kind: 'ip', protocol: null, port: null, source: '198.51.100.24', action: 'deny', comment: 'Repeated scans' },
@@ -249,7 +267,33 @@ const themes = (reply, { now, mode }) => ({
     : { id, builtIn, base: 'standard', name: id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' '), version: `1.${i}.0`, sha256: 'c4'.repeat(32), state: 'installed', installedAt: time(now, i * 40), installedBy: 'root' })),
 })
 
+const MAILBOX = 'lina.haddad@northwind.example'
+const MAIL_FOLDERS = [['INBOX', 1284, 37], ['Drafts', 3, 0], ['Sent', 912, 0], ['Junk', 46, 12], ['Trash', 88, 0], ['Archive', 5210, 0], ['Clients', 210, 4], ['Clients/Olive Press', 64, 0], ['Invoices 2026', 148, 1]]
+const mailFolders = mode => MAIL_FOLDERS.slice(0, { long: 9, short: 6, empty: 1 }[mode])
+const SYSTEM_FOLDERS = 6
+const folderList = (_, { mode, now }) => ({
+  mailbox: MAILBOX, observedAt: time(now, 0), subscriptionsObserved: true, statusComplete: true,
+  folders: mailFolders(mode).map(([folder, messages, unseen], i) => ({
+    folder, name: folder, nameDecoded: true, leaf: folder.split('/').at(-1), parent: folder.includes('/') ? folder.split('/')[0] : null, depth: folder.split('/').length - 1, delimiter: '/', specialUse: null,
+    system: i < SYSTEM_FOLDERS, selectable: true, subscribed: i !== 8, children: folder === 'Clients' ? 1 : 0, messages, unseen,
+  })),
+})
+const mailUsage = (_, { mode, now }) => ({
+  mailbox: MAILBOX, observedAt: time(now, 0), omittedFolders: 0, trash: 'Trash', capabilities: { move: true, quota: true, statusSize: true, uidPlus: true },
+  quota: { state: 'read', root: 'User quota', usedBytes: 1.26 * GIB, limitBytes: 2 * GIB, messages: null },
+  folders: mailFolders(mode).map(([folder, messages, unseen]) => ({
+    folder, name: folder, specialUse: ['Drafts', 'Sent', 'Junk', 'Trash', 'Archive'].includes(folder) ? `\\${folder}` : null, messages, unseen, size: { state: 'measured', bytes: messages * 62_000, method: 'status-size' },
+  })),
+})
+const mailServers = () => ({
+  incoming: [{ protocol: 'IMAP', port: 993, security: 'implicit-tls' }, { protocol: 'IMAP', port: 143, security: 'starttls' }],
+  outgoing: [{ protocol: 'SMTP', port: 465, security: 'implicit-tls' }, { protocol: 'SMTP', port: 587, security: 'starttls' }],
+})
+
 const RECORDS = [
+  ['GET', /^\/api\/webmail\/folders$/, folderList],
+  ['GET', /^\/api\/webmail\/disk-usage$/, mailUsage],
+  ['GET', /^\/api\/webmail\/connect-devices$/, mailServers],
   ['GET', /^\/api\/server\/server-observation\/network$/, network],
   ['GET', /^\/api\/server\/server-observation\/timers$/, timers],
   ['GET', /^\/api\/server\/host-tools\/watchdog$/, watchdog],
@@ -271,10 +315,12 @@ const RECORDS = [
     certificates: [], disk: ROOT, disks: DISKS, inodes: INODES, homeOnRoot: true, load: LOAD, memory: MEMORY,
     identity: { ...reply.identity, ...HOST, model: PROCESSOR, engine: 'nginx' },
   })],
-  ['GET', /^\/api\/server\/support$/, reply => ({
-    contact: { state: 'configured', email: 'support@example.com', url: 'https://support.example.com' },
+  ['GET', /^\/api\/server\/support$/, (reply, { mode, now }) => ({
+    contact: { state: 'configured', email: 'support@example.com', url: 'https://support.example.com' }, manifest: SUPPORT_FILE,
     summary: {
-      ...reply.summary, os: { family: 'debian', id: 'ubuntu', prettyName: HOST.system, versionId: '26.04' }, uptimeSeconds: HOST.uptimeSeconds,
+      ...reply.summary, release: '0.10.0', drift: { state: 'read', count: mode === 'empty' ? 0 : 2 }, generation: { state: 'read', id: 41, activatedAt: time(now, 30) },
+      failedJobs: { state: 'read', items: FAILED_JOBS.slice(0, { long: 10, short: 2, empty: 0 }[mode]).map(([kind, error], i) => ({ id: `job-${i}`, kind, error, failedAt: time(now, 5 + i * 19), referenceCode: `XP-${4120 + i}` })) },
+      os: { family: 'debian', id: 'ubuntu', prettyName: HOST.system, versionId: '26.04' }, uptimeSeconds: HOST.uptimeSeconds,
       services: { state: 'read', items: SERVICES },
     },
   })],
