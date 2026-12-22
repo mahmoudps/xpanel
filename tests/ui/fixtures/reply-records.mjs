@@ -1,5 +1,5 @@
-// The parts of a reply that reply_bodies.json cannot describe: a field it leaves open, and what the machine under the
-// fixture lacks. Each value has the shape the server sends (rust/crates/xpanel-api, xpanel-agent).
+// The parts of a reply that reply_bodies.json cannot describe: a field it leaves open, and the server of the pictures,
+// which is never the machine under the fixture. Each value has the shape the server sends (rust/crates/xpanel-api, xpanel-agent).
 const HOUR = 3600_000
 const time = (now, hours) => new Date(now - hours * HOUR).toISOString()
 const amount = { long: 40, short: 2, empty: 0 }
@@ -15,10 +15,31 @@ const SERVICES = [
   service('pdns', 'PowerDNS', 'pdns.service'), service('opendkim', 'OpenDKIM', 'opendkim.service'), service('xpanel-api', 'xpanel-api', 'xpanel-api.service'),
   service('xpanel-agent', 'xpanel-agent', 'xpanel-agent.service'), service('cron', 'cron', 'cron.service'), service('ssh', 'ssh', 'ssh.service'),
 ]
+const GIB = 2 ** 30
 const LOAD = { load1: 2.41, load5: 2.18, load15: 1.96 }
+const HOST = { hostname: 'server1.example.com', panelDomain: 'server1.example.com', system: 'Ubuntu 26.04 LTS', kernel: '7.0.0-31-generic', cores: 8, uptimeSeconds: 1_468_000 }
+const PROCESSOR = 'AMD EPYC 4344P 8-Core Processor'
+const MEMORY = { totalBytes: 32 * GIB, availableBytes: 18.6 * GIB }
+const disk = (filesystem, mount, total, used) => ({
+  filesystem, mount, type: 'ext4', totalBytes: total * GIB, usedBytes: used * GIB, availableBytes: (total - used) * 0.95 * GIB,
+  inodes: { total: total * 65_536, used: used * 11_000, free: total * 65_536 - used * 11_000 },
+})
+const DISKS = [disk('/dev/md2', '/', 440, 196), disk('/dev/md3', '/backup', 880, 512), disk('/dev/md1', '/boot', 1, 0.3)]
+const [ROOT] = DISKS
+const INODES = { filesystem: ROOT.filesystem, mount: '/', total: ROOT.inodes.total, used: ROOT.inodes.used }
+const share = (used, total) => Math.round(used / total * 1000) / 10
 const HEALTH = {
+  memory: { state: 'ok', reason: 'memory_ok', facts: { availableBytes: MEMORY.availableBytes, totalBytes: MEMORY.totalBytes, availablePercent: share(MEMORY.availableBytes, MEMORY.totalBytes) } },
+  'disk-space': {
+    state: 'ok', reason: 'filesystems_ok', facts: { graded: DISKS.length, skipped: 4 },
+    items: DISKS.map(item => ({ name: item.mount, state: 'ok', reason: 'space_ok', facts: { device: item.filesystem, type: item.type, usedBytes: item.usedBytes, availableBytes: item.availableBytes, usedPercent: share(item.usedBytes, item.usedBytes + item.availableBytes) } })),
+  },
+  'disk-inodes': {
+    state: 'ok', reason: 'filesystems_ok', facts: { graded: DISKS.length, dynamic: 0 },
+    items: DISKS.map(item => ({ name: item.mount, state: 'ok', reason: 'inodes_ok', facts: { device: item.filesystem, used: item.inodes.used, total: item.inodes.total, usedPercent: share(item.inodes.used, item.inodes.total) } })),
+  },
   load: { state: 'ok', reason: 'load_ok', facts: { ...LOAD, processors: 8, perProcessor: 0.27 } },
-  swap: { state: 'ok', reason: 'swap_ok', facts: { usedBytes: 2 ** 28, totalBytes: 2 ** 32, usedPercent: 6.3 } },
+  swap: { state: 'ok', reason: 'swap_ok', facts: { usedBytes: GIB / 4, totalBytes: 4 * GIB, usedPercent: 6.3 } },
   services: {
     state: 'problem', reason: 'services_failed', facts: { total: 15, active: 13, failed: 1, inactive: 0, unused: 0, notInstalled: 1, unchecked: 0 },
     items: [{ name: 'pure-ftpd', state: 'problem', reason: 'service_failed', facts: { unit: 'pure-ftpd.service' } }],
@@ -26,7 +47,7 @@ const HEALTH = {
   reboot: { state: 'warning', reason: 'reboot_required', facts: {} },
 }
 function serverHealth(reply) {
-  const checks = reply.checks.map(check => ({ ...check, ...HEALTH[check.id] }))
+  const checks = reply.checks.map(({ items, ...check }) => ({ ...check, ...(HEALTH[check.id] ?? { items }) }))
   const counts = Object.fromEntries(['ok', 'warning', 'problem', 'unavailable'].map(state => [state, checks.filter(check => check.state === state).length]))
   return { checks, counts, host: 'read' }
 }
@@ -46,7 +67,7 @@ function accountHome(reply, { mode }) {
       ...reply.announcements[i], severity, title: { en: title, ar: titleAr }, body: { en: body, ar: bodyAr },
     })),
     plan: { ...reply.plan, name: 'Business 10 GB', caps: { ...reply.plan.caps, mailboxes: room('mailboxes'), ftpAccounts: room('ftpAccounts'), databases: room('databases') } },
-    usage: reply.usage && { ...reply.usage, diskBytes: 4.3 * 2 ** 30, processCount: 14, bandwidthMonth: { ...reply.usage.bandwidthMonth, totalBytes: 131 * 2 ** 30, limitBytes: 480 * 2 ** 30, limited: false, usedPercent: 27.3 } },
+    usage: reply.usage && { ...reply.usage, diskBytes: 4.3 * GIB, processCount: 14, bandwidthMonth: { ...reply.usage.bandwidthMonth, totalBytes: 131 * GIB, limitBytes: 480 * GIB, limited: false, usedPercent: 27.3 } },
   }
 }
 
@@ -160,7 +181,7 @@ function enhancements(reply) {
 }
 // The variables and counters of rust/crates/xpanel-agent/src/db_tuning.rs, and the Postfix parameters of mail_server.rs.
 const VARIABLES = {
-  innodb_buffer_pool_size: 2 ** 32, max_connections: 300, tmp_table_size: 2 ** 26, max_heap_table_size: 2 ** 26, table_open_cache: 4000,
+  innodb_buffer_pool_size: 4 * GIB, max_connections: 300, tmp_table_size: 2 ** 26, max_heap_table_size: 2 ** 26, table_open_cache: 4000,
   thread_cache_size: 64, slow_query_log: 'ON', long_query_time: 2,
 }
 const COUNTERS = {
@@ -185,10 +206,25 @@ const RECORDS = [
   ['GET', /^\/api\/server\/account-enhancements$/, enhancements],
   ['GET', /^\/api\/server\/databases\/tuning$/, databaseTuning],
   ['GET', /^\/api\/server\/mail-server\/outbound$/, outbound],
-  ['GET', /^\/api\/server\/info$/, () => ({ certificates: [] })],
-  ['GET', /^\/api\/server\/support$/, () => ({ contact: { state: 'configured', email: 'support@example.com', url: 'https://support.example.com' } })],
+  ['GET', /^\/api\/server\/info$/, reply => ({
+    certificates: [], disk: ROOT, disks: DISKS, inodes: INODES, homeOnRoot: true, load: LOAD, memory: MEMORY,
+    identity: { ...reply.identity, ...HOST, model: PROCESSOR, engine: 'nginx' },
+  })],
+  ['GET', /^\/api\/server\/support$/, reply => ({
+    contact: { state: 'configured', email: 'support@example.com', url: 'https://support.example.com' },
+    summary: {
+      ...reply.summary, os: { family: 'debian', id: 'ubuntu', prettyName: HOST.system, versionId: '26.04' }, uptimeSeconds: HOST.uptimeSeconds,
+      services: { state: 'read', items: SERVICES },
+    },
+  })],
+  ['GET', /^\/api\/server\/services$/, () => ({ services: SERVICES })],
+  ['GET', /^\/api\/server\/monitoring\/traffic$/, reply => ({
+    interfaces: { ...reply.interfaces, skipped: 1, items: ['eth0', 'eth1', 'wg0'].map((name, i) => ({ name, state: 'read', receivedBps: 6_400_000 / 8 ** i, sentBps: 2_900_000 / 8 ** i })) },
+  })],
+  ['GET', /^\/api\/server\/monitoring\/disk$/, reply => ({ filesystems: { ...reply.filesystems, items: DISKS } })],
   ['GET', /^\/api\/server\/overview$/, reply => ({
-    hostname: 'server1.example.com', services: SERVICES, hostSample: reply.hostSample && { ...reply.hostSample, ...LOAD, hostname: 'server1.example.com' },
+    hostname: HOST.hostname, panelHostname: HOST.panelDomain, services: SERVICES,
+    hostSample: reply.hostSample && { ...reply.hostSample, ...LOAD, ...HOST, cpuModel: PROCESSOR, engine: 'nginx', disk: ROOT, inodes: { ...INODES, homeOnRoot: true }, memory: MEMORY },
   })],
   ['GET', /^\/api\/server\/server-health$/, serverHealth],
   ['GET', /^\/api\/account\/home$/, accountHome],

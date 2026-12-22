@@ -57,7 +57,7 @@ const BOUNDED = {
 // Replies whose lists the server itself keeps short.
 const SHORT_LISTS = [[/plugin/, 5], [/\/server\/support$/, 10], [/\/mail-log\/monitor/, 10]]
 // Real answers that name what else runs on this machine and change from run to run: the audit uses generated ones.
-const OF_THIS_MACHINE = /^\/api\/server\/(?:software\/|software-center$|updates\/|application-projects$|site-software|composer$|php\/)/
+const OF_THIS_MACHINE = /^\/api\/server\/(?:software\/|software-center$|updates\/|application-projects$|site-software|composer$|php\/|info$|support$|services|service-manager$|monitoring\/|server-observation\/|server-limits$|host-tools\/|tuning$)/
 const EXCEPTIONAL_LIST = /^(problems|issues|conflicts|warnings|errors|failures|missing|refus|blockers|gaps|duplicates|orphan|unsecured|unmapped|pending|locked|expected|removed|removals|announcements|skipped|disabledFeatures|disabledPages)/
 const EXCEPTIONAL = /^(error|failure|failed|refus|reason|expiryReason|delayReason|problem|conflict$|issue$|warning|suspend|trash|purge|delet|revok|cancel|locked|blocked|lastError|syncError|stop|rollback|impersonation|handoff|movingTo|migration|brokenAt|nextCursor|recovery)/
 const FALSE = /(suspend|truncat|pending|stale|dirty|locked?$|invalid|verificationRequired|stateChanged|cancelRequested|recoveryRequired|held|skip|offline|required|trashed|blocked|paused|broken|partial|unread|flagged|expired|exceeded|over[A-Z]|failing|critical|readOnly|anonymous|wildcard|gated|refuse|drift|replaceInvalid|matchesSent|receiptCandidate|readReceipt|development|dryRun|limited|possible|remove|needs|deny|disable)/i
@@ -65,7 +65,7 @@ const HEALTHY = ['active', 'ok', 'read', 'ready', 'applied', 'saved', 'available
   'connected', 'healthy', 'match', 'clean', 'complete', 'configured', 'wired', 'linked', 'succeeded', 'sent', 'executed',
   'verified', 'parsed', 'current', 'published', 'signed', 'subscribed', 'set', 'enrolled', 'qualified', 'live', 'updated',
   'On', 'on', 'info', 'monitoring', 'automatic', 'account', 'primary', 'fpm', 'mariadb', 'manual']
-const UNHEALTHY = /unavail|missing|fail|error|drift|not[-_ ]|unknown|unverified|absent|invalid|disabled|denied|refused|reject|down|expired|critical|damaged|suspended|cancel|unconfigured|incomplete|attention|other-/i
+const UNHEALTHY = /unavail|missing|fail|error|drift|not[-_ ]|unknown|unverified|absent|invalid|disabled|denied|refused|reject|down|expired|critical|damaged|suspended|cancel|unconfigured|incomplete|attention|reset|other-/i
 const PROGRESS = /^(running|queued|pending|terminating)$/
 
 const WORDS = ['northwind', 'olive-press', 'blue-harbor', 'cedar-clinic', 'summit-travel', 'lumen-studio', 'granite-works',

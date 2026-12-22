@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
@@ -6,6 +6,7 @@ import { Bdi, IsolatedText } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { EmptyState } from './EmptyState.tsx'
 import { Pagination } from './Pagination.tsx'
+import { SearchField } from './SearchField.tsx'
 
 export type SortDirection = 'asc' | 'desc'
 
@@ -18,6 +19,13 @@ export interface DataTableColumn<T> {
   readonly numeric?: boolean
   readonly mobileRole?: 'primary' | 'secondary' | 'metric' | 'actions'
   readonly className?: string
+}
+
+/** The place of one action in the last column of a table: it stands at the same edge in every row. */
+export interface RowAction<T> {
+  readonly id: string
+  /** The button of this row, or nothing. Actions that take turns, such as Start and Stop, share one place. */
+  readonly action: (row: T) => ReactNode
 }
 
 export interface DataTableBulkAction<T> {
@@ -41,6 +49,8 @@ export interface DataTableProps<T> {
   /** Present when the server pages the list. The columns then do not sort: only the server sees every row. */
   readonly serverPage?: DataTableServerPage
   readonly columns: readonly DataTableColumn<T>[]
+  /** The main action first, then the others with a text, then the icons, and what removes the row last. */
+  readonly rowActions?: readonly RowAction<T>[]
   readonly getRowId: (row: T) => string
   readonly getRowLabel?: (row: T) => string
   readonly selectable?: boolean
@@ -71,6 +81,7 @@ export function DataTable<T>({
   rows,
   serverPage,
   columns,
+  rowActions = [],
   getRowId,
   getRowLabel,
   selectable = false,
@@ -267,40 +278,14 @@ export function DataTable<T>({
       {hasToolbar && (
         <div className="ds-table-toolbar ds-table-filters">
           {showSearch && (
-            <div className="relative flex-auto basis-48 min-w-0 max-w-sm">
-              <Search
-                className="pointer-events-none absolute inset-s-3 top-1/2 -translate-y-1/2 size-4 text-muted"
-                aria-hidden="true"
-              />
-              <input
-                ref={search}
-                type="search"
-                autoComplete="off"
-                aria-controls={tableId}
-                value={query}
-                onChange={e => changeQuery(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Escape' && query && !e.nativeEvent.isComposing) {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    clearSearch()
-                  }
-                }}
-                placeholder={searchPlaceholder ?? t('table.searchPlaceholder')}
-                aria-label={searchPlaceholder ?? t('table.searchPlaceholder')}
-                className="ds-input ds-input--search"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={clearSearch}
-                  aria-label={`${t('common.clear')} — ${searchPlaceholder ?? t('table.searchPlaceholder')}`}
-                  className="absolute inset-e-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-control text-muted hover:text-text cursor-pointer"
-                >
-                  <X className="size-3.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
+            <SearchField
+              ref={search}
+              value={query}
+              onChange={changeQuery}
+              onClear={clearSearch}
+              placeholder={searchPlaceholder ?? t('table.searchPlaceholder')}
+              controls={tableId}
+            />
           )}
           {toolbarExtra && <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">{toolbarExtra}</div>}
         </div>
@@ -442,12 +427,13 @@ export function DataTable<T>({
                   </th>
                 )
               })}
+              {rowActions.length > 0 && <th scope="col" colSpan={rowActions.length}>{t('common.actions')}</th>}
             </tr>
           </thead>
           <tbody>
             {pagedRows.length === 0 ? (
               <tr>
-                <td colSpan={columns.length + (selectable ? 1 : 0)}>
+                <td colSpan={columns.length + rowActions.length + (selectable ? 1 : 0)}>
                   {query.trim() ? (
                     <EmptyState
                       title={t('states.noResultsTitle')}
@@ -511,6 +497,11 @@ export function DataTable<T>({
                         </td>
                       )
                     })}
+                    {rowActions.length > 0 && (
+                      <td data-cell="actions" colSpan={rowActions.length} className="ds-row-actions">
+                        {rowActions.map(place => <div key={place.id} data-action={place.id}>{place.action(row)}</div>)}
+                      </td>
+                    )}
                   </tr>
                 )
               })
