@@ -728,7 +728,7 @@ fn scan_ui_asset_for_leaks(rel_path: &str, bytes: &[u8]) -> Result<()> {
     let text = String::from_utf8_lossy(bytes);
     if text.contains("XPANEL_SERVER_SECRET=")
         || text.contains("XPANEL_AGENT_TOKEN=")
-        || text.contains("BEGIN PRIVATE KEY")
+        || holds_private_key(&text)
     {
         return Err(LifecycleError::prerequisite(
             "SECRET_LEAK_DETECTED",
@@ -736,6 +736,26 @@ fn scan_ui_asset_for_leaks(rel_path: &str, bytes: &[u8]) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// A private key in PEM form: a `-----BEGIN … PRIVATE KEY-----` marker with 40 or more characters,
+/// whatever they are, before the next `-----` or the end of the text. A hint that only names the
+/// markers has a word or two there; an Ed25519 body, an encrypted key's headers or an escaped
+/// string all reach 40.
+fn holds_private_key(text: &str) -> bool {
+    text.match_indices("-----BEGIN ").any(|(at, marker)| {
+        let line = &text[at + marker.len()..];
+        let Some(end) = line.find("-----") else {
+            return false;
+        };
+        let body = &line[end + 5..];
+        line[..end].ends_with("PRIVATE KEY")
+            && body[..body.find("-----").unwrap_or(body.len())]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .count()
+                >= 40
+    })
 }
 
 fn collect_tree_files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -3329,5 +3349,68 @@ pub fn run_release_command(args: &[String]) -> Result<Value> {
             "UNKNOWN_COMMAND",
             format!("unknown release subcommand: {other}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scan_ui_asset_for_leaks;
+
+    const ASSET: &str = "apps/ui/dist/assets/en.js";
+
+    fn leak(rel_path: &str, text: &str) -> Option<String> {
+        scan_ui_asset_for_leaks(rel_path, text.as_bytes())
+            .err()
+            .map(|e| e.code().to_owned())
+    }
+
+    #[test]
+    fn a_paste_hint_naming_the_key_markers_is_not_a_leak() {
+        let english = r#"{privateKeyPem:"Paste the whole private key, from -----BEGIN PRIVATE KEY----- to -----END PRIVATE KEY-----, and nothing else."}"#;
+        let arabic = r#"{privateKeyPem:"الصق المفتاح الخاص كاملًا من -----BEGIN PRIVATE KEY----- إلى -----END PRIVATE KEY----- دون أي نص آخر."}"#;
+        assert_eq!(leak(ASSET, english), None);
+        assert_eq!(leak(ASSET, arabic), None);
+    }
+
+    #[test]
+    fn a_private_key_block_in_a_ui_asset_is_a_leak_whatever_its_body() {
+        // Made-up bodies, no real key: the shapes and lengths real ones have.
+        let body = "QUJD".repeat(16);
+        let raw =
+            format!("-----BEGIN PRIVATE KEY-----\n{body}\n{body}\n-----END PRIVATE KEY-----\n");
+        let escaped = format!(
+            r#"k:"-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----""#
+        );
+        // An Ed25519 key in PKCS#8: exactly 64 characters, some of them `+` and `/`.
+        let ed25519 = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            "Ab+/".repeat(16)
+        );
+        let headers = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0011223344556677\n\nAAAA";
+        let encrypted =
+            format!("-----BEGIN EC PRIVATE KEY-----\n{headers}\n-----END EC PRIVATE KEY-----\n");
+        let unterminated = format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{body}");
+        for text in [
+            raw.as_str(),
+            escaped.as_str(),
+            ed25519.as_str(),
+            encrypted.as_str(),
+            unterminated.as_str(),
+        ] {
+            assert_eq!(
+                leak(ASSET, text).as_deref(),
+                Some("SECRET_LEAK_DETECTED"),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            leak("apps/ui/src/en.js", &raw),
+            None,
+            "only the built assets are scanned"
+        );
+        assert_eq!(
+            leak(ASSET, "a=\"XPANEL_AGENT_TOKEN=x\"").as_deref(),
+            Some("SECRET_LEAK_DETECTED")
+        );
     }
 }
