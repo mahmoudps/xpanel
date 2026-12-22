@@ -180,7 +180,7 @@ export function DynamicDnsSection() {
     },
     {
       id: 'delete',
-      action: row => <Button size="sm" variant="danger" iconOnly aria-label={`${t('common.delete')} ${row.hostname}`} onClick={() => setRemoving(row)}><Trash2 className="size-4" aria-hidden="true" /></Button>,
+      action: row => <Button size="sm" variant="ghost" iconOnly aria-label={`${t('common.delete')} ${row.hostname}`} onClick={() => setRemoving(row)}><Trash2 className="size-4 text-bad" aria-hidden="true" /></Button>,
     },
   ]
 
