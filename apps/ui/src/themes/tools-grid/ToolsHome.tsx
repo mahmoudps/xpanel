@@ -187,7 +187,8 @@ export function ToolsHome({ title, aside, asideHeight = 0, lead, waiting = false
   }
 
   const noMatches = visible.length === 0 ? <p className="tg-empty">{t('toolsGrid.noMatches', { query: query.trim() })}</p> : null
-  const placeholder = <div className="tg-groups__column">{visible.map(group => <Skeleton key={group.id} heightClass="h-[50px]" />)}</div>
+  // As tall as the window, so the footer is not on screen when the tools push it down.
+  const placeholder = <div className="tg-groups__column min-h-dvh">{visible.map(group => <Skeleton key={group.id} heightClass="h-[50px]" />)}</div>
   const asidePanels = aside ? <div className="tg-home__aside">{aside}</div> : null
 
   return (

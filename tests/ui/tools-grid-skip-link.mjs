@@ -47,7 +47,7 @@ async function checkNavigation(browser, surface, language, theme) {
   const context = await browser.newContext({ offline: true, serviceWorkers: 'block', colorScheme: theme })
   // The account's data comes after the tools are on screen, as it does over a slow connection.
   let sendAccount
-  const accountDue = new Promise(done => { sendAccount = done })
+  let accountDue
   try {
     await context.addInitScript(() => {
       window.layoutShift = 0
@@ -75,17 +75,21 @@ async function checkNavigation(browser, surface, language, theme) {
     page.on('console', message => {
       if (message.type() === 'error') errors.push(message.text())
     })
-    await page.goto(origin + home)
-    await page.locator('.tg-home__head').waitFor({ state: 'attached', timeout: 5000 })
-    await page.evaluate(() => document.fonts.ready)
     const painted = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
-    await painted()
-    sendAccount()
-    if (surface === 'xpanel') await expect(page.locator('.tg-fact bdi').first()).toBeVisible()
-    await painted()
-    const shift = await page.evaluate(() => window.layoutShift)
-    console.log(surface, language, theme, 'layout shift', shift.toFixed(3))
-    assert.ok(shift < 0.05, `${surface} ${language}: the tools home moved by ${shift.toFixed(3)} while it loaded`)
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 720 }]) {
+      accountDue = new Promise(done => { sendAccount = done })
+      await page.setViewportSize(viewport)
+      await page.goto(origin + home)
+      await page.locator('.tg-home__head').waitFor({ state: 'attached', timeout: 5000 })
+      await page.evaluate(() => document.fonts.ready)
+      await painted()
+      sendAccount()
+      if (surface === 'xpanel') await expect(page.locator('.tg-fact bdi').first()).toBeVisible()
+      await painted()
+      const shift = await page.evaluate(() => window.layoutShift)
+      console.log(surface, language, theme, viewport.width, 'layout shift', shift.toFixed(3))
+      assert.ok(shift < 0.05, `${surface} ${language}: the tools home moved by ${shift.toFixed(3)} at ${viewport.width} pixels while it loaded`)
+    }
     await expect(page.locator('html')).toHaveAttribute('dir', language === 'ar' ? 'rtl' : 'ltr')
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     await expect(page.locator('.tg-brand')).toHaveAccessibleName(responses['/api/auth/context'].branding.productName)
