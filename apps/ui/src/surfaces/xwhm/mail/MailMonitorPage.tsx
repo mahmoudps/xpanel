@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  CutNotice,
   Button,
   Card,
   CardBody,
@@ -31,7 +32,6 @@ import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import { reasonLabel } from '../../../lib/state-labels.ts';
 import {
-  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -409,7 +409,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                 detail={formatTimestamp(monitor.observedAt, locale)}
               />
             )}
-            {monitor?.lineLimitReached && <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.shared.olderLogLinesNotRead')} />}
+            {monitor?.lineLimitReached && <CutNotice />}
             {/* The window scopes every tab, so it sits on the header's status line. */}
             <Select
               ariaLabel={translate(locale, 'xwhmMail.common.timeWindow')}
@@ -560,7 +560,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                   getRowId={(r) => `${r.user}:${r.domain}`}
                   searchable
                   searchPlaceholder={translate(locale, 'xwhmMail.mailMonitor.searchSenderDomain')}
-                  toolbarExtra={relayers && relayers.omitted > 0 && <CutNotice shown={relayers.rows.length} locale={locale} />}
+                  toolbarExtra={relayers && relayers.omitted > 0 && <CutNotice shown={relayers.rows.length} />}
                   emptyTitle={translate(locale, 'xwhmMail.mailMonitor.noRelayerActivity')}
                   emptyDescription={translate(locale, 'xwhmMail.mailMonitor.noOutboundRelaysMatchedSelected')}
                 />
@@ -576,7 +576,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                   getRowId={(r) => r.domain}
                   searchable
                   searchPlaceholder={translate(locale, 'xwhmMail.common.searchDomainAccount')}
-                  toolbarExtra={sentSummary && sentSummary.omitted > 0 && <CutNotice shown={sentSummary.rows.length} locale={locale} />}
+                  toolbarExtra={sentSummary && sentSummary.omitted > 0 && <CutNotice shown={sentSummary.rows.length} />}
                   emptyTitle={translate(locale, 'xwhmMail.mailMonitor.noDomainSendTotals')}
                   emptyDescription={translate(locale, 'xwhmMail.mailMonitor.noSentMessagesGroupedDomain')}
                 />

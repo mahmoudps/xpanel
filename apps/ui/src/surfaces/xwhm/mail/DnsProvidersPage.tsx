@@ -1,6 +1,7 @@
 import { Cloud, Link2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi, DateCell } from '../../../components/Bdi.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -22,7 +23,6 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -463,7 +463,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
                 getRowId={r => `${r.name}-${r.type}`}
                 getRowLabel={r => `${r.name} ${r.type}`}
                 searchable
-                toolbarExtra={zoneDetail.truncated && <CutNotice shown={zoneDetail.records.length} locale={locale} />}
+                toolbarExtra={zoneDetail.truncated && <CutNotice shown={zoneDetail.records.length} />}
                 columns={[
                   { id: 'name', header: translate(locale, 'xwhmMail.common.name'), cell: r => <Bdi className="font-mono text-[13px]">{r.name}</Bdi>, mobileRole: 'primary' },
                   { id: 'type', header: translate(locale, 'xwhmMail.common.type'), cell: r => <StatusBadge tone="neutral" label={r.type} />, mobileRole: 'secondary' },

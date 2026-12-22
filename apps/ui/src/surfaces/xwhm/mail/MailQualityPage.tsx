@@ -1,6 +1,7 @@
 import { ShieldCheck } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  CutNotice,
   Button,
   Card,
   CardBody,
@@ -27,7 +28,6 @@ import { formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import { checkDomains, checksToast, type QualityCheckOutcome, type QualityDomainResult } from './bulk.ts';
 import {
-  CutNotice,
   Textarea,
   buildBreadcrumbs,
   extractErrorMessage,
@@ -364,7 +364,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                   searchMatcher={(r, q) =>
                     r.domain.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
                   }
-                  toolbarExtra={quality?.truncated && <CutNotice shown={quality.domains.length} locale={locale} />}
+                  toolbarExtra={quality?.truncated && <CutNotice shown={quality.domains.length} />}
                   bulkActions={[
                     {
                       id: 'check-selected',

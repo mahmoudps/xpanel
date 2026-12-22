@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import {
+  CutNotice,
   Button,
   Card,
   CardBody,
@@ -31,7 +32,6 @@ import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { isEmail } from '../../../lib/form-rules.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
-  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -327,8 +327,8 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                           { value: 'queued', label: translate(locale, 'xwhmMail.deliveryReports.queued') },
                         ]}
                       />
-                      {data && data.omittedMessages > 0 && <CutNotice shown={data.messages.length} locale={locale} />}
-                      {data?.lineLimitReached && <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.shared.olderLogLinesNotRead')} />}
+                      {data && data.omittedMessages > 0 && <CutNotice shown={data.messages.length} />}
+                      {data?.lineLimitReached && <CutNotice />}
                     </>
                   }
                   emptyTitle={translate(locale, 'xwhmMail.deliveryReports.noMatchingDeliveryRecords')}

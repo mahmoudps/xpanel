@@ -491,9 +491,7 @@
     "checkFailedFailedcheck": "Check failed: {failedCheck}",
     "hostRefusedMailPolicyApply": "Host refused mail policy apply",
     "applyOutcomeRequiresVerification": "Apply outcome requires verification",
-    "reviewMailServiceStateBefore": "Review the mail service state before retrying.",
-    "onlyFirstShown": "Only the first {count} are shown",
-    "olderLogLinesNotRead": "Older log lines were not read"
+    "reviewMailServiceStateBefore": "Review the mail service state before retrying."
   },
   "installSsl": {
     "chooseAccountDomain": "Choose an account and domain",

@@ -1,6 +1,7 @@
 import { Check, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import {
+  CutNotice,
   Button,
   DataTable,
   Dialog,
@@ -20,7 +21,6 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
-  CutNotice,
   buildBreadcrumbs,
   describeMailxApplication,
   extractErrorMessage,
@@ -291,7 +291,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
           searchMatcher={(r, q) =>
             r.domain.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
           }
-          toolbarExtra={observed?.truncated && <CutNotice shown={observed.domains.length} locale={locale} />}
+          toolbarExtra={observed?.truncated && <CutNotice shown={observed.domains.length} />}
           emptyTitle={translate(locale, 'xwhmMail.mailRouting.noDomainsAvailable')}
           emptyDescription={translate(locale, 'xwhmMail.mailRouting.hostedDomainsAppearHereManage')}
         />

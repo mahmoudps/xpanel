@@ -1,6 +1,7 @@
 import { Wrench } from 'lucide-react';
 import { useState } from 'react';
 import {
+  CutNotice,
   ActionMenu,
   Button,
   DataTable,
@@ -27,7 +28,6 @@ import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts';
 import { MailingListsSection } from './MailingListsSection.tsx';
 import { mailboxesToast, maintainMailboxes, type MaintenanceOp } from './bulk.ts';
 import {
-  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   type WorkspacePageProps,
@@ -323,7 +323,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                       ]
                     : undefined
                 }
-                toolbarExtra={data?.mailboxesTruncated && <CutNotice shown={data.mailboxes.length} locale={locale} />}
+                toolbarExtra={data?.mailboxesTruncated && <CutNotice shown={data.mailboxes.length} />}
                 emptyTitle={translate(locale, 'xwhmMail.mailboxMaintenance.noMailboxesFound')}
                 emptyDescription={translate(locale, 'xwhmMail.mailboxMaintenance.mailboxesProvisionedAcrossHostingAccounts')}
               />
@@ -403,7 +403,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                   </div>
                 ))
               )}
-              {report.folders.truncated && <CutNotice shown={report.folders.folders.length} locale={locale} />}
+              {report.folders.truncated && <CutNotice shown={report.folders.folders.length} />}
             </div>
           </div>
         )}

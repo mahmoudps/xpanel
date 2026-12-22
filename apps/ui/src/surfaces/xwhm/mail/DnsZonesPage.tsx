@@ -4,6 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { Column, Columns } from '../../../components/Columns.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -27,7 +28,6 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { BulkTtlCard } from './BulkTtlCard.tsx'
 import { HostnameRecordCard, ZoneCatalogCard } from './DnsUpkeep.tsx'
 import {
-  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -870,7 +870,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 getRowId={r => r.zone}
                 getRowLabel={r => r.zone}
                 searchable={false}
-                toolbarExtra={zoneTotal > compareRows.length && <CutNotice shown={compareRows.length} locale={locale} />}
+                toolbarExtra={zoneTotal > compareRows.length && <CutNotice shown={compareRows.length} />}
                 columns={[
                   { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                   { id: 'saved', header: translate(locale, 'xwhmMail.dnsZones.savedSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
@@ -885,7 +885,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 getRowId={r => r.zone}
                 getRowLabel={r => r.zone}
                 searchable={false}
-                toolbarExtra={zoneTotal > nsRows.length && <CutNotice shown={nsRows.length} locale={locale} />}
+                toolbarExtra={zoneTotal > nsRows.length && <CutNotice shown={nsRows.length} />}
                 columns={[
                   { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                   { id: 'soa', header: 'SOA', cell: r => <StatusBadge tone={r.soa === 'answered' ? 'ok' : 'warn'} label={stateLabel(locale, r.soa)} />, mobileRole: 'secondary' },

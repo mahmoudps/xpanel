@@ -1,9 +1,9 @@
 import { forwardRef, type TextareaHTMLAttributes } from 'react'
 import { ApiError } from '../../../lib/api-client.ts'
-import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { formatDateTime } from '../../../lib/formatters.ts'
 import type { LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { getDefaultHomeRoute } from '../../manifests.ts'
-import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
+import type { StatusTone } from '../../../components/StatusBadge.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import { reasonLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
@@ -57,10 +57,6 @@ export function formatTimestamp(value: string | null | undefined, locale: Locale
   return formatDateTime(value, locale)
 }
 
-/** The server sent only the first part of a list. Stands in the toolbar of its table. */
-export function CutNotice({ shown, locale }: { readonly shown: number; readonly locale: LocaleCode }) {
-  return <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.shared.onlyFirstShown', { count: formatNumber(shown, locale) })} />
-}
 
 export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
   readonly technicalLtr?: boolean

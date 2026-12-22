@@ -1,12 +1,11 @@
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { ActionMenu, Bdi, Button, ConfirmDialog, DataTable, Drawer, ErrorState, Select, Skeleton, StatusBadge, useToast } from '../../../components/index.ts'
+import { ActionMenu, Bdi, Button, ConfirmDialog, CutNotice, DataTable, Drawer, ErrorState, Select, Skeleton, StatusBadge, useToast } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { RecordInput, type RecordField, type RecordValues } from '../server/RecordList.tsx'
 import { extractErrorInfo } from '../server/shared.tsx'
-import { CutNotice } from './shared.tsx'
 import './messages.ts'
 
 interface ProviderRecord {
@@ -106,7 +105,7 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
               onValueChange={setChosen}
               options={domains.map(value => ({ value, label: value, technical: true }))}
             />
-            {data.truncated && <CutNotice shown={data.records.length} locale={locale} />}
+            {data.truncated && <CutNotice shown={data.records.length} />}
             <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => open(null)}>{translate(locale, 'xwhmMail.common.addRecord')}</Button>
           </div>
         )}

@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  CutNotice,
   ActionMenu,
   Button,
   Card,
@@ -26,7 +27,6 @@ import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import { reasonLabel } from '../../../lib/state-labels.ts';
 import {
-  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -439,7 +439,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
                   },
                 ]}
               />
-              {data?.truncated && <CutNotice shown={data.messages.length} locale={locale} />}
+              {data?.truncated && <CutNotice shown={data.messages.length} />}
             </>
           }
           bulkActions={[

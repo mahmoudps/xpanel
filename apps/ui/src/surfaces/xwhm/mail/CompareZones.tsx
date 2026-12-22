@@ -1,13 +1,12 @@
 import { SearchCheck } from 'lucide-react'
 import { useState } from 'react'
-import { Bdi, Button, DataTable, Dialog, ErrorState, Skeleton, StatusBadge, type StatusTone } from '../../../components/index.ts'
+import { Bdi, Button, CutNotice, DataTable, Dialog, ErrorState, Skeleton, StatusBadge, type StatusTone } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { extractErrorInfo } from '../server/shared.tsx'
-import { CutNotice } from './shared.tsx'
 import './messages.ts'
 
 type ZoneState = 'in_sync' | 'behind' | 'ahead' | 'not_served' | 'refused' | 'unreachable' | 'local_unavailable'
@@ -72,7 +71,7 @@ function ZoneComparison({ peer, onClose }: { readonly peer: string; readonly onC
             getRowId={(row) => row.zone}
             getRowLabel={(row) => row.zone}
             searchable
-            toolbarExtra={data.truncated && <CutNotice shown={data.zones.length} locale={locale} />}
+            toolbarExtra={data.truncated && <CutNotice shown={data.zones.length} />}
             emptyTitle={translate(locale, 'xwhmMail.compareZones.serverHasNoZones')}
             columns={[
               { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), mobileRole: 'primary', sortValue: (row) => row.zone, cell: (row) => <Bdi className="font-mono">{row.zone}</Bdi> },

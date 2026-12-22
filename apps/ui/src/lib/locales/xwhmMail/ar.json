@@ -491,9 +491,7 @@
     "checkFailedFailedcheck": "فشل الفحص: {failedCheck}",
     "hostRefusedMailPolicyApply": "رفض الخادم تطبيق سياسة البريد",
     "applyOutcomeRequiresVerification": "تتطلب نتيجة التطبيق التحقق",
-    "reviewMailServiceStateBefore": "راجع حالة خدمة البريد قبل إعادة المحاولة.",
-    "onlyFirstShown": "يظهر أول {count} فقط",
-    "olderLogLinesNotRead": "لم تُقرأ أسطر السجل الأقدم"
+    "reviewMailServiceStateBefore": "راجع حالة خدمة البريد قبل إعادة المحاولة."
   },
   "installSsl": {
     "chooseAccountDomain": "اختر حساباً ونطاقاً",

@@ -2,6 +2,7 @@ import { Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi, DateCell } from '../../../components/Bdi.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -30,7 +31,6 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import { FolderPathField, withoutHome } from '../../xpanel/files/FolderPathField.tsx'
 import { changeDomains, domainsToast, type DomainAction } from './bulk.ts'
 import {
-  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -700,7 +700,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
               getRowId={(r, ) => `${r.at}-${r.host}-${r.address}`}
               getRowLabel={r => r.host}
               searchable={false}
-              toolbarExtra={defaultSiteRequests.truncated && <CutNotice shown={defaultSiteRequests.items.length} locale={locale} />}
+              toolbarExtra={defaultSiteRequests.truncated && <CutNotice shown={defaultSiteRequests.items.length} />}
               columns={[
                 {
                   id: 'at',
