@@ -310,7 +310,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
               subtitle={t('xpanelDatabases.webclient.checksNote')}
             />
             <CardBody>
-              <ol className="list-none p-0 space-y-2">
+              <ol className="list-none p-0 space-y-3">
                 {steps.map((step, index) => {
                   const passed = failedIndex >= 0 && index < failedIndex
                   const failed = failedIndex >= 0 && index === failedIndex
@@ -326,7 +326,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
                       className="flex items-center justify-between gap-3 rounded-control border border-line bg-subtle px-3 py-2"
                     >
                       <span className="text-[13px] leading-[20px] text-text">{t(step.labelKey)}</span>
-                      <StatusBadge tone={tone} label={label} />
+                      <StatusBadge tone={tone} label={label} className="shrink-0" />
                     </li>
                   )
                 })}

@@ -1,4 +1,4 @@
-// Run against the static bundle. All reads are synthetic. No network or writes are allowed.
+// Run against the static bundle. All reads are synthetic. No network is allowed, and no write but the moves of one step.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -60,6 +60,7 @@ async function exercise(browser, language, theme) {
   }
   let blocked = true
   let rows = sampleRows
+  let movable = null
   const opened = []
   const unexpected = []
   try {
@@ -103,6 +104,13 @@ async function exercise(browser, language, theme) {
           }
         }
       }
+      const moved = /^\/api\/webmail\/inbox\/(\d+)\/move$/.exec(path)
+      if (movable && moved && request.method() === 'POST') {
+        const uid = Number(moved[1])
+        if (!movable.includes(uid)) return route.fulfill({ status: 409, json: { code: 'CONFLICT', message: 'Mailbox is locked' } })
+        rows = rows.filter(row => row.uid !== uid)
+        return route.fulfill({ json: { ok: true, uid: 900 + uid, uidValidity: 7, destinationUidKnown: true } })
+      }
       unexpected.push(request.method())
       return route.abort()
     })
@@ -138,6 +146,8 @@ async function exercise(browser, language, theme) {
     await expect(article).toHaveAccessibleName('Subject #26')
     await expect(article).toBeFocused()
     assert.deepEqual(opened, [26])
+    // The message stands at the top of the phone's screen, not under the end of the list.
+    await expect.poll(() => article.evaluate(el => Math.round(el.getBoundingClientRect().top))).toBeLessThan(120)
     await button(article, ar ? 'العودة إلى قائمة الرسائل' : 'Back to messages').click()
     await expect(last).toBeFocused()
     await list.locator('[data-row-select]').last().check()
@@ -167,6 +177,14 @@ async function exercise(browser, language, theme) {
     await expect(list).toContainText(range(25, 25))
     await expect(article).toHaveCount(0)
     assert.deepEqual(opened, [26, 2])
+    // A run over several messages that ends early says what is done, keeps the rest selected and reloads the list.
+    movable = [1, 3]
+    for (const subject of ['#1', '#3', '#4', '#5']) await list.locator('li').filter({ hasText: new RegExp(subject + '$') }).locator('[data-row-select]').check()
+    await button(main.locator('[data-bulk-bar]'), ar ? 'الأرشيف' : 'Archive').click()
+    await expect(page.locator('body')).toContainText(ar ? 'المنجز: 2. غير المنجز أو غير المؤكد: 2. Mailbox is locked' : 'Done: 2. Not done or not confirmed: 2. Mailbox is locked')
+    await expect(list).toContainText(range(23, 23))
+    await expect(list.locator('[data-row-select]:checked')).toHaveCount(2)
+    movable = null
     await page.goto(origin + '/mail/compose')
     await main.locator('button[type=submit]').click()
     await expect(main.locator('#compose-to')).toBeFocused()

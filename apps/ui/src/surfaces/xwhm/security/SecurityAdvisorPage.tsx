@@ -7,6 +7,7 @@ import {
   Select,
   StatusBadge,
   type DataTableColumn,
+  type RowAction,
   type RunningState,
   type StatusTone,
 } from '../../../components/index.ts'
@@ -20,6 +21,8 @@ import {
   type WorkspacePageProps,
 } from './types.ts'
 import './messages.ts'
+
+const URGENCY: Record<SecurityCheckItem['status'], number> = { bad: 0, warn: 1, info: 2, ok: 2 }
 
 interface SshResp {
   readonly host: {
@@ -147,7 +150,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
         : rootLogin === 'yes'
           ? t('xwhmSecurity.securityAdvisor.directRootPasswordSigninPermitted')
           : t('xwhmSecurity.securityAdvisor.directRootPasswordSigninRestricted'),
-      observed: rootLogin === undefined ? null : `PermitRootLogin ${rootLogin}`,
+      observed: rootLogin ?? null,
       technical: true,
       route: '/whm/security/ssh',
     })
@@ -293,7 +296,8 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       route: '/whm/security/isolation',
     })
 
-    return list
+    // What needs attention stands first, as on the dashboard; the sort keeps the order inside each part.
+    return list.sort((a, b) => URGENCY[a.status] - URGENCY[b.status])
   }, [ssh, overview, firewall, waf, flood, accessSummary, autoban, rootFactor, t, formatNum])
 
   const filtered = useMemo(() => {
@@ -356,27 +360,24 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
           return <StatusBadge tone={tone} label={label} />
         },
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.securityAdvisor.remediation'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) =>
-          row.route ? (
-            <div className="flex justify-end">
-              <Link
-                to={row.route}
-                className="ds-btn ds-btn--secondary ds-btn--sm inline-flex items-center gap-1.5 whitespace-nowrap no-underline"
-              >
-                <span>{t('xwhmSecurity.securityAdvisor.open')}</span>
-                <ArrowRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-              </Link>
-            </div>
-          ) : null,
-      },
     ],
     [t],
   )
+
+  const checkActions: readonly RowAction<SecurityCheckItem>[] = [
+    {
+      id: 'open',
+      action: (row) => row.route && (
+        <Link
+          to={row.route}
+          className="ds-btn ds-btn--secondary ds-btn--sm inline-flex items-center gap-1.5 whitespace-nowrap no-underline"
+        >
+          <span>{t('xwhmSecurity.securityAdvisor.open')}</span>
+          <ArrowRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+        </Link>
+      ),
+    },
+  ]
 
   const overallTone: StatusTone = counts.bad > 0 ? 'bad' : counts.warn > 0 ? 'warn' : 'ok'
 
@@ -411,6 +412,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
       <DataTable
         rows={filtered}
         columns={columns}
+        rowActions={checkActions}
         getRowId={(row) => row.id}
         getRowLabel={(row) => row.title}
         searchPlaceholder={t('xwhmSecurity.securityAdvisor.searchSecurityChecks')}

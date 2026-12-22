@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Columns,
   DataTable,
   Dialog,
   Field,
@@ -18,6 +19,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -390,29 +392,26 @@ export function PanelAccessPage(props: WorkspacePageProps) {
           />
         ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) =>
-          !row.revokedAt ? (
-            <div className="flex justify-end">
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={saving}
-                aria-label={t('xwhmSecurity.panelAccess.revokeLink')}
-                onClick={() => void handleRevokeTemp(row.id)}
-              >
-                <Trash2 className="size-4 text-bad" aria-hidden="true" />
-              </Button>
-            </div>
-          ) : null,
-      },
     ],
-    [t, formatTs, saving, handleRevokeTemp],
+    [t, formatTs],
   )
+
+  const tempActions: readonly RowAction<TemporaryLoginRow>[] = [
+    {
+      id: 'revoke',
+      action: (row) => !row.revokedAt && (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={saving}
+          aria-label={t('xwhmSecurity.panelAccess.revokeLink')}
+          onClick={() => void handleRevokeTemp(row.id)}
+        >
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <SecurityPageShell
@@ -434,12 +433,12 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
-      primaryAction={{
+      primaryAction={(tab === 'allowlist' || tab === 'gate') ? {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving,
         onClick: () => void (tab === 'gate' ? handleSaveGate() : handleSaveAllowlists()),
-      }}
+      } : undefined}
       secondaryActions={[
         {
           id: 'temp-login',
@@ -469,7 +468,6 @@ export function PanelAccessPage(props: WorkspacePageProps) {
               <div className="space-y-6">
                 {summary && secAccess && (
                   <FactGrid
-                    columns={4}
                     items={[
                       {
                         id: 'client-ip',
@@ -545,7 +543,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
             value: 'gate',
             label: t('xwhmSecurity.panelAccess.secretEntranceBasicAuthGate'),
             content: (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <Columns>
                 <Card>
                   <CardHeader
                     title={t('xwhmSecurity.panelAccess.secretSecurityEntrance')}
@@ -589,6 +587,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                             key={l}
                             variant={entranceListeners.includes(l) ? 'primary' : 'secondary'}
                             size="sm"
+                            aria-pressed={entranceListeners.includes(l)}
                             disabled={!entranceEnabled}
                             onClick={() => toggleListener(entranceListeners, setEntranceListeners, l)}
                           >
@@ -675,6 +674,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                             key={l}
                             variant={basicListeners.includes(l) ? 'primary' : 'secondary'}
                             size="sm"
+                            aria-pressed={basicListeners.includes(l)}
                             disabled={!basicAuthEnabled}
                             onClick={() => toggleListener(basicListeners, setBasicListeners, l)}
                           >
@@ -702,7 +702,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                     </Button>
                   </CardFooter>
                 </Card>
-              </div>
+              </Columns>
             ),
           },
           {
@@ -719,6 +719,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
               <DataTable
                 rows={panelGate?.temporaryLogins ?? []}
                 columns={tempColumns}
+                rowActions={tempActions}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.note || row.id}
                 searchPlaceholder={t('xwhmSecurity.panelAccess.searchTemporaryLinks')}

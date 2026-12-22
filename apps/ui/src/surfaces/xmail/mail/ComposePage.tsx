@@ -192,6 +192,11 @@ function RecipientField({
 }: RecipientFieldProps) {
   const { locale } = useI18n()
   const invalid = chips.some(chip => !chip.valid)
+  const addTyped = () => {
+    if (!inputValue.trim()) return
+    onAddTokens(inputValue)
+    onInputChange('')
+  }
   return (
     <div className="ds-field">
       <label htmlFor={id} className="text-[14px] leading-[22px] font-medium text-text">
@@ -250,19 +255,15 @@ function RecipientField({
             if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter') {
               e.preventDefault()
-              if (inputValue.trim()) {
-                onAddTokens(inputValue)
-                onInputChange('')
-              }
+              addTyped()
             } else if (e.key === 'Backspace' && !inputValue) {
               onRemoveLast()
             }
           }}
           onBlur={() => {
-            if (inputValue.trim()) {
-              onAddTokens(inputValue)
-              onInputChange('')
-            }
+            // The new address makes the field taller, and a button pressed right now would move away before the press ends.
+            if (document.querySelector('button:active, a:active')) window.addEventListener('mouseup', () => window.setTimeout(addTyped), { once: true })
+            else addTyped()
           }}
           className="min-w-0 grow basis-44 self-stretch min-h-9 sm:min-h-8 bg-transparent text-[16px] sm:text-[14px] text-text outline-none font-mono placeholder:text-muted"
         />
@@ -1037,7 +1038,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
               </CardBody>
             </Card>
 
-            <aside aria-label={translate(locale, 'xmailMail.composeIdentityCard')} className="grid items-start gap-6 @min-[36rem]/page:grid-cols-2 @min-[50rem]/page:grid-cols-1">
+            <aside aria-label={translate(locale, 'xmailMail.composeIdentityCard')} className="grid gap-6">
               <Card>
                 <CardHeader
                   title={translate(locale, 'xmailMail.composeIdentityCard')}
@@ -1048,7 +1049,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   }
                 />
                 <CardBody>
-                  <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-[13px] leading-(--ds-lh-13) wrap-anywhere">
+                  <dl className="grid grid-cols-2 @min-[36rem]/page:grid-cols-4 @min-[50rem]/page:grid-cols-2 gap-x-4 gap-y-3 text-[13px] leading-(--ds-lh-13) wrap-anywhere">
                     <div className="col-span-2 space-y-1">
                       <dt className="text-muted">{translate(locale, 'xmailMail.composeFrom')}</dt>
                       <dd className="font-mono text-text">
@@ -1112,7 +1113,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       query={ruleQuery}
                       onQuery={setRuleQuery}
                     >
-                      <ul className="p-0 list-none space-y-2 text-[13px] leading-[20px]">
+                      <ul className="p-0 list-none grid gap-2 @min-[36rem]/page:grid-cols-2 @min-[50rem]/page:grid-cols-1 text-[13px] leading-[20px]">
                         {shownRules.map(rule => (
                           <li key={rule.id} className="rounded-control border border-line bg-subtle p-2.5 space-y-1">
                             <div className="flex items-center justify-between gap-2">

@@ -393,7 +393,7 @@ export function FiltersPage(props: WorkspacePageProps) {
         const idx = filters.findIndex(item => item.id === row.id)
         return (
           <div className="inline-flex items-center gap-1">
-            <span className="tabular-nums font-medium text-text-2 w-6 text-center">
+            <span className="tabular-nums font-medium text-text-2 w-6 text-start">
               {row.priority !== null ? formatNumber(row.priority, locale) : '—'}
             </span>
             <Button
@@ -446,18 +446,18 @@ export function FiltersPage(props: WorkspacePageProps) {
       mobileRole: 'secondary',
       cell: row => (
         <div className="space-y-1 text-[13px] leading-[20px]">
-          <div className="text-text-2">
+          <div className="flex flex-wrap gap-x-2 text-text-2">
             {row.conditions.length > 0
               ? row.conditions.map(c => (
-                  <Bdi key={`${c.field}-${c.comparator}-${c.value}`} className="me-2 inline-block font-mono text-[12px]">
+                  <Bdi key={`${c.field}-${c.comparator}-${c.value}`} className="font-mono text-[12px]">
                     {toAsciiDigits(formatConditionSummary(c))}
                   </Bdi>
                 ))
               : translate(locale, 'xmailSettings.filters.alwaysMatches')}
           </div>
-          <div className="text-muted">
+          <div className="flex flex-wrap gap-x-2 text-muted">
             {row.actions.map((a, idx) => (
-              <Bdi key={`${a.type}-${idx}`} className="me-2 inline-block font-mono text-[12px]">
+              <Bdi key={`${a.type}-${idx}`} className="font-mono text-[12px]">
                 {toAsciiDigits(formatActionSummary(a))}
               </Bdi>
             ))}

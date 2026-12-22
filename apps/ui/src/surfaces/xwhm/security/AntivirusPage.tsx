@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  CutNotice,
   DataTable,
   Dialog,
   Field,
@@ -17,6 +18,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -328,23 +330,20 @@ export function AntivirusPage(props: WorkspacePageProps) {
           return <StatusBadge tone={tone} label={stateLabel(locale, row.result)} />
         },
       },
-      {
-        id: 'actions',
-        header: t('common.details'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) =>
-          row.infected.length > 0 ? (
-            <div className="flex justify-end">
-              <Button variant="secondary" size="sm" onClick={() => setSelectedScan(row)}>
-                {t('xwhmSecurity.antivirus.reviewFindings')}
-              </Button>
-            </div>
-          ) : null,
-      },
     ],
     [t, formatTs, formatNum],
   )
+
+  const scanActions: readonly RowAction<AntivirusScanView>[] = [
+    {
+      id: 'findings',
+      action: (row) => row.infected.length > 0 && (
+        <Button variant="secondary" size="sm" onClick={() => setSelectedScan(row)}>
+          {t('xwhmSecurity.antivirus.reviewFindings')}
+        </Button>
+      ),
+    },
+  ]
 
   const quarantineColumns = useMemo<DataTableColumn<QuarantineEntry>[]>(
     () => [
@@ -386,39 +385,42 @@ export function AntivirusPage(props: WorkspacePageProps) {
           </span>
         ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<RotateCcw className="size-3.5" aria-hidden="true" />}
-              disabled={saving}
-              aria-label={t('xwhmSecurity.antivirus.restorePath', { path: row.path })}
-              onClick={() => void handleQuarantined('restore', row)}
-            >
-              {t('xwhmSecurity.antivirus.restore')}
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              leadingIcon={<Trash2 className="size-3.5" aria-hidden="true" />}
-              disabled={saving}
-              aria-label={t('xwhmSecurity.antivirus.deletePath', { path: row.path })}
-              onClick={() => void handleQuarantined('delete', row)}
-            >
-              {t('common.delete')}
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [t, formatTs, saving, handleQuarantined],
+    [t, formatTs],
   )
+
+  const quarantineActions: readonly RowAction<QuarantineEntry>[] = [
+    {
+      id: 'restore',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<RotateCcw className="size-3.5" aria-hidden="true" />}
+          disabled={saving}
+          aria-label={t('xwhmSecurity.antivirus.restorePath', { path: row.path })}
+          onClick={() => void handleQuarantined('restore', row)}
+        >
+          {t('xwhmSecurity.antivirus.restore')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: (row) => (
+        <Button
+          variant="danger"
+          size="sm"
+          leadingIcon={<Trash2 className="size-3.5" aria-hidden="true" />}
+          disabled={saving}
+          aria-label={t('xwhmSecurity.antivirus.deletePath', { path: row.path })}
+          onClick={() => void handleQuarantined('delete', row)}
+        >
+          {t('common.delete')}
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <SecurityPageShell
@@ -476,15 +478,16 @@ export function AntivirusPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={av.scans}
                   columns={scanColumns}
+                  rowActions={scanActions}
                   getRowId={(row) => row.jobId}
                   getRowLabel={(row) => row.account ?? row.jobId}
+                  toolbarExtra={<span className="text-[13px] text-muted">{t('xwhmSecurity.antivirus.lastScansShown')}</span>}
                   searchPlaceholder={t('xwhmSecurity.antivirus.searchScansAccount')}
                   searchMatcher={(row, q) => (row.account?.toLowerCase().includes(q) ?? false)}
                   emptyTitle={t('xwhmSecurity.antivirus.noAntivirusScansRecorded')}
                   emptyDescription={t('xwhmSecurity.antivirus.runOndemandClamavScanAny')}
                 />
                 <FactGrid
-                  columns={4}
                   items={[
                     {
                       id: 'engine',
@@ -505,7 +508,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
                     {
                       id: 'sigDate',
                       label: t('xwhmSecurity.antivirus.signatureDate'),
-                      value: av.engine.signatureDate ?? '—',
+                      value: av.engine.signatureDate ? formatTs(av.engine.signatureDate) : t('common.unavailable'),
                     },
                     {
                       id: 'updater',
@@ -532,6 +535,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
               <DataTable
                 rows={av?.quarantine ?? []}
                 columns={quarantineColumns}
+                rowActions={quarantineActions}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.path}
                 searchPlaceholder={t('xwhmSecurity.antivirus.searchFileAccount')}
@@ -553,8 +557,8 @@ export function AntivirusPage(props: WorkspacePageProps) {
                   subtitle={t('xwhmSecurity.antivirus.selectWhichDirectoriesInsideEach')}
                 />
                 <CardBody>
-                  <div className="ds-form max-w-xl">
-                    <LiveFormNotice form={scopeForm} />
+                  <LiveFormNotice form={scopeForm} className="mb-4" />
+                  <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2">
                     <Switch
                       checked={scopeHome}
                       onCheckedChange={setScopeHome}
@@ -636,6 +640,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
       >
         {selectedScan && (
           <div className="space-y-3">
+            {(selectedScan.summary?.infectedFiles ?? 0) > selectedScan.infected.length && <CutNotice shown={selectedScan.infected.length} />}
             {selectedScan.infected.map((finding) => (
               <div
                 key={finding.path}

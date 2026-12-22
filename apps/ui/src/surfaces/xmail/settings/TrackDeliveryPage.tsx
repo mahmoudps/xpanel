@@ -140,7 +140,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       sortValue: row => row.status,
       cell: row => (
-        <div className="inline-flex items-center gap-2">
+        <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
           <StatusBadge tone={statusTone(row.status)} label={stateLabel(locale, row.status)} />
           {row.dsn && <Bdi className="font-mono text-[12px] text-muted">{row.dsn}</Bdi>}
         </div>

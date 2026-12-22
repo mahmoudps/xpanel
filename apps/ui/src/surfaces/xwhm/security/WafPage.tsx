@@ -21,6 +21,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -296,12 +297,11 @@ export function WafPage(props: WorkspacePageProps) {
       {
         id: 'id',
         header: t('xwhmSecurity.waf.ruleId'),
-        numeric: true,
         sortValue: (row) => row.id,
         mobileRole: 'primary',
         cell: (row) => (
           <span className="font-mono font-semibold text-text">
-            <Bdi>{formatNum(row.id)}</Bdi>
+            <Bdi>{String(row.id)}</Bdi>
           </span>
         ),
       },
@@ -312,7 +312,7 @@ export function WafPage(props: WorkspacePageProps) {
         cell: (row) => (
           <div className="flex flex-col gap-0.5">
             <span className="font-medium text-text">{row.note}</span>
-            <span className="font-mono text-[12px] text-muted truncate max-w-md">
+            <span className="font-mono text-[12px] text-muted wrap-anywhere">
               <Bdi>{row.text}</Bdi>
             </span>
           </div>
@@ -329,28 +329,26 @@ export function WafPage(props: WorkspacePageProps) {
           />
         ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={saving}
-              aria-label={t('xwhmSecurity.common.removeRule')}
-              onClick={() => void handleRemoveRule(row.id)}
-            >
-              <Trash2 className="size-4 text-bad" aria-hidden="true" />
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [t, formatNum, saving, handleRemoveRule],
+    [t],
   )
+
+  const ruleActions: readonly RowAction<WafRuleItem>[] = [
+    {
+      id: 'remove',
+      action: (row) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={saving}
+          aria-label={t('xwhmSecurity.common.removeRule')}
+          onClick={() => void handleRemoveRule(row.id)}
+        >
+          <Trash2 className="size-4 text-bad" aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const obs = wafResp?.observation
   // Why the engine cannot run; turning the saved choice off stays possible.
@@ -371,12 +369,12 @@ export function WafPage(props: WorkspacePageProps) {
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
-      primaryAction={{
+      primaryAction={tab === 'policy' ? {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !wafResp,
         onClick: () => void handleSaveWaf(),
-      }}
+      } : undefined}
       secondaryActions={[
         {
           id: 'refresh',
@@ -397,7 +395,6 @@ export function WafPage(props: WorkspacePageProps) {
               <div className="space-y-6">
                 {obs && (
                   <FactGrid
-                    columns={4}
                     items={[
                       {
                         id: 'modsecurity',
@@ -441,90 +438,87 @@ export function WafPage(props: WorkspacePageProps) {
                     subtitle={t('xwhmSecurity.waf.configureModsecurityEnforcementPeripRequest')}
                   />
                   <CardBody>
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                      <div className="ds-form">
-                        <LiveFormNotice form={wafForm} />
-                        <Switch
-                          checked={modsecurity}
-                          onCheckedChange={setModsecurity}
-                          label={t('xwhmSecurity.waf.enableModsecurityWafEngine')}
-                          description={gated && (wafResp?.policy?.modsecurity
-                            ? t('xwhmSecurity.waf.savedOnNotRunning', { reason: gated })
-                            : gated)}
-                          disabled={Boolean(gated) && !modsecurity}
-                        />
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={t('xwhmSecurity.waf.requestsSecondPerIp')}>
-                            {({ id }) => (
-                              <Input
-                                id={id}
-                                type="number"
-                                value={reqPerSec}
-                                onChange={(e) => setReqPerSec(e.target.value)}
-                                placeholder={t('xwhmSecurity.waf.unlimited')}
-                                technicalLtr
-                              />
-                            )}
-                          </Field>
-                          <Field label={t('xwhmSecurity.waf.burstQueue')}>
-                            {({ id }) => (
-                              <Input
-                                id={id}
-                                type="number"
-                                value={burst}
-                                onChange={(e) => setBurst(e.target.value)}
-                                disabled={reqPerSec.trim() === ''}
-                                technicalLtr
-                              />
-                            )}
-                          </Field>
-                          <Field label={t('xwhmSecurity.waf.maxRequestBodyMib')}>
-                            {({ id }) => (
-                              <Input
-                                id={id}
-                                type="number"
-                                value={maxBodyMb}
-                                onChange={(e) => setMaxBodyMb(e.target.value)}
-                                technicalLtr
-                              />
-                            )}
-                          </Field>
-                          <Field label={t('xwhmSecurity.waf.deniedHttpStatus')}>
-                            {({ id }) => (
-                              <Select
-                                id={id}
-                                value={deniedResponse}
-                                onValueChange={(v) => setDeniedResponse(v as '403' | '444')}
-                                options={[
-                                  { value: '403', label: t('xwhmSecurity.common.403Forbidden') },
-                                  { value: '444', label: t('xwhmSecurity.waf.444DropConnection') },
-                                ]}
-                              />
-                            )}
-                          </Field>
-                        </div>
+                    <div className="ds-form">
+                      <LiveFormNotice form={wafForm} />
+                      <Switch
+                        checked={modsecurity}
+                        onCheckedChange={setModsecurity}
+                        label={t('xwhmSecurity.waf.enableModsecurityWafEngine')}
+                        description={gated && (wafResp?.policy?.modsecurity
+                          ? t('xwhmSecurity.waf.savedOnNotRunning', { reason: gated })
+                          : gated)}
+                        disabled={Boolean(gated) && !modsecurity}
+                      />
+                      <div className="grid items-end gap-4 sm:grid-cols-2 @min-[50rem]/page:grid-cols-4">
+                        <Field label={t('xwhmSecurity.waf.requestsSecondPerIp')}>
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              type="number"
+                              value={reqPerSec}
+                              onChange={(e) => setReqPerSec(e.target.value)}
+                              placeholder={t('xwhmSecurity.waf.unlimited')}
+                              technicalLtr
+                            />
+                          )}
+                        </Field>
+                        <Field label={t('xwhmSecurity.waf.burstQueue')}>
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              type="number"
+                              value={burst}
+                              onChange={(e) => setBurst(e.target.value)}
+                              disabled={reqPerSec.trim() === ''}
+                              technicalLtr
+                            />
+                          )}
+                        </Field>
+                        <Field label={t('xwhmSecurity.waf.maxRequestBodyMib')}>
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              type="number"
+                              value={maxBodyMb}
+                              onChange={(e) => setMaxBodyMb(e.target.value)}
+                              technicalLtr
+                            />
+                          )}
+                        </Field>
+                        <Field label={t('xwhmSecurity.waf.deniedHttpStatus')}>
+                          {({ id }) => (
+                            <Select
+                              id={id}
+                              value={deniedResponse}
+                              onValueChange={(v) => setDeniedResponse(v as '403' | '444')}
+                              options={[
+                                { value: '403', label: t('xwhmSecurity.common.403Forbidden') },
+                                { value: '444', label: t('xwhmSecurity.waf.444DropConnection') },
+                              ]}
+                            />
+                          )}
+                        </Field>
                       </div>
-
-                      <div className="ds-form">
-                        <ListTextareaField
-                          label={t('xwhmSecurity.waf.deniedIpAddressesCidrsOne')}
-                          value={denyIpsText}
-                          onChange={setDenyIpsText}
-                          rows={3}
-                        />
-                        <ListTextareaField
-                          label={t('xwhmSecurity.waf.deniedPathPatternsOnePer')}
-                          value={denyPathsText}
-                          onChange={setDenyPathsText}
-                          rows={3}
-                        />
-                        <ListTextareaField
-                          label={t('xwhmSecurity.waf.deniedUseragentPatternsOnePer')}
-                          value={denyUaText}
-                          onChange={setDenyUaText}
-                          rows={3}
-                        />
-                      </div>
+                    </div>
+                    <div className="mt-6 grid items-end gap-4 @min-[50rem]/page:grid-cols-3">
+                      <ListTextareaField
+                        label={t('xwhmSecurity.waf.deniedIpAddressesCidrsOne')}
+                        value={denyIpsText}
+                        onChange={setDenyIpsText}
+                        rows={5}
+                      />
+                      <ListTextareaField
+                        label={t('xwhmSecurity.waf.deniedPathPatternsOnePer')}
+                        value={denyPathsText}
+                        onChange={setDenyPathsText}
+                        rows={5}
+                      />
+                      <ListTextareaField
+                        label={t('xwhmSecurity.waf.deniedUseragentPatternsOnePer')}
+                        value={denyUaText}
+                        onChange={setDenyUaText}
+                        rows={5}
+                      />
                     </div>
                   </CardBody>
                   <CardFooter>
@@ -545,6 +539,7 @@ export function WafPage(props: WorkspacePageProps) {
               <DataTable
                 rows={rulesResp?.policy?.staged ?? []}
                 columns={ruleColumns}
+                rowActions={ruleActions}
                 getRowId={(row) => String(row.id)}
                 getRowLabel={(row) => `${row.id} ${row.note}`}
                 searchPlaceholder={t('xwhmSecurity.waf.searchRules')}

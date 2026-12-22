@@ -16,6 +16,7 @@ export interface DataTableColumn<T> {
   readonly cell: (row: T) => ReactNode
   readonly sortValue?: (row: T) => string | number
   readonly align?: 'start' | 'end'
+  /** A number or a size: digits of one width, and the value with its unit on one line of the table. */
   readonly numeric?: boolean
   readonly mobileRole?: 'primary' | 'secondary' | 'metric' | 'actions'
   /**
@@ -80,6 +81,8 @@ export interface DataTableProps<T> {
   /** The button that makes the first record. Only a list that has one invites the reader to create it. */
   readonly emptyAction?: ReactNode
   readonly className?: string
+  /** Beside shorter cards in `Columns`: it ends with them and scrolls inside, as a `Card held` does. */
+  readonly held?: boolean
 }
 
 /** About eleven rows fit into the table's limit of 640px; up to three more are left to grow. */
@@ -108,6 +111,7 @@ export function DataTable<T>({
   emptyDescription,
   emptyAction,
   className = '',
+  held = false,
 }: DataTableProps<T>) {
   const { locale, dir, t } = useI18n()
   const tableId = useId()
@@ -284,7 +288,7 @@ export function DataTable<T>({
   const inLines = columns.some(col => col.phone)
   const hasToolbar = showSearch || Boolean(toolbarExtra)
 
-  return (
+  const card = (
     <div className={`ds-table-card ${className}`.trim()}>
       {hasToolbar && (
         <div className="ds-table-toolbar ds-table-filters">
@@ -492,7 +496,7 @@ export function DataTable<T>({
                     {columns.map((col, idx) => {
                       const mobileRole = col.mobileRole ?? (idx === 0 ? 'primary' : col.numeric ? 'metric' : idx === 1 ? 'secondary' : 'detail')
                       const alignClass = alignment(col)
-                      const numClass = col.numeric ? 'tabular-nums' : ''
+                      const numClass = col.numeric ? 'tabular-nums sm:whitespace-nowrap' : ''
                       const value = col.cell(row)
                       const none = col.phone !== undefined && !value && value !== 0
                       const content = none ? <span className="text-muted">—</span> : value
@@ -543,4 +547,5 @@ export function DataTable<T>({
       />
     </div>
   )
+  return held ? <div className="ds-held">{card}</div> : card
 }

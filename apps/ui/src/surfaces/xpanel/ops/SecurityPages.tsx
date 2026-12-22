@@ -1951,7 +1951,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
         id: 'defs',
         label: translate(locale, 'xpanelOps.security.definitionsDb'),
         value: eng?.signatureVersion ? String(eng.signatureVersion) : '—',
-        helper: eng?.signatureDate ? <Bdi>{toAsciiDigits(eng.signatureDate)}</Bdi> : undefined,
+        helper: eng?.signatureDate ? <Bdi>{formatDateTime(eng.signatureDate, locale)}</Bdi> : eng ? t('common.unavailable') : undefined,
       },
       {
         id: 'cooldown',

@@ -134,8 +134,8 @@ export function ServiceWatchdog() {
                 const value = services[row.id]
                 if (!value) return null
                 return (
-                  <li key={row.id} className="grid grid-cols-2 items-end gap-x-6 gap-y-4 py-4 first:pt-0 lg:grid-cols-[minmax(0,1.2fr)_1fr_1fr_160px]">
-                    <div className="col-span-2 flex flex-wrap items-center gap-2 self-center lg:col-span-1">
+                  <li key={row.id} className="grid grid-cols-2 items-end gap-x-8 gap-y-4 py-4 first:pt-0 lg:grid-cols-[minmax(0,1fr)_auto_auto_160px]">
+                    <div className="col-span-2 flex min-h-11 flex-wrap items-center gap-2 lg:col-span-1">
                       <Bdi className="font-mono font-medium text-text">{row.id}:{row.port}</Bdi>
                       {!row.installed && <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.hostWatch.notInstalled')} />}
                       {row.installed && row.enabled && row.failing !== null && (

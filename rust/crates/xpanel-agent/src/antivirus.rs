@@ -52,6 +52,25 @@ fn unsafe_text(s: &str) -> bool {
     })
 }
 
+/// ClamAV prints the signature date in the time zone of its process and does not name it, so it runs in UTC.
+fn version_command() -> Vec<String> {
+    ["/usr/bin/env", "TZ=UTC", CLAMSCAN, "--version"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// The date of `version_command` in ISO 8601; a text of another form is absent, not guessed.
+fn signature_date(text: &str) -> Option<String> {
+    let printed = time::macros::format_description!(
+        "[weekday repr:short] [month repr:short] [day padding:space] [hour]:[minute]:[second] [year]"
+    );
+    time::PrimitiveDateTime::parse(text.trim(), printed)
+        .ok()?
+        .assume_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
+}
+
 /// `clamscan --version`: `ClamAV <engine>` or `ClamAV <engine>/<signatures>/<signature date>`.
 pub fn parse_version(stdout: &str) -> Option<(String, Option<u64>, Option<String>)> {
     let rest = stdout.trim().strip_prefix("ClamAV ")?;
@@ -69,17 +88,9 @@ pub fn parse_version(stdout: &str) -> Option<(String, Option<u64>, Option<String
     match (parts.next(), parts.next()) {
         (None, None) => Some((engine.to_owned(), None, None)),
         (Some(sig), Some(date))
-            if (1..=10).contains(&sig.len())
-                && sig.bytes().all(|b| b.is_ascii_digit())
-                && (1..=64).contains(&date.trim().len())
-                && !date.contains('\n')
-                && !unsafe_text(date) =>
+            if (1..=10).contains(&sig.len()) && sig.bytes().all(|b| b.is_ascii_digit()) =>
         {
-            Some((
-                engine.to_owned(),
-                sig.parse().ok(),
-                Some(date.trim().to_owned()),
-            ))
+            Some((engine.to_owned(), sig.parse().ok(), signature_date(date)))
         }
         _ => None,
     }
@@ -358,7 +369,7 @@ async fn engine(state: &AgentAppState) -> Value {
     }
     let out = state
         .executor
-        .run_command(&[CLAMSCAN.to_owned(), "--version".to_owned()])
+        .run_command(&version_command())
         .await
         .ok()
         .filter(|r| r.ok);
@@ -537,7 +548,7 @@ pub fn update_plan(executor: std::sync::Arc<crate::executor::LinuxHostExecutor>)
         verify: Some(Box::new(move || {
             Box::pin(async move {
                 let out = executor
-                    .run_command(&[CLAMSCAN.to_owned(), "--version".to_owned()])
+                    .run_command(&version_command())
                     .await
                     .map_err(|e| e.message)?;
                 match parse_version(&out.stdout) {
@@ -993,13 +1004,29 @@ mod tests {
     #[test]
     fn versions_and_reports_are_read_strictly() {
         assert_eq!(
-            parse_version("ClamAV 1.4.2/27490/Mon Dec 15 09:12:00 2026\n"),
+            parse_version("ClamAV 1.4.2/27490/Tue Dec 15 09:12:00 2026\n"),
             Some((
                 "1.4.2".to_owned(),
                 Some(27490),
-                Some("Mon Dec 15 09:12:00 2026".to_owned())
+                Some("2026-12-15T09:12:00Z".to_owned())
             ))
         );
+        assert_eq!(
+            signature_date("Fri Dec  4 23:59:01 2026").as_deref(),
+            Some("2026-12-04T23:59:01Z")
+        );
+        for unread in [
+            "yesterday",
+            "",
+            "Fri Dec 34 09:12:00 2026",
+            "2026-12-15 09:12",
+        ] {
+            assert_eq!(
+                parse_version(&format!("ClamAV 1.4.2/27490/{unread}")),
+                Some(("1.4.2".to_owned(), Some(27490), None)),
+                "{unread}"
+            );
+        }
         assert_eq!(
             parse_version("ClamAV 1.4.2"),
             Some(("1.4.2".to_owned(), None, None))

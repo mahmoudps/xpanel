@@ -160,20 +160,20 @@ export function WafVendors() {
               </div>
             ),
           },
-          {
-            id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
-            cell: (row) => (
-              <ActionMenu
-                label={`${t('common.actions')}: ${row.name}`}
-                items={[
-                  { id: 'files', label: translate(locale, 'xwhmSecurity.wafVendors.settingsRuleFiles'), onSelect: () => setFilesOf(row.id) },
-                  { id: 'update', label: translate(locale, 'xwhmSecurity.wafVendors.checkUpdate'), icon: <ArrowUpCircle className="size-4" />, disabled: !row.metadataUrl, onSelect: () => open(row.metadataUrl) },
-                  ...(row.id === PACKAGED ? [] : [{ id: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" />, destructive: true, onSelect: () => setRemoving(row) }]),
-                ]}
-              />
-            ),
-          },
         ]}
+        rowActions={[{
+          id: 'manage',
+          action: (row) => (
+            <ActionMenu
+              label={`${t('common.actions')}: ${row.name}`}
+              items={[
+                { id: 'files', label: translate(locale, 'xwhmSecurity.wafVendors.settingsRuleFiles'), onSelect: () => setFilesOf(row.id) },
+                { id: 'update', label: translate(locale, 'xwhmSecurity.wafVendors.checkUpdate'), icon: <ArrowUpCircle className="size-4" />, disabled: !row.metadataUrl, onSelect: () => open(row.metadataUrl) },
+                ...(row.id === PACKAGED ? [] : [{ id: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" />, destructive: true, onSelect: () => setRemoving(row) }]),
+              ]}
+            />
+          ),
+        }]}
       />
 
       <Dialog

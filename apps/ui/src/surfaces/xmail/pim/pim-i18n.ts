@@ -11,7 +11,7 @@ export function formatDayMonthYear(date: Date, locale: LocaleCode): string {
       timeZone: 'UTC',
       year: 'numeric',
       month: 'short',
-      day: '2-digit',
+      day: 'numeric',
     }).format(date),
   )
 }
