@@ -371,18 +371,21 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
           <Form className="ds-form" onSubmit={(event) => { event.preventDefault(); void saveSettings() }}>
             <LiveFormNotice form={form} />
             {problem?.at === 'settings' && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="flex flex-wrap gap-x-8 gap-y-2">
               <Switch
+                className="max-sm:w-full"
                 label={t('boxTrapper.holdMailUnknownSenders')}
                 checked={values.enabled}
                 onCheckedChange={value => form.set('enabled', value)}
               />
               <Switch
+                className="max-sm:w-full"
                 label={t('boxTrapper.allowPeopleMailboxWrites')}
                 checked={values.autoAllowSent}
                 onCheckedChange={value => form.set('autoAllowSent', value)}
               />
               <Switch
+                className="max-sm:w-full"
                 label={t('boxTrapper.allowEveryoneNamedAllowedMessage')}
                 checked={values.allowByAssociation}
                 onCheckedChange={value => form.set('allowByAssociation', value)}
