@@ -47,6 +47,43 @@ select comma-separated values, for example
 node tests/ui/interface-audit.mjs --surfaces=xwhm --routes=/whm/dns/more,/whm/panel/whmcs --jobs=1
 ```
 
+The local server is nearly empty. Add a data mode to measure the pages with
+records: `--data=long` completes every read with lists of forty, `short` with
+two, `empty` with none (`server`, the default, changes nothing). The replies
+come from the declared schemas in `reply_bodies.json`
+(`tests/ui/fixtures/reply-data.mjs`): what the server answered stays, a list
+the server filled stays whole, a service this machine lacks reads as present,
+and the same call always gives the same data. `--tabs` also opens each tab of a
+page. `--geometry` leaves out axe. `--screenshots=1440` takes whole pages at the
+named widths. The check of one page before and after a layout change is
+
+```sh
+node tests/ui/interface-audit.mjs --surfaces=xwhm --routes=/whm/panel/branding --data=long,short,empty \
+  --widths=320,390,768,1024,1280,1440,1880 --tabs --screenshots=390,1440
+```
+
+Dead space is measured from the rendered boxes and fails the run by name
+(rules in [the design system](../DESIGN-SYSTEM.md), section 4.3). Before each
+run the measurement is checked on a page with known gaps.
+
+| Failure | Measured |
+|---|---|
+| `inner-gap` | More than 24 pixels between the last visible content of a card, or of a bordered box, and its padding edge, or a hole of more than 120 pixels in it. The end of a list that scrolls counts as content. |
+| `outer-gap` | More than 120 pixels between the ends of two neighbouring columns when more of the page follows below. Beside the last content of the page the space is its bottom. |
+| `tail-gap` | More than 240 pixels between the ends of two neighbouring columns in the last band. |
+| `orphan-card` | A card alone on the last row of a grid, or number cards in rows that are not full. |
+| `split-row` | From 768 pixels up, a row of two items with more than half of its width empty between them. Headings with their actions, forms, toolbars and tables are left out. |
+| `nested-scroll` | On a phone, an area scrolls although its content is not longer than 640 pixels. |
+| `content-width`, `navigation-height` | The content fills up to 1680 pixels and is centred; the navigation colour reaches the end of the page. |
+
+The `space` field holds the numbers with the element they belong to, and
+`bands` lists the components in reading order with their natural heights. The
+`UNCONVERTED` list in the audit names the pages whose dead space is known. It is
+recorded and does not fail the run. Take a page off the list when you convert it
+and never add one. A page that shows its error state under a data mode fails as
+`render`, with the exception in `thrown`: either the generated reply is unlike a
+real one, which is fixed in the generator, or the page has a defect.
+
 Review measurements.json in the output directory. Each row records a route,
 language, layout, color scheme and width. A blank page, unresolved loading,
 incorrect heading count, unexpected route, language or theme, horizontal
@@ -56,7 +93,8 @@ limits in the [design system](../DESIGN-SYSTEM.md). It checks the primary
 workspace when present, otherwise the table header and first row. Both layouts
 use the compact page header above navigation tabs. Axe checks the first selected width and the 1280 light views.
 A null violations field means axe did not run at that width. The optional
-screenshots cover Arabic light views at 390 and 1280. Content heights,
+screenshots show whole pages in the first color scheme, at 390 and 1280 unless
+widths are named. Content heights,
 control sizes, table positions and HTTP errors support further inspection.
 The spaces field reports the measured edge distances between visible labels
 and controls, consecutive form fields, groups and sections. It also records
@@ -66,8 +104,8 @@ arrays mean the corresponding layout was not present in the view.
 A compact control can have a larger label or adequate separation. Tables below
 a primary workflow need to be reviewed in the context of that workflow.
 
-The audit checks initial views. The local fixture can have unavailable host
-services and empty lists. Inspect those states separately from successful reads.
+Without a data mode the local fixture can have unavailable host services and
+empty lists. Inspect those states separately from successful reads.
 Use the interaction journeys for keyboard behavior, policy and permission
 changes, populated lists, upload, recovery and submission outcomes. Keep the
 release browser shards and the design gates in the release procedure.
