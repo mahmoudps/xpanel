@@ -188,6 +188,7 @@ async fn retention(op: HostCall) -> Result<Value> {
     let accounts: Vec<Value> = op
         .state
         .store
+        .live()
         .list_account_records()?
         .into_iter()
         .filter(|acc| acc.account.status != AccountStatus::Terminating)

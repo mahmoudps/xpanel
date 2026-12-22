@@ -166,7 +166,8 @@
     "default": "الافتراضية",
     "deletePlan": "حذف الخطة",
     "planDeleted": "تم حذف الخطة",
-    "planDeletedPlanAccountsUse": "تُحذف الخطة. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى."
+    "planDeletedPlanAccountsUse": "تُحذف الخطة. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى.",
+    "trashedAccounts": "في السلة: {count}"
   },
   "templates": {
     "accountTemplateSaved": "تم حفظ قالب الحساب",
@@ -700,5 +701,15 @@
       "team-audit-log": "سجل تدقيق الفريق",
       "xpanel-server-information": "معلومات الخادم"
     }
+  },
+  "trash": {
+    "deletePermanently": "حذف نهائي",
+    "deleteAccountPermanently": "حذف الحساب نهائيًا",
+    "emptyTrash": "إفراغ السلة",
+    "emptyAccountTrash": "إفراغ سلة الحسابات",
+    "whatIsDeletedAndKept": "تُحذف المواقع والملفات والبريد وقواعد البيانات ومناطق DNS، وتصبح أسماء المستخدمين والنطاقات والخطط متاحة من جديد. تبقى أرشيفات النسخ الاحتياطي على الخادم.",
+    "deleted": "تم الحذف النهائي",
+    "notDeleted": "لم يُحذف",
+    "deletionFailed": "لم يكتمل الحذف"
   }
 }

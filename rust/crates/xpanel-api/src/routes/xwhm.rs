@@ -97,7 +97,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/accounts", get(accounts_list).post(accounts_create))
         .route(
             "/api/server/account-trash",
-            get(account_trash).post(account_trash),
+            get(account_trash).post(account_trash).delete(account_trash),
         )
         .route("/api/accounts/preflight", get(accounts_preflight))
         .route("/api/accounts/health", get(accounts_health))
@@ -1285,19 +1285,6 @@ async fn authorize_dns_zone_access(
     forbid_ownership_change: bool,
 ) -> Result<Option<Account>, ApiError> {
     forbid_mailbox_principal(caller, "mailbox accounts cannot access DNS zones")?;
-    let zones_val = state.store_read("dns.zones.list", json!({})).await?;
-    let existing_zone = zones_val
-        .get("zones")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter().find(|z| {
-                z.get("name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|n| n.eq_ignore_ascii_case(zone))
-            })
-        })
-        .cloned();
-
     if caller.is_root() {
         if let Some(aid) = requested_account_id.filter(|s| !s.is_empty()) {
             let acct = state
@@ -1308,8 +1295,11 @@ async fn authorize_dns_zone_access(
         return Ok(None);
     }
 
-    if let Some(z) = existing_zone {
-        let Some(existing_aid) = z.get("accountId").and_then(Value::as_str) else {
+    let held = state
+        .store_read("dns.zones.holder", json!({ "zone": zone }))
+        .await?;
+    if held["saved"] == true {
+        let Some(existing_aid) = held["accountId"].as_str() else {
             return Err(ApiError::unchanged(ErrorCode::NotFound, "zone not found"));
         };
         if forbid_ownership_change
@@ -2587,17 +2577,90 @@ async fn account_trash(
         ));
     }
     ensure_no_query(q.as_deref(), "account trash takes no query parameters")?;
-    if method != Method::POST {
-        return Ok(json_response(
+    match method {
+        Method::POST => Ok(json_response(
+            change_account_trash(&state, &caller, parse_json_object(&body)?).await?,
+        )),
+        Method::DELETE => {
+            delete_trashed_accounts(&state, &caller, &headers, &parse_json_object(&body)?).await
+        }
+        _ => Ok(json_response(
             state
                 .store_read("accounts.trash.list", json!({"caller":caller}))
                 .await?,
-        ));
+        )),
     }
-    let parsed = parse_json_object(&body)?;
-    Ok(json_response(
-        change_account_trash(&state, &caller, parsed).await?,
-    ))
+}
+
+/// Deletes accounts in the Trash for good, each through the account termination in turn and under
+/// its own checks. The reply names each outcome and the one job that removes what the accounts
+/// left on the server.
+async fn delete_trashed_accounts(
+    state: &AppState,
+    caller: &CallerContext,
+    headers: &HeaderMap,
+    parsed: &Map<String, Value>,
+) -> Result<Response, ApiError> {
+    reject_unknown_keys(parsed, &["accounts"], "permanent account deletion")?;
+    let mut results = Vec::new();
+    let mut removed = Vec::new();
+    let mut stopped = false;
+    for id in bulk_account_ids(parsed)? {
+        if stopped {
+            results.push(bulk_result(&id, "not-attempted", None));
+            continue;
+        }
+        let outcome = async {
+            let target = state
+                .store
+                .get_account_by_id(&id)?
+                .filter(|a| a.trash.is_some())
+                .ok_or_else(|| {
+                    ApiError::unchanged(ErrorCode::NotFound, "the account is not in the Trash")
+                })?;
+            assert_no_account_job(state, &target.id, &target.username).await?;
+            let left = left_on_host(state, &Account::from(&target))?;
+            let res = state
+                .store_mutate(
+                    caller,
+                    "accounts.trash.delete",
+                    json!({ "caller": caller, "accountId": target.id }),
+                )
+                .await?;
+            removed.push(left);
+            Ok(res)
+        }
+        .await;
+        results.push(bulk_outcome(&id, outcome, &mut stopped));
+    }
+    let mut reply = bulk_reply("delete", stopped, results);
+    translate_texts(&mut reply, &["message"], reader_locale(headers));
+    if removed.is_empty() {
+        return Ok(json_response(reply));
+    }
+    let started = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/host/accounts/cleanup",
+            Some(json!({ "accounts": removed })),
+        )
+        .await
+        .map_err(|err| host_cleanup_failed("the accounts in the Trash", err))?;
+    reply["job"] = started["job"].clone();
+    agent_reply(state, caller, headers, reply, StatusCode::OK).await
+}
+
+/// The accounts are gone from the panel; what they left on the host is not.
+fn host_cleanup_failed(which: &str, mut err: ApiError) -> ApiError {
+    tracing::error!(accounts = which, error = ?err, "host cleanup failed after account deletion");
+    err.message = format!(
+        "The account was removed from the panel but removing it from the server failed: {}",
+        err.message
+    );
+    err.detail
+        .insert("stateChanged".to_owned(), Value::Bool(true));
+    err
 }
 
 pub(crate) async fn change_account_trash(
@@ -2641,13 +2704,25 @@ pub(crate) async fn change_account_trash(
             "expectedRevision is required for account trash",
         ));
     }
-    let db = state.require_db()?;
-    let id = aid.to_owned();
     let name = state
         .store
         .get_account_by_id(aid)?
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "account not found"))?
         .username;
+    assert_no_account_job(state, aid, &name).await?;
+    state
+        .store_mutate(
+            caller,
+            op,
+            json!({"caller":caller, "accountId":aid,"body":parsed}),
+        )
+        .await
+}
+
+/// Refuses a change to an account that a queued or running job works on.
+async fn assert_no_account_job(state: &AppState, id: &str, name: &str) -> Result<(), ApiError> {
+    let db = state.require_db()?;
+    let (id, name) = (id.to_owned(), name.to_owned());
     tokio::task::spawn_blocking(move || {
         use xpanel_db::repos::jobs::{JobStatus, list_jobs};
         for status in [JobStatus::Queued, JobStatus::Running] {
@@ -2672,14 +2747,7 @@ pub(crate) async fn change_account_trash(
     })
     .await
     .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "account job check failed"))?
-    .map_err(ApiError::from_xpanel)?;
-    state
-        .store_mutate(
-            caller,
-            op,
-            json!({"caller":caller, "accountId":aid,"body":parsed}),
-        )
-        .await
+    .map_err(ApiError::from_xpanel)
 }
 
 async fn accounts_list(
@@ -3529,14 +3597,10 @@ async fn accounts_delete(
     ))
 }
 
-/// Removes the account from the saved state, then its home, databases and users from the host.
-pub(crate) async fn terminate_account(
-    state: &AppState,
-    caller: &CallerContext,
-    target: &Account,
-) -> Result<Value, ApiError> {
-    // An unreadable record stops here: the host would keep what its list leaves out, and the saved
-    // state that names it is removed with the account.
+/// What the host removes once the account is no longer saved. An unreadable record stops here: the
+/// host would keep what its list leaves out, and the saved state that names it is removed with the
+/// account.
+fn left_on_host(state: &AppState, target: &Account) -> Result<Value, ApiError> {
     let dbs: Vec<String> = state
         .store
         .list_databases(Some(&target.id))?
@@ -3549,6 +3613,22 @@ pub(crate) async fn terminate_account(
         .into_iter()
         .map(|u| u.name)
         .collect();
+    Ok(json!({
+        "username": target.username,
+        "uid": target.uid,
+        "home": target.home,
+        "databases": dbs,
+        "dbUsers": db_users,
+    }))
+}
+
+/// Removes the account from the saved state, then its home, databases and users from the host.
+pub(crate) async fn terminate_account(
+    state: &AppState,
+    caller: &CallerContext,
+    target: &Account,
+) -> Result<Value, ApiError> {
+    let left = left_on_host(state, target)?;
     let res = state
         .store_mutate(
             caller,
@@ -3556,33 +3636,15 @@ pub(crate) async fn terminate_account(
             json!({ "caller": caller, "accountId": target.id }),
         )
         .await?;
-    if let Err(mut err) = state
+    state
         .forward_agent_json(
             None,
             Method::POST,
             &format!("/host/accounts/{}/cleanup", target.username),
-            Some(json!({
-                "uid": target.uid,
-                "home": target.home,
-                "databases": dbs,
-                "dbUsers": db_users,
-            })),
+            Some(left),
         )
         .await
-    {
-        tracing::error!(
-            username = %target.username,
-            error = ?err,
-            "account host cleanup failed after account deletion"
-        );
-        err.message = format!(
-            "The account was removed from the panel but removing it from the server failed: {}",
-            err.message
-        );
-        err.detail
-            .insert("stateChanged".to_owned(), Value::Bool(true));
-        return Err(err);
-    }
+        .map_err(|err| host_cleanup_failed(&target.username, err))?;
     Ok(res)
 }
 
@@ -15052,12 +15114,11 @@ async fn server_announcements_email(
     let mut skipped = Vec::new();
     for a in state
         .store
+        .live()
         .list_stored_accounts(None)
         .map_err(ApiError::from_xpanel)?
     {
-        if a.trash.is_some()
-            || a.status == xpanel_core::AccountStatus::Terminating
-            || !(include || a.owner_id.is_none())
+        if a.status == xpanel_core::AccountStatus::Terminating || !(include || a.owner_id.is_none())
         {
             continue;
         }

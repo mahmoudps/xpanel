@@ -1,4 +1,4 @@
-// Exercise the complete reversible flow with a synthetic account and no server.
+// Move a synthetic account to the Trash, restore it, then delete it for good; no server.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -39,8 +39,17 @@ async function check(browser, language, theme, width) {
     '/api/resellers': { resellers: [] },
   }
   const unexpected = []
+  const job = {
+    id: '00000000-0000-4000-8000-000000000009', referenceCode: null, kind: 'account.delete', status: 'succeeded', progress: 100,
+    summary: 'Permanently delete testacct', summaryValues: [], accountId: null, actor: 'root', createdAt: '2026-01-02T00:00:00Z',
+    startedAt: null, finishedAt: null, updatedAt: '2026-01-02T00:00:05Z', steps: [], error: null, failureClass: null,
+    cancelRequested: false, cancellable: false, verification: null, logBytes: 0, failure: null, result: { cleaned: ['testacct'] },
+    meter: { steps: [{ id: 'release', state: 'done' }, { id: 'removal', state: 'done' }],
+      startedAt: '2026-01-02T00:00:00Z', updatedAt: '2026-01-02T00:00:05Z' },
+  }
   let revision = 2
   let held = false
+  let deleted = false
   try {
     await context.routeWebSocket('**/*', () => {})
     await context.route('**/*', async route => {
@@ -53,7 +62,9 @@ async function check(browser, language, theme, width) {
           return route.fulfill({ path: resolve(dist, path.slice(1)) })
         }
         if (Object.hasOwn(responses, path)) return route.fulfill({ json: responses[path] })
-        if (path === '/api/accounts') return route.fulfill({ json: { accounts: held ? [] : [account], revision } })
+        if (path === '/api/jobs') return route.fulfill({ json: { jobs: [] } })
+        if (path === `/api/jobs/${job.id}`) return route.fulfill({ json: { job } })
+        if (path === '/api/accounts') return route.fulfill({ json: { accounts: held || deleted ? [] : [account], revision } })
         if (path === trash) return route.fulfill({ json: { accounts: held
           ? [{ ...account, movedAt: '2026-01-02T00:00:00Z', wasSuspended: false }] : [], revision } })
       }
@@ -64,6 +75,16 @@ async function check(browser, language, theme, width) {
         revision++
         held = !held
         return route.fulfill({ json: { trashed: held, reconcile: 'applied' } })
+      }
+      if (url.origin === origin && request.method() === 'DELETE' && path === trash) {
+        assert.deepEqual(request.postDataJSON(), { accounts: [{ id: account.id }] })
+        held = false
+        deleted = true
+        return route.fulfill({ status: 202, json: {
+          action: 'delete', status: 'completed', job,
+          results: [{ accountId: account.id, outcome: 'applied', code: null, reason: null, message: null }],
+          summary: { applied: 1, refused: 0, reviewRequired: 0, notAttempted: 0 },
+        } })
       }
       unexpected.push(request.method() + ' ' + path)
       return route.abort()
@@ -103,6 +124,20 @@ async function check(browser, language, theme, width) {
     await expect(main.getByText(account.username, { exact: true })).toBeVisible()
     assert.equal(revision, 4)
     assert.equal(held, false)
+    await main.locator('tbody button[aria-haspopup=menu]').first().click()
+    await page.getByRole('menuitem', { name: move }).click()
+    await button(page.getByRole('dialog').last(), move).click()
+    await button(main, ar ? 'سلة الحسابات' : 'Account trash').click()
+    const forGood = ar ? 'حذف نهائي' : 'Delete permanently'
+    await button(page.getByRole('dialog').last(), forGood).click()
+    const confirm = page.getByRole('dialog').last()
+    await expect(confirm).toContainText(account.username)
+    await expect(confirm).toContainText(ar ? 'لا يمكن التراجع' : 'Cannot be undone')
+    await button(confirm, forGood).click()
+    await expect(page.getByRole('dialog').getByText(ar ? 'سلة الحسابات فارغة' : 'Account trash is empty')).toBeVisible()
+    await expect(page.getByRole('dialog').getByRole('region', { name: ar ? 'الحذف النهائي للحسابات' : 'Permanent account deletion' })).toBeVisible()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    assert.equal(deleted, true)
     assert.deepEqual(unexpected, [])
   } finally {
     await context.close()

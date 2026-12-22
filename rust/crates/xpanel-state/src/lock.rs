@@ -36,6 +36,9 @@ pub const RECONCILE_MUTEX_FILE: &str = ".reconcile-mutex.flock";
 /// Wire protocol tag shared with `packages/state/src/writer-lock.ts` for TS/Rust coexistence.
 const PROTOCOL_FLOCK: &str = "sqlite-v1";
 
+/// The one mutation that may remove an account in the Trash.
+pub(crate) const PURGE_ACCOUNT: &str = "purge-account";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredOwnerRecord {
@@ -845,8 +848,19 @@ impl FileWriterLease {
         for name in accounts {
             let rel = crate::paths::account_file(name);
             let path = confined_state_path(self.lock.state_dir(), &rel)?;
-            if read_json_if_exists::<serde_json::Value>(&path)?
-                .is_some_and(|record| !record["trash"].is_null())
+            let trash = read_json_if_exists::<serde_json::Value>(&path)?
+                .map(|record| record["trash"].clone())
+                .unwrap_or_default();
+            if op == PURGE_ACCOUNT {
+                if trash.is_null() {
+                    return Err(conflict("account is not in the trash"));
+                }
+                if !trash["restoringRevision"].is_null() {
+                    return Err(conflict(
+                        "a restore of this account is not confirmed; restore it again before deleting it",
+                    ));
+                }
+            } else if !trash.is_null()
                 && !(op == "restore-account"
                     && created_rel_paths.is_empty()
                     && backup_rel_paths == [rel.as_str()])

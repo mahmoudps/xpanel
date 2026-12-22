@@ -1,4 +1,4 @@
-import { ArchiveRestore, ExternalLink, FolderInput, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { ExternalLink, FolderInput, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
@@ -26,6 +26,7 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { AccountTrashDrawer, trashPath } from './AccountTrashDrawer.tsx'
 import { BulkChangeDialog, type BulkChange } from './BulkChangeDialog.tsx'
 import { HomeMoveDialog } from './HomeMoveDialog.tsx'
 import {
@@ -47,22 +48,10 @@ import {
 } from './shared.tsx'
 import './messages.ts'
 
-interface RetainedAccount {
-  readonly id: string
-  readonly username: string
-  readonly primaryDomain: string
-  readonly movedAt: string
-  readonly retainedImports: number
-  readonly restorePending: boolean
-  readonly wasSuspended: boolean
-}
-
 type TrashChange = {
   readonly account: Pick<AccountRecord, 'id' | 'username'>
   readonly revision: number
 }
-
-const trashPath = '/api/server/account-trash'
 
 interface AccountsResponse {
   readonly revision: number
@@ -94,13 +83,6 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const canTerminate = !isRoot && canAccessRoles(['reseller:terminate-account'])
   const [trashOpen, setTrashOpen] = useState(false)
   const [change, setChange] = useState<TrashChange | null>(null)
-  const [restoringId, setRestoringId] = useState<string | null>(null)
-  const trash = useLiveResource(
-    async (signal) => canTrash && trashOpen
-      ? apiGet<{ accounts: readonly RetainedAccount[], revision: number }>(trashPath, { signal })
-      : null,
-    { deps: [canTrash, trashOpen] },
-  )
   const canChangePassword = canAccessRoles(['root', 'reseller:change-password'])
   const canUnlimited = canAccessRoles(['root', 'reseller:allow-unlimited-plans'])
 
@@ -360,20 +342,6 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     }
     await load()
   }, [load, locale, pushToast])
-
-  const handleRestoreFromTrash = async (account: RetainedAccount, revision: number) => {
-    setRestoringId(account.id)
-    try {
-      await apiPost(trashPath, { accountId: account.id, action: 'restore', expectedRevision: revision })
-      pushToast({ title: translate(locale, 'xwhmAccounts.accounts.accountRestored'), description: account.username, tone: 'ok' })
-    } catch (err) {
-      const info = extractErrorMessage(err, locale)
-      pushToast({ title: translate(locale, 'xwhmAccounts.accounts.couldNotRestoreAccount'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
-    } finally {
-      await Promise.all([load(), trash.reload()])
-      setRestoringId(null)
-    }
-  }
 
   const columns = useMemo<DataTableColumn<AccountRecord>[]>(() => [
     {
@@ -870,46 +838,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         </Field>
       </Dialog>
 
-      {canTrash && (
-        <Drawer open={trashOpen} onOpenChange={setTrashOpen}
-          title={translate(locale, 'xwhmAccounts.accounts.accountTrash')}
-          description={translate(locale, 'xwhmAccounts.accounts.accountsKeepTheirNamesFiles')}
-        >
-          {trash.loading ? <TableSkeleton rows={3} columns={2} /> : trash.error || trash.stale || !trash.data ? (
-            <ErrorState message={trash.error?.message ?? translate(locale, 'xwhmAccounts.accounts.reloadListBeforeRestoringAccount')} onRetry={() => void trash.reload()} />
-          ) : (
-            <DataTable<RetainedAccount>
-              rows={trash.data.accounts}
-              getRowId={row => row.id}
-              getRowLabel={row => row.username}
-              searchMatcher={(row, q) => row.username.toLowerCase().includes(q) || row.primaryDomain.toLowerCase().includes(q)}
-              emptyTitle={translate(locale, 'xwhmAccounts.accounts.accountTrashEmpty')}
-              columns={[
-                { id: 'account', header: translate(locale, 'xwhmAccounts.common.account'), mobileRole: 'primary', sortValue: row => row.username,
-                  cell: row => <div className="grid gap-1 wrap-anywhere">
-                    <Bdi className="font-mono font-semibold">{row.username}</Bdi>
-                    <Bdi className="text-muted">{row.primaryDomain}</Bdi>
-                    {row.restorePending && (
-                      <span role="alert">{translate(locale, 'xwhmAccounts.accounts.unconfirmedRestoreCheckServicesBefore')}</span>
-                    )}
-                    {row.retainedImports > 0 && (
-                      <span>{translate(locale, 'xwhmAccounts.accounts.savedImports')} <Bdi>{formatNumber(row.retainedImports, locale)}</Bdi></span>
-                    )}
-                    <span>{row.wasSuspended ? translate(locale, 'xwhmAccounts.accounts.returnsSuspended') : translate(locale, 'xwhmAccounts.accounts.returnsActive')}</span>
-                  </div> },
-                { id: 'date', header: translate(locale, 'xwhmAccounts.accounts.moved'), mobileRole: 'secondary', sortValue: row => row.movedAt,
-                  cell: row => <Bdi>{formatDateTime(row.movedAt, locale)}</Bdi> },
-                { id: 'restore', header: translate(locale, 'xwhmAccounts.accounts.action'), mobileRole: 'actions',
-                  cell: row => <Button variant="secondary" size="sm" leadingIcon={<ArchiveRestore className="size-4" />}
-                    loading={restoringId === row.id} disabled={restoringId !== null}
-                    onClick={() => { if (trash.data) void handleRestoreFromTrash(row, trash.data.revision) }}>
-                    {translate(locale, 'xwhmAccounts.accounts.restore')}
-                  </Button> },
-              ]}
-            />
-          )}
-        </Drawer>
-      )}
+      {canTrash && <AccountTrashDrawer open={trashOpen} onOpenChange={setTrashOpen} onChanged={load} />}
 
       <ConfirmDialog
         reversible
@@ -927,7 +856,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             await apiPost(trashPath, { accountId: account.id, action: 'trash', expectedRevision: revision })
             pushToast({ title: translate(locale, 'xwhmAccounts.accounts.accountMovedTrash'), description: account.username, tone: 'ok' })
           } finally {
-            await Promise.all([load(), trash.reload()])
+            await load()
           }
         }}
       />

@@ -92,7 +92,7 @@ fn reports() -> Result<Vec<KillerRun>> {
 
 async fn view(op: HostCall) -> Result<Value> {
     let policy: KillerPolicy = saved(&op.state, POLICY_FILE)?.unwrap_or_default();
-    let accounts = op.state.store.list_account_records()?;
+    let accounts = op.state.store.live().list_account_records()?;
     let runs: Vec<KillerRun> = reports()?.into_iter().take(REPORTS_SHOWN).collect();
     Ok(json!({
         "revision": revision(&policy),

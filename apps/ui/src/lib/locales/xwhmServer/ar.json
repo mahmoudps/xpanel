@@ -1025,7 +1025,8 @@
     "ipAddressDeleted": "تم حذف عنوان IP",
     "removeIpv6Range": "حذف نطاق IPv6",
     "newAddressesNoLongerTaken": "لن تُؤخذ عناوين جديدة من هذا النطاق، وتبقى العناوين المخصصة سابقًا في المجمع. يمكنك إضافة النطاق من جديد.",
-    "ipv6RangeRemoved": "تم حذف نطاق IPv6"
+    "ipv6RangeRemoved": "تم حذف نطاق IPv6",
+    "trashedAccounts": "في السلة: {count}"
   },
   "backupDestinations": {
     "localDisk": "قرص محلي",

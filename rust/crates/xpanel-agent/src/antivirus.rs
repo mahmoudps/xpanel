@@ -382,7 +382,7 @@ fn save_quarantine(state: &AgentAppState, entries: &[Value]) -> Result<()> {
 
 pub async fn read(state: &AgentAppState) -> Result<Value> {
     let accounts: Vec<Value> = {
-        let mut list = state.store.list_account_records()?;
+        let mut list = state.store.live().list_account_records()?;
         list.retain(|a| a.account.status != AccountStatus::Terminating);
         list.sort_by(|a, b| a.account.username.cmp(&b.account.username));
         list.iter()
@@ -428,6 +428,7 @@ fn account_by_username(state: &AgentAppState, username: Option<&str>) -> Result<
         .ok_or_else(|| unchanged(ErrorCode::Validation, "an account username is required"))?;
     state
         .store
+        .live()
         .list_account_records()?
         .into_iter()
         .find(|a| a.account.username == name && a.account.status != AccountStatus::Terminating)

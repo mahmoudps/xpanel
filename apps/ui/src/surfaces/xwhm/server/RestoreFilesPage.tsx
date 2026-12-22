@@ -263,6 +263,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
                 value={selectedArchive}
                 onValueChange={setSelectedArchive}
                 disabled={submitting || archives.length === 0}
+                placeholder={translate(locale, 'xwhmServer.restoreAccounts.noArchivesFoundAccount')}
                 options={archives.map(a => ({ value: a.file, label: `${a.file} (${formatBytes(a.bytes, locale)})` }))}
               />
             )}

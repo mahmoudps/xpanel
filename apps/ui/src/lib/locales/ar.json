@@ -669,7 +669,8 @@
       "backup_website": "نسخ احتياطي للموقع",
       "restore_website": "استعادة الموقع",
       "restore_website-extract": "نسخ الموقع إلى مجلد جديد",
-      "ssl_autossl_run": "تشغيل SSL التلقائي"
+      "ssl_autossl_run": "تشغيل SSL التلقائي",
+      "account_delete": "الحذف النهائي للحسابات"
     },
     "phase": {
       "waiting": "بانتظار انتهاء النسخ الجاري",
@@ -690,7 +691,9 @@
       "verifying": "فحص المواقع",
       "freezing": "تجميد المصدر",
       "syncing": "مزامنة آخر التغييرات",
-      "cutting-over": "التحويل"
+      "cutting-over": "التحويل",
+      "release": "إزالة قواعد البيانات ومستخدمي النظام",
+      "removal": "حذف الملفات"
     },
     "step": {
       "pending": "لم تبدأ",

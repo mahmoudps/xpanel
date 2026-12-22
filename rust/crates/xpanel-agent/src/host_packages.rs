@@ -1678,18 +1678,24 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
             let Some(row) = row else {
                 return Ok(blocked("not-installed"));
             };
-            let in_use = state
-                .store
-                .list_domains(None)?
-                .iter()
-                .any(|d| d.php.as_ref().is_some_and(|p| p.version == version));
+            let in_use = |store: &crate::state_store::FileDesiredStateStore| {
+                store.list_domains(None).map(|domains| {
+                    domains
+                        .iter()
+                        .any(|d| d.php.as_ref().is_some_and(|p| p.version == version))
+                })
+            };
             let default = state
                 .store
                 .get_server_settings()?
                 .and_then(|s| s.default_php_version)
                 .is_some_and(|d| d == version);
-            if in_use {
+            if in_use(&state.store.live())? {
                 return Ok(blocked("version-in-use"));
+            }
+            // The page lists no domain of an account in the Trash, whose pool still runs it.
+            if in_use(&state.store)? {
+                return Ok(blocked("version-used-in-trash"));
             }
             if default {
                 return Ok(blocked("default-version"));

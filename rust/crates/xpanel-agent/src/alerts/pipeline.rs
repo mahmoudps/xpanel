@@ -278,7 +278,7 @@ pub async fn run<T: AlertTransport>(
     let locale = crate::alerts::panel_locale(&server_dir);
     let rules = rules_in_force(&root);
     let ssh_login = crate::ssh_login_alarm::alarm_on(st).unwrap_or(false);
-    let snapshot = st.store.read_snapshot().ok();
+    let snapshot = st.store.live().read_snapshot().ok();
     let resellers: BTreeMap<String, String> = snapshot
         .as_ref()
         .map(|s| {

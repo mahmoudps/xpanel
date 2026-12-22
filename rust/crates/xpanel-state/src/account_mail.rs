@@ -202,18 +202,23 @@ pub fn existing_files(root: &Path) -> Result<BTreeSet<String>> {
 
 /// Gathers the mail routing of every account; `None` when no account has any.
 pub fn read(root: &Path) -> Result<Option<MailRoutingState>> {
+    read_of(root, &list_subdirs(&root.join(paths::ACCOUNTS_DIR))?)
+}
+
+/// Gathers the mail routing of the named accounts; `None` when none of them has any.
+pub fn read_of(root: &Path, usernames: &[String]) -> Result<Option<MailRoutingState>> {
     let mut lists: BTreeMap<MailList, Vec<Value>> = BTreeMap::new();
     let mut vacations = Vec::new();
-    for username in list_subdirs(&root.join(paths::ACCOUNTS_DIR))? {
+    for username in usernames {
         let mut domains: Vec<Option<String>> = vec![None];
         domains.extend(
-            list_subdirs(&root.join(paths::account_mail_dir(&username)))?
+            list_subdirs(&root.join(paths::account_mail_dir(username)))?
                 .into_iter()
                 .map(Some),
         );
         for domain in &domains {
             for list in MailList::ALL {
-                let rel = paths::account_mail_list(&username, domain.as_deref(), list);
+                let rel = paths::account_mail_list(username, domain.as_deref(), list);
                 lists
                     .entry(list)
                     .or_default()
@@ -222,7 +227,7 @@ pub fn read(root: &Path) -> Result<Option<MailRoutingState>> {
             if let Some(domain) = domain {
                 let dir = root.join(format!(
                     "{}/{domain}/{VACATIONS_DIR}",
-                    paths::account_mail_dir(&username)
+                    paths::account_mail_dir(username)
                 ));
                 for file in list_json_files(&dir)? {
                     if let Some(v) = read_json_value_if_exists(&file)? {

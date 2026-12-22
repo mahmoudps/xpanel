@@ -73,6 +73,7 @@ interface IpUsageRow {
   readonly reserved: boolean
   readonly binding: 'configured' | 'other-interface' | 'missing' | 'unverified'
   readonly accounts: readonly { readonly username: string }[]
+  readonly trashedAccounts: readonly { readonly username: string }[]
   readonly domains: readonly { readonly name: string }[]
 }
 
@@ -264,6 +265,9 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
             {usage && (
               <span className="text-[12px] text-muted tabular-nums">
                 {translate(locale, 'xwhmServer.common.accounts')}: {formatCount(usage.accounts.length, locale)}
+                {usage.trashedAccounts.length > 0 && (
+                  <> · {translate(locale, 'xwhmServer.ipAddresses.trashedAccounts', { count: formatCount(usage.trashedAccounts.length, locale) })}</>
+                )}
               </span>
             )}
           </div>

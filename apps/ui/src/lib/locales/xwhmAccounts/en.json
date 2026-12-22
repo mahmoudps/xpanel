@@ -166,7 +166,8 @@
     "default": "Default",
     "deletePlan": "Delete plan",
     "planDeleted": "Plan deleted",
-    "planDeletedPlanAccountsUse": "The plan is deleted. A plan that accounts use is refused until they move to another plan."
+    "planDeletedPlanAccountsUse": "The plan is deleted. A plan that accounts use is refused until they move to another plan.",
+    "trashedAccounts": "In the Trash: {count}"
   },
   "templates": {
     "accountTemplateSaved": "Account template saved",
@@ -700,5 +701,15 @@
       "team-audit-log": "Team Audit Log",
       "xpanel-server-information": "Server Information"
     }
+  },
+  "trash": {
+    "deletePermanently": "Delete permanently",
+    "deleteAccountPermanently": "Delete account permanently",
+    "emptyTrash": "Empty trash",
+    "emptyAccountTrash": "Empty account trash",
+    "whatIsDeletedAndKept": "Websites, files, mail, databases and DNS zones are deleted. The usernames, domains and plans become free. Backup archives stay on the server.",
+    "deleted": "Deleted permanently",
+    "notDeleted": "Not deleted",
+    "deletionFailed": "The deletion did not finish"
   }
 }

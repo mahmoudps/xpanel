@@ -155,7 +155,7 @@ fn point_of(op: &str) -> Option<&'static str> {
         "accounts.unsuspend" | "resellers.unsuspend" => "account.unsuspend",
         "accounts.trash" => "account.trash",
         "accounts.restore" => "account.restore",
-        "accounts.delete" => "account.terminate",
+        "accounts.delete" | "accounts.trash.delete" => "account.terminate",
         _ => return None,
     })
 }
@@ -170,6 +170,7 @@ fn targets(store: &StateStore, op: &str, params: &Value) -> Result<Vec<HookAccou
             AccountStatus::Suspended
         };
         store
+            .live()
             .list_stored_accounts(None)?
             .into_iter()
             .filter(|a| a.owner_id.as_deref() == Some(owner) && a.status == from)

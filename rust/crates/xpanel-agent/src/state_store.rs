@@ -481,11 +481,25 @@ fn merge_uid_allocator_monotonically(
 #[derive(Debug, Clone)]
 pub struct FileDesiredStateStore {
     root: PathBuf,
+    live: bool,
 }
 
 impl FileDesiredStateStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            live: false,
+        }
+    }
+
+    /// The same state without the accounts in the Trash and everything they own, as
+    /// `xpanel_state::StateStore::live`: what the views read. What the host renders, protects and
+    /// removes is decided on the whole state, which keeps an account in the Trash restorable.
+    pub fn live(&self) -> Self {
+        Self {
+            live: true,
+            ..self.clone()
+        }
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -493,6 +507,12 @@ impl FileDesiredStateStore {
     }
 
     pub fn acquire_writer_lock(&self) -> Result<FileWriterLease> {
+        if self.live {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the view without the Trash is read-only",
+            ));
+        }
         let owner = resolve_state_owner(&self.root);
         ensure_state_dir_with_owner(&self.root, owner)?;
         let lock_path = self.root.join(".writer-mutex.flock");
@@ -557,6 +577,9 @@ impl FileDesiredStateStore {
                     ),
                 ));
             }
+            if self.live && acc.extra.trash.is_some() {
+                continue;
+            }
             out.push((dir_path, acc));
         }
         Ok(out)
@@ -568,7 +591,12 @@ impl FileDesiredStateStore {
     }
 
     fn read_mail_routing(&self) -> Result<Option<serde_json::Value>> {
-        Ok(xpanel_state::account_mail::read(&self.root)?
+        let usernames: Vec<String> = self
+            .list_account_entries()?
+            .into_iter()
+            .map(|(_, acc)| acc.account.username)
+            .collect();
+        Ok(xpanel_state::account_mail::read_of(&self.root, &usernames)?
             .map(|routing| serde_json::to_value(routing).unwrap_or(serde_json::Value::Null)))
     }
 
@@ -757,7 +785,7 @@ impl FileDesiredStateStore {
                 ),
             ));
         }
-        Ok(Some(acc))
+        Ok(Some(acc).filter(|a| !self.live || a.extra.trash.is_none()))
     }
 
     pub fn get_plan(&self, id: &str) -> Result<Option<PlanRecord>> {

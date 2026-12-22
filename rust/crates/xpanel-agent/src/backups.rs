@@ -1449,7 +1449,7 @@ impl BackupRunController {
     /// What the backups page reads. A run in progress is a job; this never waits for it.
     pub async fn view(&self) -> Result<serde_json::Value> {
         let mut archives = Vec::new();
-        for acc in self.store.list_account_records()? {
+        for acc in self.store.live().list_account_records()? {
             for a in list_account_backups(&self.backup_root, &acc).unwrap_or_default() {
                 archives.push(serde_json::json!({
                     "accountId": acc.account.id,
@@ -1500,11 +1500,10 @@ impl BackupRunController {
             .store
             .backup_schedule()?
             .ok_or_else(local_unavailable)?;
-        let snapshot = self.store.read_snapshot()?;
+        let snapshot = self.store.live().read_snapshot()?;
         let mut accounts: Vec<_> = snapshot
             .accounts
             .iter()
-            .filter(|a| a.extra.trash.is_none())
             .filter(|a| {
                 schedule.selected_account_ids.is_empty()
                     || schedule.selected_account_ids.contains(&a.account.id)
@@ -1580,13 +1579,13 @@ impl BackupRunController {
         actor: &str,
         usernames: &[String],
     ) -> Result<DurableJobRecord> {
-        let snapshot = self.store.read_snapshot()?;
+        let snapshot = self.store.live().read_snapshot()?;
         let mut accounts = Vec::new();
         for uname in usernames {
             let Some(acc) = snapshot
                 .accounts
                 .iter()
-                .find(|a| a.extra.trash.is_none() && &a.account.username == uname)
+                .find(|a| &a.account.username == uname)
             else {
                 return Err(xpanel_err(
                     ErrorCode::NotFound,
@@ -1644,11 +1643,10 @@ impl BackupRunController {
         if !schedule_due(&schedule, ledger.last_scheduled_at.as_deref(), now) {
             return Ok(None);
         }
-        let snapshot = self.store.read_snapshot()?;
+        let snapshot = self.store.live().read_snapshot()?;
         let accounts: Vec<AccountRecord> = snapshot
             .accounts
             .iter()
-            .filter(|a| a.extra.trash.is_none())
             .filter(|a| {
                 schedule.selected_account_ids.is_empty()
                     || schedule.selected_account_ids.contains(&a.account.id)
