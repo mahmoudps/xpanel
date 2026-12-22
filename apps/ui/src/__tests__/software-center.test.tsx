@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { I18nProvider } from '../lib/i18n.tsx'
-import { BundlePackages } from '../surfaces/xwhm/software/package-jobs.tsx'
+import { BundlePackages, neededByPanel } from '../surfaces/xwhm/software/package-jobs.tsx'
 
 describe('software center', () => {
   it('shows installed versions and preselects only missing packages for a partial component', () => {
@@ -21,5 +21,20 @@ describe('software center', () => {
     expect(labels[2]).toContain('checked=')
     expect(labels[2]).toContain('Missing')
     expect(html).toMatch(/<button[^>]+disabled=""[^>]*>Remove selected/)
+  })
+
+  it('names the packages the panel needs in a refused change, also one that would go with the chosen ones', () => {
+    expect(neededByPanel({
+      blockers: ["nginx is part of the panel's own stack", "libnginx-mod-stream is part of the panel's own stack"],
+      packageNames: ['nginx', 'nginx-common'],
+      packages: { remove: [{ name: 'nginx' }, { name: 'libnginx-mod-stream' }] },
+    })).toEqual(['nginx', 'libnginx-mod-stream'])
+  })
+
+  it('names none when the change is refused for something else', () => {
+    expect(neededByPanel({
+      blockers: ['nginx uses ModSecurity now; turn it off on the firewall page, then remove it'],
+      packageNames: ['libnginx-mod-http-modsecurity'], packages: { remove: [] },
+    })).toEqual([])
   })
 })

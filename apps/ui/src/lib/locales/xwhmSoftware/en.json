@@ -797,6 +797,7 @@
     "packageChangePreview": "Package change preview",
     "reviewPackageTransactionBeforeSubmitting": "Review the package transaction before submitting the host job.",
     "transactionRefusedReason": "Transaction refused: {reason}",
+    "neededByPanel": "Needed by the panel",
     "estimatedMemory": "Estimated memory",
     "estimatedDisk": "Estimated disk",
     "packagesInstall": "Packages to install",

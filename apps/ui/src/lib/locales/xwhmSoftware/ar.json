@@ -797,6 +797,7 @@
     "packageChangePreview": "معاينة تغييرات الحزم",
     "reviewPackageTransactionBeforeSubmitting": "راجع معاملة الحزم قبل إرسال مهمة الخادم.",
     "transactionRefusedReason": "تم رفض المعاملة: {reason}",
+    "neededByPanel": "تحتاجها اللوحة",
     "estimatedMemory": "الذاكرة المقدرة",
     "estimatedDisk": "المساحة المقدرة",
     "packagesInstall": "حزم للتثبيت",

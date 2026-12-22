@@ -36,7 +36,7 @@ import {
   type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { BundlePackages, type ReviewChange } from './package-jobs.tsx'
+import { BundlePackages, neededByPanel, type ReviewChange } from './package-jobs.tsx'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useJobRun } from '../../../lib/jobs.ts'
 import { PluginsSection } from './plugins-section.tsx'
@@ -357,6 +357,7 @@ function PreviewChangeDialog({
   readonly locale: 'en' | 'ar'
 }) {
   const { t } = useI18n()
+  const needed = preview ? neededByPanel(preview) : []
   return (
     <Dialog
       open={preview !== null}
@@ -390,6 +391,9 @@ function PreviewChangeDialog({
       {preview && (
         <div className="space-y-6">
           {stale && <ErrorState title={t('xwhmSoftware.softwareCenter.stale')} />}
+          {needed.length > 0 && (
+            <p className="wrap-anywhere">{t('xwhmSoftware.softwareCenter.neededByPanel')} <Tech>{needed.join(', ')}</Tech></p>
+          )}
           <FactGrid
             columns={2}
             items={[
