@@ -5,10 +5,10 @@ import { CodeBlock } from '../components/CodeBlock.tsx'
 import { ToastProvider } from '../components/Toast.tsx'
 import { ApiAccessPanel } from './ApiAccess.tsx'
 
-const mock = vi.hoisted(() => ({ role: 'team' }))
+const mock = vi.hoisted(() => ({ role: 'team', tokens: [] as object[] }))
 vi.mock('../lib/live-resource.ts', () => ({
   useLiveResource: () => ({
-    data: { role: mock.role, resources: ['webmail'], tokens: [] },
+    data: { role: mock.role, resources: ['webmail'], tokens: mock.tokens },
     loading: false, error: null, reload: async () => {},
   }),
 }))
@@ -34,6 +34,17 @@ describe('API integrations for delegated roles', () => {
       expect(html).not.toContain('accounts.list')
       expect(html).not.toContain('/api/server/')
     }
+  })
+
+  it('offers to revoke only a token that still works', () => {
+    mock.tokens = (['active', 'revoked', 'expired'] as const).map(state => ({
+      id: state, name: `ci-${state}`, state, scopes: ['accounts:read'], accounts: [], domains: [], allowedIps: [],
+      createdAt: '2026-01-01T00:00:00.000Z', expiresAt: null, lastUsedAt: null, lastUsedIp: null,
+    }))
+    const html = view('root', 'server')
+    mock.tokens = []
+    expect(html).toContain('ci-revoked')
+    expect(html.match(/Revoke<\/button>/g)).toHaveLength(1)
   })
 
   it('renders copyable English examples in isolated scroll regions on every surface', () => {

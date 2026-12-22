@@ -1,4 +1,4 @@
-//! Embedded catalog manifest and loader (`204` canonical pages, `18` registered aliases,
+//! Embedded catalog manifest and loader (`204` canonical pages,
 //! `602` catalog tools / `517` qualification-eligible tools, disposition lookup, and visibility rules).
 
 use crate::authz::{Reseller, ResellerAcl};
@@ -218,13 +218,6 @@ pub struct NavSurface {
     pub sections: Vec<NavSection>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DocumentAlias {
-    pub route: String,
-    pub parent_route: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawManifest {
@@ -232,7 +225,6 @@ struct RawManifest {
     tools: Vec<ToolDefinition>,
     spec_acceptance: BTreeMap<String, String>,
     navigation: Vec<NavSurface>,
-    aliases: Vec<DocumentAlias>,
     workspace_core_tools: BTreeMap<String, String>,
     profile_exclusions: BTreeMap<String, ProfileExclusion>,
     unimplemented_tool_reasons: BTreeMap<String, String>,
@@ -243,7 +235,6 @@ pub struct CatalogCounts {
     pub surfaces: usize,
     pub sections: usize,
     pub canonical_pages: usize,
-    pub aliases: usize,
     pub groups: usize,
     pub total_tools: usize,
     pub in_scope_tools: usize,
@@ -266,12 +257,10 @@ pub struct Catalog {
     tools: Vec<ToolDefinition>,
     spec_acceptance: BTreeMap<String, String>,
     navigation: Vec<NavSurface>,
-    aliases: Vec<DocumentAlias>,
     workspace_core_tools: BTreeMap<String, String>,
     profile_exclusions: BTreeMap<String, ProfileExclusion>,
     unimplemented_tool_reasons: BTreeMap<String, String>,
     // Lookup indices
-    alias_to_parent: BTreeMap<String, String>,
     page_by_route: BTreeMap<String, (usize, usize, usize)>,
     tool_by_id: BTreeMap<String, usize>,
     group_by_id: BTreeMap<String, usize>,
@@ -340,12 +329,6 @@ impl Catalog {
             )
         })?;
 
-        let alias_to_parent: BTreeMap<String, String> = manifest
-            .aliases
-            .iter()
-            .map(|a| (a.route.clone(), a.parent_route.clone()))
-            .collect();
-
         let mut page_by_route = BTreeMap::new();
         for (s_idx, surface) in manifest.navigation.iter().enumerate() {
             for (sec_idx, section) in surface.sections.iter().enumerate() {
@@ -374,11 +357,9 @@ impl Catalog {
             tools: manifest.tools,
             spec_acceptance: manifest.spec_acceptance,
             navigation: manifest.navigation,
-            aliases: manifest.aliases,
             workspace_core_tools: manifest.workspace_core_tools,
             profile_exclusions: manifest.profile_exclusions,
             unimplemented_tool_reasons: manifest.unimplemented_tool_reasons,
-            alias_to_parent,
             page_by_route,
             tool_by_id,
             group_by_id,
@@ -395,10 +376,6 @@ impl Catalog {
 
     pub fn navigation(&self) -> &[NavSurface] {
         &self.navigation
-    }
-
-    pub fn aliases(&self) -> &[DocumentAlias] {
-        &self.aliases
     }
 
     pub fn counts(&self) -> CatalogCounts {
@@ -427,7 +404,6 @@ impl Catalog {
             surfaces: self.navigation.len(),
             sections,
             canonical_pages,
-            aliases: self.aliases.len(),
             groups: self.groups.len(),
             total_tools: self.tools.len(),
             in_scope_tools,
@@ -437,16 +413,8 @@ impl Catalog {
         }
     }
 
-    pub fn canonical_navigation_route<'a>(&'a self, route: &'a str) -> &'a str {
-        self.alias_to_parent
-            .get(route)
-            .map(String::as_str)
-            .unwrap_or(route)
-    }
-
     pub fn page_by_route(&self, route: &str) -> Option<&NavPage> {
-        let canonical = self.canonical_navigation_route(route);
-        let &(s_idx, sec_idx, p_idx) = self.page_by_route.get(canonical)?;
+        let &(s_idx, sec_idx, p_idx) = self.page_by_route.get(route)?;
         Some(&self.navigation[s_idx].sections[sec_idx].pages[p_idx])
     }
 

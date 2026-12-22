@@ -64,7 +64,7 @@ fn invalid(message: impl Into<String>) -> XpanelError {
 }
 
 fn line_error(line: usize, message: String) -> XpanelError {
-    let mut e = invalid(message);
+    let mut e = invalid(message).on_field("zone");
     e.detail.insert("line".into(), json!(line));
     e
 }
@@ -301,6 +301,7 @@ fn check_zone(records: &[Value]) -> Result<()> {
                 "the template records do not form a valid zone with the default records: {}",
                 e.message
             ))
+            .on_field("zone")
         })
 }
 
@@ -364,9 +365,10 @@ fn plan_ids_of(v: Option<&Value>) -> Result<Vec<String>> {
 
 /// The template fields a root writes, from the form or from a saved record.
 fn fields_of(obj: &Map<String, Value>, records: Vec<Value>) -> Result<Map<String, Value>> {
-    let name = text_of(obj.get("name"), "the template name", NAME_MAX, false)?;
+    let name = text_of(obj.get("name"), "the template name", NAME_MAX, false)
+        .map_err(|e| e.on_field("name"))?;
     if name.is_empty() {
-        return Err(invalid("the template name is required"));
+        return Err(invalid("the template name is required").on_field("name"));
     }
     let mut out = Map::new();
     out.insert("name".into(), json!(name));
@@ -632,7 +634,8 @@ pub fn change(store: &StateStore, actor: &str, change: Change<'_>, body: &Value)
                 return Err(refused(
                     ErrorCode::Conflict,
                     "a template with this name already exists",
-                ));
+                )
+                .on_field("name"));
             }
             taken.extend(wanted.iter().copied().filter(|id| {
                 t["planIds"]

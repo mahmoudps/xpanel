@@ -2,6 +2,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -270,7 +271,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="xmail-add-forwarder-form" className="ds-form" onSubmit={(e) => { void handleAdd(e) }} noValidate>
+        <Form id="xmail-add-forwarder-form" className="ds-form" onSubmit={(e) => { void handleAdd(e) }}>
           {addError && <ErrorState message={addError.message} unknownOutcome={addError.unknownOutcome} />}
           <Field label={translate(locale, 'xmailSettings.forwarders.destinationEmailAddress')} required>
             {({ id, invalid }) => (
@@ -287,7 +288,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       <ConfirmDialog

@@ -79,7 +79,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
 
   const isRoot = principal?.kind === 'root'
 
-  const { data: choices, error: choicesError } = useLiveResource(
+  const { data: choices, error: choicesError, reload: reloadChoices } = useLiveResource(
     async (signal) => {
       const [planRes, resellerRes] = await Promise.all([
         apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }),
@@ -131,9 +131,9 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
   const { data: allocation, error: allocationFailure, reload: reloadAllocation } = useLiveResource(
     async (signal) => {
       if (!planId) return null
-      const params = new URLSearchParams({ view: 'allocation', planId })
+      const params = new URLSearchParams({ planId })
       if (isRoot && ownerId) params.set('ownerId', ownerId)
-      const result = await apiGet<IpAllocationResponse>(`/api/ips?${params.toString()}`, { signal })
+      const result = await apiGet<IpAllocationResponse>(`/api/ips?view=allocation&${params.toString()}`, { signal })
       return { result, planId, ownerId, isRoot }
     },
     { deps: [planId, ownerId, isRoot] },
@@ -602,7 +602,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
       />
 
-      {loadError && <ErrorState message={loadError} />}
+      {loadError && <ErrorState message={loadError} onRetry={reloadChoices} />}
 
       {createdUsername ? (
         <Card>

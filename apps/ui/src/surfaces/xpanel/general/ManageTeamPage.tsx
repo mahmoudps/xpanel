@@ -12,6 +12,7 @@ import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -539,7 +540,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
       ) : error && !team ? (
         loadError instanceof ApiError && loadError.reason === 'impersonated_session' ? (
           <ErrorState
-            message={translate(locale, 'xpanelGeneral.manageTeam.teamUsersManagedOnlyWhen')}
+            title={translate(locale, 'xpanelGeneral.manageTeam.teamUsersManagedOnlyWhen')}
           />
         ) : (
           <ErrorState
@@ -635,7 +636,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="team-member-form" className="ds-form" onSubmit={(e) => { void handleSaveMember(e) }} noValidate>
+        <Form id="team-member-form" className="ds-form" onSubmit={(e) => { void handleSaveMember(e) }}>
           {!editingMember ? (
             <Field
               label={t('auth.usernameLabel')}
@@ -735,7 +736,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           )}
 
           {formError && <ErrorState message={formError} />}
-        </form>
+        </Form>
       </Drawer>
 
       <Dialog
@@ -766,7 +767,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="suspend-member-form" className="ds-form" onSubmit={(e) => { void handleSuspendConfirm(e) }} noValidate>
+        <Form id="suspend-member-form" className="ds-form" onSubmit={(e) => { void handleSuspendConfirm(e) }}>
           <Field label={translate(locale, 'xpanelGeneral.manageTeam.noteOptional')}>
             {({ id }) => (
               <Input
@@ -780,7 +781,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
             )}
           </Field>
           {suspendError && <ErrorState message={suspendError} />}
-        </form>
+        </Form>
       </Dialog>
 
       <ConfirmDialog

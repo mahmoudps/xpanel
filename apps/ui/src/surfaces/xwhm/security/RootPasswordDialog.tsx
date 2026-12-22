@@ -82,7 +82,7 @@ export function RootPasswordDialog({ onClose }: { readonly onClose: () => void }
           />
         )}
         {data && !data.canChange && (
-          <ErrorState tone="warn" message={t('xwhmSecurity.rootPasswordDialog.signXwhmDirectlyRootChange')} />
+          <ErrorState tone="warn" title={t('xwhmSecurity.rootPasswordDialog.signXwhmDirectlyRootChange')} />
         )}
         <Field label={t('xwhmSecurity.rootPasswordDialog.xwhmPassword')} required>
           {({ id }) => (

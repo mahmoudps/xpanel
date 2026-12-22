@@ -4,6 +4,7 @@ import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
 import { Card, CardFooter } from './Card.tsx'
+import { FormScope, useForm } from './Form.tsx'
 import { StatusBadge } from './StatusBadge.tsx'
 
 export interface WizardStep {
@@ -100,6 +101,7 @@ export function Wizard({
   submitting = false,
 }: WizardProps) {
   const { locale, t } = useI18n()
+  const form = useForm()
   const [checking, setChecking] = useState(false)
   const [stepIndex, setStepIndex] = useState(0)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -116,6 +118,7 @@ export function Wizard({
 
   const advance = async () => {
     if (checking || submitting || !activeStep || activeStep.blockedReason || (isLast && submitDisabled)) return
+    if (!form.check()) return
     setChecking(true)
     try {
       if (activeStep.validate && !(await activeStep.validate())) return
@@ -181,7 +184,9 @@ export function Wizard({
           {activeStep.description && (
             <div className="mt-2 text-[13px] leading-(--ds-lh-13) text-text-2">{activeStep.description}</div>
           )}
-          <div className="mt-4" aria-busy={checking || submitting || undefined} inert={checking}>{activeStep.content}</div>
+          <div className="mt-4" aria-busy={checking || submitting || undefined} inert={checking}>
+            <FormScope form={form}>{activeStep.content}</FormScope>
+          </div>
 
           {/* Under the step, not in a side rail: steps of every height would leave one column ending far above the other. */}
           {summaryItems.length > 0 && (

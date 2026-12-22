@@ -415,6 +415,8 @@ impl Default for TrustedProxyPolicy {
     }
 }
 
+/// The policy as nginx renders it: each public network once, a single address without its `/32`
+/// or `/128`.
 pub fn parse_trusted_proxy_policy(
     policy: &TrustedProxyPolicy,
     local_addresses: &[String],
@@ -446,19 +448,7 @@ pub fn parse_trusted_proxy_policy(
     let global_v6 = parse_cidr_strict("2000::/3", "trusted proxy")?;
     let mut nets = Vec::with_capacity(policy.cidrs.len());
     for raw in &policy.cidrs {
-        if raw.len() > 64 || !raw.contains('/') || raw.trim() != raw {
-            return Err(XpanelError::new(
-                ErrorCode::Validation,
-                "each proxy must be an explicit canonical CIDR",
-            ));
-        }
         let parsed = parse_cidr_strict(raw, "trusted proxy")?;
-        if format_cidr(parsed) != *raw {
-            return Err(XpanelError::new(
-                ErrorCode::Validation,
-                "each proxy must be an explicit canonical CIDR with zero host bits",
-            ));
-        }
         let too_broad = match parsed.version {
             crate::validate::IpVersion::V4 => parsed.prefix < 16,
             crate::validate::IpVersion::V6 => {

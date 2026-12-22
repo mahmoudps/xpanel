@@ -298,8 +298,9 @@ export function FolderPathField({
   const tone = neutral ? 'text-muted' : accepted && !createError ? 'text-ok' : 'text-bad'
 
   return (
-    <Field label={label} hint={hint} required={required}>
-      {({ id, describedBy }) => (
+    <Field label={label} hint={hint} required={required}
+      problem={!readable ? problem : neutral || (accepted && !createError) ? null : message}>
+      {({ id, describedBy, invalid }) => (
         <>
           <div className="flex min-w-0 items-stretch gap-2">
             <Input
@@ -359,8 +360,11 @@ export function FolderPathField({
           {readable && (
             <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-2">
               <p id={statusId} role="status" className={`flex min-w-0 flex-1 items-start gap-2 text-[13px] leading-(--ds-lh-13) ${tone}`}>
-                <Icon className={`mt-0.5 size-4 shrink-0 ${state === 'checking' ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
-                <span className="min-w-0 wrap-anywhere">{message}</span>
+                {/* The field shows the refusal itself once it was left or sent. */}
+                {!invalid && <>
+                  <Icon className={`mt-0.5 size-4 shrink-0 ${state === 'checking' ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+                  <span className="min-w-0 wrap-anywhere">{message}</span>
+                </>}
               </p>
               {state === 'missing' && expect === 'folder' && !server && !disabled && (
                 <Button size="sm" loading={creating} leadingIcon={<FolderPlus className="size-3.5" />} onClick={() => { void createFolder() }}>

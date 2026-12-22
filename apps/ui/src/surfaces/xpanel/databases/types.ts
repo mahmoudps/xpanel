@@ -150,8 +150,6 @@ export interface RemoteDbAccessEntry {
   readonly host: string
   readonly comment: string
   readonly createdAt: string
-  readonly firewall: 'verified' | 'unavailable'
-  readonly grants: 'verified' | 'unavailable'
 }
 
 export interface RemoteDbAccessResponse {

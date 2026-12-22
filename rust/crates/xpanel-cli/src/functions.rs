@@ -5948,6 +5948,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "server",
+        "announcements_delete",
+        DELETE,
+        "/api/server/announcements/{id}",
+    ),
+    f(
+        "server",
         "ftp_log_activity_list",
         GET,
         "/api/server/ftp-log/activity",

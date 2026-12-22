@@ -287,16 +287,17 @@ export const PLAN_RESOURCE_FIELDS: readonly {
   readonly key: keyof ResourceLimitsData
   readonly label: string
   readonly min: number
-  readonly max: number
+  /** The highest value the server takes, when it sets one. */
+  readonly max?: number
   readonly scale: number
 }[] = [
-  { key: 'diskMb', label: 'xwhmAccounts.planFields.resources.diskMb', min: 1, max: 1_000_000_000, scale: 1 },
-  { key: 'bandwidthMbMonth', label: 'xwhmAccounts.planFields.resources.bandwidthMbMonth', min: 1, max: 1_000_000_000, scale: 1 },
-  { key: 'ioReadBps', label: 'xwhmAccounts.planFields.resources.ioReadBps', min: 1_048_576, max: 1_000_000_000, scale: 1_048_576 },
-  { key: 'ioWriteBps', label: 'xwhmAccounts.planFields.resources.ioWriteBps', min: 1_048_576, max: 1_000_000_000, scale: 1_048_576 },
-  { key: 'ioReadIops', label: 'xwhmAccounts.planFields.resources.ioReadIops', min: 10, max: 1_000_000_000, scale: 1 },
-  { key: 'ioWriteIops', label: 'xwhmAccounts.planFields.resources.ioWriteIops', min: 10, max: 1_000_000_000, scale: 1 },
-  { key: 'memoryMb', label: 'xwhmAccounts.planFields.resources.memoryMb', min: 64, max: 1_000_000_000, scale: 1 },
+  { key: 'diskMb', label: 'xwhmAccounts.planFields.resources.diskMb', min: 1, max: 8_589_934_591, scale: 1 },
+  { key: 'bandwidthMbMonth', label: 'xwhmAccounts.planFields.resources.bandwidthMbMonth', min: 1, scale: 1 },
+  { key: 'ioReadBps', label: 'xwhmAccounts.planFields.resources.ioReadBps', min: 1_048_576, scale: 1_048_576 },
+  { key: 'ioWriteBps', label: 'xwhmAccounts.planFields.resources.ioWriteBps', min: 1_048_576, scale: 1_048_576 },
+  { key: 'ioReadIops', label: 'xwhmAccounts.planFields.resources.ioReadIops', min: 10, scale: 1 },
+  { key: 'ioWriteIops', label: 'xwhmAccounts.planFields.resources.ioWriteIops', min: 10, scale: 1 },
+  { key: 'memoryMb', label: 'xwhmAccounts.planFields.resources.memoryMb', min: 64, scale: 1 },
   { key: 'maxProcesses', label: 'xwhmAccounts.planFields.resources.maxProcesses', min: 10, max: 4_194_304, scale: 1 },
   { key: 'cpuPercent', label: 'xwhmAccounts.planFields.resources.cpuPercent', min: 1, max: 409_600, scale: 1 },
 ]
@@ -305,16 +306,17 @@ export const PLAN_CAP_FIELDS: readonly {
   readonly key: keyof PlanCapsData
   readonly label: string
   readonly min: number
-  readonly max: number
+  /** The highest value the server takes, when it sets one. */
+  readonly max?: number
 }[] = [
-  { key: 'addonDomains', label: 'xwhmAccounts.planFields.caps.addonDomains', min: 0, max: 1_000_000_000 },
-  { key: 'aliasDomains', label: 'xwhmAccounts.planFields.caps.aliasDomains', min: 0, max: 1_000_000_000 },
-  { key: 'subdomains', label: 'xwhmAccounts.planFields.caps.subdomains', min: 0, max: 1_000_000_000 },
-  { key: 'mailboxes', label: 'xwhmAccounts.planFields.caps.mailboxes', min: 0, max: 1_000_000_000 },
-  { key: 'forwarders', label: 'xwhmAccounts.planFields.caps.forwarders', min: 0, max: 1_000_000_000 },
-  { key: 'mailingLists', label: 'xwhmAccounts.planFields.caps.mailingLists', min: 0, max: 1_000_000_000 },
-  { key: 'ftpAccounts', label: 'xwhmAccounts.planFields.caps.ftpAccounts', min: 0, max: 1_000_000_000 },
-  { key: 'databases', label: 'xwhmAccounts.planFields.caps.databases', min: 0, max: 1_000_000_000 },
+  { key: 'addonDomains', label: 'xwhmAccounts.planFields.caps.addonDomains', min: 0 },
+  { key: 'aliasDomains', label: 'xwhmAccounts.planFields.caps.aliasDomains', min: 0 },
+  { key: 'subdomains', label: 'xwhmAccounts.planFields.caps.subdomains', min: 0 },
+  { key: 'mailboxes', label: 'xwhmAccounts.planFields.caps.mailboxes', min: 0 },
+  { key: 'forwarders', label: 'xwhmAccounts.planFields.caps.forwarders', min: 0 },
+  { key: 'mailingLists', label: 'xwhmAccounts.planFields.caps.mailingLists', min: 0 },
+  { key: 'ftpAccounts', label: 'xwhmAccounts.planFields.caps.ftpAccounts', min: 0 },
+  { key: 'databases', label: 'xwhmAccounts.planFields.caps.databases', min: 0 },
   { key: 'phpWorkers', label: 'xwhmAccounts.planFields.caps.phpWorkers', min: 1, max: 1024 },
 ]
 

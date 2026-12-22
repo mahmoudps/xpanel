@@ -2,6 +2,7 @@ import { Save } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -305,7 +306,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                   </p>
                 </CardBody>
               ) : (
-                <form onSubmit={(e) => { void handleSaveContact(e) }} noValidate>
+                <Form onSubmit={(e) => { void handleSaveContact(e) }}>
                   <CardBody className="ds-form">
                     <LiveFormNotice form={contactForm} />
                     {contact && (
@@ -353,7 +354,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                       </Field>
                     </div>
 
-                    {shownContactError && <ErrorState message={shownContactError} />}
+                    {shownContactError && <ErrorState failedAction={translate(locale, 'xpanelGeneral.preferences.updateContactEmail')} message={shownContactError} />}
                   </CardBody>
                   <CardFooter>
                     <Button
@@ -365,7 +366,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                       {translate(locale, 'xpanelGeneral.preferences.updateContactEmail')}
                     </Button>
                   </CardFooter>
-                </form>
+                </Form>
               )}
             </Card>
           </div>

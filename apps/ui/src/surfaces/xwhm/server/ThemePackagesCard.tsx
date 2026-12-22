@@ -9,6 +9,7 @@ import {
   ConfirmDialog,
   ErrorState,
   Field,
+  Form,
   Input,
   Skeleton,
   StatusBadge,
@@ -220,7 +221,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
                   )}
                 </div>
                 {cloneFrom?.id === theme.id ? (
-                  <form
+                  <Form
                     className="grid w-full grid-cols-1 gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
                     onSubmit={(e) => {
                       e.preventDefault()
@@ -258,7 +259,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
                         {translate(locale, 'common.cancel')}
                       </Button>
                     </div>
-                  </form>
+                  </Form>
                 ) : null}
               </li>
             ))}

@@ -278,6 +278,10 @@ impl IntoResponse for ApiError {
                 }
                 details_map.insert(k, v);
             }
+            // A refusal that names one field answers it in the same list as one that names several.
+            if let (None, Some(field)) = (obj.get("fields"), details_map.get("field")) {
+                obj.insert("fields".to_owned(), json!([{ "field": field }]));
+            }
             obj.insert("details".to_owned(), Value::Object(details_map));
         }
 

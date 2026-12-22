@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -514,7 +515,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="sieve-filter-form" className="ds-form" onSubmit={e => { void handleSaveRule(e) }}>
+        <Form id="sieve-filter-form" className="ds-form" onSubmit={e => { void handleSaveRule(e) }}>
           <Field label={t('xpanelEmail.emailFilters.ruleName')} required>
             {({ id }) => (
               <Input
@@ -771,7 +772,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
             })}
           </div>
           {saveError && <ErrorState message={saveError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Dry-run Test Drawer */}
@@ -781,7 +782,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         title={t('xpanelEmail.emailFilters.testFilterRulesDryRun')}
         description={t('xpanelEmail.emailFilters.simulateDeliveryThroughSavedSieve')}
       >
-        <form className="ds-form" onSubmit={e => { void handleRunTest(e) }}>
+        <Form className="ds-form" onSubmit={e => { void handleRunTest(e) }}>
           <Field label={t('xpanelEmail.emailFilters.from')}>
             {({ id }) => <Input id={id} technicalLtr value={testFrom} onChange={e => setTestFrom(e.target.value)} />}
           </Field>
@@ -805,7 +806,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           <Button type="submit" variant="primary" leadingIcon={<FlaskConical className="size-4" />} loading={testPending}>
             {t('xpanelEmail.emailFilters.runFilterTrace')}
           </Button>
-          {testError && <ErrorState message={testError} />}
+          {testError && <ErrorState failedAction={t('xpanelEmail.emailFilters.runFilterTrace')} message={testError} />}
           {testResult && (
             <Card className="space-y-3">
               <CardHeader
@@ -833,7 +834,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
               </CardBody>
             </Card>
           )}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Compiled Sieve Drawer */}

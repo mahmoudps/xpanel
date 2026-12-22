@@ -148,7 +148,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.setupServer.saveServerSettings') }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       setSavingSettings(false)
     }
@@ -171,7 +171,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.setupServer.setHostname') }), description: info.message, tone: 'bad' })
     } finally {
       setSavingHostname(false)
     }
@@ -196,7 +196,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.setupServer.saveResolvers') }), description: info.message, tone: 'bad' })
     } finally {
       setSavingResolvers(false)
     }
@@ -210,7 +210,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'warn' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.setupServer.initializeQuotas') }), description: info.message, tone: 'warn' })
     } finally {
       setInitQuotasPending(false)
     }

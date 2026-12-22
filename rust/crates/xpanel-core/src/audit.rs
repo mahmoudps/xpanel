@@ -630,6 +630,7 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "server.announcement.updated" => Some("Updated an announcement"),
         "server.announcements.archive" => Some("Archived an announcement"),
         "server.announcements.create" => Some("Published an announcement"),
+        "server.announcements.delete" => Some("Deleted an announcement"),
         "server.announcements.update" => Some("Changed an announcement"),
         "server.app_installer.install_requested" => {
             Some("Requested application installation onto a domain")

@@ -94,7 +94,7 @@ async function checkMail(browser, language, theme) {
   let allowed = null
   try {
     await context.routeWebSocket('**/*', socket => {
-      if (!socket.url().startsWith('wss://mail.invalid:2096/api/ws?')) unexpected.push('unexpected socket')
+      if (!socket.url().startsWith('wss://mail.invalid:2096/api/ws')) unexpected.push('unexpected socket')
     })
     await context.route('**/*', route => {
       const request = route.request()

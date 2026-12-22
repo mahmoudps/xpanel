@@ -1,6 +1,7 @@
 import { Save } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Button } from '../../components/Button.tsx'
+import { Form } from '../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../components/Card.tsx'
 import { Field } from '../../components/Field.tsx'
 import { Input } from '../../components/Input.tsx'
@@ -70,7 +71,7 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
   const mutable = catalog.filter(r => scope === 'server' || r.accounts)
 
   return (
-    <form className="flex flex-col gap-6" onSubmit={e => { e.preventDefault(); void save() }}>
+    <Form className="flex flex-col gap-6" onSubmit={e => { e.preventDefault(); void save() }}>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader title={t('alerting.quiet.title')} subtitle={t('alerting.quiet.subtitle')} />
@@ -126,6 +127,6 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
           {t('alerting.quiet.save')}
         </Button>
       </div>
-    </form>
+    </Form>
   )
 }

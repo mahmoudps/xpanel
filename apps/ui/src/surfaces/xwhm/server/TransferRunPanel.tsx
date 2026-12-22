@@ -311,7 +311,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
           </ul>
         )}
         {recovery ? (
-          <ErrorState message={translate(locale, 'xwhmServer.transferRunPanel.retryBlockedDnsMailMay')} />
+          <ErrorState title={translate(locale, 'xwhmServer.transferRunPanel.retryBlockedDnsMailMay')} />
         ) : !job && session.error && TRANSFER_FINAL_STATES.includes(session.state) && <ErrorState message={session.error} />}
         <DataTable
           rows={rows}

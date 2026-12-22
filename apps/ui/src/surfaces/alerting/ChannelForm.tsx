@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '../../components/Button.tsx'
+import { Form } from '../../components/Form.tsx'
 import { Drawer } from '../../components/Drawer.tsx'
 import { Field } from '../../components/Field.tsx'
 import { Input } from '../../components/Input.tsx'
@@ -196,7 +197,7 @@ export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved 
         </>
       }
     >
-      <form className="ds-form flex flex-col gap-6" onSubmit={e => { e.preventDefault(); void save() }}>
+      <Form className="ds-form flex flex-col gap-6" onSubmit={e => { e.preventDefault(); void save() }}>
         {error ? <p className="text-sm text-bad" role="alert">{error}</p> : null}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label={t('alerting.form.type')} hint={channel ? t('alerting.form.typeFixed') : undefined}>
@@ -299,7 +300,7 @@ export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved 
             label={t('alerting.form.escalation')} description={t('alerting.form.escalationHelp')} />
           <Switch checked={d.enabled} onCheckedChange={v => set('enabled', v)} label={t('alerting.form.enabled')} />
         </fieldset>
-      </form>
+      </Form>
     </Drawer>
   )
 }

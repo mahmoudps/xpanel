@@ -2,6 +2,7 @@ import { Download, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -139,7 +140,7 @@ export function PerlModules() {
         />
         <CardBody className="space-y-4">
           <CodeBlock title={translate(locale, 'xpanelOps.perlModules.addScripts')} language="Perl" code={data.useLine} />
-          <form
+          <Form
             className="flex flex-wrap items-end gap-4"
             onSubmit={(event: FormEvent) => {
               event.preventDefault()
@@ -152,7 +153,7 @@ export function PerlModules() {
               </Field>
             </div>
             <Button type="submit" variant="primary" loading={busy === 'search'}>{t('common.search')}</Button>
-          </form>
+          </Form>
         </CardBody>
       </Card>
       {found && (

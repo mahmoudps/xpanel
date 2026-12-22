@@ -80,13 +80,13 @@
     "tlsStatusTitle": "TLS coverage",
     "tlsCovered": "Covered by valid certificate",
     "tlsUncovered": "No active certificate covers this name",
-    "tlsIssuer": "Issuer",
     "tlsExpires": "Expires",
     "quotaPrimary": "Primary domain",
     "quotaAddons": "Addon domains",
     "quotaSubdomains": "Subdomains",
     "quotaAliases": "Aliases",
-    "bulkHttpsDone": "Force HTTPS updated for selected domains"
+    "bulkHttpsDone": "Force HTTPS updated for selected domains",
+    "tlsSource": "Source"
   },
   "siteSettings": {
     "tabGeneral": "Paths & Lifecycle",

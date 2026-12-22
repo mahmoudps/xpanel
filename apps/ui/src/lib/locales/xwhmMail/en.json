@@ -236,11 +236,9 @@
   },
   "mailMarketing": {
     "actionFailed": "Action failed",
-    "completeAllRequiredCampaignFields": "Complete all required campaign fields",
     "campaignSaved": "Campaign saved",
     "subscriberListCreated": "Subscriber list created",
     "subscribersImported": "Subscribers imported",
-    "nameSubjectTextBodyRequired": "Name, subject, and text body are required",
     "templateSaved": "Template saved",
     "failedSaveBulkRateLimits": "Failed to save bulk rate limits",
     "campaign": "Campaign",
@@ -329,7 +327,6 @@
     "flowStopsDeletedCannotUndone": "The flow stops and is deleted."
   },
   "deliveryReports": {
-    "enterFullEmailAddress": "Enter a full email address",
     "traceFailed": "Trace failed",
     "matchedMatched": "{matched} matched",
     "logsUnavailable": "Logs unavailable",
@@ -368,9 +365,7 @@
     "timelineEvents": "Timeline events"
   },
   "smtpRelay": {
-    "invalidRelayPort": "Invalid relay port",
-    "useValidTcpPortTypically": "Use a valid TCP port (typically 587 STARTTLS or 2525). Port 465 implicit TLS is not supported for Postfix relayhost.",
-    "relayHostRequired": "Relay host is required",
+    "useValidTcpPortTypically": "Port 465 (implicit TLS) is not supported here. Use 587 (STARTTLS) or 2525.",
     "failedSaveSmtpRelay": "Failed to save SMTP relay",
     "configureAuthenticatedOutboundSmtpSmarthost": "Configure authenticated outbound SMTP smarthost forwarding.",
     "applyRelay": "Apply relay",
@@ -581,7 +576,6 @@
     "holdReleased": "Hold released",
     "heldMessagesDeleted": "Held messages deleted",
     "holdActionFailed": "Hold action failed",
-    "invalidRuleFields": "Invalid rule fields",
     "heldEntity": "Held entity",
     "scope": "Scope",
     "countLimit": "Count / limit",
@@ -813,7 +807,6 @@
   },
   "dnsZones": {
     "dnsToolsUnavailable": "DNS tools unavailable",
-    "zoneDomainNameRequired": "Zone domain name is required.",
     "dnsZoneCreated": "DNS zone created",
     "dnsZoneSaved": "DNS zone saved",
     "failedSaveZone": "Failed to save zone",
@@ -895,12 +888,13 @@
     "changesDetectedDifferencescount": "Changes detected: {differencesCount}",
     "deleteDnsZone": "Delete DNS zone",
     "allDnsRecordsZoneDeleted": "All DNS records of this zone are deleted, and its site and mail stop being found.",
-    "zoneNoLongerSignedRegistrar": "The zone is no longer signed. If the registrar still has its DS record, the domain stops being found, so remove that record there first. You can turn DNSSEC on again."
+    "zoneNoLongerSignedRegistrar": "The zone is no longer signed. If the registrar still has its DS record, the domain stops being found, so remove that record there first. You can turn DNSSEC on again.",
+    "recordChangesNotSaved": "The record changes are not saved yet. Choose Save zone to publish them.",
+    "zoneSavedSerial": "Zone saved: serial {serial}, {records} records."
   },
   "mailBcc": {
     "failedSaveBccPolicy": "Failed to save BCC policy",
-    "invalidBccRule": "Invalid BCC rule",
-    "provideUserDomainDomainMatch": "Provide user@domain or @domain for match, and a distinct full email address for archive copy.",
+    "provideUserDomainDomainMatch": "Enter an address such as user@example.com, or a whole domain such as @example.com.",
     "direction": "Direction",
     "senderBcc": "Sender BCC",
     "recipientBcc": "Recipient BCC",
@@ -921,11 +915,10 @@
     "senderSenderBccMaps": "Sender (sender_bcc_maps)",
     "recipientRecipientBccMaps": "Recipient (recipient_bcc_maps)",
     "matchAddressDomainLabel": "Match address or @domain",
-    "copyDestinationAddress": "Copy destination address"
+    "copyDestinationAddress": "Copy destination address",
+    "copyAddressMustDiffer": "The copy must go to another address."
   },
   "mailMonitor": {
-    "invalidThresholdValues": "Invalid threshold values",
-    "enterNonnegativeIntegersPercentageBetween": "Enter non-negative integers and a percentage between 0 and 100.",
     "sendLimitsSaved": "Send limits saved",
     "failedSaveLimits": "Failed to save limits",
     "senderUser": "Sender / User",

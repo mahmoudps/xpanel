@@ -22,6 +22,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useToast } from '../../../components/Toast.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { CronBuilder, describeCronExpression } from '../../../components/CronBuilder.tsx'
@@ -1245,13 +1246,6 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
   const addEntry = async () => {
     const code = Number(newCode)
     const path = newPath.trim()
-    if (!path.startsWith('/')) {
-      pushToast({
-        tone: 'warn',
-        title: translate(locale, 'xpanelOps.advanced.pathMustStart'),
-      })
-      return
-    }
     const filtered = entries.filter(e => e.code !== code)
     if (await saveEntries([...filtered, { code, path }].sort((a, b) => a.code - b.code))) setCreateOpen(false)
   }
@@ -1318,7 +1312,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
             emptyTitle={error?.message ?? translate(locale, 'xpanelOps.advanced.noCustomErrorPages')}
           />
           <Dialog open={createOpen} onOpenChange={setCreateOpen} title={translate(locale, 'xpanelOps.advanced.setErrorPage')}>
-            <form
+            <Form
               className="ds-form"
               onSubmit={(e: FormEvent) => {
                 e.preventDefault()
@@ -1345,6 +1339,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                 rooted
                 placeholder="/404.html"
                 required
+                problem={newPath.trim().startsWith('/') ? null : translate(locale, 'xpanelOps.advanced.pathMustStart')}
               />
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
@@ -1352,7 +1347,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                   {translate(locale, 'xpanelOps.advanced.setErrorPage')}
                 </Button>
               </div>
-            </form>
+            </Form>
           </Dialog>
         </>
       )}
@@ -1498,7 +1493,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
             </Card>
           )}
           <Dialog open={createOpen} onOpenChange={setCreateOpen} title={translate(locale, 'xpanelOps.advanced.addHandler')}>
-            <form
+            <Form
               className="ds-form"
               onSubmit={(e: FormEvent) => {
                 e.preventDefault()
@@ -1540,7 +1535,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
                   {translate(locale, 'xpanelOps.advanced.addHandler')}
                 </Button>
               </div>
-            </form>
+            </Form>
           </Dialog>
         </div>
       )}
@@ -1671,7 +1666,7 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
             emptyTitle={error?.message ?? translate(locale, 'xpanelOps.advanced.noCustomMimeTypesConfigured')}
           />
           <Dialog open={createOpen} onOpenChange={setCreateOpen} title={translate(locale, 'xpanelOps.advanced.addMimeType')}>
-            <form
+            <Form
               className="ds-form"
               onSubmit={(e: FormEvent) => {
                 e.preventDefault()
@@ -1710,7 +1705,7 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
                   {translate(locale, 'xpanelOps.advanced.addMimeType')}
                 </Button>
               </div>
-            </form>
+            </Form>
           </Dialog>
         </>
       )}

@@ -1498,35 +1498,5 @@ export const xwhmManifest: SurfaceRouteManifest = {
         }
       ]
     }
-  ],
-  "aliases": [
-    {
-      "route": "/whm/software/store",
-      "parentRoute": "/whm/software/site-software"
-    },
-    {
-      "route": "/whm/software/store/extensions",
-      "parentRoute": "/whm/software/site-software"
-    },
-    {
-      "route": "/whm/software/store/activity",
-      "parentRoute": "/whm/software/site-software"
-    },
-    {
-      "route": "/whm/resellers/more",
-      "parentRoute": "/whm/resellers"
-    },
-    {
-      "route": "/whm/dns/more",
-      "parentRoute": "/whm/dns"
-    },
-    {
-      "route": "/whm/services/more",
-      "parentRoute": "/whm/services"
-    },
-    {
-      "route": "/whm/backups/restore-more",
-      "parentRoute": "/whm/backups/restore"
-    }
   ]
 } as const

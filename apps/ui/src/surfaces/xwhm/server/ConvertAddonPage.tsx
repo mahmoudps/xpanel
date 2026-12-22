@@ -27,6 +27,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { isUsername } from '../../../lib/form-rules.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
@@ -122,7 +123,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.convertAddon.convertAddonDomain') }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       refresh()
       setSubmitting(false)
@@ -133,7 +134,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     {
       id: 'select',
       title: translate(locale, 'xwhmServer.convertAddon.selectAddonDomainTarget'),
-      validate: () => Boolean(domainId && planId && /^[a-z0-9]{1,32}$/.test(username.trim())),
+      blockedReason: data?.candidates.length ? undefined : translate(locale, 'xwhmServer.convertAddon.noAddonDomainsAvailable'),
       content: (
         <div className="ds-form">
           <Field label={translate(locale, 'xwhmServer.convertAddon.addonDomain')} required>
@@ -156,6 +157,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
             label={translate(locale, 'xwhmServer.convertAddon.newAccountUsername')}
             hint={translate(locale, 'xwhmServer.convertAddon.lowercaseAsciiLettersDigitsOnly')}
             required
+            problem={isUsername(username.trim()) ? null : t('forms.username')}
           >
             {({ id }) => (
               <Input id={id} technicalLtr value={username} onChange={(e) => setUsername(e.target.value)} placeholder="newacct" />
@@ -220,7 +222,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
       content: (
         <div className="ds-form">
           {!data?.capabilities.apply && (
-            <ErrorState message={translate(locale, 'xwhmServer.convertAddon.hostAgentDisconnectedApplyUnavailable')} />
+            <ErrorState title={translate(locale, 'xwhmServer.convertAddon.hostAgentDisconnectedApplyUnavailable')} />
           )}
           <p className="text-[14px] text-text-2">
             {translate(locale, 'xwhmServer.convertAddon.domainFilesMailboxesDnsRecords')}

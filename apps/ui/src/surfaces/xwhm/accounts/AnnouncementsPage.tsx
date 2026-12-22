@@ -1,4 +1,4 @@
-import { Archive, Mail, Pencil, Plus, RefreshCw } from 'lucide-react'
+import { Archive, Mail, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import {
   ActionMenu,
@@ -16,11 +16,13 @@ import {
   StatusBadge,
   Switch,
   TableSkeleton,
+  useForm,
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
-import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { isEmail, isUsername } from '../../../lib/form-rules.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
@@ -93,7 +95,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
-  const { data: view, loading, error: loadError, reload: load } = useLiveResource(
+  const { data: view, loading, error: loadError, reload: load, apply } = useLiveResource(
     (signal) => apiGet<AnnouncementsView>('/api/server/announcements', { signal }),
   )
   const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
@@ -117,6 +119,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
   const [saving, setSaving] = useState(false)
 
   const [archiveTarget, setArchiveTarget] = useState<AnnouncementRecord | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<AnnouncementRecord | null>(null)
 
   const [emailOpen, setEmailOpen] = useState(false)
   const [fromName, setFromName] = useState('')
@@ -126,6 +129,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
   const [includeResellerCustomers, setIncludeResellerCustomers] = useState(false)
   const [emailReview, setEmailReview] = useState<EmailReviewResponse | null>(null)
   const [emailPending, setEmailPending] = useState(false)
+  const emailForm = useForm()
 
   const openCreate = () => {
     setEditingId(null)
@@ -161,6 +165,14 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
     setEditorOpen(true)
   }, [view])
 
+  const namedAccounts = audienceUsernames.split(/[\s,]+/).map(name => name.toLowerCase()).filter(Boolean)
+  const plainText = (value: string) => (/[<>]/.test(value) ? t('forms.plainText') : null)
+  const endsProblem = () => {
+    const ends = Date.parse(endsAtInput)
+    if (ends <= Date.parse(startsAtInput)) return translate(locale, 'xwhmAccounts.announcements.endAfterStart')
+    return ends <= Date.now() ? translate(locale, 'xwhmAccounts.announcements.endInFuture') : null
+  }
+
   const handleSave = async () => {
     if (!view || saving) return
     const audience: AnnouncementAudience = audienceKind === 'all'
@@ -169,13 +181,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
         ? { kind: 'plan', planId: audiencePlanId }
         : audienceKind === 'reseller'
           ? { kind: 'reseller', resellerId: audienceResellerId }
-          : {
-              kind: 'accounts',
-              usernames: audienceUsernames
-                .split(/[\s,]+/)
-                .map(s => s.trim().toLowerCase())
-                .filter(Boolean),
-            }
+          : { kind: 'accounts', usernames: namedAccounts }
 
     const payload = {
       title: { en: titleEn.trim(), ar: titleAr.trim() },
@@ -189,10 +195,11 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
 
     setSaving(true)
     try {
-      if (editingId) await apiPut<AnnouncementsView>(`/api/server/announcements/${editingId}`, payload)
-      else await apiPost<AnnouncementsView>('/api/server/announcements', payload)
+      const next = editingId
+        ? await apiPut<AnnouncementsView>(`/api/server/announcements/${editingId}`, payload)
+        : await apiPost<AnnouncementsView>('/api/server/announcements', payload)
+      apply(() => next)
       setEditorOpen(false)
-      await load()
       pushToast({
         title: editingId
           ? translate(locale, 'xwhmAccounts.announcements.announcementUpdated')
@@ -212,7 +219,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
   }
 
   const handleReviewEmail = async () => {
-    if (emailPending) return
+    if (emailPending || !emailForm.check()) return
     setEmailPending(true)
     try {
       const res = await apiPost<EmailReviewResponse>('/api/server/announcements/email', {
@@ -371,11 +378,17 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
                     id: 'archive',
                     label: translate(locale, 'xwhmAccounts.announcements.archive'),
                     icon: <Archive className="size-4" />,
-                    destructive: true,
                     onSelect: () => setArchiveTarget(r),
                   },
                 ]
               : []),
+            {
+              id: 'delete',
+              label: t('common.delete'),
+              icon: <Trash2 className="size-4" />,
+              destructive: true,
+              onSelect: () => setDeleteTarget(r),
+            },
           ]}
         />
       ),
@@ -474,18 +487,18 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       >
         <div className="ds-form">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={translate(locale, 'xwhmAccounts.announcements.titleEnglish')} required>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.titleEnglish')} required problem={plainText(titleEn)}>
               {({ id }) => (
                 <Input id={id} dir="ltr" maxLength={140} value={titleEn} onChange={e => setTitleEn(e.target.value)} />
               )}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.announcements.titleArabic')} required>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.titleArabic')} required problem={plainText(titleAr)}>
               {({ id }) => (
                 <Input id={id} dir="rtl" maxLength={140} value={titleAr} onChange={e => setTitleAr(e.target.value)} />
               )}
             </Field>
           </div>
-          <Field label={translate(locale, 'xwhmAccounts.announcements.messageEnglish')} required>
+          <Field label={translate(locale, 'xwhmAccounts.announcements.messageEnglish')} required problem={plainText(bodyEn)}>
             {({ id }) => (
               <textarea
                 id={id}
@@ -498,7 +511,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
               />
             )}
           </Field>
-          <Field label={translate(locale, 'xwhmAccounts.announcements.messageArabic')} required>
+          <Field label={translate(locale, 'xwhmAccounts.announcements.messageArabic')} required problem={plainText(bodyAr)}>
             {({ id }) => (
               <textarea
                 id={id}
@@ -543,7 +556,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
             </Field>
           </div>
           {audienceKind === 'plan' && (
-            <Field label={translate(locale, 'xwhmAccounts.announcements.targetPlan')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.targetPlan')} required>
               {({ id }) => (
                 <Select
                   id={id}
@@ -555,7 +568,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
             </Field>
           )}
           {audienceKind === 'reseller' && (
-            <Field label={translate(locale, 'xwhmAccounts.announcements.targetReseller')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.targetReseller')} required>
               {({ id }) => (
                 <Select
                   id={id}
@@ -567,7 +580,11 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
             </Field>
           )}
           {audienceKind === 'accounts' && (
-            <Field label={translate(locale, 'xwhmAccounts.announcements.accountUsernamesCommaseparated')}>
+            <Field
+              label={translate(locale, 'xwhmAccounts.announcements.accountUsernamesCommaseparated')}
+              required
+              problem={namedAccounts.length && namedAccounts.every(isUsername) ? null : translate(locale, 'xwhmAccounts.announcements.accountUsernamesRule')}
+            >
               {({ id }) => (
                 <Input
                   id={id}
@@ -585,7 +602,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
                 <Input id={id} type="datetime-local" technicalLtr value={startsAtInput} onChange={e => setStartsAtInput(e.target.value)} />
               )}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.announcements.endsOptional')}>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.endsOptional')} problem={endsProblem()}>
               {({ id }) => (
                 <Input id={id} type="datetime-local" technicalLtr value={endsAtInput} onChange={e => setEndsAtInput(e.target.value)} />
               )}
@@ -605,16 +622,36 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
         confirmLabel={translate(locale, 'xwhmAccounts.announcements.archive')}
         onConfirm={async () => {
           if (!archiveTarget || !view) return
-          await apiPost<AnnouncementsView>(`/api/server/announcements/${archiveTarget.id}/archive`, {
+          const next = await apiPost<AnnouncementsView>(`/api/server/announcements/${archiveTarget.id}/archive`, {
             expectedRevision: view.revision,
           })
-          await load()
+          apply(() => next)
           pushToast({ title: translate(locale, 'xwhmAccounts.announcements.announcementArchived'), tone: 'ok' })
+        }}
+      />
+
+      <ConfirmDialog
+        reversible={false}
+        open={deleteTarget !== null}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
+        title={translate(locale, 'xwhmAccounts.announcements.deleteAnnouncement')}
+        description={translate(locale, 'xwhmAccounts.announcements.announcementLeavesListAccounts')}
+        targetLabel={deleteTarget ? (locale === 'ar' ? deleteTarget.title.ar : deleteTarget.title.en) : ''}
+        destructive
+        confirmLabel={t('common.delete')}
+        onConfirm={async () => {
+          if (!deleteTarget || !view) return
+          const next = await apiDelete<AnnouncementsView>(`/api/server/announcements/${deleteTarget.id}`, {
+            expectedRevision: view.revision,
+          })
+          apply(() => next)
+          pushToast({ title: translate(locale, 'xwhmAccounts.announcements.announcementDeleted'), tone: 'ok' })
         }}
       />
 
       <Dialog
         open={emailOpen}
+        form={emailForm}
         onOpenChange={(open) => { if (!open && !emailPending) setEmailOpen(false) }}
         title={translate(locale, 'xwhmAccounts.announcements.emailAllUsers')}
         description={translate(locale, 'xwhmAccounts.announcements.reviewRecipientsBeforeSendingOne')}
@@ -639,7 +676,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
             <Field label={translate(locale, 'xwhmAccounts.announcements.senderName')} required>
               {({ id }) => <Input id={id} value={fromName} onChange={e => { setFromName(e.target.value); setEmailReview(null) }} />}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.announcements.senderEmail')} required>
+            <Field label={translate(locale, 'xwhmAccounts.announcements.senderEmail')} required problem={isEmail(fromAddress.trim()) ? null : t('forms.email')}>
               {({ id }) => <Input id={id} type="email" technicalLtr value={fromAddress} onChange={e => { setFromAddress(e.target.value); setEmailReview(null) }} />}
             </Field>
           </div>

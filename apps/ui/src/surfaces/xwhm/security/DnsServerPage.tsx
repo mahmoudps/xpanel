@@ -9,11 +9,13 @@ import {
   CardHeader,
   DataTable,
   Dialog,
+  ErrorState,
   Field,
   Input,
   LiveFormNotice,
   StatusBadge,
   Tabs,
+  useForm,
   useToast,
   type DataTableColumn,
   type StatusTone,
@@ -61,14 +63,14 @@ interface DnsZoneCheck {
 
 interface NameserverReportZone {
   readonly zone: string
+  /** The NS records at the top of the zone, and the names its owner's zones are given. */
   readonly nameservers: readonly string[]
-  readonly mismatches?: readonly string[]
-  readonly status?: string
+  readonly expected: readonly string[]
+  readonly state: 'aligned' | 'mismatch' | 'unset'
 }
 
 interface NameserverReportResponse {
-  readonly zones?: readonly NameserverReportZone[]
-  readonly serverNameservers?: readonly string[]
+  readonly zones: readonly NameserverReportZone[]
 }
 
 interface ServerSettingsResp {
@@ -84,6 +86,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
 
   const [tab, setTab] = useState<'zones' | 'settings' | 'delegation'>('zones')
   const [saving, setSaving] = useState(false)
+  const settingsCheck = useForm()
   const { data, loading, error, reload: loadData } = useLiveResource(
     async (signal) => {
       const [detailRes, settingsRes, reportRes] = await Promise.allSettled([
@@ -96,6 +99,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
         detail: detailRes.status === 'fulfilled' ? detailRes.value : null,
         settings: settingsRes.status === 'fulfilled' ? settingsRes.value.settings : null,
         report: reportRes.status === 'fulfilled' ? reportRes.value : null,
+        reportError: reportRes.status === 'rejected' ? describeApiError(reportRes.reason, locale).message : null,
       }
     },
     { topics: ['state', 'job', 'host:services'] },
@@ -124,7 +128,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
   const [checkResult, setCheckResult] = useState<DnsZoneCheck | null>(null)
 
   const handleSaveSettings = async () => {
-    if (!serverSettings) return
+    if (!serverSettings || !settingsCheck.check()) return
     setSaving(true)
     try {
       const nameservers = parseLineList(nameserversText)
@@ -266,13 +270,24 @@ export function DnsServerPage(props: WorkspacePageProps) {
         ),
       },
       {
-        id: 'status',
+        id: 'expected',
+        header: t('xwhmSecurity.dnsServer.expectedNameservers'),
+        cell: (row) => (
+          <span className="font-mono text-[13px] text-text-2">
+            <Bdi>{row.expected.join(', ') || '—'}</Bdi>
+          </span>
+        ),
+      },
+      {
+        id: 'state',
         header: t('xwhmSecurity.dnsServer.delegation'),
+        sortValue: (row) => row.state,
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
-            tone={row.mismatches && row.mismatches.length > 0 ? 'warn' : 'ok'}
-            label={row.status ?? (row.mismatches?.length ? t('xwhmSecurity.dnsServer.mismatch') : t('xwhmSecurity.dnsServer.aligned'))}
+            tone={row.state === 'aligned' ? 'ok' : row.state === 'mismatch' ? 'warn' : 'neutral'}
+            label={row.state === 'aligned' ? t('xwhmSecurity.dnsServer.aligned')
+              : row.state === 'mismatch' ? t('xwhmSecurity.dnsServer.mismatch') : t('xwhmSecurity.dnsServer.noNameserversSet')}
           />
         ),
       },
@@ -368,7 +383,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
             value: 'settings',
             label: t('xwhmSecurity.dnsServer.nameserversDefaultTtl'),
             content: (
-              <Card>
+              <Card form={settingsCheck}>
                 <CardHeader
                   title={t('xwhmSecurity.dnsServer.authoritativeDnsDefaults')}
                   subtitle={t('xwhmSecurity.dnsServer.defaultNameserversRecordTtlApplied')}
@@ -386,11 +401,15 @@ export function DnsServerPage(props: WorkspacePageProps) {
                     <Field
                       label={t('xwhmSecurity.dnsServer.defaultRecordTtlSeconds')}
                       hint={t('xwhmSecurity.dnsServer.range6086400Seconds')}
+                      required
                     >
                       {({ id }) => (
                         <Input
                           id={id}
                           type="number"
+                          min={60}
+                          max={86400}
+                          step={1}
                           value={defaultTtl}
                           onChange={(e) => setDefaultTtl(e.target.value)}
                           technicalLtr
@@ -410,9 +429,11 @@ export function DnsServerPage(props: WorkspacePageProps) {
           {
             value: 'delegation',
             label: t('xwhmSecurity.dnsServer.nameserverReport'),
-            content: (
+            content: !report ? (
+              <ErrorState message={data?.reportError ?? undefined} onRetry={loadData} />
+            ) : (
               <DataTable
-                rows={report?.zones ?? []}
+                rows={report.zones}
                 columns={reportColumns}
                 getRowId={(row) => row.zone}
                 getRowLabel={(row) => row.zone}

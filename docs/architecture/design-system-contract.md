@@ -164,14 +164,14 @@ Every mutating action (whether in a `<= 5`-field `Drawer` or a multi-step `Wizar
   4. Mail (Mail server, Queue, Domains, Spam & routing, Forwarders)
   5. Databases (MySQL/MariaDB, PostgreSQL, MongoDB, Redis, phpMyAdmin, Users, Database server settings)
   6. Software (Site software, PHP versions & handlers, Runtimes, Modules, Containers)
-  7. Services (Service overview & service manager — folding `/whm/services/more` as tabs/subpages while keeping URL aliases)
+  7. Services (Service overview & service manager — its sub-views are tabs of these pages)
   8. Security (Firewall, SSH & console, 2FA & passwords, Security center, Brute-force/ModSecurity — folding security extras cleanly)
-  9. Backups & Transfers (Scheduled backups, Destinations, Restore, File/account transfers — folding `/whm/backups/restore-more`)
+  9. Backups & Transfers (Scheduled backups, Destinations, Restore, File/account transfers)
   10. Monitoring & Logs (Processes, Disk & benchmark, Web stats, Audit log, Raw metrics)
   11. System (Server setup, Networking, Terminal, OS & kernel, Upgrade)
   12. Integrations & Settings (API tokens, Notifications, Preferences, License/Support)
 - **Written Catalog Disposition Policy (`xWHM` Entries & Zero Orphans):**
-  Every capability listed in the catalog maps to a canonical sidebar route (`203` canonical pages plus `18` registered aliases = `221` registered routes, `G1` = `0` orphans), and `apps/ui/src/surfaces/{xpanel,xwhm,xmail}/routes.ts` mirrors the dispositions in `rust/crates/xpanel-core/src/catalog_manifest.json` (`CATALOG_PAGE_DISPOSITIONS`):
+  Every capability listed in the catalog maps to a canonical sidebar route (`204` canonical pages, no route aliases, `G1` = `0` orphans), and `apps/ui/src/surfaces/{xpanel,xwhm,xmail}/routes.ts` mirrors the dispositions in `rust/crates/xpanel-core/src/catalog_manifest.json` (`CATALOG_PAGE_DISPOSITIONS`):
   - **Live (`0.1.69` catalog seal & wired):** `/whm/preferences`, `/whm/email/bcc`, `/whm/email/marketing`, `/whm/services/nginx-proxy`, `/whm/server/nodes` (linked nodes over the pinned xWHM channel and the configuration cluster) (alongside canonical routes `/email/spam-quarantine`, `/domains/reverse-proxy`, `/software/installer`, `/whm/software/catalog`, `/whm/software/site-software`, `/whm/databases/tuning`, `/whm/security/antivirus`, `/whm/security/intrusion`).
   - **Host-gated (`0.1.69` catalog seal, requires host service/runtime prerequisites):** `/whm/services/ftp-log-analysis`, `/whm/services/default-index`, `/whm/software/deployments`, `/whm/software/application-projects`, `/whm/software/composer`, `/whm/server/file-sharing`.
   - **Unavailable (`researched` multi-server or external-provider tools pending qualification):** `/whm/dns/providers` (`cloudflare-integration` and DNS provider accounts), `/whm/dns/cluster` (`dns-cluster`, `dns-cluster-sync`), and `/whm/transfers/server` (`aapanel-server-migrate`), while `/domains/cloudflare` holds `cloudflare-account` (`researched`).

@@ -25,7 +25,6 @@ export interface PlanResources {
   readonly memoryMb: LimitValue
   readonly maxProcesses: LimitValue
   readonly cpuPercent: LimitValue
-  readonly phpWorkers: LimitValue
 }
 
 export interface PlanCaps {

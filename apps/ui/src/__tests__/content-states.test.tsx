@@ -11,7 +11,7 @@ import { PageHeader } from '../components/PageHeader.tsx'
 import { TableSkeleton } from '../components/Skeleton.tsx'
 import { Sparkline } from '../components/Sparkline.tsx'
 import { StatStrip } from '../components/StatStrip.tsx'
-import { ToastProvider } from '../components/Toast.tsx'
+import { ToastProvider, unanswered } from '../components/Toast.tsx'
 import { I18nProvider } from '../lib/i18n.tsx'
 
 function render(node: ReactNode, language = 'en') {
@@ -120,5 +120,13 @@ describe('shared content states', () => {
     expect(html).toContain('aria-live="polite"')
     expect(html).not.toContain('role="alert"')
     expect(html).not.toContain('<button')
+  })
+
+  it('drops the errors the person has acted after, and only those', () => {
+    const shown = [
+      { tone: 'bad', at: 30 }, { tone: 'ok', at: 10 }, { tone: 'warn', at: 10 }, { tone: 'bad', at: 5 },
+    ] as const
+    expect(unanswered(shown, 20)).toEqual([shown[0], shown[1]])
+    expect(unanswered(shown, 1)).toBe(shown)
   })
 })

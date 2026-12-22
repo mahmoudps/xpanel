@@ -16,6 +16,7 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -786,7 +787,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="add-domain-form" className="ds-form" onSubmit={(e) => { void handleCreateDomain(e) }} noValidate>
+        <Form id="add-domain-form" className="ds-form" onSubmit={(e) => { void handleCreateDomain(e) }}>
           <Field label={translate(locale, 'xpanelGeneral.home.domainType')} required>
             {({ id }) => (
               <Select
@@ -850,7 +851,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           </Field>
 
           {domainError && <ErrorState message={domainError} />}
-        </form>
+        </Form>
       </Drawer>
     </div>
   )

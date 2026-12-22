@@ -21,6 +21,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { isCertificatePem, privateKeyMessage } from '../../../lib/form-rules.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
@@ -190,10 +191,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
     if (!workspace) return
     const domainObj = workspace.domains.find((d) => d.name === selectedDomain)
     const accountObj = domainObj ? workspace.accounts.find((a) => a.id === domainObj.accountId) : null
-    if (!domainObj || !accountObj) {
-      pushToast({ tone: 'bad', title: t('xwhmSecurity.serviceCertificates.selectDomainFirst') })
-      return
-    }
+    if (!domainObj || !accountObj) return
     setSaving(true)
     try {
       await apiPost('/api/certificate-workspace/install', {
@@ -433,7 +431,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={t('xwhmSecurity.serviceCertificates.targetDomain')}>
+          <Field label={t('xwhmSecurity.serviceCertificates.targetDomain')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -443,7 +441,11 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={t('xwhmSecurity.serviceCertificates.fullchainPemCertificateChain')}>
+          <Field
+            label={t('xwhmSecurity.serviceCertificates.fullchainPemCertificateChain')}
+            required
+            problem={isCertificatePem(fullchainPem) ? null : t('forms.certificatePem')}
+          >
             {({ id }) => (
               <textarea
                 id={id}
@@ -456,7 +458,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={t('xwhmSecurity.serviceCertificates.privateKeyPem')}>
+          <Field label={t('xwhmSecurity.serviceCertificates.privateKeyPem')} required problem={privateKeyMessage(t, privateKeyPem)}>
             {({ id }) => (
               <textarea
                 id={id}

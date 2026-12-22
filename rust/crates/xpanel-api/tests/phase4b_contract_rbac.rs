@@ -685,7 +685,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         r#"{"versions":["8.2","8.3"]}"#
                     } else if head.starts_with("GET /host/php/manage ") {
                         // The host has PHP-FPM 8.3 and 8.2; 8.1 is only the CLI.
-                        r#"{"state":"read","revision":"host-php-rev","versions":[{"version":"8.1","fpmInstalled":false},{"version":"8.2","fpmInstalled":true},{"version":"8.3","fpmInstalled":true}],"actions":{"manage":true}}"#
+                        r#"{"unmodelled":true,"state":"read","revision":"host-php-rev","versions":[{"version":"8.1","fpmInstalled":false},{"version":"8.2","fpmInstalled":true},{"version":"8.3","fpmInstalled":true}],"actions":{"manage":true}}"#
                     } else if head.starts_with("GET /host/backups/runs ") {
                         r#"{"revision":"runs-rev","lastScheduledAt":"2026-12-16T02:00:00Z","scheduler":{"state":"running","tickSeconds":300},"runs":[{"id":"r1","trigger":"scheduled","state":"succeeded","startedAt":"2026-12-16T02:00:00Z","finishedAt":"2026-12-16T02:01:00Z","accounts":[{"username":"alice","archive":"xpanel-backup-alice-20261216T020000Z.tar.gz","outcome":"created"}]}]}"#
                     } else if head.starts_with("POST /host/backups/runs ") {
@@ -713,7 +713,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.contains(" /host/security/ssh/keys ") {
                         r#"{"applied":true,"keys":{"state":"read","revision":"0000000000000000000000000000000000000000000000000000000000000000","items":[],"opaqueEntries":0}}"#
                     } else if head.contains("/directory-privacy ") {
-                        r#"{"directories":[]}"#
+                        r#"{"unmodelled":true,"directories":[]}"#
                     } else if head.contains("/htaccess/") && head.contains(r#""op":"plan-php""#) {
                         r#"{"plan":{"content":"Options -Indexes\n","settings":{"memory_limit":"256M"},"lines":[2]}}"#
                     } else if head.contains("/leech-protection ")
@@ -723,7 +723,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.contains("/leech-protection ") {
                         r#"{"capabilities":{"canSave":true,"reason":null},"folders":[]}"#
                     } else if head.contains("/htaccess/") {
-                        r#"{"context":{"accountId":"a","domainId":"d","domainName":"alice.example.test","path":"public_html/.htaccess","engine":"apache","phpHandler":null},"document":{"exists":true,"content":"","sizeBytes":0,"mtime":null,"revision":"r1"},"versions":[],"policy":{"valid":true,"issues":[],"phpLines":[],"lines":0},"capabilities":{"canValidate":true,"canSave":true,"canRestore":true,"canMigrate":false,"reason":null,"reasonCode":null},"application":{"status":"saved","nativeQualified":false,"syntaxChecked":false,"httpStatus":null},"reviewRequired":false}"#
+                        r#"{"unmodelled":true,"context":{"accountId":"a","domainId":"d","domainName":"alice.example.test","path":"public_html/.htaccess","engine":"apache","phpHandler":null},"document":{"exists":true,"content":"","sizeBytes":0,"mtime":null,"revision":"r1"},"versions":[],"policy":{"valid":true,"issues":[],"phpLines":[],"lines":0},"capabilities":{"canValidate":true,"canSave":true,"canRestore":true,"canMigrate":false,"reason":null,"reasonCode":null},"application":{"status":"saved","nativeQualified":false,"syntaxChecked":false,"httpStatus":null},"reviewRequired":false}"#
                     } else if head.starts_with("POST /host/hooks/") {
                         r#"{"status":202}"#
                     } else if head.starts_with("POST /host/daemons ") {
@@ -752,7 +752,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /host/dns-ops/lookup?") {
                         r#"{"name":"panel.example.test","state":"answered","addresses":["203.0.113.10"]}"#
                     } else if head.contains(" /host/dns-ops/cleanup ") {
-                        r#"{"cleaned":{"files":1,"catalog":true},"before":{},"after":{}}"#
+                        r#"{"unmodelled":true,"cleaned":{"files":1,"catalog":true},"before":{},"after":{}}"#
                     } else if head.starts_with("POST /host/server/resolvers/apply ") {
                         r#"{"applied":true,"resolvers":["9.9.9.9","1.1.1.1"]}"#
                     } else if head.starts_with("GET /host/addresses ") {
@@ -788,7 +788,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /host/announcements/email ") {
                         r#"{"sent":[{"username":"alice","address":"alice@example.test"}],"failed":[{"username":"bob","error":"ENGINE_UNAVAILABLE"}]}"#
                     } else if head.starts_with("POST /host/panel-access/apply ") {
-                        r#"{"outcome":"applying","deadline":"2026-12-16T10:02:00Z","origins":{"xwhm":"https://whm.panel.example.test:8443"}}"#
+                        r#"{"outcome":"applying","deadline":"2026-12-16T10:02:00Z","origins":{"xpanel":"https://panel.example.test:8443","xwhm":"https://whm.panel.example.test:8443","xmail":"https://mail.panel.example.test:8443"}}"#
                     } else if head.starts_with("GET /host/panel-access ") {
                         r#"{"available":true,"binding":{"ports":{"xpanel":2083,"xwhm":2087,"xmail":2096},"hosts":{"xpanel":null,"xwhm":null,"xmail":null}},"open":[],"trial":null,"applying":false}"#
                     } else if head.starts_with("POST /host/web-stack/apply ") {
@@ -796,7 +796,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /accounts/alice/runtime ") {
                         // One running project on 4000 and one published container on 4100; the
                         // stopped ones on 5000 and 5100 are not reachable.
-                        r#"{"apps":[{"enabled":true,"project":{"port":4000}},{"enabled":false,"project":{"port":5000}}],"containers":[{"enabled":true,"publish":{"port":4100,"containerPort":80}},{"enabled":false,"publish":{"port":5100,"containerPort":80}}]}"#
+                        r#"{"unmodelled":true,"apps":[{"enabled":true,"project":{"port":4000}},{"enabled":false,"project":{"port":5000}}],"containers":[{"enabled":true,"publish":{"port":4100,"containerPort":80}},{"enabled":false,"publish":{"port":5100,"containerPort":80}}]}"#
                     } else if head.starts_with("POST /host/mail/queue/held ") {
                         // Releases leave nothing held; a delete leaves one message for review.
                         if head.contains(r#""action":"delete""#) {
@@ -904,16 +904,16 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /host/upgrade/packages ") {
                         r#"{"state":"read","summary":"missing","release":"0.1.80","revision":"1111111111111111111111111111111111111111111111111111111111111111","features":[{"id":"tools","state":"missing","missing":["jq"]}],"missing":["jq"],"jobStatus":"none","jobReference":""}"#
                     } else if head.starts_with("GET /host/updates/plan") {
-                        r#"{"plan":{"state":"read","revision":"2222222222222222222222222222222222222222222222222222222222222222","packages":[{"name":"curl","security":true}]},"safety":{"state":"read","writers":[],"database":"clean"},"actions":{"refresh":true,"apply":true}}"#
+                        r#"{"unmodelled":true,"plan":{"state":"read","revision":"2222222222222222222222222222222222222222222222222222222222222222","packages":[{"name":"curl","security":true}]},"safety":{"state":"read","writers":[],"database":"clean"},"actions":{"refresh":true,"apply":true}}"#
                     } else if head.contains(" /accounts/alice/ssh/keys ") {
-                        r#"{"username":"alice","file":{"exists":true,"revision":"2222222222222222222222222222222222222222222222222222222222222222"},"capacity":{"maxKeys":100,"used":0},"login":{"enabled":true,"port":22},"keys":[],"capabilities":{"canAdd":true,"canRemove":false,"reason":null},"application":{"status":"removed"}}"#
+                        r#"{"username":"alice","file":{"exists":true,"revision":"2222222222222222222222222222222222222222222222222222222222222222"},"capacity":{"maxKeys":100,"used":0},"login":{"enabled":true,"accountShell":"jailed","planShell":"jailed","port":22},"keys":[],"capabilities":{"canAdd":true,"canRemove":false,"reason":null},"application":{"status":"removed"}}"#
                     } else if head.contains(" /host/db-profiles") {
                         // The agent's profile view: never a password, only what the page lists.
                         r#"{"active":"localhost","localProfile":"localhost","profiles":[{"name":"remote1","host":"db.example.test","port":3306,"user":"xpanel","description":"","validation":{"state":"passed","reason":null,"version":"11.4.4-MariaDB","clientHost":"198.51.100.20","at":"2026-12-16T00:00:00.000Z"},"createdAt":"2026-12-16T00:00:00.000Z","updatedAt":"2026-12-16T00:00:00.000Z"}]}"#
                     } else if head.starts_with("GET /host/services/web-status ") {
                         r#"{"state":"partial","observedAt":"2026-12-16T00:00:00.000Z","engine":"apache","apache":null,"nginx":{"active":12,"accepted":100,"handled":100,"requests":250,"reading":1,"writing":2,"waiting":9}}"#
                     } else if head.starts_with("GET /host/services/certificates ") {
-                        r#"{"kind":"certificates","observedAt":"2026-12-16T00:00:00.000Z","hostname":"panel.example.test","endpoints":[{"id":"panel","state":"read","warnings":[]}]}"#
+                        r#"{"unmodelled":true,"kind":"certificates","observedAt":"2026-12-16T00:00:00.000Z","hostname":"panel.example.test","endpoints":[{"id":"panel","state":"read","warnings":[]}]}"#
                     } else if head.starts_with("POST /host/services/openlitespeed/action ") {
                         r#"{"observedAt":"2026-12-16T00:00:00.000Z","installed":true,"state":"active","unit":"lshttpd.service","active":true,"enabled":true,"hostConnected":true}"#
                     } else if head.starts_with("GET /host/repair/diagnostics ") {
@@ -921,7 +921,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /host/repair/run ") {
                         r#"{"job":{"id":"job-9","referenceCode":"REP-9"},"preview":{"repairId":"apt-fix-broken","state":"available"}}"#
                     } else if head.starts_with("POST /host/configuration-health/repair ") {
-                        r#"{"outcome":"repaired","path":"/etc/nginx/conf.d/x.conf","view":{"targets":[]}}"#
+                        r#"{"outcome":"repaired","path":"/etc/nginx/conf.d/x.conf","view":{"unmodelled":true,"targets":[]}}"#
                     } else if head.starts_with("GET /host/logs/security-analysis?") {
                         r#"{"site":"alice.example.test","observedAt":"2026-12-16T00:00:00.000Z","scan":{"fileExists":true,"sizeBytes":10,"scannedBytes":10,"complete":true,"requests":1,"unparsed":0,"flagged":0},"findings":[],"topClients":[]}"#
                     } else if head.starts_with("GET /host/server-observation/network ") {
@@ -946,9 +946,9 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /host/mail/queue/action ") {
                         r#"{"action":"deliver","queueId":"3F2A1B4C5D","queue":"deferred","outcome":"attempted","verificationRequired":true,"after":{"present":true,"queue":"deferred"},"observedRevision":"3333333333333333333333333333333333333333333333333333333333333333","revision":"4444444444444444444444444444444444444444444444444444444444444444","observedAt":"2026-12-16T00:00:01.000Z"}"#
                     } else if head.starts_with("GET /host/mail/log?") {
-                        r#"{"state":"read","observedAt":"2026-12-16T00:00:00.000Z","window":{"since":"2026-12-15T00:00:00Z","until":"2026-12-16T00:00:00Z"},"limit":20000,"lineLimitReached":false,"counts":{"records":4,"events":4,"skipped":0,"unparsed":0,"untrusted":0},"complete":true,"scope":"server","summary":{"messages":2},"filters":{},"matched":2,"omittedMessages":0,"messages":[{"queueId":"AAAAAAAAAA","status":"sent","sender":"info@alice.example.test","recipients":[{"address":"x@remote.example","status":"sent"}]},{"queueId":"BBBBBBBBBB","status":"deferred","sender":"news@rb.example.test","recipients":[{"address":"y@remote.example","status":"deferred"}]}]}"#
+                        r#"{"unmodelled":true,"state":"read","observedAt":"2026-12-16T00:00:00.000Z","window":{"since":"2026-12-15T00:00:00Z","until":"2026-12-16T00:00:00Z"},"limit":20000,"lineLimitReached":false,"counts":{"records":4,"events":4,"skipped":0,"unparsed":0,"untrusted":0},"complete":true,"scope":"server","summary":{"messages":2},"filters":{},"matched":2,"omittedMessages":0,"messages":[{"queueId":"AAAAAAAAAA","status":"sent","sender":"info@alice.example.test","recipients":[{"address":"x@remote.example","status":"sent"}]},{"queueId":"BBBBBBBBBB","status":"deferred","sender":"news@rb.example.test","recipients":[{"address":"y@remote.example","status":"deferred"}]}]}"#
                     } else if head.starts_with("GET /host/mail/log/report?") {
-                        r#"{"state":"read","observedAt":"2026-12-16T00:00:00.000Z","window":{"since":"2026-12-15T00:00:00Z","until":"2026-12-16T00:00:00Z"},"limit":20000,"lineLimitReached":false,"counts":{"records":4,"events":4,"skipped":0,"unparsed":0,"untrusted":0},"complete":true,"relayers":[{"user":"info@alice.example.test","domain":"alice.example.test","account":"alice","messages":3,"recipients":3,"sent":3,"deferred":0,"failed":0,"bytes":10}],"relayersOmitted":0,"domains":[{"domain":"alice.example.test","account":"alice","messages":12,"sent":2,"deferred":1,"failed":0,"bytes":10}],"domainsOmitted":0}"#
+                        r#"{"unmodelled":true,"state":"read","observedAt":"2026-12-16T00:00:00.000Z","window":{"since":"2026-12-15T00:00:00Z","until":"2026-12-16T00:00:00Z"},"limit":20000,"lineLimitReached":false,"counts":{"records":4,"events":4,"skipped":0,"unparsed":0,"untrusted":0},"complete":true,"relayers":[{"user":"info@alice.example.test","domain":"alice.example.test","account":"alice","messages":3,"recipients":3,"sent":3,"deferred":0,"failed":0,"bytes":10}],"relayersOmitted":0,"domains":[{"domain":"alice.example.test","account":"alice","messages":12,"sent":2,"deferred":1,"failed":0,"bytes":10}],"domainsOmitted":0}"#
                     } else if head.starts_with("GET /host/mail/server/routing ") {
                         r#"{"page":"routing","host":"connected","observedAt":"2026-12-16T00:00:00.000Z","sources":{"postfix":"read","master":"read","dovecot":"read","desired":"rendered"},"settings":[{"source":"postfix","key":"relayhost","observed":"","desired":null,"state":"not-managed"}],"services":[]}"#
                     } else if head.starts_with("POST /host/mail/trace ") {
@@ -993,7 +993,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /transfers/cpanel-settings ") {
                         r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82"}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
-                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
+                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200,"databasesRead":true},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
                     } else if head.starts_with("GET /transfers/inbox ") {
                         r#"{"folder":"/var/lib/xpanel/state/server/transfers/inbox","files":[{"name":"cpmove-bob.tar.gz","bytes":2048,"modifiedAt":1766140000}]}"#
                     } else if head.starts_with("POST /transfers/cpanel-account/certificate ") {
@@ -1003,7 +1003,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
                         r#"{"host":"cp.example.test","port":22,"hostKeys":[{"type":"ssh-ed25519","fingerprint":"SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc"}]}"#
                     } else if head.starts_with("GET /host/monitoring/disk ") {
-                        r#"{"accounts":{"state":"read","items":[{"username":"alice","usedBytes":4096},{"username":"bob","usedBytes":8192}]}}"#
+                        r#"{"unmodelled":true,"accounts":{"state":"read","items":[{"username":"alice","usedBytes":4096},{"username":"bob","usedBytes":8192}]}}"#
                     } else if head.starts_with("GET /host/databases/phpmyadmin-access ") {
                         r#"{"installed":true,"phpVersions":["8.3"],"allowedPorts":null}"#
                     } else if head.starts_with("GET /accounts/alice/database-engines/phpmyadmin ") {
@@ -1161,7 +1161,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         r#"{"summary":{"observedAt":"2026-12-16T00:00:00.000Z","release":"0.1.221","os":{"id":"debian","versionId":"13","family":"debian","prettyName":"Debian GNU/Linux 13"},"uptimeSeconds":300,"services":{"state":"read","items":[{"id":"nginx","label":"nginx","unit":"nginx.service","state":"active"}]},"generation":{"state":"read","id":2,"status":"active","createdAt":"2026-12-16T00:00:00.000Z","activatedAt":"2026-12-16T00:00:00.000Z","checksum":"c"},"drift":{"state":"read","count":0,"byReason":{}},"failedJobs":{"state":"read","items":[]}},"manifest":{"id":"0123456789abcdef","sections":[{"id":"release","text":"Installed panel release, operating system and uptime"}],"excluded":[{"id":"secrets","text":"Tokens, private keys, password hashes"}]}}"#
                     } else {
                         // Any other request: a reply this fake does not model, so its shape is
-                        // not checked against the published one (`check_reply`).
+                        // not checked against the declared one (`reply_mismatch`).
                         r#"{"ok":true,"unmodelled":true}"#
                     };
                     let resp = format!(
@@ -1504,7 +1504,7 @@ fn notifications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<
         ] }),
         ("GET", "/host/alerting/alerts") => json!({ "alerts": [],
             "counts": { "firing": 0, "acknowledged": 0, "resolved": 0 }, "evaluatedAt": null }),
-        _ => json!({}),
+        _ => json!({ "unmodelled": true }),
     };
     Some((200, answer.to_string()))
 }
@@ -1857,26 +1857,88 @@ fn sign_in(
     (StatusCode::OK, Some(cookie), Some(csrf), Value::Null)
 }
 
-/// Every successful reply a test receives must fit the published reply schema of its operation,
-/// unless the fake agent answered with a reply it does not model.
-fn check_reply(ep: EntryPoint, method: &Method, path: &str, reply: &Value) {
-    if reply.get("unmodelled").is_some() {
-        return;
-    }
-    let surface = match ep {
+/// Why a successful reply does not fit the reply the interface declares for it: every reply a test
+/// receives is checked, unless the fake agent answered part of it with something it does not model.
+fn reply_mismatch(ep: EntryPoint, method: &Method, path: &str, reply: &Value) -> Option<String> {
+    let schema = xpanel_contract::reply::declared(surface_of(ep), method.as_str(), path)?;
+    let why = xpanel_contract::reply::mismatch(schema, reply)?;
+    (!reply.to_string().contains("\"unmodelled\":"))
+        .then(|| format!("{method} {path} does not fit the reply the interface declares: {why}"))
+}
+
+fn surface_of(ep: EntryPoint) -> xpanel_contract::Surface {
+    match ep {
         EntryPoint::Xpanel => xpanel_contract::Surface::Account,
         EntryPoint::Xwhm => xpanel_contract::Surface::Server,
         EntryPoint::Xmail => xpanel_contract::Surface::Mailbox,
-    };
-    let Some(op) = xpanel_contract::route(surface, method.as_str(), path) else {
-        return;
-    };
-    if let Some(why) = xpanel_contract::reply::mismatch(&op.reply(), reply) {
-        panic!(
-            "{method} {path} ({}) does not fit its published reply: {why}\n{reply}",
-            op.id
-        );
     }
+}
+
+/// A saved item of the fixture for the parameter that ends `prefix`, where a read names one.
+fn sample_item(fix: &TestFixture, prefix: &str) -> Option<String> {
+    let store = &fix.base_state.store;
+    let alice = store.get_account("alice").unwrap().unwrap();
+    match prefix {
+        "/api/accounts/" => Some(alice.id),
+        "/api/domains/" | "/api/account/domains/" => {
+            Some(store.list_domains(Some(&alice.id)).unwrap()[0].id.clone())
+        }
+        "/api/dns/zones/" => Some("alice.example.test".into()),
+        _ => None,
+    }
+}
+
+/// Every read the interface makes answers what the page that makes it declares, so a renamed
+/// field fails here and not on the page. A read this host cannot serve answers a problem, which
+/// has no reply to check; a read of an item the fixture does not hold has its own test.
+#[tokio::test]
+async fn every_read_of_the_interface_fits_its_declared_reply() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let mut checked = std::collections::BTreeSet::new();
+    let mut wrong = std::collections::BTreeSet::new();
+    for (ep, user) in [
+        (EntryPoint::Xwhm, "root"),
+        (EntryPoint::Xwhm, "resellera"),
+        (EntryPoint::Xpanel, "alice"),
+    ] {
+        let router = build_router(fix.base_state.with_entry_point(ep));
+        let (_, cookie, csrf, _) = sign_in(&fix, ep, user);
+        let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+        for (method, read, _) in xpanel_contract::reply::declared_on(surface_of(ep)) {
+            if method != "GET" {
+                continue;
+            }
+            let path = match read.split_once("{param}") {
+                None => read.to_owned(),
+                Some((prefix, tail)) => match sample_item(&fix, prefix) {
+                    Some(item) if !tail.contains('{') => format!("{prefix}{item}{tail}"),
+                    _ => continue,
+                },
+            };
+            // A root reads enhancements at its own path; this one is the reseller's.
+            if user == "root" && read == "/api/accounts/enhancements" {
+                continue;
+            }
+            let (status, reply) =
+                unchecked_request(&router, ep, Method::GET, &path, &cookie, Some(&csrf), None)
+                    .await;
+            if status.is_success() {
+                checked.insert(read);
+                let why = reply_mismatch(ep, &Method::GET, &path, &reply);
+                wrong.extend(why.map(|why| format!("{why}\n{reply}")));
+                for secret in ["tokenHash", "passwordHash"] {
+                    if reply.to_string().contains(secret) {
+                        wrong.insert(format!("GET {path} answers {secret}"));
+                    }
+                }
+            }
+        }
+    }
+    let list = wrong.iter().cloned().collect::<Vec<_>>().join("\n");
+    assert!(wrong.is_empty(), "{} replies:\n{list}", wrong.len());
+    // The read a page crash came from, and a floor so the sweep cannot quietly shrink.
+    assert!(checked.contains("/api/server/dns/nameserver-report"));
+    assert!(checked.len() >= 200, "{} reads checked", checked.len());
 }
 
 async fn authed_request(
@@ -1888,7 +1950,26 @@ async fn authed_request(
     csrf: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let checked = method.clone();
+    let (status, reply) =
+        unchecked_request(router, ep, method.clone(), path, cookie, csrf, body).await;
+    if status.is_success()
+        && !reply.is_null()
+        && let Some(why) = reply_mismatch(ep, &method, path, &reply)
+    {
+        panic!("{why}\n{reply}");
+    }
+    (status, reply)
+}
+
+async fn unchecked_request(
+    router: &Router,
+    ep: EntryPoint,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    csrf: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let origin = origin_for(ep);
     let host = origin.strip_prefix("https://").unwrap();
     let mut builder = Request::builder()
@@ -1917,9 +1998,6 @@ async fn authed_request(
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 256 * 1024).await.unwrap();
     let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    if status.is_success() && !parsed.is_null() {
-        check_reply(ep, &checked, path, &parsed);
-    }
     (status, parsed)
 }
 
@@ -2353,8 +2431,10 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
         .unwrap();
     let users = store.list_stored_service_users(Some(&alice.id)).unwrap();
     let import_id = Uuid::new_v4().to_string();
-    let imports =
-        json!({"imports":[{"id":import_id,"state":"imported","createdAccountId":alice.id}]});
+    let imports = json!({"imports":[{"id":import_id,"state":"imported","createdAccountId":alice.id,
+            "bytes":1,"conflicts":[],"createdAt":"2026-12-16T00:00:00.000Z","error":null,
+            "filename":"cpmove-alice.tar.gz","origin":"upload","sha256":null,"source":"alice",
+            "targetUsername":"alice","unmapped":[]}]});
     store
         .server_settings()
         .write_json("transfers/cpanel-imports.json", &imports)
@@ -3565,7 +3645,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
                 "plugins": [{"name": "links", "items": [
                     {"name":"Editor", "feature":"file-text-editor"},
                     {"name":"Store", "feature":"plugin:store"},
-                    {"name":"Help", "feature":null}
+                    {"id":"help", "name":"Help", "group":"Help", "uri":"https://help.example.test/", "feature":null}
                 ]}]
             }),
         )
@@ -3659,7 +3739,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         data(links)["items"],
-        json!([{"name":"Help", "feature":null, "plugin":"links"}])
+        json!([{"id":"help", "name":"Help", "group":"Help", "uri":"https://help.example.test/", "feature":null, "plugin":"links"}])
     );
     let root = whm_root(&fix).await;
     let (status, features) = root(
@@ -15770,6 +15850,71 @@ async fn dns_tools_change_ttls_by_revision_and_read_the_host_for_root_only() {
 }
 
 #[tokio::test]
+async fn the_nameserver_report_compares_each_zone_with_its_owners_nameservers() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let store = test_store(&fix);
+    let alice = store.get_account("alice").unwrap().unwrap().id;
+    let bob = store.get_account("bob").unwrap().unwrap().id;
+    let ns = |zone: &str, name: &str, host: &str| json!({ "id": Uuid::new_v4().to_string(), "zone": zone, "name": name, "type": "NS", "ttl": 300, "content": host });
+    let (own, foreign) = ("alice.example.test", "foreign.example.test");
+    // Case, the closing dot and the order are no difference; a delegation below the zone is not its own.
+    let records = json!([
+        ns(own, "@", "NS2.example.test."),
+        ns(own, "@", "ns1.example.test"),
+        ns(own, "sub", "ns9.example.test."),
+    ]);
+    seed_zone(&fix, own, Some(&alice), records);
+    let records = json!([ns(foreign, "@", "ns1.example.test.")]);
+    seed_zone(&fix, foreign, Some(&bob), records);
+    let root = whm_root(&fix).await;
+    let report = async || {
+        let (st, view) = root(
+            Method::GET,
+            "/api/server/dns/nameserver-report".into(),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{view}");
+        [own, foreign].map(|name| {
+            let zones = view["zones"].as_array().unwrap();
+            zones.iter().find(|z| z["zone"] == name).unwrap().clone()
+        })
+    };
+
+    // Nothing to compare with before the server has nameservers.
+    assert!(report().await.iter().all(|z| z["state"] == "unset"));
+    seed_server_settings(&fix);
+    let [first, second] = report().await;
+    let both = json!(["ns1.example.test", "ns2.example.test"]);
+    assert_eq!(first["nameservers"], both);
+    assert_eq!(
+        (&first["state"], &first["records"]),
+        (&json!("aligned"), &json!(3))
+    );
+    assert_eq!(
+        (&second["state"], &second["expected"]),
+        (&json!("mismatch"), &both)
+    );
+
+    // A reseller's accounts are given the reseller's nameservers.
+    let owned = json!({
+        "operationId": Uuid::new_v4().to_string(),
+        "accounts": [{ "id": bob }],
+        "ownerId": fix.reseller_b_id,
+    });
+    let (st, moved) = root(
+        Method::POST,
+        "/api/accounts/bulk-actions/owner".into(),
+        Some(owned),
+    )
+    .await;
+    assert!(st.is_success(), "{moved}");
+    let [_, second] = report().await;
+    assert_eq!(second["expected"], json!(["ns1.example.test"]));
+    assert_eq!(second["state"], "aligned");
+}
+
+#[tokio::test]
 async fn dns_ops_add_the_hostname_record_clean_up_and_publish_spf() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     seed_server_settings(&fix);
@@ -16134,8 +16279,11 @@ async fn whm_network_settings_save_apply_and_refuse_resellers() {
         ),
         (Some("default"), Some("read"))
     );
-    let policy = json!({ "cidrs": ["203.0.113.0/24"], "header": "X-Forwarded-For" });
-    let put = json!({ "policy": policy, "expectedRevision": view["revision"] });
+    let policy = json!({ "cidrs": ["192.0.2.7", "203.0.113.0/24"], "header": "X-Forwarded-For" });
+    let put = json!({
+        "policy": { "cidrs": ["203.0.113.0/24", "192.0.2.7/32"], "header": "X-Forwarded-For" },
+        "expectedRevision": view["revision"],
+    });
     let (st, res) = request_from(
         &router,
         Method::PUT,
@@ -16178,7 +16326,7 @@ async fn whm_network_settings_save_apply_and_refuse_resellers() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["active"]["cidrs"], json!(["203.0.113.0/24"]));
+    assert_eq!(res["active"]["cidrs"], policy["cidrs"]);
     assert_eq!(
         saved_json(&fix, "server/trusted-proxies-active.json")["policy"],
         policy
@@ -26584,6 +26732,23 @@ async fn server_announcements_keep_ids_check_revisions_and_reach_only_their_audi
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "{again}");
+
+    // Delete needs the read revision too, and leaves nothing behind.
+    let (st, res) = root(
+        Method::DELETE,
+        item.clone(),
+        Some(json!({ "expectedRevision": put["revision"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{res}");
+    let revision = json!({ "expectedRevision": gone["revision"] });
+    let (st, left) = root(Method::DELETE, item.clone(), Some(revision)).await;
+    assert_eq!(st, StatusCode::OK, "{left}");
+    assert_eq!(left["changed"], json!(id));
+    assert_eq!(left["announcements"], json!([]));
+    let revision = json!({ "expectedRevision": left["revision"] });
+    let (st, res) = root(Method::DELETE, item, Some(revision)).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
 
     // A reseller cannot manage server announcements.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));

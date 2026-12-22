@@ -2,6 +2,7 @@ import { Plus, Save, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -54,8 +55,7 @@ interface MailboxSpamView {
     readonly spamBoxEnabled: boolean
     readonly source: 'account' | 'mailbox'
   }
-  readonly capabilities: { readonly canSave: boolean; readonly mta: 'unverified'; readonly sieve: 'unverified' }
-  readonly application: { readonly status: 'saved_only'; readonly applied: false }
+  readonly capabilities: { readonly canSave: boolean }
 }
 
 const EXACT_EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}$/
@@ -268,7 +268,7 @@ export function SpamPage(props: WorkspacePageProps) {
                 <StatStrip items={stats} />
 
                 <LiveFormNotice form={spamForm} />
-                {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
+                {saveError && <ErrorState failedAction={t('common.save')} message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
                 <Card>
                   <CardHeader
@@ -280,7 +280,7 @@ export function SpamPage(props: WorkspacePageProps) {
                     }
                   />
                   <CardBody>
-                    <form className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
+                    <Form className="ds-form" onSubmit={(e) => { void handleSave(e) }}>
                       <Switch
                         label={translate(locale, 'xmailSettings.spam.inheritAccountSpamPolicy')}
                         description={translate(locale, 'xmailSettings.spam.whenEnabledScoreSpamFolder')}
@@ -344,7 +344,7 @@ export function SpamPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                       </div>
-                    </form>
+                    </Form>
                   </CardBody>
                 </Card>
 

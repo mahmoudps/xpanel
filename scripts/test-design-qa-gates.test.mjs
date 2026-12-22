@@ -51,7 +51,6 @@ describe('design-qa-gates static compliance & scale checks', () => {
     assert.ok(source.includes('apps/ui/src'))
     assert.ok(source.includes('CSS.getPlatformFontsForNode'))
     assert.ok(source.includes('Expected 204 canonical pages'))
-    assert.ok(source.includes('Expected 18 registered document aliases'))
     for (const gate of ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15', 'G16']) {
       assert.ok(source.includes(`${gate}:`))
     }

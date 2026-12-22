@@ -273,7 +273,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
 
               {needsPgDatabase && (
                 <div className="mt-4">
-                  <ErrorState message={t('xpanelDatabases.webclient.needPgDb')} />
+                  <ErrorState title={t('xpanelDatabases.webclient.needPgDb')} />
                 </div>
               )}
             </CardBody>

@@ -140,9 +140,7 @@
     "patchesRunningMinorVersion": "Patches of the running minor version",
     "releasesRunningMajorVersion": "Releases of the running major version",
     "everyNewerRelease": "Every newer release",
-    "majorUpgradeDelayMustBetween": "Major upgrade delay must be between 0 and 365 days",
     "updatePreferencesSaved": "Update preferences saved",
-    "targetVersionRequired": "Target version is required",
     "upgradePreflightCompleted": "Upgrade preflight completed",
     "preflightFailed": "Preflight failed",
     "generationRollbackStarted": "Generation rollback started",
@@ -235,8 +233,8 @@
     "lastSaved": "Last saved",
     "reverseProxyTrustPolicy": "Reverse proxy trust policy",
     "onlyRequestsArrivingProxyAddresses": "Only requests arriving from these proxy addresses or CIDR subnets may supply the forwarded client IP header.",
-    "trustedProxyNetworksCidrForm": "Trusted proxy networks in CIDR form (one per line)",
-    "publicIpv4Ipv6NetworksSuch": "Public IPv4 or IPv6 networks such as 203.0.113.0/24 or 2001:db8::/48. Private and local networks, and networks wider than /16 (IPv4) or /32 (IPv6), are refused.",
+    "trustedProxyNetworksCidrForm": "Trusted proxy addresses and networks (one per line)",
+    "publicIpv4Ipv6NetworksSuch": "A public address such as 203.0.113.7 or 2001:db8::7, or a network such as 198.51.100.0/24 or 2001:db8::/48. Private and local networks, and networks wider than /16 (IPv4) or /32 (IPv6), are refused.",
     "applyHostProxyButton": "Apply to host proxy",
     "hostObservationActivation": "Host observation & activation",
     "applyReady": "Apply ready",
@@ -373,7 +371,6 @@
     "mailRelayMxNode": "Mail relay / MX node",
     "databaseNode": "Database node",
     "couldNotGenerateLinkCode": "Could not generate link code",
-    "linkCodeNodeLabelRequired": "Link code and node label are required",
     "serverNodeLinked": "Server node linked",
     "nodeLinkFailed": "Node link failed",
     "peerChannelVerified": "Peer channel verified",
@@ -520,7 +517,6 @@
     "countedWithinS": "Counted within (s)"
   },
   "integrations": {
-    "webhookUrlRequired": "Webhook URL is required",
     "webhookEndpointSaved": "Webhook endpoint saved",
     "failedSaveWebhookEndpoint": "Failed to save webhook endpoint",
     "webhookEndpointRemoved": "Webhook endpoint removed",
@@ -528,7 +524,6 @@
     "webhookTestFailed": "Webhook test failed",
     "metricsExportSettingsSaved": "Metrics export settings saved",
     "failedSaveMetricsExport": "Failed to save metrics export",
-    "sampleRateMustBetween0": "Sample rate must be between 0 and 1",
     "errorReportingConfigurationSaved": "Error reporting configuration saved",
     "failedSaveErrorReporting": "Failed to save error reporting",
     "syntheticErrorEventDispatched": "Synthetic error event dispatched",
@@ -708,7 +703,10 @@
     "noTransferSessions": "No transfer sessions",
     "removeTransferSession": "Remove transfer session",
     "sessionResultsDeletedCopiedAccounts": "The session and its results are deleted. Copied accounts stay on this server.",
-    "transferSessionRemoved": "Transfer session removed"
+    "transferSessionRemoved": "Transfer session removed",
+    "uploadChooseArchiveFirst": "Upload an archive or fetch one from its server first.",
+    "chooseMailRoutingFirst": "Choose the mail routing of this archive first.",
+    "onlyArchiveUnderReviewImports": "Only an archive waiting for review can be imported. Go back and choose one."
   },
   "restoreAccounts": {
     "incompleteArchiveInventory": "Incomplete archive inventory.",

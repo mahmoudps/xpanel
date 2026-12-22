@@ -1,14 +1,17 @@
 import type { HTMLAttributes, ReactNode } from 'react'
+import { FormScope, type FormHandle } from './Form.tsx'
 
 export interface CardProps extends HTMLAttributes<HTMLDivElement> {
   readonly flush?: boolean
+  /** The form the card's fields are; the page calls its `check()` before it sends them. */
+  readonly form?: FormHandle
   readonly children: ReactNode
 }
 
-export function Card({ flush = false, className = '', children, ...rest }: CardProps) {
+export function Card({ flush = false, form, className = '', children, ...rest }: CardProps) {
   return (
     <div className={`ds-card min-w-0 ${flush ? 'ds-card--flush' : ''} ${className}`.trim()} {...rest}>
-      {children}
+      {form ? <FormScope form={form}>{children}</FormScope> : children}
     </div>
   )
 }

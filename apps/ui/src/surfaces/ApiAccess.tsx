@@ -25,6 +25,7 @@ import {
   type PageHeaderProps,
 } from '../components/index.ts'
 import { ApiError, apiGet, apiPost } from '../lib/api-client.ts'
+import { isNetwork } from '../lib/form-rules.ts'
 import { formatDateTime } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { useLiveResource } from '../lib/live-resource.ts'
@@ -211,8 +212,9 @@ export function ApiAccessPanel({
         header: t('common.actions'),
         align: 'end',
         mobileRole: 'actions',
-        cell: (row) => (
-          <Button size="sm" variant="ghost" disabled={row.state !== 'active' || !canManage} onClick={() => setRevoking(row)}>
+        // A revoked or expired token has nothing left to do.
+        cell: (row) => row.state === 'active' && canManage && (
+          <Button size="sm" variant="ghost" onClick={() => setRevoking(row)}>
             <ShieldOff className="size-4 me-1" />
             {t('apiAccess.revoke')}
           </Button>
@@ -358,7 +360,7 @@ export function ApiAccessPanel({
               <Input id={id} type="number" min={1} max={365} value={days} onChange={(e) => setDays(e.target.value)} technicalLtr />
             )}
           </Field>
-          <Field label={t('apiAccess.field.ips')} hint={t('apiAccess.field.ipsHint')}>
+          <Field label={t('apiAccess.field.ips')} hint={t('apiAccess.field.ipsHint')} problem={splitList(ips).every(isNetwork) ? null : t('forms.network')}>
             {({ id }) => <Input id={id} value={ips} onChange={(e) => setIps(e.target.value)} placeholder="198.51.100.10/32" technicalLtr />}
           </Field>
           {canLimitAccounts ? (

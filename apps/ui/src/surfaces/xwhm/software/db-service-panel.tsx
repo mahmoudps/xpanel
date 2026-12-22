@@ -24,6 +24,7 @@ import {
   ApiErrorBanner,
   FactGrid,
   JobReceiptBanner,
+  parseActionFailure,
   parseApiFailure,
   ServiceStateBadge,
   Tech,
@@ -322,7 +323,7 @@ export function DbServicePanel({
           onChanged?.()
         }
       } catch (err) {
-        setError(parseApiFailure(err, locale))
+        setError(parseActionFailure(err, locale))
       } finally {
         setBusy(false)
       }
@@ -421,7 +422,7 @@ export function DbServicePanel({
         tone: 'info',
       })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbServicePanel.loadFile')))
     } finally {
       setBusy(false)
     }
@@ -460,7 +461,7 @@ export function DbServicePanel({
       setLogLines(res.lines)
       setLogPath(res.path)
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbServicePanel.readLog')))
     } finally {
       setBusy(false)
     }
@@ -478,7 +479,7 @@ export function DbServicePanel({
       setRedisKeys(prev => (fromCursor === '0' ? res.keys : [...prev, ...res.keys]))
       setRedisCursor(res.cursor)
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbServicePanel.scanKeys')))
     } finally {
       setBusy(false)
     }
@@ -515,7 +516,7 @@ export function DbServicePanel({
       })
       await load()
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbServicePanel.uploadArchive')))
     } finally {
       setBusy(false)
       setUploadPercent(null)
@@ -1093,7 +1094,7 @@ export function DbServicePanel({
                         })
                         setMysqlPreviewDiff(reply.diff ?? reply.proposedText ?? '')
                       } catch (err) {
-                        setError(parseApiFailure(err, locale))
+                        setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.common.previewDropin')))
                       } finally {
                         setBusy(false)
                       }

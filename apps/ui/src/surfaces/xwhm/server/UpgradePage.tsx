@@ -20,6 +20,7 @@ import {
   StatStrip,
   StatusBadge,
   Tabs,
+  useForm,
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
@@ -214,18 +215,13 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const [retryingPackages, setRetryingPackages] = useState(false)
   // The upgrade and the package repair run as jobs; their meters show how they go and end.
   const upgradeJob = useJobRun()
+  const prefsCheck = useForm()
+  const targetCheck = useForm()
   const packagesJob = useJobRun()
 
   const handleSavePrefs = async () => {
-    if (!prefs) return
-    const delay = Number.parseInt(majorDelayDays, 10)
-    if (!Number.isSafeInteger(delay) || delay < 0 || delay > 365) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmServer.upgrade.majorUpgradeDelayMustBetween'),
-      })
-      return
-    }
+    if (!prefs || !prefsCheck.check()) return
+    const delay = Number(majorDelayDays)
     setSavingPrefs(true)
     try {
       const editedRevision = prefsForm.values.revision
@@ -254,13 +250,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
   }
 
   const handlePreflight = async () => {
-    if (!targetVersion.trim()) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmServer.upgrade.targetVersionRequired'),
-      })
-      return
-    }
+    if (!targetCheck.check()) return
     setRunningPreflight(true)
     try {
       const res = await apiPost<Record<string, unknown>>('/api/server/upgrade/preflight', {
@@ -547,7 +537,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                 value: 'channel',
                 label: translate(locale, 'xwhmServer.upgrade.updatePolicy'),
                 content: (
-                  <Card>
+                  <Card form={prefsCheck}>
                     <CardHeader
                       title={translate(locale, 'xwhmServer.upgrade.updatePolicy')}
                       subtitle={translate(locale, 'xwhmServer.upgrade.automaticUpdateTakesSignedRelease')}
@@ -581,6 +571,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
 
                       <Field
                         label={translate(locale, 'xwhmServer.upgrade.majorUpgradeDelayDays')}
+                        required
                         hint={translate(locale, 'xwhmServer.upgrade.0365DaysBeforeTaking')}
                       >
                         {({ id }) => (
@@ -590,6 +581,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                             type="number"
                             min={0}
                             max={365}
+                            step={1}
                             value={majorDelayDays}
                             onChange={(e) => setMajorDelayDays(e.target.value)}
                           />
@@ -621,7 +613,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                 value: 'upgrade',
                 label: translate(locale, 'xwhmServer.upgrade.versionUpgradePackages'),
                 content: (
-                  <Card>
+                  <Card form={targetCheck}>
                     <CardHeader
                       title={translate(locale, 'xwhmServer.upgrade.executePanelUpgrade')}
                       actions={
@@ -639,7 +631,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                     />
                     <CardBody className="ds-form">
                       <LiveFormNotice form={targetForm} />
-                      <Field label={translate(locale, 'xwhmServer.upgrade.targetVersion')}>
+                      <Field label={translate(locale, 'xwhmServer.upgrade.targetVersion')} required>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -654,7 +646,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                       {typeof preflightOutput === 'string' ? (
                         <CodeBlock title={translate(locale, 'xwhmServer.upgrade.upgradePreflight')} language="JSON" code={preflightOutput} />
                       ) : preflightOutput ? (
-                        <ErrorState message={preflightOutput.message} unknownOutcome={preflightOutput.unknownOutcome} />
+                        <ErrorState failedAction={translate(locale, 'xwhmServer.upgrade.upgradePreflight')} message={preflightOutput.message} unknownOutcome={preflightOutput.unknownOutcome} />
                       ) : null}
                     </CardBody>
                     <CardFooter className="flex flex-wrap items-center gap-3">

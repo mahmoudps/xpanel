@@ -17,6 +17,7 @@ import {
   ApiErrorBanner,
   FactGrid,
   JobReceiptBanner,
+  parseActionFailure,
   parseApiFailure,
   ServiceStateBadge,
   Tech,
@@ -90,7 +91,7 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
         tone: 'ok',
       })
     } catch (err) {
-      setError(parseApiFailure(err, locale))
+      setError(parseActionFailure(err, locale, translate(locale, 'xwhmSoftware.dbEngine.startUpgrade')))
     } finally {
       setBusy(false)
     }

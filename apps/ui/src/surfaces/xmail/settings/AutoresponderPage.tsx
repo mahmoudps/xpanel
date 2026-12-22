@@ -1,6 +1,7 @@
 import { Code2, Save } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -209,9 +210,9 @@ export function AutoresponderPage(props: WorkspacePageProps) {
             subtitle={view?.application.reason ?? undefined}
           />
           <CardBody>
-            <form className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
+            <Form className="ds-form" onSubmit={(e) => { void handleSave(e) }}>
               <LiveFormNotice form={vacationForm} />
-              {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
+              {saveError && <ErrorState failedAction={t('common.save')} message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
               <Switch
                 label={translate(locale, 'xmailSettings.autoresponder.enableVacationAutoresponder')}
@@ -330,7 +331,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-            </form>
+            </Form>
           </CardBody>
         </Card>
       )}

@@ -148,6 +148,14 @@
                             "type": "number"
                           }
                         },
+                        "required": [
+                          "contentType",
+                          "downloadPath",
+                          "expiresAt",
+                          "filename",
+                          "sha256",
+                          "sizeBytes"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -167,6 +175,12 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "folder",
+                        "mailbox",
+                        "uid",
+                        "uidValidity"
+                      ],
                       "type": "object"
                     }
                   },
@@ -554,6 +568,16 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "description",
+                                "dtend",
+                                "dtstart",
+                                "id",
+                                "location",
+                                "summary",
+                                "timezone",
+                                "uid"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -590,6 +614,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "permission",
+                                "principal",
+                                "sharedAt"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -601,6 +630,20 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "canManage",
+                          "canWrite",
+                          "color",
+                          "createdAt",
+                          "events",
+                          "id",
+                          "name",
+                          "owner",
+                          "revision",
+                          "shares",
+                          "storedBytes",
+                          "timezone"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -611,6 +654,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "limits": {
@@ -631,6 +677,13 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "calendarBytes",
+                        "calendars",
+                        "events",
+                        "icsBytes",
+                        "shares"
+                      ],
                       "type": "object"
                     },
                     "revision": {
@@ -758,6 +811,16 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "description",
+                              "dtend",
+                              "dtstart",
+                              "id",
+                              "location",
+                              "summary",
+                              "timezone",
+                              "uid"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -794,6 +857,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -805,6 +873,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "canManage",
+                        "canWrite",
+                        "color",
+                        "createdAt",
+                        "events",
+                        "id",
+                        "name",
+                        "owner",
+                        "revision",
+                        "shares",
+                        "storedBytes",
+                        "timezone"
+                      ],
                       "type": "object"
                     }
                   },
@@ -1056,6 +1138,16 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "description",
+                              "dtend",
+                              "dtstart",
+                              "id",
+                              "location",
+                              "summary",
+                              "timezone",
+                              "uid"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -1092,6 +1184,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -1103,6 +1200,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "canManage",
+                        "canWrite",
+                        "color",
+                        "createdAt",
+                        "events",
+                        "id",
+                        "name",
+                        "owner",
+                        "revision",
+                        "shares",
+                        "storedBytes",
+                        "timezone"
+                      ],
                       "type": "object"
                     }
                   },
@@ -1364,6 +1475,16 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "description",
+                              "dtend",
+                              "dtstart",
+                              "id",
+                              "location",
+                              "summary",
+                              "timezone",
+                              "uid"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -1400,6 +1521,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -1411,6 +1537,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "canManage",
+                        "canWrite",
+                        "color",
+                        "createdAt",
+                        "events",
+                        "id",
+                        "name",
+                        "owner",
+                        "revision",
+                        "shares",
+                        "storedBytes",
+                        "timezone"
+                      ],
                       "type": "object"
                     },
                     "event": {
@@ -1440,6 +1580,16 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "description",
+                        "dtend",
+                        "dtstart",
+                        "id",
+                        "location",
+                        "summary",
+                        "timezone",
+                        "uid"
+                      ],
                       "type": "object"
                     }
                   },
@@ -1574,6 +1724,16 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "description",
+                              "dtend",
+                              "dtstart",
+                              "id",
+                              "location",
+                              "summary",
+                              "timezone",
+                              "uid"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -1610,6 +1770,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -1621,6 +1786,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "canManage",
+                        "canWrite",
+                        "color",
+                        "createdAt",
+                        "events",
+                        "id",
+                        "name",
+                        "owner",
+                        "revision",
+                        "shares",
+                        "storedBytes",
+                        "timezone"
+                      ],
                       "type": "object"
                     }
                   },
@@ -1775,6 +1954,16 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "description",
+                              "dtend",
+                              "dtstart",
+                              "id",
+                              "location",
+                              "summary",
+                              "timezone",
+                              "uid"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -1811,6 +2000,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -1822,6 +2016,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "canManage",
+                        "canWrite",
+                        "color",
+                        "createdAt",
+                        "events",
+                        "id",
+                        "name",
+                        "owner",
+                        "revision",
+                        "shares",
+                        "storedBytes",
+                        "timezone"
+                      ],
                       "type": "object"
                     },
                     "event": {
@@ -1851,6 +2059,16 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "description",
+                        "dtend",
+                        "dtstart",
+                        "id",
+                        "location",
+                        "summary",
+                        "timezone",
+                        "uid"
+                      ],
                       "type": "object"
                     }
                   },
@@ -2175,6 +2393,16 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "description",
+                              "dtend",
+                              "dtstart",
+                              "id",
+                              "location",
+                              "summary",
+                              "timezone",
+                              "uid"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -2211,6 +2439,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -2222,6 +2455,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "canManage",
+                        "canWrite",
+                        "color",
+                        "createdAt",
+                        "events",
+                        "id",
+                        "name",
+                        "owner",
+                        "revision",
+                        "shares",
+                        "storedBytes",
+                        "timezone"
+                      ],
                       "type": "object"
                     },
                     "importedCount": {
@@ -2353,6 +2600,16 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "description",
+                              "dtend",
+                              "dtstart",
+                              "id",
+                              "location",
+                              "summary",
+                              "timezone",
+                              "uid"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -2389,6 +2646,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -2400,6 +2662,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "canManage",
+                        "canWrite",
+                        "color",
+                        "createdAt",
+                        "events",
+                        "id",
+                        "name",
+                        "owner",
+                        "revision",
+                        "shares",
+                        "storedBytes",
+                        "timezone"
+                      ],
                       "type": "object"
                     }
                   },
@@ -2532,6 +2808,16 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "description",
+                              "dtend",
+                              "dtstart",
+                              "id",
+                              "location",
+                              "summary",
+                              "timezone",
+                              "uid"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -2568,6 +2854,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -2579,6 +2870,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "canManage",
+                        "canWrite",
+                        "color",
+                        "createdAt",
+                        "events",
+                        "id",
+                        "name",
+                        "owner",
+                        "revision",
+                        "shares",
+                        "storedBytes",
+                        "timezone"
+                      ],
                       "type": "object"
                     }
                   },
@@ -2647,6 +2952,12 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "body",
+                        "cc",
+                        "subject",
+                        "to"
+                      ],
                       "type": "object"
                     },
                     "folder": {
@@ -2744,6 +3055,11 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "filename",
+                          "kind",
+                          "path"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -2767,6 +3083,11 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "port",
+                          "protocol",
+                          "security"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -2787,6 +3108,11 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "port",
+                          "protocol",
+                          "security"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -3083,6 +3409,13 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "groups",
+                        "maxContacts",
+                        "maxGroups",
+                        "maxGroupsPerContact",
+                        "ownedContacts"
+                      ],
                       "type": "object"
                     },
                     "context": {
@@ -3091,6 +3424,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "groups": {
@@ -3109,6 +3445,11 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "contactIds",
+                          "name",
+                          "revision"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -3215,6 +3556,13 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "groups",
+                        "maxContacts",
+                        "maxGroups",
+                        "maxGroupsPerContact",
+                        "ownedContacts"
+                      ],
                       "type": "object"
                     },
                     "context": {
@@ -3223,6 +3571,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "groups": {
@@ -3241,6 +3592,11 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "contactIds",
+                          "name",
+                          "revision"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -3482,6 +3838,13 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "groups",
+                        "maxContacts",
+                        "maxGroups",
+                        "maxGroupsPerContact",
+                        "ownedContacts"
+                      ],
                       "type": "object"
                     },
                     "context": {
@@ -3490,6 +3853,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "groups": {
@@ -3508,6 +3874,11 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "contactIds",
+                          "name",
+                          "revision"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -3619,6 +3990,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "permission",
+                                "principal",
+                                "sharedAt"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -3630,6 +4006,20 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "createdAt",
+                          "email",
+                          "fullName",
+                          "groups",
+                          "id",
+                          "organization",
+                          "owner",
+                          "phone",
+                          "revision",
+                          "shares",
+                          "title",
+                          "vcard"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -3640,6 +4030,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     }
                   },
@@ -3774,6 +4167,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -3785,6 +4183,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "createdAt",
+                        "email",
+                        "fullName",
+                        "groups",
+                        "id",
+                        "organization",
+                        "owner",
+                        "phone",
+                        "revision",
+                        "shares",
+                        "title",
+                        "vcard"
+                      ],
                       "type": "object"
                     }
                   },
@@ -3964,6 +4376,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "permission",
+                                "principal",
+                                "sharedAt"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -3975,6 +4392,20 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "createdAt",
+                          "email",
+                          "fullName",
+                          "groups",
+                          "id",
+                          "organization",
+                          "owner",
+                          "phone",
+                          "revision",
+                          "shares",
+                          "title",
+                          "vcard"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -4254,6 +4685,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -4265,6 +4701,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "createdAt",
+                        "email",
+                        "fullName",
+                        "groups",
+                        "id",
+                        "organization",
+                        "owner",
+                        "phone",
+                        "revision",
+                        "shares",
+                        "title",
+                        "vcard"
+                      ],
                       "type": "object"
                     }
                   },
@@ -4532,6 +4982,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -4543,6 +4998,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "createdAt",
+                        "email",
+                        "fullName",
+                        "groups",
+                        "id",
+                        "organization",
+                        "owner",
+                        "phone",
+                        "revision",
+                        "shares",
+                        "title",
+                        "vcard"
+                      ],
                       "type": "object"
                     }
                   },
@@ -4678,6 +5147,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -4689,6 +5163,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "createdAt",
+                        "email",
+                        "fullName",
+                        "groups",
+                        "id",
+                        "organization",
+                        "owner",
+                        "phone",
+                        "revision",
+                        "shares",
+                        "title",
+                        "vcard"
+                      ],
                       "type": "object"
                     }
                   },
@@ -4829,6 +5317,11 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "permission",
+                              "principal",
+                              "sharedAt"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -4840,6 +5333,20 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "createdAt",
+                        "email",
+                        "fullName",
+                        "groups",
+                        "id",
+                        "organization",
+                        "owner",
+                        "phone",
+                        "revision",
+                        "shares",
+                        "title",
+                        "vcard"
+                      ],
                       "type": "object"
                     }
                   },
@@ -4906,6 +5413,11 @@
                             "type": "number"
                           }
                         },
+                        "required": [
+                          "folder",
+                          "total",
+                          "unread"
+                        ],
                         "type": "object"
                       },
                       "type": [
@@ -4963,6 +5475,12 @@
                           ]
                         }
                       },
+                      "required": [
+                        "dateFormat",
+                        "density",
+                        "messagesPerPage",
+                        "replyIdentityId"
+                      ],
                       "type": [
                         "object",
                         "null"
@@ -5000,6 +5518,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "comparator",
+                                "field",
+                                "value"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -5020,6 +5543,12 @@
                             ]
                           }
                         },
+                        "required": [
+                          "conditions",
+                          "enabled",
+                          "id",
+                          "name"
+                        ],
                         "type": "object"
                       },
                       "type": [
@@ -5101,17 +5630,10 @@
                       ]
                     },
                     "authentication": {
-                      "anyOf": [
-                        {
-                          "examples": [
-                            "basic-over-tls"
-                          ],
-                          "type": "string"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "examples": [
+                        "basic-over-tls"
+                      ],
+                      "type": "string"
                     },
                     "calendar": {
                       "type": [
@@ -5120,17 +5642,10 @@
                       ]
                     },
                     "discovery": {
-                      "anyOf": [
-                        {
-                          "examples": [
-                            "srv-and-well-known"
-                          ],
-                          "type": "string"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "examples": [
+                        "srv-and-well-known"
+                      ],
+                      "type": "string"
                     },
                     "kind": {
                       "examples": [
@@ -5172,6 +5687,7 @@
                     "authentication",
                     "calendar",
                     "discovery",
+                    "kind",
                     "login",
                     "mailbox",
                     "port",
@@ -5329,6 +5845,12 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "move",
+                        "quota",
+                        "statusSize",
+                        "uidPlus"
+                      ],
                       "type": "object"
                     },
                     "folders": {
@@ -5360,6 +5882,14 @@
                             ]
                           }
                         },
+                        "required": [
+                          "folder",
+                          "messages",
+                          "name",
+                          "size",
+                          "specialUse",
+                          "unseen"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -5373,6 +5903,10 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "actionMessages",
+                        "measureMessages"
+                      ],
                       "type": "object"
                     },
                     "mailbox": {
@@ -5393,7 +5927,9 @@
                     }
                   },
                   "required": [
+                    "capabilities",
                     "folders",
+                    "limits",
                     "mailbox",
                     "observedAt",
                     "omittedFolders",
@@ -5592,6 +6128,11 @@
                           "type": "array"
                         }
                       },
+                      "required": [
+                        "bytes",
+                        "count",
+                        "uids"
+                      ],
                       "type": "object"
                     },
                     "folder": {
@@ -5948,6 +6489,12 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "messageId",
+                        "revision",
+                        "uid",
+                        "uidValidity"
+                      ],
                       "type": "object"
                     },
                     "folder": {
@@ -6053,6 +6600,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "status"
+                      ],
                       "type": "object"
                     },
                     "compiledSieve": {
@@ -6083,6 +6633,9 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "type"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -6104,6 +6657,10 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "reason",
+                              "state"
+                            ],
                             "type": "object"
                           },
                           "compiledSieve": {
@@ -6143,6 +6700,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "comparator",
+                                "field",
+                                "value"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -6187,9 +6749,22 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "status"
+                            ],
                             "type": "object"
                           }
                         },
+                        "required": [
+                          "actions",
+                          "compiledSieve",
+                          "conditions",
+                          "enabled",
+                          "id",
+                          "matchAll",
+                          "name",
+                          "priority"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -6355,6 +6930,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "status"
+                      ],
                       "type": "object"
                     },
                     "compiledSieve": {
@@ -6385,6 +6963,9 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "type"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -6406,6 +6987,10 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "reason",
+                              "state"
+                            ],
                             "type": "object"
                           },
                           "compiledSieve": {
@@ -6445,6 +7030,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "comparator",
+                                "field",
+                                "value"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -6489,9 +7079,22 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "status"
+                            ],
                             "type": "object"
                           }
                         },
+                        "required": [
+                          "actions",
+                          "compiledSieve",
+                          "conditions",
+                          "enabled",
+                          "id",
+                          "matchAll",
+                          "name",
+                          "priority"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -6595,6 +7198,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "status"
+                      ],
                       "type": "object"
                     },
                     "compiledSieve": {
@@ -6625,6 +7231,9 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "type"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -6646,6 +7255,10 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "reason",
+                              "state"
+                            ],
                             "type": "object"
                           },
                           "compiledSieve": {
@@ -6685,6 +7298,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "comparator",
+                                "field",
+                                "value"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -6729,9 +7347,22 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "status"
+                            ],
                             "type": "object"
                           }
                         },
+                        "required": [
+                          "actions",
+                          "compiledSieve",
+                          "conditions",
+                          "enabled",
+                          "id",
+                          "matchAll",
+                          "name",
+                          "priority"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -6867,6 +7498,14 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "discarded",
+                        "folders",
+                        "markedRead",
+                        "redirects",
+                        "rejected",
+                        "stopped"
+                      ],
                       "type": "object"
                     },
                     "rules": {
@@ -6885,6 +7524,9 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "type"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -6914,6 +7556,15 @@
                             "type": "boolean"
                           }
                         },
+                        "required": [
+                          "actions",
+                          "hidden",
+                          "id",
+                          "matched",
+                          "name",
+                          "scope",
+                          "stopped"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -7014,6 +7665,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "status"
+                      ],
                       "type": "object"
                     },
                     "compiledSieve": {
@@ -7044,6 +7698,9 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "type"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -7065,6 +7722,10 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "reason",
+                              "state"
+                            ],
                             "type": "object"
                           },
                           "compiledSieve": {
@@ -7104,6 +7765,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "comparator",
+                                "field",
+                                "value"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -7148,9 +7814,22 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "status"
+                            ],
                             "type": "object"
                           }
                         },
+                        "required": [
+                          "actions",
+                          "compiledSieve",
+                          "conditions",
+                          "enabled",
+                          "id",
+                          "matchAll",
+                          "name",
+                          "priority"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -7322,6 +8001,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "status"
+                      ],
                       "type": "object"
                     },
                     "compiledSieve": {
@@ -7352,6 +8034,9 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "type"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -7373,6 +8058,10 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "reason",
+                              "state"
+                            ],
                             "type": "object"
                           },
                           "compiledSieve": {
@@ -7412,6 +8101,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "comparator",
+                                "field",
+                                "value"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -7456,9 +8150,22 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "status"
+                            ],
                             "type": "object"
                           }
                         },
+                        "required": [
+                          "actions",
+                          "compiledSieve",
+                          "conditions",
+                          "enabled",
+                          "id",
+                          "matchAll",
+                          "name",
+                          "priority"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -7587,6 +8294,22 @@
                             ]
                           }
                         },
+                        "required": [
+                          "children",
+                          "delimiter",
+                          "depth",
+                          "folder",
+                          "leaf",
+                          "messages",
+                          "name",
+                          "nameDecoded",
+                          "parent",
+                          "selectable",
+                          "specialUse",
+                          "subscribed",
+                          "system",
+                          "unseen"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -7773,6 +8496,22 @@
                                 ]
                               }
                             },
+                            "required": [
+                              "children",
+                              "delimiter",
+                              "depth",
+                              "folder",
+                              "leaf",
+                              "messages",
+                              "name",
+                              "nameDecoded",
+                              "parent",
+                              "selectable",
+                              "specialUse",
+                              "subscribed",
+                              "system",
+                              "unseen"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -7790,6 +8529,13 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "folders",
+                        "mailbox",
+                        "observedAt",
+                        "statusComplete",
+                        "subscriptionsObserved"
+                      ],
                       "type": "object"
                     }
                   },
@@ -7961,6 +8707,22 @@
                                 ]
                               }
                             },
+                            "required": [
+                              "children",
+                              "delimiter",
+                              "depth",
+                              "folder",
+                              "leaf",
+                              "messages",
+                              "name",
+                              "nameDecoded",
+                              "parent",
+                              "selectable",
+                              "specialUse",
+                              "subscribed",
+                              "system",
+                              "unseen"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -7978,6 +8740,13 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "folders",
+                        "mailbox",
+                        "observedAt",
+                        "statusComplete",
+                        "subscriptionsObserved"
+                      ],
                       "type": "object"
                     }
                   },
@@ -8149,6 +8918,22 @@
                                 ]
                               }
                             },
+                            "required": [
+                              "children",
+                              "delimiter",
+                              "depth",
+                              "folder",
+                              "leaf",
+                              "messages",
+                              "name",
+                              "nameDecoded",
+                              "parent",
+                              "selectable",
+                              "specialUse",
+                              "subscribed",
+                              "system",
+                              "unseen"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -8166,6 +8951,13 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "folders",
+                        "mailbox",
+                        "observedAt",
+                        "statusComplete",
+                        "subscriptionsObserved"
+                      ],
                       "type": "object"
                     }
                   },
@@ -8337,6 +9129,22 @@
                                 ]
                               }
                             },
+                            "required": [
+                              "children",
+                              "delimiter",
+                              "depth",
+                              "folder",
+                              "leaf",
+                              "messages",
+                              "name",
+                              "nameDecoded",
+                              "parent",
+                              "selectable",
+                              "specialUse",
+                              "subscribed",
+                              "system",
+                              "unseen"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -8354,6 +9162,13 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "folders",
+                        "mailbox",
+                        "observedAt",
+                        "statusComplete",
+                        "subscriptionsObserved"
+                      ],
                       "type": "object"
                     }
                   },
@@ -8428,6 +9243,10 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "reason",
+                        "state"
+                      ],
                       "type": [
                         "object",
                         "null"
@@ -8439,6 +9258,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "forwarding": {
@@ -8459,6 +9281,12 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "createdAt",
+                        "destinations",
+                        "id",
+                        "keepCopy"
+                      ],
                       "type": [
                         "object",
                         "null"
@@ -8576,6 +9404,10 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "reason",
+                        "state"
+                      ],
                       "type": [
                         "object",
                         "null"
@@ -8587,6 +9419,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "forwarding": {
@@ -8607,6 +9442,12 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "createdAt",
+                        "destinations",
+                        "id",
+                        "keepCopy"
+                      ],
                       "type": [
                         "object",
                         "null"
@@ -8681,81 +9522,53 @@
                 "schema": {
                   "properties": {
                     "identities": {
-                      "anyOf": [
-                        {
-                          "items": {
-                            "properties": {
-                              "createdAt": {
-                                "type": "string"
-                              },
-                              "displayName": {
-                                "type": "string"
-                              },
-                              "email": {
-                                "type": "string"
-                              },
-                              "htmlSignature": {
-                                "type": "string"
-                              },
-                              "id": {
-                                "type": "string"
-                              },
-                              "isDefault": {
-                                "type": "boolean"
-                              },
-                              "mailbox": {
-                                "type": "string"
-                              },
-                              "replyTo": {
-                                "type": "string"
-                              },
-                              "revision": {
-                                "type": "string"
-                              },
-                              "textSignature": {
-                                "type": "string"
-                              }
-                            },
-                            "type": "object"
+                      "items": {
+                        "properties": {
+                          "createdAt": {
+                            "type": "string"
                           },
-                          "type": "array"
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "email": {
+                            "type": "string"
+                          },
+                          "htmlSignature": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "isDefault": {
+                            "type": "boolean"
+                          },
+                          "mailbox": {
+                            "type": "string"
+                          },
+                          "replyTo": {
+                            "type": "string"
+                          },
+                          "revision": {
+                            "type": "string"
+                          },
+                          "textSignature": {
+                            "type": "string"
+                          }
                         },
-                        {
-                          "items": {
-                            "properties": {
-                              "createdAt": {
-                                "type": "string"
-                              },
-                              "displayName": {
-                                "type": "string"
-                              },
-                              "email": {
-                                "type": "string"
-                              },
-                              "htmlSignature": {
-                                "type": "string"
-                              },
-                              "id": {
-                                "type": "string"
-                              },
-                              "isDefault": {
-                                "type": "boolean"
-                              },
-                              "mailbox": {
-                                "type": "string"
-                              },
-                              "replyTo": {
-                                "type": "string"
-                              },
-                              "textSignature": {
-                                "type": "string"
-                              }
-                            },
-                            "type": "object"
-                          },
-                          "type": "array"
-                        }
-                      ]
+                        "required": [
+                          "createdAt",
+                          "displayName",
+                          "email",
+                          "htmlSignature",
+                          "id",
+                          "isDefault",
+                          "mailbox",
+                          "replyTo",
+                          "textSignature"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "metadataReview": {
                       "properties": {
@@ -9119,6 +9932,9 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "move"
+                      ],
                       "type": "object"
                     },
                     "complete": {
@@ -9134,118 +9950,105 @@
                       "type": "string"
                     },
                     "messages": {
-                      "anyOf": [
-                        {
-                          "items": {
+                      "items": {
+                        "properties": {
+                          "attachments": {
+                            "items": {
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "sizeBytes": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "sizeBytes"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "cc": {
+                            "type": "string"
+                          },
+                          "flagged": {
+                            "type": "boolean"
+                          },
+                          "from": {
+                            "type": "string"
+                          },
+                          "fromName": {
+                            "type": "string"
+                          },
+                          "preview": {
+                            "type": "string"
+                          },
+                          "readReceipt": {
                             "properties": {
-                              "attachments": {
-                                "items": {
-                                  "properties": {
-                                    "name": {
-                                      "type": "string"
-                                    },
-                                    "sizeBytes": {
-                                      "type": "number"
-                                    }
-                                  },
-                                  "type": "object"
-                                },
-                                "type": "array"
-                              },
-                              "cc": {
-                                "type": "string"
-                              },
-                              "flagged": {
+                              "matchesSent": {
                                 "type": "boolean"
                               },
-                              "from": {
+                              "originalMessageId": {
                                 "type": "string"
                               },
-                              "fromName": {
+                              "recipient": {
                                 "type": "string"
-                              },
-                              "preview": {
-                                "type": "string"
-                              },
-                              "readReceipt": {
-                                "properties": {
-                                  "matchesSent": {
-                                    "type": "boolean"
-                                  },
-                                  "originalMessageId": {
-                                    "type": "string"
-                                  },
-                                  "recipient": {
-                                    "type": "string"
-                                  }
-                                },
-                                "type": [
-                                  "object",
-                                  "null"
-                                ]
-                              },
-                              "readReceiptRequested": {
-                                "type": "boolean"
-                              },
-                              "receiptCandidate": {
-                                "type": "boolean"
-                              },
-                              "receivedAt": {
-                                "type": "string"
-                              },
-                              "sizeBytes": {
-                                "type": "number"
-                              },
-                              "subject": {
-                                "type": "string"
-                              },
-                              "to": {
-                                "type": "string"
-                              },
-                              "uid": {
-                                "type": "number"
-                              },
-                              "uidValidity": {
-                                "type": "number"
-                              },
-                              "uidValidityObserved": {
-                                "type": "boolean"
-                              },
-                              "unread": {
-                                "type": "boolean"
                               }
                             },
-                            "type": "object"
+                            "required": [
+                              "originalMessageId",
+                              "recipient"
+                            ],
+                            "type": [
+                              "object",
+                              "null"
+                            ]
                           },
-                          "type": "array"
+                          "readReceiptRequested": {
+                            "type": "boolean"
+                          },
+                          "receiptCandidate": {
+                            "type": "boolean"
+                          },
+                          "receivedAt": {
+                            "type": "string"
+                          },
+                          "sizeBytes": {
+                            "type": "number"
+                          },
+                          "subject": {
+                            "type": "string"
+                          },
+                          "to": {
+                            "type": "string"
+                          },
+                          "uid": {
+                            "type": "number"
+                          },
+                          "uidValidity": {
+                            "type": "number"
+                          },
+                          "uidValidityObserved": {
+                            "type": "boolean"
+                          },
+                          "unread": {
+                            "type": "boolean"
+                          }
                         },
-                        {
-                          "items": {
-                            "properties": {
-                              "from": {
-                                "type": "string"
-                              },
-                              "fromName": {
-                                "type": "string"
-                              },
-                              "receivedAt": {
-                                "type": "string"
-                              },
-                              "subject": {
-                                "type": "string"
-                              },
-                              "uid": {
-                                "type": "number"
-                              },
-                              "unread": {
-                                "type": "boolean"
-                              }
-                            },
-                            "type": "object"
-                          },
-                          "type": "array"
-                        }
-                      ]
+                        "required": [
+                          "from",
+                          "receivedAt",
+                          "sizeBytes",
+                          "subject",
+                          "to",
+                          "uid",
+                          "unread"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "nextOffset": {
                       "type": [
@@ -9261,6 +10064,10 @@
                     }
                   },
                   "required": [
+                    "capabilities",
+                    "complete",
+                    "folder",
+                    "mailbox",
                     "messages"
                   ],
                   "type": "object"
@@ -9422,6 +10229,10 @@
                                 "type": "number"
                               }
                             },
+                            "required": [
+                              "name",
+                              "sizeBytes"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -9459,6 +10270,10 @@
                               "type": "string"
                             }
                           },
+                          "required": [
+                            "originalMessageId",
+                            "recipient"
+                          ],
                           "type": [
                             "object",
                             "null"
@@ -9483,6 +10298,10 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "alt",
+                              "src"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -9509,6 +10328,16 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "body",
+                        "from",
+                        "receivedAt",
+                        "sizeBytes",
+                        "subject",
+                        "to",
+                        "uid",
+                        "unread"
+                      ],
                       "type": "object"
                     }
                   },
@@ -10029,6 +10858,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "senderAvailable": {
@@ -10057,6 +10889,12 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "addresses",
+                        "alertKnownRanges",
+                        "loginAlerts",
+                        "plusFolders"
+                      ],
                       "type": "object"
                     }
                   },
@@ -10154,6 +10992,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "senderAvailable": {
@@ -10182,6 +11023,12 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "addresses",
+                        "alertKnownRanges",
+                        "loginAlerts",
+                        "plusFolders"
+                      ],
                       "type": "object"
                     }
                   },
@@ -10249,6 +11096,10 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "nativeApplied",
+                        "status"
+                      ],
                       "type": "object"
                     },
                     "context": {
@@ -10257,6 +11108,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "lists": {
@@ -10304,6 +11158,17 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "address",
+                          "canSubscribe",
+                          "canUnsubscribe",
+                          "id",
+                          "membership",
+                          "name",
+                          "postingPolicy",
+                          "revision",
+                          "subscriptionPolicy"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -10505,6 +11370,10 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "nativeApplied",
+                        "status"
+                      ],
                       "type": "object"
                     },
                     "context": {
@@ -10513,6 +11382,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "lists": {
@@ -10560,6 +11432,17 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "address",
+                          "canSubscribe",
+                          "canUnsubscribe",
+                          "id",
+                          "membership",
+                          "name",
+                          "postingPolicy",
+                          "revision",
+                          "subscriptionPolicy"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -10903,6 +11786,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "identities": {
@@ -10918,6 +11804,11 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "displayName",
+                          "email",
+                          "id"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -10939,74 +11830,55 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "delimiter",
+                        "state"
+                      ],
                       "type": "object"
                     },
                     "preferences": {
-                      "anyOf": [
-                        {
-                          "properties": {
-                            "dateFormat": {
-                              "type": "string"
-                            },
-                            "density": {
-                              "examples": [
-                                "comfortable",
-                                "compact"
-                              ],
-                              "type": "string"
-                            },
-                            "messagesPerPage": {
-                              "type": "number"
-                            },
-                            "replyIdentityId": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            }
-                          },
+                      "properties": {
+                        "dateFormat": {
+                          "examples": [
+                            "local",
+                            "utc"
+                          ],
+                          "type": "string"
+                        },
+                        "density": {
+                          "examples": [
+                            "comfortable",
+                            "compact"
+                          ],
+                          "type": "string"
+                        },
+                        "mailbox": {
+                          "type": "string"
+                        },
+                        "messagesPerPage": {
+                          "type": "number"
+                        },
+                        "replyIdentityId": {
                           "type": [
-                            "object",
+                            "string",
                             "null"
                           ]
                         },
-                        {
-                          "properties": {
-                            "dateFormat": {
-                              "examples": [
-                                "local",
-                                "utc"
-                              ],
-                              "type": "string"
-                            },
-                            "density": {
-                              "examples": [
-                                "comfortable",
-                                "compact"
-                              ],
-                              "type": "string"
-                            },
-                            "mailbox": {
-                              "type": "string"
-                            },
-                            "messagesPerPage": {
-                              "type": "number"
-                            },
-                            "replyIdentityId": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "updatedAt": {
-                              "type": "string"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
+                        "updatedAt": {
+                          "type": "string"
                         }
+                      },
+                      "required": [
+                        "dateFormat",
+                        "density",
+                        "mailbox",
+                        "messagesPerPage",
+                        "replyIdentityId",
+                        "updatedAt"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
                       ]
                     },
                     "revision": {
@@ -11014,6 +11886,9 @@
                     }
                   },
                   "required": [
+                    "context",
+                    "identities",
+                    "plusAddressing",
                     "preferences",
                     "revision"
                   ],
@@ -11120,6 +11995,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "identities": {
@@ -11135,6 +12013,11 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "displayName",
+                          "email",
+                          "id"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -11156,6 +12039,10 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "delimiter",
+                        "state"
+                      ],
                       "type": "object"
                     },
                     "preferences": {
@@ -11190,6 +12077,14 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "dateFormat",
+                        "density",
+                        "mailbox",
+                        "messagesPerPage",
+                        "replyIdentityId",
+                        "updatedAt"
+                      ],
                       "type": [
                         "object",
                         "null"
@@ -11268,6 +12163,12 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "folder",
+                        "mailbox",
+                        "query",
+                        "uidValidity"
+                      ],
                       "type": "object"
                     },
                     "messages": {
@@ -11283,6 +12184,10 @@
                                   "type": "number"
                                 }
                               },
+                              "required": [
+                                "name",
+                                "sizeBytes"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -11314,6 +12219,10 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "originalMessageId",
+                              "recipient"
+                            ],
                             "type": [
                               "object",
                               "null"
@@ -11350,6 +12259,15 @@
                             "type": "boolean"
                           }
                         },
+                        "required": [
+                          "from",
+                          "receivedAt",
+                          "sizeBytes",
+                          "subject",
+                          "to",
+                          "uid",
+                          "unread"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -11369,6 +12287,11 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "limit",
+                        "nextCursor",
+                        "totalMatches"
+                      ],
                       "type": "object"
                     }
                   },
@@ -11439,6 +12362,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "status"
+                      ],
                       "type": [
                         "object",
                         "null"
@@ -11565,6 +12491,11 @@
                           "type": "number"
                         }
                       },
+                      "required": [
+                        "folder",
+                        "mailbox",
+                        "uidValidity"
+                      ],
                       "type": "object"
                     },
                     "message": {
@@ -11579,6 +12510,10 @@
                                 "type": "number"
                               }
                             },
+                            "required": [
+                              "name",
+                              "sizeBytes"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -11616,6 +12551,10 @@
                               "type": "string"
                             }
                           },
+                          "required": [
+                            "originalMessageId",
+                            "recipient"
+                          ],
                           "type": [
                             "object",
                             "null"
@@ -11640,6 +12579,10 @@
                                 "type": "string"
                               }
                             },
+                            "required": [
+                              "alt",
+                              "src"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -11666,6 +12609,16 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "body",
+                        "from",
+                        "receivedAt",
+                        "sizeBytes",
+                        "subject",
+                        "to",
+                        "uid",
+                        "unread"
+                      ],
                       "type": "object"
                     }
                   },
@@ -11852,38 +12805,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "application": {
-                      "properties": {
-                        "applied": {
-                          "type": "boolean"
-                        },
-                        "status": {
-                          "examples": [
-                            "saved_only"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
                     "capabilities": {
                       "properties": {
                         "canSave": {
                           "type": "boolean"
-                        },
-                        "mta": {
-                          "examples": [
-                            "unverified"
-                          ],
-                          "type": "string"
-                        },
-                        "sieve": {
-                          "examples": [
-                            "unverified"
-                          ],
-                          "type": "string"
                         }
                       },
+                      "required": [
+                        "canSave"
+                      ],
                       "type": "object"
                     },
                     "context": {
@@ -11892,6 +12822,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "effective": {
@@ -11913,6 +12846,12 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "addHeaderScore",
+                        "enabled",
+                        "source",
+                        "spamBoxEnabled"
+                      ],
                       "type": "object"
                     },
                     "inherited": {
@@ -11940,6 +12879,13 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "addHeaderScore",
+                        "autoDeleteFloor",
+                        "enabled",
+                        "source",
+                        "spamBoxEnabled"
+                      ],
                       "type": "object"
                     },
                     "preferences": {},
@@ -11948,7 +12894,6 @@
                     }
                   },
                   "required": [
-                    "application",
                     "capabilities",
                     "context",
                     "effective",
@@ -12057,38 +13002,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "application": {
-                      "properties": {
-                        "applied": {
-                          "type": "boolean"
-                        },
-                        "status": {
-                          "examples": [
-                            "saved_only"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
                     "capabilities": {
                       "properties": {
                         "canSave": {
                           "type": "boolean"
-                        },
-                        "mta": {
-                          "examples": [
-                            "unverified"
-                          ],
-                          "type": "string"
-                        },
-                        "sieve": {
-                          "examples": [
-                            "unverified"
-                          ],
-                          "type": "string"
                         }
                       },
+                      "required": [
+                        "canSave"
+                      ],
                       "type": "object"
                     },
                     "context": {
@@ -12097,6 +13019,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "effective": {
@@ -12118,6 +13043,12 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "addHeaderScore",
+                        "enabled",
+                        "source",
+                        "spamBoxEnabled"
+                      ],
                       "type": "object"
                     },
                     "inherited": {
@@ -12145,6 +13076,13 @@
                           "type": "boolean"
                         }
                       },
+                      "required": [
+                        "addHeaderScore",
+                        "autoDeleteFloor",
+                        "enabled",
+                        "source",
+                        "spamBoxEnabled"
+                      ],
                       "type": "object"
                     },
                     "preferences": {},
@@ -12153,7 +13091,6 @@
                     }
                   },
                   "required": [
-                    "application",
                     "capabilities",
                     "context",
                     "effective",
@@ -12243,6 +13180,10 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "at",
+                                "kind"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -12296,6 +13237,15 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "address",
+                                "at",
+                                "attempts",
+                                "dsn",
+                                "relay",
+                                "response",
+                                "status"
+                              ],
                               "type": "object"
                             },
                             "type": "array"
@@ -12332,6 +13282,20 @@
                             "type": "string"
                           }
                         },
+                        "required": [
+                          "dsn",
+                          "events",
+                          "eventsOmitted",
+                          "firstSeen",
+                          "lastSeen",
+                          "otherRecipients",
+                          "queueId",
+                          "recipients",
+                          "role",
+                          "sender",
+                          "size",
+                          "status"
+                        ],
                         "type": "object"
                       },
                       "type": "array"
@@ -12367,6 +13331,10 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "since",
+                        "until"
+                      ],
                       "type": "object"
                     }
                   },
@@ -12444,6 +13412,10 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "reason",
+                        "state"
+                      ],
                       "type": "object"
                     },
                     "context": {
@@ -12452,6 +13424,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "revision": {
@@ -12496,6 +13471,18 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "body",
+                        "compiledSieve",
+                        "enabled",
+                        "endDate",
+                        "htmlBody",
+                        "mailbox",
+                        "replyIntervalHours",
+                        "startDate",
+                        "subject",
+                        "updatedAt"
+                      ],
                       "type": [
                         "object",
                         "null"
@@ -12621,6 +13608,10 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "reason",
+                        "state"
+                      ],
                       "type": "object"
                     },
                     "context": {
@@ -12629,6 +13620,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "mailbox"
+                      ],
                       "type": "object"
                     },
                     "revision": {
@@ -12673,6 +13667,18 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "body",
+                        "compiledSieve",
+                        "enabled",
+                        "endDate",
+                        "htmlBody",
+                        "mailbox",
+                        "replyIntervalHours",
+                        "startDate",
+                        "subject",
+                        "updatedAt"
+                      ],
                       "type": [
                         "object",
                         "null"

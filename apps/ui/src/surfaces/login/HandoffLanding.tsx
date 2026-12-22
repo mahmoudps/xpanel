@@ -48,7 +48,7 @@ export function HandoffLanding() {
     <AuthLayout title={t('auth.handoffTitle')}>
       <div className="space-y-4">
         {failed ? (
-          <ErrorState message={t('auth.handoffFailed')} />
+          <ErrorState title={t('auth.handoffFailed')} />
         ) : (
           <p className="text-[14px] leading-[22px] text-text-2">{t('auth.handoffInProgress')}</p>
         )}

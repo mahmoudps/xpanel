@@ -1431,10 +1431,9 @@ async fn auth_sessions_list(
             "session listing requires an interactive session",
         ));
     }
-    let res = state
-        .db_op(Some(&caller), "sessions.list", json!({ "caller": caller }))
-        .await?;
-    Ok(json_response(res))
+    state
+        .handle_auth_op("sessions-list", &headers, "", None)
+        .await
 }
 
 async fn auth_sessions_revoke_others(

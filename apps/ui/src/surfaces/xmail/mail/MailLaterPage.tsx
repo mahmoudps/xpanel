@@ -21,6 +21,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Form,
   Input,
   PageHeader,
   Select,
@@ -226,7 +227,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
       pushToast({ title: translate(locale, 'xmailMail.searchIndexQueued'), tone: 'ok' })
     } catch (err) {
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.searchIndexRebuild') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -387,7 +388,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                     subtitle={translate(locale, 'xmailMail.searchCardDesc')}
                   />
                   <CardBody>
-                    <form
+                    <Form
                       role="search"
                       onSubmit={(e) => {
                         e.preventDefault()
@@ -451,11 +452,11 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                           </Button>
                         )}
                       </div>
-                    </form>
+                    </Form>
                   </CardBody>
                 </Card>
 
-                {searchError && <ErrorState message={searchError} />}
+                {searchError && <ErrorState failedAction={translate(locale, 'xmailMail.searchRun')} message={searchError} />}
 
                 {searchContext && (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

@@ -8,6 +8,7 @@ import {
   CardHeader,
   ErrorState,
   Field,
+  Form,
   Input,
   LiveReadState,
   PageHeader,
@@ -228,7 +229,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
       await loadStatus()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.terminal.closeActiveSession') }), description: info.message, tone: 'bad' })
     }
   }
 
@@ -311,7 +312,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
                 subtitle={translate(locale, 'xwhmServer.terminal.rootShellSessionsRequireCurrent')}
               />
               <CardBody>
-                <form
+                <Form
                   className="ds-form max-w-md"
                   onSubmit={(e) => {
                     e.preventDefault()
@@ -362,7 +363,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
                       </Button>
                     )}
                   </div>
-                </form>
+                </Form>
               </CardBody>
             </Card>
           )}

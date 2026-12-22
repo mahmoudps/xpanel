@@ -10,6 +10,7 @@ import {
   StatusBadge,
   Switch,
   Tabs,
+  useForm,
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
@@ -133,8 +134,9 @@ export function NginxProxyPage(props: WorkspacePageProps) {
     [locale, t, formatNum, pushToast, loadOverview],
   )
 
+  const ruleForm = useForm()
   const handleAddRule = async () => {
-    if (!activeDomain || !domainDetail) return
+    if (!activeDomain || !domainDetail || !ruleForm.check()) return
     setSaving(true)
     try {
       const res = await apiPost<DomainProxyDetail & { reconcile?: string }>(
@@ -157,6 +159,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       })
       await loadOverview()
     } catch (err) {
+      if (ruleForm.refuse(err)) return
       pushToast({
         tone: 'bad',
         title: t('xwhmSecurity.common.ruleRefused'),
@@ -408,6 +411,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
 
       <Drawer
         open={Boolean(activeDomain)}
+        form={ruleForm}
         onOpenChange={(open) => {
           if (!open) setActiveDomain(null)
         }}
@@ -461,7 +465,12 @@ export function NginxProxyPage(props: WorkspacePageProps) {
 
             <div className="border-t border-line pt-4 ds-form">
               <div className="text-[14px] font-semibold text-text">{t('xwhmSecurity.nginxProxy.addProxyRule')}</div>
-              <Field label={t('xwhmSecurity.nginxProxy.locationPath')}>
+              <Field
+                label={t('xwhmSecurity.nginxProxy.locationPath')}
+                name="path"
+                required
+                problem={rulePath.trim().startsWith('/') ? null : t('xwhmSecurity.nginxProxy.pathStartsSlash')}
+              >
                 {({ id }) => (
                   <Input
                     id={id}
@@ -472,7 +481,12 @@ export function NginxProxyPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={t('xwhmSecurity.nginxProxy.upstreamTargetUrl')}>
+              <Field
+                label={t('xwhmSecurity.nginxProxy.upstreamTargetUrl')}
+                name="target"
+                required
+                problem={/^https?:\/\/[^\s/]/i.test(ruleTarget.trim()) ? null : t('forms.url')}
+              >
                 {({ id }) => (
                   <Input
                     id={id}

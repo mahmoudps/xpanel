@@ -32,6 +32,7 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  Form,
   PageHeader,
   Skeleton,
   StatusBadge,
@@ -83,14 +84,9 @@ const PAGE_LIMIT = 25
 const MAIL_EVENT_TOPICS = ['mail.received', 'mail.flags', 'mail.changed'] as const
 const MAILBOX_LIVE_TOPICS = ['state', 'job', ...MAIL_EVENT_TOPICS] as const
 
-function resolveFolderFromLocation(pathname: string, search: string): string {
-  const params = new URLSearchParams(search)
-  const queryFolder = params.get('folder')?.trim()
-  if (queryFolder) return queryFolder.toUpperCase() === 'INBOX' ? 'INBOX' : queryFolder
-  if (pathname === '/mail/sent') return 'Sent'
-  if (pathname === '/mail/drafts') return 'Drafts'
-  if (pathname === '/mail/trash') return 'Trash'
-  return 'INBOX'
+function resolveFolderFromLocation(search: string): string {
+  const folder = new URLSearchParams(search).get('folder')?.trim()
+  return !folder || folder.toUpperCase() === 'INBOX' ? 'INBOX' : folder
 }
 
 function folderIconFor(folder: string) {
@@ -135,7 +131,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const navigate = useNavigate()
 
   const pageTitle = tPage(surface, page.id, page.name)
-  const activeFolder = resolveFolderFromLocation(location.pathname, location.search)
+  const activeFolder = resolveFolderFromLocation(location.search)
   const initialQuery = new URLSearchParams(location.search).get('q') ?? ''
   const initialUidParam = new URLSearchParams(location.search).get('uid')
 
@@ -592,7 +588,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t(nextFlagged ? 'xmailMail.starMessage' : 'xmailMail.removeStar') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -635,7 +631,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.move') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -666,7 +662,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t(destination === 'Junk' ? 'xmailMail.markJunk' : 'xmailMail.notJunk') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -719,7 +715,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.move') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -752,7 +748,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t(destination === 'Junk' ? 'xmailMail.markJunk' : 'xmailMail.notJunk') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -835,7 +831,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
-        title: t('states.errorDefaultTitle'),
+        title: t('states.actionFailed', { action: t('xmailMail.sendReply') }),
         description: err instanceof Error ? err.message : undefined,
         tone: isUncertainApiError(err) ? 'warn' : 'bad',
       })
@@ -1108,7 +1104,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   />
                 </label>
               )}
-              <form
+              <Form
                 role="search"
                 onSubmit={event => {
                   event.preventDefault()
@@ -1142,7 +1138,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 >
                   <Search className="size-4" aria-hidden="true" />
                 </Button>
-              </form>
+              </Form>
               <Button
                 variant="ghost"
                 size="sm"
@@ -1749,7 +1745,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       )}
                     </div>
 
-                    {attachmentsError && <ErrorState message={attachmentsError} />}
+                    {attachmentsError && <ErrorState failedAction={translate(locale, 'xmailMail.readAttachments')} message={attachmentsError} />}
 
                     {attachments && attachments.length > 0 ? (
                       <>
@@ -1815,7 +1811,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   aria-label={translate(locale, 'xmailMail.quickReply')}
                   className="p-4 @min-[30rem]/reader:p-6 border-t border-line bg-subtle"
                 >
-                  <form onSubmit={(e) => void handleQuickReply(e)} className="space-y-3">
+                  <Form onSubmit={(e) => void handleQuickReply(e)} className="space-y-3">
                     <label
                       htmlFor="xmail-quick-reply-body"
                       className="block text-[13px] leading-[20px] font-semibold text-text-2"
@@ -1857,7 +1853,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                         {quickReplySending ? translate(locale, 'xmailMail.sendingReply') : translate(locale, 'xmailMail.sendReply')}
                       </Button>
                     </div>
-                  </form>
+                  </Form>
                 </section>
               </div>
             ) : null}

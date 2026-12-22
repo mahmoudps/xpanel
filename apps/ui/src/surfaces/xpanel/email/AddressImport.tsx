@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -98,7 +99,7 @@ export function AddressImport({ open, onOpenChange, onImported }: AddressImportP
         </>
       }
     >
-      <form id="address-import-form" className="ds-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(true) }}>
+      <Form id="address-import-form" className="ds-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(true) }}>
         <Field label={t('xpanelEmail.addressImport.csvFile')}>
           {({ id }) => <input id={id} type="file" accept=".csv,.txt,text/csv,text/plain" className="ds-input" onChange={event => { void readFile(event.target.files?.[0]) }} />}
         </Field>
@@ -138,7 +139,7 @@ export function AddressImport({ open, onOpenChange, onImported }: AddressImportP
             </ul>
           </div>
         )}
-      </form>
+      </Form>
     </Drawer>
   )
 }
