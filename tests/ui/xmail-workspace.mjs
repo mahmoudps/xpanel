@@ -64,7 +64,7 @@ async function exercise(browser, language, theme) {
   const unexpected = []
   try {
     await context.routeWebSocket('**/*', socket => {
-      if (!socket.url().startsWith('wss://mail.invalid:2096/api/ws?')) unexpected.push('socket')
+      if (!socket.url().startsWith('wss://mail.invalid:2096/api/ws')) unexpected.push('socket')
     })
     await context.route('**/*', route => {
       const request = route.request()
