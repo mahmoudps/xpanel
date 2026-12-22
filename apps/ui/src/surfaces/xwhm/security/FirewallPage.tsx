@@ -64,6 +64,9 @@ interface FirewallStateResponse {
   readonly staged: StagedRules | null
 }
 
+/** The answer to a change: what is saved. The page reads the host's own state again after it. */
+type FirewallChangeResponse = Omit<FirewallStateResponse, 'observation'>
+
 interface FirewallBanEntry {
   readonly address: string
   readonly timeoutSec?: number
@@ -173,7 +176,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (rulesLocked) return
     setSaving(true)
     try {
-      const res = await apiPut<FirewallStateResponse>('/api/firewall/policy', {
+      const res = await apiPut<FirewallChangeResponse>('/api/firewall/policy', {
         enabled,
         blockPing,
         expectedRevision: policyForm.values.revision,
@@ -201,7 +204,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (rulesLocked) return
     setSaving(true)
     try {
-      await apiPost<FirewallStateResponse>('/api/firewall/rules', {
+      await apiPost<FirewallChangeResponse>('/api/firewall/rules', {
         kind: ruleKind,
         action: ruleAction,
         protocol: ruleKind === 'port' ? ruleProtocol : null,
@@ -235,7 +238,7 @@ export function FirewallPage(props: WorkspacePageProps) {
 
   const handleDeleteRule = async () => {
     if (rulesLocked || !deleteTarget) return
-    await apiDelete<FirewallStateResponse>(`/api/firewall/rules/${encodeURIComponent(deleteTarget.id)}`, {
+    await apiDelete<FirewallChangeResponse>(`/api/firewall/rules/${encodeURIComponent(deleteTarget.id)}`, {
       expectedRevision: fw.revision,
     })
     await loadData()
@@ -249,7 +252,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (rulesLocked) return
     setSaving(true)
     try {
-      await apiPost<FirewallStateResponse>(`/api/firewall/rules/${encodeURIComponent(row.id)}/move`, {
+      await apiPost<FirewallChangeResponse>(`/api/firewall/rules/${encodeURIComponent(row.id)}/move`, {
         position,
         expectedRevision: fw.revision,
       })
@@ -288,7 +291,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (rulesLocked) return
     setSaving(true)
     try {
-      await apiPut<FirewallStateResponse>(
+      await apiPut<FirewallChangeResponse>(
         `/api/firewall/prefix-lists/${encodeURIComponent(listName.trim())}`,
         {
           entries: parseLineList(listEntriesText),
