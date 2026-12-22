@@ -77,9 +77,8 @@ rejects an unknown option before the host changes.
 
 The publisher's Ed25519 public keys are pinned in the script, as `"<key id> <base64 SubjectPublicKeyInfo>"`. A
 release the release host serves but no pinned key signed is refused, so a replaced release asset is caught. The
-careful form adds a check of the script itself. The array is empty until the publisher commits its key: until then
-the script refuses with "pins no publisher key". Rotating a key is a commit that adds the new key before the first
-release it signs.
+careful form adds a check of the script itself. The pinned key is `xpanel-publisher-2026`; a copy without a key refuses
+with "pins no publisher key". Rotating a key is a commit that adds the new key before the first release it signs.
 
 ### 3.3 The archive key: a decision for the publisher
 
@@ -146,7 +145,8 @@ checkout. Building it into the SPA was rejected: the generator is needed before 
 
 ## 6. What the publisher does on GitHub
 
-1. Make the publisher key once, offline: `openssl genpkey -algorithm ed25519 -out publisher.pem`. Pin its public half,
+1. Done for `xpanel-publisher-2026`; again only to rotate it. Make the publisher key:
+   `openssl genpkey -algorithm ed25519 -out publisher.pem`, and keep a copy apart from the build host. Pin its public half,
    `openssl pkey -in publisher.pem -pubout -outform DER | base64 -w0`, as `"<key id> <base64>"` in `PUBLISHER_KEYS`
    of `scripts/xpanel-install.sh`, and commit it.
 2. Decide the archive key (section 3.3).

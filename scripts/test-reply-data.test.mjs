@@ -82,6 +82,11 @@ describe('generated replies of the interface audit', () => {
     assert.doesNotMatch(JSON.stringify(['/api/server/info', '/api/server/services', '/api/server/monitoring/processes'].map(url => complete('xwhm', url, real, 'long'))), /real-machine|other-project/)
     assert.doesNotMatch(JSON.stringify(complete('xpanel', '/api/account/server-information', { hostname: 'real-machine', os: { id: 'ubuntu', version: '26.04', arch: 'x86_64', kernel: '1.2.3' } }, 'long')), /real-machine|1\.2\.3/)
     assert.equal(complete('xwhm', '/api/server/mail-server/outbound', undefined, 'long').settings.length, 13)
+    const { staged } = complete('xwhm', '/api/firewall', undefined, 'long')
+    assert.ok(staged.diff.changed.every(id => staged.rules.some(rule => rule.id === id)))
+    assert.equal(complete('xwhm', '/api/server/host-tools/watchdog', undefined, 'long').services.length, 6)
+    const network = { hostname: { state: 'read', value: 'real-machine' }, pool: [{ address: '1.2.3.4', interfaceName: 'br-other' }] }
+    assert.doesNotMatch(JSON.stringify(complete('xwhm', '/api/server/server-observation/network', network, 'long')), /real-machine|1\.2\.3\.4|br-other/)
     const list = op => records('POST', '/api/accounts/browserowner/files', { op, path: '/' }, { mode: 'long', now })
     assert.equal(list('list').entries.length, 40)
     assert.equal(list('list-trash').items.length, 40)

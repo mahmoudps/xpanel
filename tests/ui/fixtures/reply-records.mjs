@@ -201,7 +201,68 @@ const OUTBOUND = {
 }
 const outbound = () => ({ settings: Object.entries(OUTBOUND).map(([key, value], i) => ({ key, desired: i < 6 ? value : null, observed: value, state: i < 6 ? 'match' : 'not-managed' })) })
 
+const network = (_, { now }) => ({
+  observedAt: time(now, 0), hostname: { state: 'read', value: HOST.hostname }, hostnameComparison: 'match', resolvers: { state: 'read', value: ['192.0.2.53', '2001:db8::53'] },
+  interfaces: {
+    state: 'read',
+    items: [
+      { name: 'lo', operstate: 'UP', mtu: 65_536, loopback: true, addresses: [{ family: 4, address: '127.0.0.1', prefixLength: 8, scope: 'host' }, { family: 6, address: '::1', prefixLength: 128, scope: 'host' }] },
+      { name: 'eth0', operstate: 'UP', mtu: 1500, loopback: false, addresses: [{ family: 4, address: '203.0.113.10', prefixLength: 24, scope: 'global' }, { family: 6, address: '2001:db8::10', prefixLength: 64, scope: 'global' }] },
+      { name: 'eth1', operstate: 'UP', mtu: 1500, loopback: false, addresses: [{ family: 4, address: '10.0.0.4', prefixLength: 24, scope: 'global' }] },
+    ],
+  },
+  routes4: { items: [{ destination: 'default', gateway: '203.0.113.1', device: 'eth0', metric: null }, { destination: '203.0.113.0/24', gateway: null, device: 'eth0', metric: 100 }, { destination: '10.0.0.0/24', gateway: null, device: 'eth1', metric: 100 }] },
+  routes6: { items: [{ destination: 'default', gateway: 'fe80::1', device: 'eth0', metric: 1024 }, { destination: '2001:db8::/64', gateway: null, device: 'eth0', metric: 256 }] },
+  pool: [{ address: '203.0.113.10', interfaceName: 'eth0', status: 'assigned' }],
+})
+const TIMERS = ['apt-daily', 'certbot', 'fstrim', 'logrotate', 'man-db', 'systemd-tmpfiles-clean', 'xpanel-autossl', 'xpanel-backup']
+const timers = (_, { now }) => ({
+  observedAt: time(now, 0), cronDirectory: { state: 'read', items: ['e2scrub_all', 'php', 'sysstat'].map(name => ({ name, kind: 'file' })) },
+  timers: { state: 'read', items: TIMERS.map((name, i) => ({ unit: `${name}.timer`, activates: `${name}.service`, next: time(now, -(i + 1) * 3), last: time(now, 21 - i * 2) })) },
+})
+// The six services rust/crates/xpanel-agent/src/host_watch.rs knows.
+const WATCHED = [['nginx', 80], ['postfix', 25], ['dovecot', 143], ['mariadb', 3306], ['pdns', 53], ['pure-ftpd', 21]]
+const watchdog = () => ({ services: WATCHED.map(([id, port]) => ({ id, port, enabled: id !== 'pdns', autoRestart: true, intervalSec: 60, installed: true, failing: id === 'pure-ftpd', restartsLastHour: id === 'pure-ftpd' ? 2 : 0 })) })
+const daemons = (_, { mode, now }) => ({
+  revision: 'e5f7', users: ['www-data', 'northwind', 'olivepress'],
+  rows: [['queue-worker', 'northwind', 'artisan queue:work', 'active'], ['chat-server', 'olivepress', 'server.js', 'active'], ['report-builder', 'northwind', 'build.py', 'inactive']].slice(0, { long: 3, short: 1, empty: 0 }[mode])
+    .map(([name, user, command, activeState]) => ({
+      id: name, name, user, command: `/home/${user}/bin/${command}`, directory: `/home/${user}`, restart: 'on-failure', enabled: activeState === 'active', remark: '',
+      observed: { unit: `xpanel-daemon-${name}.service`, loadState: 'loaded', activeState, restarts: 0, startedAt: activeState === 'active' ? time(now, 80) : null },
+    })),
+})
+const RULES = [
+  { kind: 'port', protocol: 'tcp', port: '22', source: '203.0.113.0/24', action: 'allow', comment: 'SSH from the office' }, { kind: 'port', protocol: 'tcp', port: '80,443', source: null, action: 'allow', comment: 'Web' },
+  { kind: 'port', protocol: 'tcp', port: '25,465,587', source: null, action: 'allow', comment: 'Mail' }, { kind: 'ip', protocol: null, port: null, source: '198.51.100.24', action: 'deny', comment: 'Repeated scans' },
+  { kind: 'port', protocol: 'udp', port: '53', source: null, action: 'allow', comment: 'DNS' }, { kind: 'port', protocol: 'tcp', port: '3306', source: '10.0.0.0/24', action: 'reject', comment: 'Database only from the inner network' },
+]
+// A change waits for its confirmation: the staged list names one of its own rules as changed and one as added.
+function firewall(reply) {
+  const rules = reply.staged?.rules.map((rule, i) => ({ ...rule, ...pick(RULES, i), list: null })) ?? []
+  return { pending: reply.pending && { ...reply.pending, canConfirm: true, kind: 'rules' }, rules: reply.rules.map((rule, i) => ({ ...rule, ...pick(RULES, i), list: null, forwardTo: null })), staged: reply.staged && { ...reply.staged, rules, stale: false, diff: { added: rules.slice(0, 1).map(rule => rule.id), changed: rules.slice(1, 2).map(rule => rule.id), removed: reply.rules.slice(-1).map(rule => rule.id) } } }
+}
+const certificateWarnings = reply => ({ endpoints: reply.endpoints.map((item, i) => ({ ...item, warnings: [[], ['expiring'], ['self-signed', 'hostname-not-covered'], []][i % 4] })) })
+const THEMES = [['tools-grid', true], ['standard', true], ['harbour-blue', false], ['clinic-green', false], ['night-shift', false]]
+const themes = (reply, { now, mode }) => ({
+  themes: THEMES.slice(0, { long: 5, short: 3, empty: 2 }[mode]).map(([id, builtIn], i) => (builtIn
+    ? { id, builtIn, base: null, name: null, version: null, sha256: null, state: 'installed', installedAt: null, installedBy: null }
+    : { id, builtIn, base: 'standard', name: id.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' '), version: `1.${i}.0`, sha256: 'c4'.repeat(32), state: 'installed', installedAt: time(now, i * 40), installedBy: 'root' })),
+})
+
 const RECORDS = [
+  ['GET', /^\/api\/server\/server-observation\/network$/, network],
+  ['GET', /^\/api\/server\/server-observation\/timers$/, timers],
+  ['GET', /^\/api\/server\/host-tools\/watchdog$/, watchdog],
+  ['GET', /^\/api\/server\/host-tools\/daemons$/, daemons],
+  ['GET', /^\/api\/server\/services\/certificates$/, certificateWarnings],
+  ['GET', /^\/api\/server\/themes$/, themes],
+  ['GET', /^\/api\/firewall$/, firewall],
+  ['GET', /^\/api\/security\/ssh$/, reply => ({
+    ssh: reply.ssh && { ...reply.ssh, failedLogins: { ...reply.ssh.failedLogins, items: reply.ssh.failedLogins.items.map((item, i) => ({ ...item, address: `198.51.100.${i % 250 + 1}`, username: pick(['root', 'admin', 'test', 'oracle'], i), method: 'password' })) } },
+  })],
+  ['GET', /^\/api\/transfers\/cpanel-imports\/inbox$/, reply => ({ files: reply.files.map((file, i) => ({ ...file, modifiedAt: 1_766_300_000 - i * 86_400 })) })],
+  ['GET', /^\/api\/server\/web-stack$/, reply => ({ current: reply.current && { ...reply.current, profileId: reply.profiles[0]?.id ?? 'apache-itk-fpm' } })],
+  ['GET', /^\/api\/server\/tuning$/, reply => ({ plan: { ...reply.plan, items: reply.plan.items.map((item, i) => ({ ...item, current: 128 * (i % 4 + 1), recommended: 192 * (i % 4 + 1), unit: 'MiB' })) } })],
   ['GET', /^\/api\/server\/announcements$/, announcements],
   ['GET', /^\/api\/server\/account-enhancements$/, enhancements],
   ['GET', /^\/api\/server\/databases\/tuning$/, databaseTuning],
