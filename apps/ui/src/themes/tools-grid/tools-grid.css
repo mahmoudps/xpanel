@@ -1138,7 +1138,7 @@ html[data-ui-theme="tools-grid"] .ds-btn--secondary {
 }
 
 html[data-ui-theme="tools-grid"] .ds-btn--danger:hover:not(:disabled):not([aria-disabled="true"]) {
-  background-color: color-mix(in srgb, var(--bad) 86%, var(--text));
+  background-color: color-mix(in srgb, var(--bad-fill) 86%, var(--text));
 }
 
 /* Fields: a stronger edge on hover, the accent edge and a soft halo on focus. */

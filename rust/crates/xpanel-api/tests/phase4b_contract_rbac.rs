@@ -934,7 +934,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /host/security/ssh?") {
                         r#"{"observedAt":"2026-12-16T00:00:00.000Z","window":"24h","ssh":{"observedAt":"2026-12-16T00:00:00.000Z","service":{"active":null},"keys":{"state":"read","revision":null,"items":[],"opaqueEntries":0},"failedLogins":{"state":"read","items":[{"at":"2026-12-16T00:00:00.000Z","address":"198.51.100.7","username":"admin","method":"password"}]}},"keyActions":{"add":true,"remove":true}}"#
                     } else if head.starts_with("GET /host/security/ssh/counters ") {
-                        r#"{"observedAt":"2026-12-16T00:00:00.000Z","service":{"active":"active","substate":"running","enabled":"enabled"},"today":{"accepted":1,"failed":2,"complete":true},"total":{"accepted":3,"failed":4,"complete":false},"openSessions":{"state":"read","count":1},"signIn":{"passwordAuth":false,"rootLogin":"prohibit-password"}}"#
+                        r#"{"observedAt":"2026-12-16T00:00:00.000Z","service":{"active":"active","substate":"running","enabled":"enabled"},"signIn":{"passwordAuth":false,"rootLogin":"prohibit-password"},"today":{"accepted":1,"failed":2,"complete":true},"total":{"accepted":3,"failed":4,"complete":false},"openSessions":{"state":"read","count":1}}"#
                     } else if head.starts_with("GET /host/ops/health ") {
                         linux_sample=json!({"observedAt":xpanel_api::session::now_iso_utc(),"logicalCpus":4,
                             "load1":1.5,"uptimeSeconds":300,"failedServices":1,"private":"fixture-omitted"}).to_string();

@@ -68,11 +68,11 @@ async function open(browser, language, width) {
 
 const TEXT = {
   en: {
-    report: 'Nameserver report', zones: /PowerDNS/, retry: 'Retry', add: 'Add reseller', create: 'Create', username: /^Username/, password: /^Password/,
+    report: 'Nameserver report', zones: /PowerDNS/, retry: 'Retry', add: 'Add reseller', create: 'Create', username: /^Username/, password: /^Password/, login: /^Sign-in/, loginOwn: 'A separate login',
     required: 'This field is required.', close: 'Close', newNotice: 'Send announcement', save: 'Save', title: /^Title \(English\)/,
   },
   ar: {
-    report: 'تقرير خوادم الأسماء', zones: /PowerDNS/, retry: 'إعادة المحاولة', add: 'إضافة موزع', create: 'إنشاء', username: /^اسم المستخدم/, password: /^كلمة المرور/,
+    report: 'تقرير خوادم الأسماء', zones: /PowerDNS/, retry: 'إعادة المحاولة', add: 'إضافة موزع', create: 'إنشاء', username: /^اسم المستخدم/, password: /^كلمة المرور/, login: /^تسجيل الدخول/, loginOwn: 'اسم دخول مستقل',
     required: 'هذا الحقل مطلوب.', close: 'إغلاق', newNotice: 'إرسال إعلان', save: 'حفظ', title: /^العنوان \(بالإنجليزية\)/,
   },
 }
@@ -118,6 +118,8 @@ async function formIsCheckedThenRefused(browser, language, width) {
   const dialog = page.getByRole('dialog')
   const create = dialog.getByRole('button', { name: text.create, exact: true })
   const username = dialog.getByLabel(text.username)
+  await dialog.getByLabel(text.login).click()
+  await page.getByRole('option', { name: text.loginOwn }).click()
 
   // Leaving a required field empty says so; pressing the button does too, sends nothing and moves to the field.
   await username.focus()

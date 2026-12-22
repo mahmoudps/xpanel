@@ -113,8 +113,11 @@ async function check(browser, language, theme, width) {
     await expect(button(dialog, restore)).toBeVisible()
     await injectTestScript(page, axe)
     const issues = await page.evaluate(async () => {
+      // A colour is judged once its transition ended, not half way.
+      const running = document.getAnimations().filter(a => a.effect?.getComputedTiming().endTime !== Infinity)
+      await Promise.all(running.map(a => a.finished.catch(() => {})))
       const { violations } = await window.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'] })
-      return violations.map(v => v.id)
+      return violations.map(v => `${v.id}: ${v.nodes.map(n => n.html + " " + n.any.map(c => c.message).join(" ")).join(" ")}`)
     })
     assert.deepEqual(issues, [])
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
