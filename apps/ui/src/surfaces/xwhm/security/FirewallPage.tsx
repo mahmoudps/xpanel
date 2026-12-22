@@ -521,7 +521,7 @@ export function FirewallPage(props: WorkspacePageProps) {
             </span>
             <span className="text-[13px] text-text-2" data-ds-ts="true">
               {t('xwhmSecurity.firewall.automaticRollbackUnlessConfirmed')}{' '}
-              <Bdi>{formatDeadline(pending.deadline)}</Bdi>
+              <Bdi>{formatDeadline(pending.deadline, locale)}</Bdi>
             </span>
             {pending.kind === 'rules' && (
               <span className="text-sm">
