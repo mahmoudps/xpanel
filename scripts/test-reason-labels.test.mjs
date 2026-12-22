@@ -54,6 +54,7 @@ const PASSED_ON = {
   'host_packages.rs': [`Some\\(${CODE}\\.to_owned\\(\\)\\)`, `then\\(\\|\\| ${CODE}\\.to_owned\\(\\)\\)`],
   'site_software.rs': [`bad\\(${CODE}\\)`, `Some\\(\\s*${CODE},?\\s*\\)`, `=> ${CODE}\\.to_owned\\(\\)`, `"reason", json!\\(${CODE}\\)`],
   'dns_host.rs': [`drift\\.push\\(${CODE}\\)`, `"result": ${CODE}`],
+  'dns_cluster.rs': [`^ +state: ${CODE}\\.into\\(\\)`, `state\\.state = if [^{]*\\{\\s*${CODE}`, `^ +${CODE} \\|`],
   'db_tuning.rs': [`^ {12}${CODE},$`, `else \\{ ${CODE} \\}`],
 }
 

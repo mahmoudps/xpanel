@@ -4,6 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/index.ts'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -452,6 +453,9 @@ interface TuningView {
   }
 }
 
+/** Rows of two equal cards. */
+const inPairs = <T,>(items: readonly T[]) => items.flatMap((_, i) => (i % 2 ? [] : [items.slice(i, i + 2)]))
+
 const TUNING_FIELDS = [
   'innodb_buffer_pool_size',
   'max_connections',
@@ -750,25 +754,29 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
               value: 'advisory',
               label: translate(locale, 'xwhmSoftware.dbAdmin.advisoryChecks'),
               content: (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {(view?.plan.checks ?? []).map(check => (
-                    <Card key={check.id}>
-                      <CardHeader
-                        title={stateLabel(locale, check.id)}
-                        actions={<StatusBadge tone={stateTone(check.state)} label={stateLabel(locale, check.state)} />}
-                      />
-                      <CardBody className="space-y-3">
-                        <div className="space-y-1">
-                          {check.evidence.map(ev => (
-                            <div key={ev.name} className="flex items-center justify-between text-[13px]">
-                              <Tech>{ev.name}</Tech>
-                              <Bdi className="font-mono tabular-nums">{String(ev.value)}</Bdi>
+                <div className="space-y-6">
+                  {inPairs(view?.plan.checks ?? []).map(pair => (
+                    <Columns key={pair[0]!.id} peers>
+                      {pair.map(check => (
+                        <Card key={check.id}>
+                          <CardHeader
+                            title={stateLabel(locale, check.id)}
+                            actions={<StatusBadge tone={stateTone(check.state)} label={stateLabel(locale, check.state)} />}
+                          />
+                          <CardBody className="space-y-3">
+                            <div className="space-y-1">
+                              {check.evidence.map(ev => (
+                                <div key={ev.name} className="flex items-center justify-between text-[13px]">
+                                  <Tech>{ev.name}</Tech>
+                                  <Bdi className="font-mono tabular-nums">{String(ev.value)}</Bdi>
+                                </div>
+                              ))}
                             </div>
-                          ))}
-                        </div>
-                        <p className="text-[13px] text-muted">{stateLabel(locale, check.next)}</p>
-                      </CardBody>
-                    </Card>
+                            <p className="text-[13px] text-muted">{stateLabel(locale, check.next)}</p>
+                          </CardBody>
+                        </Card>
+                      ))}
+                    </Columns>
                   ))}
                 </div>
               ),
@@ -777,10 +785,10 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
               value: 'variables',
               label: translate(locale, 'xwhmSoftware.dbAdmin.variablesCounters'),
               content: (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <Columns>
                   <DataTable rows={varRows} columns={kvColumns} getRowId={r => r.name} getRowLabel={r => r.name} />
                   <DataTable rows={counterRows} columns={kvColumns} getRowId={r => r.name} getRowLabel={r => r.name} />
-                </div>
+                </Columns>
               ),
             },
           ]}

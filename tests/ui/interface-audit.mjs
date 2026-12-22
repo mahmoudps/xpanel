@@ -127,7 +127,8 @@ async function completeReads(ctx, base, surface, mode) {
       const reply = json === false ? undefined : completeReply(surface, call, body, { mode, now })
       const text = JSON.stringify(reply ?? body ?? '')
       if (THIS_MACHINE.some(name => text.includes(name))) revealing.add(call)
-      await (reply === undefined ? route.fallback() : route.fulfill({ json: reply }))
+      // `null` is a reply too: the server sends it as JSON.
+      await (reply === undefined ? route.fallback() : route.fulfill({ contentType: 'application/json', body: JSON.stringify(reply) }))
     } catch (error) {
       // The page went on to another route, or the server closed the connection: the next read asks again.
       reads.delete(key)
@@ -387,11 +388,14 @@ function measureSpace() {
   }
 
   // A word that a badge, a cell or a button breaks across two lines. Addresses, paths and codes may break.
+  // Text for screen readers only is clipped to a pixel, but a range over it has its full width and its lines.
+  const spoken = el => Boolean(el.closest('.sr-only')) || Math.min(el.getBoundingClientRect().width, el.getBoundingClientRect().height) <= 1
   const broken = []
   for (const el of area.querySelectorAll('.ds-badge, .ds-btn, button, td, th')) {
     if (!shown(el)) continue
     const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     for (let node = nodes.nextNode(); node && broken.length < 20; node = nodes.nextNode()) {
+      if (spoken(node.parentElement)) continue
       for (const { 0: word, index } of node.data.matchAll(/(?<=^|\s)\p{L}{3,24}(?=$|[\s.,:;!?…])/gu)) {
         const range = document.createRange()
         range.setStart(node, index)
@@ -417,15 +421,16 @@ function measureSpace() {
         const out = []
         const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
         for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
-          // A label for screen readers only is clipped to a pixel, but a range over it has its full width.
-          if (!node.data.trim() || node.parentElement.closest('.sr-only') || !node.parentElement.checkVisibility({ visibilityProperty: true })) continue
+          if (!node.data.trim() || spoken(node.parentElement) || !node.parentElement.checkVisibility({ visibilityProperty: true })) continue
           const range = document.createRange()
           range.selectNodeContents(node)
           out.push(range)
         }
         return out
       }
-      const controls = el => [...el.querySelectorAll('.ds-btn, .ds-badge, button, input, select, svg, img, meter, progress, [role="switch"]')].filter(shown)
+      const painted = el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'
+      const controls = el => [...el.querySelectorAll('*')].filter(part => shown(part)
+        && (part.matches('.ds-btn, .ds-badge, button, input, select, svg, img, meter, progress, [role="switch"]') || painted(part)))
       const title = extent(head, texts)
       const cells = rows.map(row => extent(row.children[i], el => [...texts(el), ...controls(el)])).filter(Boolean)
       if (!title || !cells.length) continue
@@ -494,11 +499,35 @@ const UNCONVERTED = {
     /mail/settings/preferences /mail/settings/identities /mail/settings/security`,
   'router': `/account/password`,
 }
+// Gaps that a page keeps on purpose, each with the largest size it was measured at: a larger one, or another signal on
+// the same page, still fails. The run names every one it meets.
+const KEPT = [
+  { route: '/files/manager', signal: 'outer-gap', size: 367, reason: 'the folder tree is as tall as the folders it shows' },
+  { route: '/files/web-disk', signal: 'outer-gap', size: 372, reason: 'the cards keep their order, and the scripts are the last and shortest' },
+  { route: '/software/packages', signal: 'first-screen', size: 652, reason: 'the number tiles and the package search stand above the table' },
+  { route: '/whm/software/composer', signal: 'first-screen', size: 614, reason: 'the site is chosen above the packages it holds' },
+  { route: '/whm/software/php', signal: 'outer-gap', size: 216, reason: 'the preview of php.ini holds only the values that were changed' },
+  { route: '/mail/folders', signal: 'header-edge', size: 16, reason: 'a folder inside another one stands one step further in' },
+  { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
+  { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
+  { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
+  { route: '/whm/server/trusted-proxies', signal: 'outer-gap', size: 303, reason: 'no active range to list' },
+  { route: '/whm/server/terminal', signal: 'inner-gap', size: 397, reason: 'the console is empty before sign-in' },
+]
+const sizeOf = {
+  'inner-gap': ({ inner }) => Math.max(0, ...inner.flatMap(({ space, hole, height, peer }) => [space > (peer ? height / 2 : LIMITS.inner) ? space : 0, hole > LIMITS.hole ? hole : 0])),
+  'outer-gap': ({ outer }) => Math.max(0, ...outer.filter(({ space, last }) => space > (last ? LIMITS.end : LIMITS.outer)).map(({ space }) => space)),
+  'uneven-peers': ({ uneven }) => Math.max(0, ...uneven.map(({ height, width }) => Math.max(height, width > 1 && height <= 1 ? width : 0))),
+  'header-edge': ({ edges }) => Math.max(0, ...edges.map(({ start, end }) => Math.min(start, end))),
+  'first-screen': (_space, { tableTop }) => tableTop,
+}
 const PAGE_SPACE = ['inner-gap', 'outer-gap', 'orphan-card', 'uneven-peers', 'crowding', 'broken-word', 'nested-scroll']
 const waiting = new Set(Object.values(UNCONVERTED).flatMap(routes => routes.split(/\s+/)))
+const keptGap = (result, failure) => KEPT.find(({ route, signal, size }) => route === result.route && signal === failure && sizeOf[signal](result.space, result) <= size)
 // The standard theme shows the account overview at the address of the home.
 // Until every table declares its `rowActions`, a page whose actions jump from row to row is listed and does not fail.
-const accepted = ({ route, ui }, failure) => failure === 'action-edge' || PAGE_SPACE.includes(failure) && waiting.has(ui === 'standard' && route === '/home' ? '/home?view=overview' : route)
+const accepted = (result, failure) => failure === 'action-edge' || Boolean(keptGap(result, failure))
+  || PAGE_SPACE.includes(failure) && waiting.has(result.ui === 'standard' && result.route === '/home' ? '/home?view=overview' : result.route)
 function spaceFailures({ inner, outer, orphans, uneven, crowded, edges, jumping, scrolls, broken, content, navigationShort }) {
   return [
     // Peers and tiles take the height of their row: only one that is half empty is a finding.
@@ -545,6 +574,9 @@ async function checkMeasurement(browser) {
     const forms = await page.evaluate(measureSpace)
     const approved = JSON.stringify([...gaps(forms), forms.edges.map(edge => edge.column)])
     if (approved !== '[[],[[30,false]],[],["Wrong"]]') throw new Error(`An approved form is reported: ${approved}`)
+    const [{ route, signal, size }] = KEPT
+    const kept = space => Boolean(keptGap({ route, space: { outer: [{ space, last: true }] } }, signal))
+    if (!kept(size) || kept(size + 1)) throw new Error('A kept gap is not held to its size')
   } finally { await page.close() }
 }
 
@@ -614,6 +646,8 @@ async function exercise(browser, base, storage, surface, settings, paths) {
       for (const [view, tab] of [null, ...names].entries()) {
         if (tab !== null) {
           await tabs.nth(view).click()
+          // A row under the pointer is painted: it would count as what its cells show.
+          await page.mouse.move(0, 0)
           settled = await settle()
         }
         for (const width of widths) {
@@ -729,7 +763,9 @@ try {
   writeFileSync(resolve(out, 'measurements.json'), JSON.stringify(results), { mode: 0o600 })
 }
 const failed = results.filter(r => r.failures.some(failure => !accepted(r, failure)))
-const later = new Set(results.filter(r => r.failures.some(failure => accepted(r, failure))).map(r => r.route))
+const kept = new Set(results.flatMap(r => r.failures.map(failure => keptGap(r, failure)).filter(Boolean)))
+for (const { route, signal, size, reason } of kept) console.log('kept:', route, signal, `up to ${size} pixels,`, reason)
+const later = new Set(results.filter(r => r.failures.some(failure => failure !== 'action-edge' && !keptGap(r, failure) && accepted(r, failure))).map(r => r.route))
 const jump = new Set(results.filter(r => r.failures.includes('action-edge')).map(r => `${r.surface} ${r.route}`))
 if (jump.size) console.log('action-edge:', [...jump].join(', '))
 console.log(results.length, 'measurements', failed.length, 'failed', later.size, 'routes with dead space not yet converted')

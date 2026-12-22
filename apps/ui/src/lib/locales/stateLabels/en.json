@@ -393,5 +393,12 @@
   "sample_table_cache": "Read the counters twice and compare the opened tables",
   "sample_thread_cache": "Read the counters twice and compare the created threads",
   "review_slow_log": "Turn the slow query log on, then look at its entries",
-  "read_again": "Read the values again"
+  "read_again": "Read the values again",
+  "never_contacted": "Not contacted yet",
+  "auto_disabled": "Disabled after repeated failures",
+  "pin_mismatch": "Its certificate does not match the saved pin",
+  "unauthorized": "It refused the token",
+  "enabled_runtime": "Enabled until the next restart",
+  "install": "Install",
+  "update": "Update"
 }

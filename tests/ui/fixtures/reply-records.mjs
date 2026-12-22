@@ -398,6 +398,7 @@ const RECORDS = [
   ['GET', /^\/api\/account\/web-stats$/, webStats],
   ['GET', /^\/api\/mail\/quarantine$/, quarantine],
   ['GET', /^\/api\/account\/terminal$/, () => ({ execution: { state: 'available' }, shell: 'jailed', audit: 'enabled' })],
+  ['GET', /^\/api\/server\/databases\/services\/(?:mysql|postgresql|redis|mongodb)$/, (reply, { path }) => ({ files: { ...reply.files, data: `/var/lib/${path.split('/').at(-1)}` } })],
   ['GET', /^\/api\/server\/panel\/whmcs$/, (reply, { mode }) => ({
     token: reply.token && { ...reply.token, hint: 'xpw_Qm7T…v2Kd' },
     settings: { ...reply.settings, whmcsUrl: 'https://billing.example.com', allowedAddresses: some(mode, i => `203.0.113.${i + 20}`).slice(0, 3) },
