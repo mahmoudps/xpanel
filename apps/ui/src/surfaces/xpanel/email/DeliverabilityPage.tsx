@@ -531,7 +531,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
                         <CopyButton value={record.value} label={t('xpanelEmail.deliverability.copyValue')} />
                       </div>
                       <p><LtrCode>{record.host}</LtrCode></p>
-                      <pre dir="ltr" className="rounded-control bg-subtle p-3 whitespace-pre-wrap text-[12px] break-all font-mono">{record.value}</pre>
+                      <pre dir="ltr" className="rounded-control bg-subtle p-3 whitespace-pre-wrap text-[12px] wrap-anywhere font-mono">{record.value}</pre>
                     </div>
                   ))}
                 </>

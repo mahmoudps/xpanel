@@ -44,15 +44,16 @@ function isolate(value: string, locale: LocaleCode): string {
 const IEC_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] as const
 const SI_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const
 
+/** The number and its unit stay on one line: the space between them does not break. */
 function bytesText(bytes: number, locale: LocaleCode, mode: 'iec' | 'si', fractionDigits: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0\u00a0B'
   const base = mode === 'iec' ? 1024 : 1000
   const units = mode === 'iec' ? IEC_UNITS : SI_UNITS
   const exponent = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(base)))
   const scaled = bytes / base ** exponent
   const decimals = exponent === 0 ? 0 : fractionDigits
   const unit = units[exponent] ?? 'B'
-  return `${formatNumber(scaled, locale, { maximumFractionDigits: decimals, minimumFractionDigits: decimals })} ${unit}`
+  return `${formatNumber(scaled, locale, { maximumFractionDigits: decimals, minimumFractionDigits: decimals })}\u00a0${unit}`
 }
 
 export function formatBytes(

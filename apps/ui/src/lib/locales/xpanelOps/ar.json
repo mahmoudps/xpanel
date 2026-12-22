@@ -355,6 +355,8 @@
     "includePathPearSearch": "مسار التضمين والبحث عن PEAR",
     "searchPearRepository": "بحث في مستودع PEAR",
     "noUserPearPackagesInstalled": "لا توجد حزم PEAR مثبتة للمستخدم",
+    "removePackage": "حذف الحزمة",
+    "packageRemovedSitesStop": "تُحذف الحزمة من حسابك، وتتوقف المواقع التي تستخدمها حتى تثبّتها من جديد.",
     "phpPackages": "حزم PHP",
     "perlModules": "وحدات Perl"
   },

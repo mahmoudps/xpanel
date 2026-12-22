@@ -290,20 +290,20 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                       {RESELLER_ACL_GROUPS.map(group => (
                         <tbody key={group.id}>
                           <tr>
-                            <th scope="rowgroup" colSpan={1 + resellers.length} className="bg-subtle px-4 py-2 text-[12px] font-semibold text-text-2 text-start">
+                            <th scope="rowgroup" colSpan={1 + resellers.length} className="bg-subtle px-4 py-2 text-[12px] font-semibold text-text-2 text-start max-sm:col-span-2">
                               <span>{translate(locale, group.label)}</span>
                             </th>
                           </tr>
                           {group.items.map(item => (
                             <tr key={item.key}>
-                              <th scope="row" className="px-4 text-start font-medium whitespace-nowrap text-text">
+                              <th scope="row" className="text-start font-medium whitespace-nowrap text-text max-sm:col-span-2 sm:px-4">
                                 {translate(locale, item.label)}
                               </th>
                               {resellers.map((r) => {
                                 const checked = draftAclByReseller[r.id]?.has(item.key) ?? false
                                 return (
-                                  <td key={r.id} className="text-center">
-                                    <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] cursor-pointer">
+                                  <td key={r.id} className="max-sm:-mb-1 sm:text-center">
+                                    <label className="inline-flex items-center justify-center gap-2 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] cursor-pointer">
                                       <input
                                         type="checkbox"
                                         checked={checked}
@@ -311,6 +311,8 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                                         aria-label={translate(locale, 'xwhmAccounts.resellerPrivileges.aclForReseller', { acl: translate(locale, item.label), reseller: r.username })}
                                         className="size-4 accent-accent cursor-pointer"
                                       />
+                                      {/* A phone has no header row to name the column. */}
+                                      <Bdi className="sm:hidden">{r.username}</Bdi>
                                     </label>
                                   </td>
                                 )

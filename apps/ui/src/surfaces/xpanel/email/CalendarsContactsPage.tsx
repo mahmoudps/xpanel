@@ -1,5 +1,5 @@
 import { CalendarPlus, Download, ExternalLink, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -468,29 +468,21 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     {
       id: 'endpoints',
       header: t('xpanelEmail.calendarsContacts.caldavCarddavUris'),
-      className: 'max-sm:col-span-full',
+      mobileRole: 'secondary',
       cell: row =>
         row.principal ? (
-          <div className="space-y-1.5 text-[12px]">
-            <div className="flex items-center gap-1.5">
-              <span className="text-muted shrink-0">{t('xpanelEmail.calendarsContacts.principal')}</span>
-              <LtrCode className="wrap-anywhere">{row.principal}</LtrCode>
-              <CopyButton value={row.principal} />
-            </div>
-            {row.calendar && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-muted shrink-0">CalDAV:</span>
-                <LtrCode className="wrap-anywhere">{row.calendar}</LtrCode>
-                <CopyButton value={row.calendar} />
-              </div>
-            )}
-            {row.addressBook && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-muted shrink-0">CardDAV:</span>
-                <LtrCode className="wrap-anywhere">{row.addressBook}</LtrCode>
-                <CopyButton value={row.addressBook} />
-              </div>
-            )}
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-[12px] sm:grid-cols-[auto_minmax(0,1fr)_auto]">
+            {([
+              [t('xpanelEmail.calendarsContacts.principal'), row.principal],
+              ['CalDAV:', row.calendar],
+              ['CardDAV:', row.addressBook],
+            ] as const).map(([label, address]) => address && (
+              <Fragment key={label}>
+                <span className="text-muted max-sm:col-span-2">{label}</span>
+                <LtrCode className="justify-self-start wrap-anywhere">{address}</LtrCode>
+                <CopyButton value={address} />
+              </Fragment>
+            ))}
           </div>
         ) : (
           <span className="text-[13px] text-warn">

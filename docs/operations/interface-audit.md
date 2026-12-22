@@ -74,11 +74,11 @@ run the measurement is checked on a page with known gaps.
 | Failure | Measured |
 |---|---|
 | `inner-gap` | More than 24 pixels between the last visible content of a card, or of a bordered box, and its padding edge, or a hole of more than 120 pixels in it. A peer or a tile takes the height of its row and fails when half of it is blank. The end of a list that scrolls counts as content. |
-| `outer-gap` | More than 120 pixels between the ends of two neighbouring columns with more of the page below them, or more than 240 pixels at the end of the page. The summary beside a wizard's step is as tall as its content there. |
+| `outer-gap` | More than 120 pixels between the ends of two neighbouring columns with more of the page below them, or more than 240 pixels at the end of the page. The summary beside a wizard's step is left out: it is as tall as its content and follows the reader down a long step. |
 | `orphan-card` | A card alone on the last row of a grid. |
 | `uneven-peers` | Cards of a `peers` band or a number strip that differ by more than 1 pixel in width or height, or other neighbouring cards that differ by 2 to 48 pixels in height. A wizard's step beside its summary and a form beside its code preview are not cards of one kind. |
 | `crowding` | Less than 8 pixels between two cards. |
-| `header-edge` | A table column whose header and cells share no edge within 2 pixels: neither the start, nor the end, nor the middle of what they show. It fails on every page. |
+| `header-edge` | A table column whose header and cells share no edge within 2 pixels: neither the start, nor the end, nor the middle of what they show. A label for screen readers only does not count, and the actions of a table count with the places of all rows. It fails on every page. |
 | `action-edge` | The same action of a table starts more than 2 pixels apart in two rows. Pages with it are listed at the end of the run and do not fail until every table declares its `rowActions`. |
 | `broken-word` | A badge, a cell or a button breaks a word across two lines. |
 | `nested-scroll` | On a phone, an area inside the page scrolls. |

@@ -52,8 +52,8 @@ it('lists each inbox file with its size, its UTC date and one inspect action, in
   }
   // Arabic isolates a value with a Latin unit.
   for (const [language, action, size, date] of [
-    ['en', 'Inspect', '3.0 GiB', '2026-12-20 08:05 UTC'],
-    ['ar', 'فحص', '\u20663.0 GiB\u2069', '\u20662026-12-20 08:05 UTC\u2069'],
+    ['en', 'Inspect', '3.0\u00a0GiB', '2026-12-20 08:05 UTC'],
+    ['ar', 'فحص', '\u20663.0\u00a0GiB\u2069', '\u20662026-12-20 08:05 UTC\u2069'],
   ] as const) {
     const html = render(<InboxFileList listing={listing} disabled={false} onInspect={() => {}} />, language)
     expect(html).toContain('<bdi dir="ltr" class="font-mono font-medium wrap-anywhere">backup-12.20.2026_bob.tar.gz</bdi>')
