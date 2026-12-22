@@ -156,7 +156,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       id: 'method',
       header: translate(locale, 'xpanelOps.metrics.request'),
       cell: row => (
-        <span className="inline-flex items-center gap-2 min-w-0">
+        <span className="inline-flex min-w-0 items-center gap-2 max-sm:flex-wrap">
           <StatusBadge tone="neutral" label={row.method} className="shrink-0" />
           <TechnicalCode>{row.path}</TechnicalCode>
         </span>
@@ -183,6 +183,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -208,6 +209,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
     {
       id: 'errors',
@@ -266,7 +268,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
-      mobileRole: 'secondary',
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -300,6 +302,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -554,7 +557,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
       id: 'request',
       header: translate(locale, 'xpanelOps.metrics.request'),
       cell: row => (
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex min-w-0 items-center gap-2 max-sm:flex-wrap">
           <StatusBadge tone="neutral" label={row.method} className="shrink-0" />
           <TechnicalCode>{row.uri}</TechnicalCode>
         </span>
@@ -581,6 +584,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -987,6 +991,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       cell: row => formatNumber(row.unique, locale),
       sortValue: row => row.unique,
       numeric: true,
+      mobileRole: 'metric',
     },
     {
       id: 'hits',
@@ -1002,6 +1007,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
+      mobileRole: 'metric',
     },
   ], [locale])
 
@@ -1027,7 +1033,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
-      mobileRole: 'secondary',
+      mobileRole: 'metric',
     },
   ], [locale])
 

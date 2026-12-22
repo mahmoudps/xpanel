@@ -1149,7 +1149,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
       header: translate(locale, 'xpanelOps.software.memory'),
       cell: r => r.memoryBytes !== null ? formatBytes(r.memoryBytes, locale, 'iec') : '—',
       numeric: true,
-      mobileRole: 'secondary',
+      mobileRole: 'metric',
     },
   ], [locale, t])
 

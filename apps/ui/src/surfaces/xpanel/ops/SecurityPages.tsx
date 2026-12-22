@@ -1998,6 +1998,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
       header: translate(locale, 'xpanelOps.security.detections'),
       cell: r => formatNumber(r.infected.length, locale),
       numeric: true,
+      mobileRole: 'metric',
     },
   ], [locale])
 

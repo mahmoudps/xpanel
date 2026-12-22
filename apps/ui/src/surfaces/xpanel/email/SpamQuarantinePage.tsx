@@ -236,6 +236,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
       id: 'size',
       header: t('xpanelEmail.spamQuarantine.size'),
       numeric: true,
+      mobileRole: 'metric',
       sortValue: row => row.sizeBytes,
       cell: row => (
         <span className="text-[13px] text-text-2 tabular-nums">
