@@ -1,5 +1,5 @@
 import { CheckCircle2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import {
   Bdi,
@@ -8,6 +8,7 @@ import {
   ErrorState,
   Field,
   Input,
+  IsolatedText,
   LiveReadState,
   PageHeader,
   Select,
@@ -184,23 +185,27 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       : { ok: true, message: t('wizard.preflightPassed') }
   }, [username, primaryDomain, planId, isRoot, ownerId, locale, t, publish])
 
-  const dryRunPlan = useMemo<string[]>(() => {
-    const lines: string[] = []
+  const dryRunPlan = useMemo<ReactNode[]>(() => {
+    const line = (key: string, values: Readonly<Record<string, string>>) => (
+      <IsolatedText text={translate(locale, key, values)} tokens={Object.values(values)} />
+    )
     const user = preflight?.preview.linuxUser ?? (username.trim().toLowerCase() || '—')
     const domain = preflight?.preview.dnsZone ?? (primaryDomain.trim().toLowerCase() || '—')
     const home = preflight?.preview.home ?? `/home/${user}`
-    lines.push(translate(locale, 'xwhmAccounts.createAccount.createLinuxAccountUserHome', { user, home }))
-    lines.push(translate(locale, 'xwhmAccounts.createAccount.bindPrimaryDomainDomainApache', { domain }))
-    if (selectedPlan) {
-      lines.push(translate(locale, 'xwhmAccounts.createAccount.applyPlanNameDiskmbDisk', { name: selectedPlan.name, diskMb: formatMibLimit(selectedPlan.resources.diskMb, locale), bandwidthMbMonth: formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale) }))
-    }
-    const address = ipMode === 'shared'
-      ? ipAllocation?.defaultSharedIpv4?.address ?? translate(locale, 'xwhmAccounts.createAccount.ipShared')
-      : translate(locale, 'xwhmAccounts.createAccount.ipDedicatedAuto')
-    lines.push(translate(locale, 'xwhmAccounts.createAccount.reviewIpv4', { address }))
     const record = (on: boolean) => translate(locale, on ? 'xwhmAccounts.createAccount.recordOn' : 'xwhmAccounts.createAccount.recordOff')
-    lines.push(translate(locale, 'xwhmAccounts.createAccount.reviewMailRecords', { spf: record(enableSpf), dkim: record(enableDkim), dmarc: record(enableDmarc) }))
-    return lines
+    return [
+      line('xwhmAccounts.createAccount.createLinuxAccountUserHome', { user, home }),
+      line('xwhmAccounts.createAccount.bindPrimaryDomainDomainApache', { domain }),
+      ...(selectedPlan
+        ? [line('xwhmAccounts.createAccount.applyPlanNameDiskmbDisk', { name: selectedPlan.name, diskMb: formatMibLimit(selectedPlan.resources.diskMb, locale), bandwidthMbMonth: formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale) })]
+        : []),
+      line('xwhmAccounts.createAccount.reviewIpv4', {
+        address: ipMode === 'shared'
+          ? ipAllocation?.defaultSharedIpv4?.address ?? translate(locale, 'xwhmAccounts.createAccount.ipShared')
+          : translate(locale, 'xwhmAccounts.createAccount.ipDedicatedAuto'),
+      }),
+      translate(locale, 'xwhmAccounts.createAccount.reviewMailRecords', { spf: record(enableSpf), dkim: record(enableDkim), dmarc: record(enableDmarc) }),
+    ]
   }, [preflight, username, primaryDomain, selectedPlan, ipMode, ipAllocation, enableSpf, enableDkim, enableDmarc, locale])
 
   const summaryItems = useMemo<WizardSummaryEntry[]>(() => [
@@ -427,15 +432,15 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
             <div className="rounded-control border border-line bg-subtle p-4 grid grid-cols-2 sm:grid-cols-4 gap-4 text-[13px] leading-[20px]">
               <div>
                 <div className="text-muted">{translate(locale, 'xwhmAccounts.common.disk')}</div>
-                <div className="font-semibold text-text tabular-nums">{formatMibLimit(selectedPlan.resources.diskMb, locale)}</div>
+                <div className="font-semibold text-text tabular-nums"><Bdi>{formatMibLimit(selectedPlan.resources.diskMb, locale)}</Bdi></div>
               </div>
               <div>
                 <div className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.bandwidth')}</div>
-                <div className="font-semibold text-text tabular-nums">{formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale)}</div>
+                <div className="font-semibold text-text tabular-nums"><Bdi>{formatMibLimit(selectedPlan.resources.bandwidthMbMonth, locale)}</Bdi></div>
               </div>
               <div>
                 <div className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.memory')}</div>
-                <div className="font-semibold text-text tabular-nums">{formatMibLimit(selectedPlan.resources.memoryMb, locale)}</div>
+                <div className="font-semibold text-text tabular-nums"><Bdi>{formatMibLimit(selectedPlan.resources.memoryMb, locale)}</Bdi></div>
               </div>
               <div>
                 <div className="text-muted">{translate(locale, 'xwhmAccounts.common.mailboxes')}</div>
@@ -509,7 +514,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
               />
             )}
           </Field>
-          <div className="grid items-start gap-4 @min-[50rem]/page:grid-cols-3 @min-[50rem]/page:[&>*]:pe-4">
+          <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
             <Switch
               checked={enableSpf}
               onCheckedChange={(checked) => {
@@ -557,15 +562,15 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
           {preflight?.preview && (
             <div className="rounded-control border border-line bg-subtle p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px] leading-[20px]">
               <div>
-                <span className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.homePath')}: </span>
+                <div className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.homePath')}</div>
                 <Bdi className="font-mono text-text">{preflight.preview.home ?? '—'}</Bdi>
               </div>
               <div>
-                <span className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.dnsZone')}: </span>
+                <div className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.dnsZone')}</div>
                 <Bdi className="font-mono text-text">{preflight.preview.dnsZone ?? '—'}</Bdi>
               </div>
               <div>
-                <span className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.mailDomain')}: </span>
+                <div className="text-muted">{translate(locale, 'xwhmAccounts.createAccount.mailDomain')}</div>
                 <Bdi className="font-mono text-text">{preflight.preview.mailDomain ?? '—'}</Bdi>
               </div>
             </div>

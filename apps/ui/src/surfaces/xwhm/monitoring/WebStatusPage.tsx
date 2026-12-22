@@ -73,7 +73,7 @@ function Workers({ apache }: { apache: ApacheStatus }) {
         subtitle={t('xwhmMonitoring.webStatus.workerCounts', { busy: formatNumber(apache.busy, locale), idle: formatNumber(apache.idle, locale) })}
       />
       <CardBody className="space-y-4">
-        <svg aria-hidden="true" className="h-3 w-full rounded" viewBox={`0 0 ${apache.scoreboard.length} 1`} preserveAspectRatio="none">
+        <svg aria-hidden="true" className="h-3 w-full rounded rtl:-scale-x-100" viewBox={`0 0 ${apache.scoreboard.length} 1`} preserveAspectRatio="none">
           {segments.map(({ code, color, count, start }) => (
             <rect key={code} x={start} width={count} height="1" fill={`var(${color})`} />
           ))}
