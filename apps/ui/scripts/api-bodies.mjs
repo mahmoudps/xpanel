@@ -127,20 +127,30 @@ function replyShape(type) {
   return schema(type, 0, true)
 }
 
-/** What all the readers of one reply rely on: every field that any of them requires, as each of them declares it. */
-function together(a, b) {
-  if (!Object.keys(a).length || JSON.stringify(a) === JSON.stringify(b)) return b
-  if (!Object.keys(b).length) return a
+/** What the readers of one reply rely on together, as each of them declares it. A read has one answer, so a field
+ *  that any reader requires is required; a change answers by what was asked, so only one that all of them require is. */
+function together(a, b, change) {
+  if (JSON.stringify(a) === JSON.stringify(b)) return b
+  if (!Object.keys(a).length || !Object.keys(b).length) {
+    // One reader states nothing: the answer to its change can lack every field the other names.
+    const { required, ...rest } = { ...a, ...b }
+    return change || !required ? rest : { ...rest, required }
+  }
   const [left, right] = [a, b].map(described => [described.type ?? []].flat())
   const type = left.filter(name => right.includes(name))
-  if (!type.length) throw new Error(`two pages read one field as different types: ${JSON.stringify([a, b])}`)
+  if (!type.length) {
+    if (change) return { anyOf: [a, b].flatMap(described => described.anyOf ?? [described]) }
+    throw new Error(`two pages read one field as different types: ${JSON.stringify([a, b])}`)
+  }
   const names = [...new Set([a, b].flatMap(described => Object.keys(described.properties ?? {})))].sort()
   const [required, examples] = ['required', 'examples'].map(key => [...new Set([a, b].flatMap(described => described[key] ?? []))].sort())
+  const always = change ? required.filter(name => a.required?.includes(name) && b.required?.includes(name)) : required
+  const both = (left, right) => (left && right ? together(left, right, change) : left ?? right)
   return {
     type: type.length === 1 ? type[0] : type,
-    ...(names.length && { properties: Object.fromEntries(names.map(name => [name, together(a.properties?.[name] ?? {}, b.properties?.[name] ?? {})])) }),
-    ...((a.items ?? b.items) && { items: together(a.items ?? {}, b.items ?? {}) }),
-    ...(required.length && { required }),
+    ...(names.length && { properties: Object.fromEntries(names.map(name => [name, both(a.properties?.[name], b.properties?.[name])])) }),
+    ...((a.items ?? b.items) && { items: both(a.items, b.items) }),
+    ...(always.length && { required: always }),
     ...(examples.length && { examples }),
   }
 }
@@ -148,13 +158,24 @@ function together(a, b) {
 /** The replies by the call that reads them. One path can answer each surface with its own fields, as `/api/domains`
  *  does: then every surface that reads it has a row of its own, named `account GET /api/domains`. */
 const SURFACES = { xpanel: 'account', xwhm: 'server', xmail: 'mailbox' }
-function replyRows([key, readers]) {
+function surfaceRows(key, readers) {
   const surfaces = [...new Set(readers.map(reader => reader.surface).filter(Boolean))].sort()
   const read = surface => readers.filter(reader => !surface || !reader.surface || reader.surface === surface)
-    .map(reader => replyShape(reader.type)).reduce(together)
+    .map(reader => replyShape(reader.type)).reduce((a, b) => together(a, b, !key.startsWith('GET ')))
   const own = surfaces.map(surface => [`${surface} ${key}`, read(surface)])
   const rows = new Set(own.map(([, described]) => JSON.stringify(described))).size > 1 ? own : [[key, read()]]
   return rows.filter(([, described]) => Object.keys(described).length)
+}
+
+/** A path can also answer a query with other fields, as `/api/ips?view=allocation` does, and then has a row for it. */
+function replyRows([key, readers]) {
+  const plain = readers.filter(reader => !reader.query)
+  if (!plain.length) return surfaceRows(key, readers)
+  const rows = surfaceRows(key, plain)
+  const known = new Set(rows.map(([, described]) => JSON.stringify(described)))
+  const queries = [...new Set(readers.map(reader => reader.query).filter(Boolean))].sort()
+  return [...rows, ...queries.flatMap(query => surfaceRows(`${key}?${query}`, readers.filter(reader => reader.query === query)))
+    .filter(([, described]) => !known.has(JSON.stringify(described)))]
 }
 
 const sent = new Map()
@@ -172,9 +193,9 @@ for (const file of program.getSourceFileNames()) {
         const [route, query = ''] = path.split('?')
         const key = `${method} ${route}`
         if (body && published.has(key)) add(sent, key, union(body).filter(t => t.flags & TypeFlags.Object))
-        // A route with a view in its path or its query answers each view with its own fields, so the call keeps its name.
-        const view = /^view=[\w-]+/.exec(query)
-        if (reply && path.startsWith('/api/')) add(replies, view ? `${key}?${view[0]}` : key, [{ surface, type: reply }])
+        // A route with a view in its path answers each view with its own fields, so the call keeps its name.
+        const [named] = /^[\w-]+=[\w-]+(?=&|$)/.exec(query) ?? []
+        if (reply && path.startsWith('/api/')) add(replies, key, [{ surface, query: named, type: reply }])
       }
     }
     node.forEachChild(visit)

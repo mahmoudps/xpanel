@@ -705,7 +705,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.contains(" /host/security/ssh/keys ") {
                         r#"{"applied":true,"keys":{"state":"read","revision":"0000000000000000000000000000000000000000000000000000000000000000","items":[],"opaqueEntries":0}}"#
                     } else if head.contains("/directory-privacy ") {
-                        r#"{"directories":[]}"#
+                        r#"{"unmodelled":true,"directories":[]}"#
                     } else if head.contains("/htaccess/") && head.contains(r#""op":"plan-php""#) {
                         r#"{"plan":{"content":"Options -Indexes\n","settings":{"memory_limit":"256M"},"lines":[2]}}"#
                     } else if head.contains("/leech-protection ")
@@ -780,7 +780,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /host/announcements/email ") {
                         r#"{"sent":[{"username":"alice","address":"alice@example.test"}],"failed":[{"username":"bob","error":"ENGINE_UNAVAILABLE"}]}"#
                     } else if head.starts_with("POST /host/panel-access/apply ") {
-                        r#"{"outcome":"applying","deadline":"2026-12-16T10:02:00Z","origins":{"xwhm":"https://whm.panel.example.test:8443"}}"#
+                        r#"{"outcome":"applying","deadline":"2026-12-16T10:02:00Z","origins":{"xpanel":"https://panel.example.test:8443","xwhm":"https://whm.panel.example.test:8443","xmail":"https://mail.panel.example.test:8443"}}"#
                     } else if head.starts_with("GET /host/panel-access ") {
                         r#"{"available":true,"binding":{"ports":{"xpanel":2083,"xwhm":2087,"xmail":2096},"hosts":{"xpanel":null,"xwhm":null,"xmail":null}},"open":[],"trial":null,"applying":false}"#
                     } else if head.starts_with("POST /host/web-stack/apply ") {
@@ -898,7 +898,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /host/updates/plan") {
                         r#"{"unmodelled":true,"plan":{"state":"read","revision":"2222222222222222222222222222222222222222222222222222222222222222","packages":[{"name":"curl","security":true}]},"safety":{"state":"read","writers":[],"database":"clean"},"actions":{"refresh":true,"apply":true}}"#
                     } else if head.contains(" /accounts/alice/ssh/keys ") {
-                        r#"{"username":"alice","file":{"exists":true,"revision":"2222222222222222222222222222222222222222222222222222222222222222"},"capacity":{"maxKeys":100,"used":0},"login":{"enabled":true,"port":22},"keys":[],"capabilities":{"canAdd":true,"canRemove":false,"reason":null},"application":{"status":"removed"}}"#
+                        r#"{"username":"alice","file":{"exists":true,"revision":"2222222222222222222222222222222222222222222222222222222222222222"},"capacity":{"maxKeys":100,"used":0},"login":{"enabled":true,"accountShell":"jailed","planShell":"jailed","port":22},"keys":[],"capabilities":{"canAdd":true,"canRemove":false,"reason":null},"application":{"status":"removed"}}"#
                     } else if head.contains(" /host/db-profiles") {
                         // The agent's profile view: never a password, only what the page lists.
                         r#"{"active":"localhost","localProfile":"localhost","profiles":[{"name":"remote1","host":"db.example.test","port":3306,"user":"xpanel","description":"","validation":{"state":"passed","reason":null,"version":"11.4.4-MariaDB","clientHost":"198.51.100.20","at":"2026-12-16T00:00:00.000Z"},"createdAt":"2026-12-16T00:00:00.000Z","updatedAt":"2026-12-16T00:00:00.000Z"}]}"#
@@ -913,7 +913,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /host/repair/run ") {
                         r#"{"job":{"id":"job-9","referenceCode":"REP-9"},"preview":{"repairId":"apt-fix-broken","state":"available"}}"#
                     } else if head.starts_with("POST /host/configuration-health/repair ") {
-                        r#"{"outcome":"repaired","path":"/etc/nginx/conf.d/x.conf","view":{"targets":[]}}"#
+                        r#"{"outcome":"repaired","path":"/etc/nginx/conf.d/x.conf","view":{"unmodelled":true,"targets":[]}}"#
                     } else if head.starts_with("GET /host/logs/security-analysis?") {
                         r#"{"site":"alice.example.test","observedAt":"2026-12-16T00:00:00.000Z","scan":{"fileExists":true,"sizeBytes":10,"scannedBytes":10,"complete":true,"requests":1,"unparsed":0,"flagged":0},"findings":[],"topClients":[]}"#
                     } else if head.starts_with("GET /host/server-observation/network ") {
@@ -985,7 +985,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /transfers/cpanel-settings ") {
                         r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82"}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
-                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
+                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200,"databasesRead":true},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
                     } else if head.starts_with("GET /transfers/inbox ") {
                         r#"{"folder":"/var/lib/xpanel/state/server/transfers/inbox","files":[{"name":"cpmove-bob.tar.gz","bytes":2048,"modifiedAt":1766140000}]}"#
                     } else if head.starts_with("POST /transfers/cpanel-account/certificate ") {
@@ -2412,8 +2412,10 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
         .unwrap();
     let users = store.list_stored_service_users(Some(&alice.id)).unwrap();
     let import_id = Uuid::new_v4().to_string();
-    let imports =
-        json!({"imports":[{"id":import_id,"state":"imported","createdAccountId":alice.id}]});
+    let imports = json!({"imports":[{"id":import_id,"state":"imported","createdAccountId":alice.id,
+            "bytes":1,"conflicts":[],"createdAt":"2026-12-16T00:00:00.000Z","error":null,
+            "filename":"cpmove-alice.tar.gz","origin":"upload","sha256":null,"source":"alice",
+            "targetUsername":"alice","unmapped":[]}]});
     store
         .server_settings()
         .write_json("transfers/cpanel-imports.json", &imports)
@@ -3624,7 +3626,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
                 "plugins": [{"name": "links", "items": [
                     {"name":"Editor", "feature":"file-text-editor"},
                     {"name":"Store", "feature":"plugin:store"},
-                    {"name":"Help", "feature":null}
+                    {"id":"help", "name":"Help", "group":"Help", "uri":"https://help.example.test/", "feature":null}
                 ]}]
             }),
         )
@@ -3718,7 +3720,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         data(links)["items"],
-        json!([{"name":"Help", "feature":null, "plugin":"links"}])
+        json!([{"id":"help", "name":"Help", "group":"Help", "uri":"https://help.example.test/", "feature":null, "plugin":"links"}])
     );
     let root = whm_root(&fix).await;
     let (status, features) = root(
