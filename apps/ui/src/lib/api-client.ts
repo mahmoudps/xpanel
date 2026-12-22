@@ -74,10 +74,6 @@ export function setReaderLocale(locale: string | null): void {
   readerLocale = locale
 }
 
-export function getCsrfToken(): string | null {
-  return csrfToken
-}
-
 export function onUnauthorizedSession(listener: () => void): () => void {
   unauthorizedListener = listener
   return () => {

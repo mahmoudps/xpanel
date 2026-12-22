@@ -320,10 +320,6 @@ pub fn revoke_all_api_tokens_for_principal_tx(
     .map_db()
 }
 
-pub fn revoke_all_api_tokens_for_principal(db: &Db, principal_id: &str) -> Result<usize> {
-    db.transaction(|tx| revoke_all_api_tokens_for_principal_tx(tx, principal_id))
-}
-
 pub fn list_api_tokens_for_principal(db: &Db, principal_id: &str) -> Result<Vec<ApiTokenRecord>> {
     if !is_uuid(principal_id) {
         return Ok(Vec::new());

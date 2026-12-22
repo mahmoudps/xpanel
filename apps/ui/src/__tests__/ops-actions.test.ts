@@ -28,7 +28,7 @@ describe('Ops Assistant requests', () => {
       .toEqual({ mode: 'automatic', revisions })
   })
 
-  it('rejects stale global confirmations, empty grants, unknown profiles, no-ops and simulation writes', () => {
+  it('rejects stale global confirmations, empty grants, unknown profiles, and no-ops', () => {
     const data: Operations = { ...ops, profile: 'approval' }
     const request = { kind: 'policy', mode: 'suggestion', scope: policyScope(data)! } as const
     expect(payload(data, request, 100)).toEqual({ mode: 'suggestion', revisions: { [action]: 3 } })
@@ -36,7 +36,7 @@ describe('Ops Assistant requests', () => {
     expect(policyScope(ops)).toBeNull()
     expect(policyScope({ ...data, policies: [{ ...policy, granted: false }] })).toBeNull()
     for (const change of [
-      { profile: 'custom' as const }, { simulation: true }, { policies: [] }, { policies: [policy, policy] },
+      { profile: 'custom' as const }, { policies: [] }, { policies: [policy, policy] },
       { policies: [{ ...policy, action: 'backup' }] }, { policies: [policy, { ...policy, action: 'backup' }] },
       { policies: [{ ...policy, revision: 4 }] }, { policies: [{ ...policy, revision: Number.MAX_SAFE_INTEGER + 1 }] },
     ]) expect(payload({ ...data, ...change }, request, 100)).toBeNull()
@@ -117,7 +117,6 @@ describe('Ops Assistant requests', () => {
       { proposalsScheduled: undefined }, { trigger: 'request' as const }, { trigger: 'scheduled' as const }]) {
       expect(payload({ ...data, policies: [{ ...conditional, ...change }] }, enable, 100)).toBeNull()
     }
-    expect(payload({ ...data, simulation: true }, enable, 100)).toBeNull()
   })
 
   it('offers the inverse schedule only for the current conditional policy and its recorded state', () => {
@@ -150,14 +149,13 @@ describe('Ops Assistant requests', () => {
     expect(payload(revoked, { kind: 'rollback', entry }, 100)).toBeNull()
   })
 
-  it('binds decisions to an active review for this session and disables simulation writes', () => {
+  it('binds decisions to an active review for this session', () => {
     expect(payload(ops, { kind: 'execute', review }, 159)).toEqual({ preview: 'request' })
     expect(payload(ops, { kind: 'reject', review }, 159)).toEqual({ preview: 'request' })
     for (const kind of ['execute', 'reject'] as const) {
       expect(payload(ops, { kind, review }, 160)).toBeNull()
       expect(payload({ ...ops, pending: [] }, { kind, review }, 100)).toBeNull()
       expect(payload({ ...ops, pending: [{ ...review, canApprove: false }] }, { kind, review }, 100)).toBeNull()
-      expect(payload({ ...ops, simulation: true }, { kind, review }, 100)).toBeNull()
     }
   })
 

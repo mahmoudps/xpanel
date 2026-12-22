@@ -1,11 +1,9 @@
 //! RBAC, Reseller ACLs, Team Role authorization, MFA/session policy, and
 //! entry-point listener confinement (`xpanel`, `xwhm`, `xmail`).
 
-use crate::catalog::Catalog;
 use crate::validation::is_uuid;
 use crate::{
-    Account, EntryPoint, ErrorCode, Limit, Plan, Principal, Result, TeamPrincipal, TeamRole,
-    XpanelError,
+    EntryPoint, ErrorCode, Limit, Principal, Result, TeamPrincipal, TeamRole, XpanelError,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -153,255 +151,7 @@ pub fn validate_reseller_acl_list(name: &str, acl: &[&str]) -> Result<ResellerAc
     })
 }
 
-pub fn validate_reseller_package_limits(
-    entries: &[(String, Limit)],
-) -> Result<Vec<ResellerPackageLimit>> {
-    if entries.len() > 4096 {
-        return Err(XpanelError::new(
-            ErrorCode::Validation,
-            "packageLimits must be a list of at most 4096 packages",
-        ));
-    }
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::with_capacity(entries.len());
-    for (plan_id, max_accounts) in entries {
-        if !is_uuid(plan_id) {
-            return Err(XpanelError::new(
-                ErrorCode::Validation,
-                "each package limit names one distinct plan id",
-            ));
-        }
-        let lower = plan_id.to_ascii_lowercase();
-        if !seen.insert(lower.clone()) {
-            return Err(XpanelError::new(
-                ErrorCode::Validation,
-                "each package limit names one distinct plan id",
-            ));
-        }
-        out.push(ResellerPackageLimit {
-            plan_id: lower,
-            max_accounts: *max_accounts,
-        });
-    }
-    out.sort_by(|a, b| a.plan_id.cmp(&b.plan_id));
-    Ok(out)
-}
-
 // ---- Account visibility & Reseller ACL enforcement ------------------------------------------
-
-pub fn can_see_account(principal: &Principal, account: &Account) -> bool {
-    match principal {
-        Principal::Root { .. } => true,
-        Principal::Reseller { id, .. } => account.owner_id.as_deref() == Some(id.as_str()),
-        Principal::User { account_id, .. } => account.id == *account_id,
-    }
-}
-
-pub fn assert_can_see_account(principal: &Principal, account: &Account) -> Result<()> {
-    if can_see_account(principal, account) {
-        Ok(())
-    } else {
-        let mut detail = BTreeMap::new();
-        detail.insert(
-            "accountId".to_string(),
-            serde_json::Value::String(account.id.clone()),
-        );
-        Err(XpanelError::with_detail(
-            ErrorCode::NotFound,
-            "account not found",
-            detail,
-        ))
-    }
-}
-
-pub fn assert_acl(
-    principal: &Principal,
-    reseller: Option<&Reseller>,
-    acl: ResellerAcl,
-) -> Result<()> {
-    let mut detail = BTreeMap::new();
-    detail.insert(
-        "acl".to_string(),
-        serde_json::Value::String(acl.as_str().to_string()),
-    );
-    match principal {
-        Principal::Root { .. } => Ok(()),
-        Principal::Reseller { id, .. } => {
-            let Some(res) = reseller else {
-                return Err(XpanelError::with_detail(
-                    ErrorCode::Forbidden,
-                    "reseller record does not match the acting principal",
-                    detail,
-                ));
-            };
-            if res.id != *id {
-                return Err(XpanelError::with_detail(
-                    ErrorCode::Forbidden,
-                    "reseller record does not match the acting principal",
-                    detail,
-                ));
-            }
-            if !res.acl.contains(&acl) {
-                return Err(XpanelError::with_detail(
-                    ErrorCode::Forbidden,
-                    format!("reseller lacks the \"{}\" privilege", acl.as_str()),
-                    detail,
-                ));
-            }
-            Ok(())
-        }
-        Principal::User { .. } => Err(XpanelError::with_detail(
-            ErrorCode::Forbidden,
-            format!("privilege \"{}\" requires a reseller or root", acl.as_str()),
-            detail,
-        )),
-    }
-}
-
-pub fn has_acl(principal: &Principal, reseller: Option<&Reseller>, acl: ResellerAcl) -> bool {
-    assert_acl(principal, reseller, acl).is_ok()
-}
-
-pub fn assert_reseller_capacity(
-    reseller: &Reseller,
-    owned_plans: &[(&Plan, Option<&str>)],
-    new_plan: &Plan,
-    new_plan_id: Option<&str>,
-    is_new_account: bool,
-) -> Result<()> {
-    if is_new_account && !reseller.max_accounts.fits(owned_plans.len() as u64, 1) {
-        return Err(XpanelError::new(
-            ErrorCode::LimitExceeded,
-            format!(
-                "reseller accounts limit reached ({}/{})",
-                owned_plans.len(),
-                match reseller.max_accounts {
-                    Limit::Unlimited => "unlimited".to_string(),
-                    Limit::Bounded(n) => n.to_string(),
-                }
-            ),
-        ));
-    }
-
-    if let Some(plan_id) = new_plan_id
-        && let Some(limits) = &reseller.package_limits
-    {
-        let limit = limits
-            .iter()
-            .find(|entry| entry.plan_id == plan_id)
-            .ok_or_else(|| {
-                let mut detail = BTreeMap::new();
-                detail.insert(
-                    "reason".to_string(),
-                    serde_json::Value::String("reseller_package_not_allowed".to_string()),
-                );
-                detail.insert(
-                    "resellerId".to_string(),
-                    serde_json::Value::String(reseller.id.clone()),
-                );
-                detail.insert(
-                    "planId".to_string(),
-                    serde_json::Value::String(plan_id.to_string()),
-                );
-                XpanelError::with_detail(
-                    ErrorCode::Forbidden,
-                    "the reseller may not assign this package",
-                    detail,
-                )
-            })?;
-        let used_pkg = owned_plans
-            .iter()
-            .filter(|(_, acct_plan_id)| *acct_plan_id == Some(plan_id))
-            .count() as u64;
-        if !limit.max_accounts.fits(used_pkg, 1) {
-            return Err(XpanelError::new(
-                ErrorCode::LimitExceeded,
-                format!("reseller package accounts limit reached ({used_pkg})"),
-            ));
-        }
-    }
-
-    let mut all_plans: Vec<&Plan> = owned_plans.iter().map(|(p, _)| *p).collect();
-    all_plans.push(new_plan);
-
-    if !reseller.oversell.disk {
-        assert_total_fits(
-            "disk",
-            reseller.total_disk_mb,
-            all_plans.iter().map(|p| p.resources.disk_mb),
-            &reseller.id,
-        )?;
-    }
-    if !reseller.oversell.bandwidth {
-        assert_total_fits(
-            "bandwidth",
-            reseller.total_bandwidth_mb,
-            all_plans.iter().map(|p| p.resources.bandwidth_mb_month),
-            &reseller.id,
-        )?;
-    }
-    Ok(())
-}
-
-fn assert_total_fits(
-    what: &str,
-    total: Limit,
-    values: impl Iterator<Item = Limit>,
-    reseller_id: &str,
-) -> Result<()> {
-    let Limit::Bounded(cap) = total else {
-        return Ok(());
-    };
-    let mut sum = 0u64;
-    for v in values {
-        match v {
-            Limit::Unlimited => {
-                let mut detail = BTreeMap::new();
-                detail.insert(
-                    "what".to_string(),
-                    serde_json::Value::String(what.to_string()),
-                );
-                detail.insert("total".to_string(), serde_json::Value::Number(cap.into()));
-                detail.insert(
-                    "resellerId".to_string(),
-                    serde_json::Value::String(reseller_id.to_string()),
-                );
-                return Err(XpanelError::with_detail(
-                    ErrorCode::OversellBlocked,
-                    format!(
-                        "an unlimited {what} plan cannot fit a finite reseller {what} total while overselling is off"
-                    ),
-                    detail,
-                ));
-            }
-            Limit::Bounded(n) => {
-                sum = sum.saturating_add(n);
-            }
-        }
-    }
-    if sum > cap {
-        let mut detail = BTreeMap::new();
-        detail.insert(
-            "what".to_string(),
-            serde_json::Value::String(what.to_string()),
-        );
-        detail.insert("total".to_string(), serde_json::Value::Number(cap.into()));
-        detail.insert(
-            "assigned".to_string(),
-            serde_json::Value::Number(sum.into()),
-        );
-        detail.insert(
-            "resellerId".to_string(),
-            serde_json::Value::String(reseller_id.to_string()),
-        );
-        return Err(XpanelError::with_detail(
-            ErrorCode::OversellBlocked,
-            format!("assigned {what} ({sum} MB) would exceed the reseller total ({cap} MB)"),
-            detail,
-        ));
-    }
-    Ok(())
-}
 
 // ---- Entry-point listener isolation (`apps/api/src/entry-points.ts`) ------------------------
 
@@ -482,13 +232,6 @@ pub fn session_cookie_name(entry_point: EntryPoint, secure: bool) -> String {
         format!("__Host-{}_session", entry_point.as_str())
     } else {
         format!("{}_session", entry_point.as_str())
-    }
-}
-
-pub fn session_token_hash_input(raw_token: &str, entry_point: Option<EntryPoint>) -> String {
-    match entry_point {
-        Some(ep) => format!("xpanel-session:v1:{}\0{raw_token}", ep.as_str()),
-        None => raw_token.to_string(),
     }
 }
 
@@ -1087,25 +830,6 @@ pub fn team_roles_allow_tool(
         TeamRole::Email => group_id == "email",
         TeamRole::Web => matches!(group_id, "files" | "domains" | "software"),
     })
-}
-
-pub fn team_tool_ids(roles: &[TeamRole], catalog: &Catalog) -> Vec<String> {
-    let mut ids: Vec<String> = catalog
-        .tools()
-        .iter()
-        .filter(|tool| {
-            team_roles_allow_tool(
-                roles,
-                &tool.id,
-                tool.surface.as_str(),
-                &tool.group_id,
-                tool.root_only,
-            )
-        })
-        .map(|tool| tool.id.clone())
-        .collect();
-    ids.sort();
-    ids
 }
 
 pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
@@ -3125,13 +2849,3 @@ pub struct MfaRuntimePolicy {
 pub const DEFAULT_MFA_RUNTIME_POLICY: MfaRuntimePolicy = MfaRuntimePolicy {
     mode: MfaRuntimeMode::Optional,
 };
-
-pub fn resolve_mfa_runtime_policy(runtime_environment: Option<&str>) -> MfaRuntimePolicy {
-    if runtime_environment == Some("development") {
-        MfaRuntimePolicy {
-            mode: MfaRuntimeMode::Disabled,
-        }
-    } else {
-        DEFAULT_MFA_RUNTIME_POLICY
-    }
-}

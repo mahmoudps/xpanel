@@ -64,8 +64,8 @@ function privateKeys(bytes) {
     // Encrypted and OpenSSH containers do not require a password to be rejected.
     const protectedContainer = decoded && ((match[1] === 'ENCRYPTED PRIVATE KEY' && sequence(decoded))
       || (match[1] === 'OPENSSH PRIVATE KEY' && decoded.length > 32 && decoded.subarray(0, 15).equals(Buffer.from('openssh-key-v1\0'))))
-    const legacy = /^\s*Proc-Type:\s*4,ENCRYPTED\r?\nDEK-Info:\s*[A-Z0-9-]+,[A-Fa-f0-9]+\r?\n\s*([\s\S]+)$/.exec(body)
-    if (protectedContainer || (legacy && encodedBody(legacy[1]))) found.push({ rule: 'private-key-container', blockSha256: digest(Buffer.from(match[0])) })
+    const encryptedPem = /^\s*Proc-Type:\s*4,ENCRYPTED\r?\nDEK-Info:\s*[A-Z0-9-]+,[A-Fa-f0-9]+\r?\n\s*([\s\S]+)$/.exec(body)
+    if (protectedContainer || (encryptedPem && encodedBody(encryptedPem[1]))) found.push({ rule: 'private-key-container', blockSha256: digest(Buffer.from(match[0])) })
   }
   return found
 }

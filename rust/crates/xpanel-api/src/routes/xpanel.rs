@@ -6,8 +6,8 @@ use crate::AppState;
 use crate::routes::{
     ApiError, AuditScope, CallerContext, agent_reply, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
-    normalize_domain_name, parse_json_object, parse_json_value, reject_unknown_keys,
-    require_any_entry_point, require_entry_point,
+    normalize_domain_name, parse_json_object, reject_unknown_keys, require_any_entry_point,
+    require_entry_point,
 };
 use crate::session::RequestMeta;
 use axum::Extension;
@@ -12223,16 +12223,4 @@ async fn cache_get(
         )
         .await?;
     Ok(json_response(res))
-}
-
-// Keep unused imports clean if needed
-#[allow(dead_code)]
-fn _touch_audit_and_json_helpers(
-    v: Value,
-    _m: Map<String, Value>,
-    _e: NewAuditEntry,
-    _s: AuditScope,
-) -> Value {
-    let _ = parse_json_value;
-    v
 }

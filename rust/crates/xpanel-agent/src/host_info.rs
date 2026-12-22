@@ -2196,33 +2196,6 @@ pub fn probe_host_capabilities_with_evidence(
     })
 }
 
-pub fn probe_host_capabilities(
-    files_ready: bool,
-    audit_log_ok: bool,
-    host_info_ok: bool,
-    os_family: OsFamily,
-) -> serde_json::Value {
-    let net_ok = fs::read_to_string("/proc/net/dev")
-        .ok()
-        .is_some_and(|raw| parse_net_dev_has_counters(&raw));
-    let acme_reachable = Path::new("/var/lib/xpanel/acme").is_dir();
-    let host_jobs =
-        Path::new("/usr/bin/systemctl").exists() && Path::new("/var/lib/xpanel").is_dir();
-    probe_host_capabilities_with_evidence(
-        files_ready,
-        &HostProbeMeasurements {
-            host_info: host_info_ok,
-            audit_log: audit_log_ok,
-            acme_reachable,
-            host_jobs,
-            network_counters: net_ok,
-            awstats_ok: true,
-            webalizer_ok: Path::new("/usr/bin/webalizer").exists(),
-        },
-        os_family,
-    )
-}
-
 pub async fn probe_host_capabilities_measured(
     executor: &LinuxHostExecutor,
     db: &dyn AgentDbPort,

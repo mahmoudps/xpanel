@@ -1,7 +1,6 @@
 {
   "common": {
     "discard": "تجاهل",
-    "appName": "xPanel",
     "save": "حفظ",
     "cancel": "إلغاء",
     "close": "إغلاق",
@@ -149,7 +148,6 @@
     "notFoundMessage": "الوجهة المطلوبة غير مسجلة في هذه اللوحة.",
     "returnHome": "العودة إلى الرئيسية",
     "sessionExpired": "انتهت صلاحية جلستك. يُرجى تسجيل الدخول مرة أخرى.",
-    "listenerMismatch": "هذا الطلب يخص منفذ لوحة مختلف.",
     "poweredBy": "مشغّل بواسطة xPanel",
     "questionsTitle": "أجب عن أسئلة الأمان",
     "questionsSubtitle": "لم يسبق لك تسجيل الدخول من هذا العنوان.",
@@ -226,15 +224,6 @@
     "liveProgressTitle": "تقدم التنفيذ"
   },
   "workspace": {
-    "batchReady": "مساحة العمل مثبتة ضمن بنية التوجيه الرسمية للوحة.",
-    "templateLabel": "القالب",
-    "capabilityStateLabel": "حالة القدرة",
-    "routeLabel": "المسار المعتمد",
-    "sampleItemsTitle": "جرد مساحة العمل المسجل",
-    "sampleItemColumn": "المورد",
-    "sampleScopeColumn": "النطاق",
-    "sampleStatusColumn": "الحالة",
-    "sampleUpdatedColumn": "آخر رصد",
     "viewMissing": "الصفحة المسجلة \"{view}\" غير موجودة في سجل واجهات اللوحة."
   },
   "nav": {

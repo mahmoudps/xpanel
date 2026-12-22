@@ -1,4 +1,4 @@
-// Use the existing SPA build. Pass --preview for an interactive, offline simulation.
+// Use the existing SPA build. Pass --preview to keep the offline page open for interactive review.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -55,7 +55,7 @@ async function openDemo(browser, {
       ...[latest.action, target].map(id => fixture.policies.find(p => p.action === id)),
     ]
     responses[api] = {
-      ...fixture, simulation: false, policies, actions: policies.map(p => p.action),
+      ...fixture, policies, actions: policies.map(p => p.action),
       pending: fixture.pending.filter(r => r.action === target), history: [latest], hermes: { state: 'ready' },
     }
   } else if (hermes) {
@@ -86,7 +86,7 @@ async function openDemo(browser, {
   }
   if (noGrants) {
     responses[api] = {
-      ...fixture, simulation: false, actions: [], pending: [], history: [], overall: 'critical',
+      ...fixture, actions: [], pending: [], history: [], overall: 'critical',
       summary: { ...fixture.summary, diskPercent: 98 },
       policies: fixture.policies.map(p => ({ ...p, mode: 'denied', granted: false })),
     }
@@ -94,7 +94,7 @@ async function openDemo(browser, {
   if (longTarget) {
     const action = 'restart:' + 's'.repeat(120) + '.service'
     responses[api] = {
-      ...fixture, simulation: false, actions: [action], history: [
+      ...fixture, actions: [action], history: [
         { id: 'check-network', action: 'flood-protect', status: 'verify', at: fixture.summary.measuredAt,
           metrics: { confirmWindowSeconds: 120 }, mode: 'approval', revision: 1, rollback: null },
         { id: 'reversal', action: 'archive-logs', status: 'completed', at: fixture.summary.measuredAt,
@@ -133,7 +133,7 @@ async function openDemo(browser, {
   })
   const page = await context.newPage()
   page.on('pageerror', error => unexpected.push(error.message))
-  if (longTarget || firewall || hermes === 'suggestion') await page.clock.install({ time: new Date(fixture.summary.measuredAt * 1000) })
+  await page.clock.install({ time: new Date(fixture.summary.measuredAt * 1000) })
   await page.goto(origin + (firewall?.path ?? routePath))
   const main = page.getByRole('main')
   const addon = main.getByRole('region', { name: 'Hermes Agent' })
@@ -205,7 +205,7 @@ async function openDemo(browser, {
     await expect(addon).toContainText(hermes === 'unavailable' ? 'No AI provider' : 'AI provider connected')
     await expect(addon.getByRole('button', { name: 'Connect a provider' })).toHaveCount(hermes === 'unavailable' ? 1 : 0)
     await expect(addon).toContainText('Recent data sources')
-    if (hermes === 'no-result') await expect(addon.getByRole('button', { name: 'Review now' })).toBeDisabled()
+    if (hermes === 'no-result') await expect(addon.getByRole('button', { name: 'Review now' })).toBeEnabled()
     if (hermes === 'unavailable') await expect(addon.getByRole('button', { name: 'Review now' })).toHaveCount(0)
     if (hermes === 'hostile') {
       await expect(addon).toContainText('DeepSeek V4.1 Flash')
@@ -228,7 +228,6 @@ async function openDemo(browser, {
     }
   } else {
     await expect(main.locator('h1')).toHaveText('xPanel Ops Assistant')
-    await expect(main.getByText(language === 'ar' ? /محاكاة/ : /simulation/i).first()).toBeVisible()
     await expect(main).toContainText(responses[api].explanation)
     await expect(main.locator('[data-demo]')).toHaveCount(0)
     assert.ok(reads > 0)
@@ -362,17 +361,14 @@ async function checkLayout(page, language, theme) {
     await expect(tab).toHaveAttribute('aria-selected', 'true')
     if (index === 1) {
       const ar = language === 'ar'
-      await expect(autonomy(main, ar)).toBeDisabled()
       await expect(main.locator('tbody tr').first()).not.toBeVisible()
       await auditSizes(page, language, theme, name)
       await openIndividualPolicies(main, ar)
       await expect(main.locator('tbody tr')).toHaveCount(fixture.policies.length)
-      await expect(main.getByRole('combobox', { name: /rebuild-index/ })).toBeDisabled()
-      const run = main.getByRole('button', { name: language === 'ar' ? 'تشغيل الآن' : 'Run now' })
-      await expect(run).not.toHaveCount(0)
-      for (const each of await run.all()) await expect(each).toBeDisabled()
+      await expect(main.getByRole('combobox', { name: /rebuild-index/ })).toBeVisible()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'تشغيل الآن' : 'Run now' })).not.toHaveCount(0)
     } else if (index === 2) {
-      await expect(main.getByRole('button', { name: language === 'ar' ? 'موافقة وتنفيذ' : 'Approve and run' })).toBeDisabled()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'موافقة وتنفيذ' : 'Approve and run' })).toBeVisible()
       await expect(main.getByText(language === 'ar' ? 'للعرض فقط' : 'View only')).toBeVisible()
     } else if (index === 3) {
       await expect(main).toContainText(language === 'ar' ? 'توصية النموذج' : 'Model recommendation')
@@ -388,9 +384,9 @@ async function checkLayout(page, language, theme) {
       await expect(logReview).toContainText(ar ? 'راجع الأحداث الحرجة' : 'Check critical events')
       await expect(logReview).not.toContainText(/previousJournalErrors|loginCoverage|auditAlert/)
       await expect(logReview.locator('bdi[dir="ltr"]').filter({ hasText: /^6$/ })).toBeVisible()
-      await expect(main.getByRole('button', { name: language === 'ar' ? 'استعادة السياسة' : 'Restore policy' })).toBeDisabled()
-      await expect(main.getByRole('button', { name: language === 'ar' ? 'تراجع' : 'Roll back', exact: true })).toBeDisabled()
-      await expect(main.getByRole('button', { name: language === 'ar' ? 'السماح بمحاولة أخرى' : 'Allow another attempt' })).toBeDisabled()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'استعادة السياسة' : 'Restore policy' })).toBeVisible()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'تراجع' : 'Roll back', exact: true })).toBeVisible()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'السماح بمحاولة أخرى' : 'Allow another attempt' })).toBeVisible()
       await expect(main.getByText('xPanel, xWHM, xMail')).toBeVisible()
     }
     await auditSizes(page, language, theme, index === 1 ? name + ' (expanded)' : name)

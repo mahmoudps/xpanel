@@ -618,74 +618,6 @@ pub fn change_password_for_session(db: &Db, input: &PasswordChangeForSessionInpu
     })
 }
 
-pub fn set_totp_secret(
-    db: &Db,
-    id: &str,
-    sealed: Option<&[u8]>,
-    recovery_hashes: &[String],
-    clear_lockout: bool,
-    audit: Option<&NewAuditEntry>,
-) -> Result<()> {
-    let pid = assert_id(id, "id")?;
-    if let Some(sec) = sealed {
-        assert_sealed_totp_secret(sec)?;
-    }
-    if recovery_hashes.len() > 32 {
-        return Err(fail_validation("at most 32 recovery hashes are supported"));
-    }
-    let hashes: Vec<String> = if sealed.is_some() {
-        let mut set = BTreeSet::new();
-        for h in recovery_hashes {
-            set.insert(assert_sha256_hex(h, "recoveryHash")?);
-        }
-        set.into_iter().collect()
-    } else {
-        Vec::new()
-    };
-    let hashes_json = serde_json::to_string(&hashes).unwrap_or_else(|_| "[]".to_string());
-    let now = now_iso();
-    let enabled_at = sealed.map(|_| now.as_str());
-
-    db.transaction(|tx| {
-        let username: Option<String> = tx
-            .query_row(
-                "UPDATE principals
-                 SET totp_last_step = CASE WHEN ?1 IS NOT NULL AND totp_secret_enc = ?1 THEN totp_last_step ELSE NULL END,
-                     totp_secret_enc = ?1, totp_enabled_at = ?2, totp_recovery_hashes = ?3, updated_at = ?4
-                 WHERE id = ?5
-                 RETURNING username",
-                params![sealed, enabled_at, hashes_json, now, pid],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_db()?;
-        let uname = must_exist(username, "principal", id)?.to_ascii_lowercase();
-        tx.execute(
-            "DELETE FROM totp_enrollments WHERE principal_id = ?1",
-            params![pid],
-        )
-        .map_db()?;
-        revoke_all_sessions_for_principal_tx(tx, &pid)?;
-        revoke_all_api_tokens_for_principal_tx(tx, &pid)?;
-        if clear_lockout {
-            tx.execute(
-                "DELETE FROM login_failure_counters WHERE subject_kind = 'username' AND subject_value = ?1",
-                params![uname],
-            )
-            .map_db()?;
-            tx.execute(
-                "DELETE FROM lockouts WHERE lower(username) = ?1",
-                params![uname],
-            )
-            .map_db()?;
-        }
-        if let Some(entry) = audit {
-            append_audit_tx(tx, entry)?;
-        }
-        Ok(())
-    })
-}
-
 pub fn consume_totp_step(
     db: &Db,
     principal_id: &str,
@@ -970,26 +902,6 @@ pub fn record_login(db: &Db, id: &str) -> Result<()> {
             params![now, now, pid],
         )
         .map_db()?;
-        Ok(())
-    })
-}
-
-pub fn set_principal_force_password_change(db: &Db, id: &str, force: bool) -> Result<()> {
-    let pid = assert_id(id, "id")?;
-    let now = now_iso();
-    db.transaction(|tx| {
-        let updated: Option<String> = tx
-            .query_row(
-                "UPDATE principals SET force_password_change = ?1, updated_at = ?2 WHERE id = ?3 RETURNING id",
-                params![if force { 1i64 } else { 0i64 }, now, pid],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_db()?;
-        must_exist(updated, "principal", id)?;
-        if force {
-            revoke_all_sessions_for_principal_tx(tx, &pid)?;
-        }
         Ok(())
     })
 }

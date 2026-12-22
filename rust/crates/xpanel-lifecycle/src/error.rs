@@ -199,18 +199,6 @@ impl LifecycleError {
         }
     }
 
-    pub const fn is_completed(&self) -> bool {
-        matches!(self, Self::Completed { .. })
-    }
-
-    pub const fn is_attention(&self) -> bool {
-        matches!(self, Self::Attention { .. })
-    }
-
-    pub const fn is_lock_busy(&self) -> bool {
-        matches!(self, Self::LockBusy { .. })
-    }
-
     pub fn to_report(&self) -> StructuredErrorReport {
         let exit_code = self.exit_code();
         let outcome = self.outcome().to_string();
@@ -226,24 +214,6 @@ impl LifecycleError {
             message: self.to_string(),
             exit_code,
         }
-    }
-
-    pub fn to_json_value(&self) -> serde_json::Value {
-        serde_json::to_value(self.to_report()).unwrap_or_else(|_| {
-            serde_json::json!({
-                "status": "blocked",
-                "outcome": "blocked",
-                "code": "LIFECYCLE_ERROR",
-                "message": self.to_string(),
-                "exitCode": self.exit_code(),
-            })
-        })
-    }
-
-    pub fn to_json_line(&self) -> String {
-        let mut line = self.to_json_value().to_string();
-        line.push('\n');
-        line
     }
 }
 
@@ -286,19 +256,6 @@ impl ExitDisposition {
             Self::PreviousFailure => EXIT_PREVIOUS_FAILURE,
             Self::Attention => EXIT_ATTENTION,
             Self::BootstrapPending => EXIT_BOOTSTRAP_PENDING,
-        }
-    }
-
-    pub const fn from_exit_code(code: i32) -> Option<Self> {
-        match code {
-            EXIT_OK => Some(Self::Ok),
-            EXIT_USAGE => Some(Self::Usage),
-            EXIT_PREREQUISITE => Some(Self::Prerequisite),
-            EXIT_LOCK_BUSY => Some(Self::LockBusy),
-            EXIT_PREVIOUS_FAILURE => Some(Self::PreviousFailure),
-            EXIT_ATTENTION => Some(Self::Attention),
-            EXIT_BOOTSTRAP_PENDING => Some(Self::BootstrapPending),
-            _ => None,
         }
     }
 

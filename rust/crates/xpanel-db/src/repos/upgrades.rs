@@ -266,95 +266,6 @@ pub fn set_upgrade_phase(
     })
 }
 
-pub fn finish_upgrade(db: &Db, id: &str, outcome: &UpgradeOutcome) -> Result<UpgradeRecord> {
-    if !matches!(
-        outcome.status,
-        UpgradeStatus::Succeeded | UpgradeStatus::Failed | UpgradeStatus::RolledBack
-    ) {
-        return Err(fail_validation(
-            "status must be succeeded|failed|rolled_back",
-        ));
-    }
-    if outcome.status != UpgradeStatus::Succeeded
-        && outcome.error.as_deref().is_none_or(str::is_empty)
-    {
-        return Err(fail_validation(format!(
-            "{} needs an error",
-            outcome.status.as_str()
-        )));
-    }
-    if let Some(ref err) = outcome.error
-        && (err.chars().count() > 16_000 || err.contains('\0'))
-    {
-        return Err(fail_validation("invalid error text"));
-    }
-    if let Some(sv) = outcome.to_schema_version
-        && sv < 0
-    {
-        return Err(fail_validation("toSchemaVersion must be >= 0"));
-    }
-    let report_json = outcome
-        .health_report
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|e| fail_validation(format!("invalid healthReport: {e}")))?;
-
-    let uid = assert_id(id, "id")?;
-    let now = now_iso();
-
-    db.transaction(|tx| {
-        let current = must_exist(get_upgrade_tx(tx, &uid)?, "upgrade", id)?;
-        if current.status != UpgradeStatus::Pending && current.status != UpgradeStatus::Running {
-            return Err(fail_precondition(format!(
-                "upgrade is already {}",
-                current.status.as_str()
-            )));
-        }
-        let started_at = current.started_at.unwrap_or_else(|| now.clone());
-        let updated = tx
-            .query_row(
-                &format!(
-                    "UPDATE upgrades
-                     SET status = ?1, error = ?2, health_report = ?3, to_schema_version = ?4,
-                         started_at = ?5, finished_at = ?6
-                     WHERE id = ?7 AND status IN ('pending', 'running')
-                     RETURNING {UPGRADE_COLS}"
-                ),
-                params![
-                    outcome.status.as_str(),
-                    outcome.error,
-                    report_json,
-                    outcome.to_schema_version,
-                    started_at,
-                    now,
-                    current.id,
-                ],
-                from_row,
-            )
-            .optional()
-            .map_db()?;
-        match updated {
-            Some(row) => Ok(row),
-            None => {
-                let latest = must_exist(get_upgrade_tx(tx, &uid)?, "upgrade", id)?;
-                Err(fail_precondition(format!(
-                    "upgrade is already {}",
-                    latest.status.as_str()
-                )))
-            }
-        }
-    })
-}
-
-pub fn get_upgrade(db: &Db, id: &str) -> Result<Option<UpgradeRecord>> {
-    db.with_conn(|conn| get_upgrade_tx(conn, id))
-}
-
-pub fn in_flight_upgrade(db: &Db) -> Result<Option<UpgradeRecord>> {
-    db.with_conn(|conn| in_flight_upgrade_tx(conn))
-}
-
 pub fn list_upgrades(db: &Db, limit: Option<usize>) -> Result<Vec<UpgradeRecord>> {
     let lim = clamp_limit(limit, 50, 500)?;
     db.with_conn(|conn| {
@@ -370,8 +281,4 @@ pub fn list_upgrades(db: &Db, limit: Option<usize>) -> Result<Vec<UpgradeRecord>
         }
         Ok(out)
     })
-}
-
-pub fn latest_upgrade(db: &Db) -> Result<Option<UpgradeRecord>> {
-    Ok(list_upgrades(db, Some(1))?.into_iter().next())
 }

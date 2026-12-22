@@ -12,14 +12,3 @@ pub fn clamp_limit(n: Option<usize>, def: usize, max: usize) -> Result<usize> {
 pub fn must_exist<T>(opt: Option<T>, what: &str, id: &str) -> Result<T> {
     opt.ok_or_else(|| fail_not_found(what, id))
 }
-
-pub fn escape_like(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if c == '\\' || c == '%' || c == '_' {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}

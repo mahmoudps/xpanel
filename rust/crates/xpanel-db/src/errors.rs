@@ -151,10 +151,6 @@ pub fn fail_limit(message: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::LimitExceeded, message)
 }
 
-pub fn fail_forbidden(message: impl Into<String>) -> XpanelError {
-    XpanelError::new(ErrorCode::Forbidden, message)
-}
-
 pub fn fail_service_unavailable(message: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::ServiceUnavailable, message)
 }

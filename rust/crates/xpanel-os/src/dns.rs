@@ -4,23 +4,15 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::Result;
 
 use crate::RenderedFile;
-use crate::crypto::{base64url_encode_nopad, sha256};
-use crate::time_util::{
-    format_compact_utc_stamp, now_epoch_millis, parse_iso_millis, utc_ymd_from_epoch_secs,
-};
-use crate::types::{
-    AcmeChallengeType, Certificate, CertificateSource, HostAction, RecordInput, ZoneRecord,
-    ZoneRecordType,
-};
+use crate::time_util::utc_ymd_from_epoch_secs;
+use crate::types::{AcmeChallengeType, HostAction, RecordInput, ZoneRecord, ZoneRecordType};
 use crate::validate::{
-    assert_abs_path, assert_id, assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6,
-    has_ascii_control, invalid, is_dns_label, is_domain_name, normalize_dns_name,
-    normalize_hostname, preview_str, validation_err,
+    assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6, has_ascii_control, invalid,
+    is_dns_label, normalize_dns_name, normalize_hostname, validation_err,
 };
-use crate::web::{XP_ACME_DIR, cert_covers, cert_paths};
 
 pub const DEFAULT_TTL: u32 = 3600;
 pub const MAX_TTL: u32 = 604_800;
@@ -31,15 +23,6 @@ pub const ACME_DEFAULT_RENEW_BEFORE_DAYS: u32 = 30;
 
 fn is_ascii_hex_str(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn is_valid_url(s: &str) -> bool {
-    if !(s.starts_with("http://") || s.starts_with("https://")) {
-        return false;
-    }
-    let rest = s.split_once("://").map(|(_, r)| r).unwrap_or("");
-    let host = rest.split('/').next().unwrap_or("");
-    !host.is_empty() && !host.bytes().any(|b| b <= 0x20)
 }
 
 // =================================================================================================
@@ -751,26 +734,6 @@ pub fn serial_for(epoch_secs: i64, seq: u8) -> u32 {
     base + (seq.min(99) as u32)
 }
 
-pub fn bump_serial(current: u32, epoch_secs: i64) -> u32 {
-    let today_00 = serial_for(epoch_secs, 0);
-    if current < today_00 {
-        today_00
-    } else {
-        current.saturating_add(1)
-    }
-}
-
-pub fn with_serial(soa_content: &str, serial: u32) -> Result<String> {
-    let parts: Vec<&str> = soa_content.split_whitespace().collect();
-    if parts.len() != 7 {
-        return Err(invalid("SOA", soa_content, "expected 7 fields"));
-    }
-    Ok(format!(
-        "{} {} {} {} {} {} {}",
-        parts[0], parts[1], serial, parts[3], parts[4], parts[5], parts[6]
-    ))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DefaultZoneOptions {
@@ -953,17 +916,6 @@ pub struct PdnsRequest {
     pub body: Option<serde_json::Value>,
 }
 
-pub fn pdns_zone_path(zone: &str, server_id: &str) -> Result<String> {
-    let z = normalize_zone(zone)?;
-    let sid = if server_id.is_empty() {
-        "localhost"
-    } else {
-        server_id
-    };
-    assert_no_control("server_id", sid, 64)?;
-    Ok(format!("/api/v1/servers/{sid}/zones/{z}."))
-}
-
 pub fn pdns_content(r: &ZoneRecord) -> Result<String> {
     match r.record_type {
         ZoneRecordType::Txt => quote_txt(&r.content),
@@ -1006,234 +958,6 @@ pub fn pdns_rrsets(zone: &str, records: &[ZoneRecord]) -> Result<Vec<PdnsRrset>>
             changetype: PdnsChangeType::Replace,
             records: pdns_recs,
         });
-    }
-    Ok(out)
-}
-
-pub fn pdns_delete_rrset(zone: &str, name: &str, record_type: ZoneRecordType) -> Result<PdnsRrset> {
-    let fqdn = to_fqdn(name, zone)?;
-    Ok(PdnsRrset {
-        name: fqdn,
-        record_type,
-        ttl: 0,
-        changetype: PdnsChangeType::Delete,
-        records: Vec::new(),
-    })
-}
-
-pub fn pdns_diff(
-    zone: &str,
-    before: &[ZoneRecord],
-    after: &[ZoneRecord],
-) -> Result<Vec<PdnsRrset>> {
-    let before_sets = pdns_rrsets(zone, before)?;
-    let after_sets = pdns_rrsets(zone, after)?;
-    let mut before_map = BTreeMap::<(String, ZoneRecordType), PdnsRrset>::new();
-    for rr in before_sets {
-        before_map.insert((rr.name.clone(), rr.record_type), rr);
-    }
-    let mut after_map = BTreeMap::<(String, ZoneRecordType), PdnsRrset>::new();
-    for rr in after_sets {
-        after_map.insert((rr.name.clone(), rr.record_type), rr);
-    }
-    let mut changes = Vec::new();
-    for (k, rr) in &after_map {
-        if before_map.get(k) != Some(rr) {
-            changes.push(rr.clone());
-        }
-    }
-    for k in before_map.keys() {
-        if !after_map.contains_key(k) {
-            changes.push(PdnsRrset {
-                name: k.0.clone(),
-                record_type: k.1,
-                ttl: 0,
-                changetype: PdnsChangeType::Delete,
-                records: Vec::new(),
-            });
-        }
-    }
-    Ok(changes)
-}
-
-pub fn pdns_patch_zone(zone: &str, rrsets: Vec<PdnsRrset>, server_id: &str) -> Result<PdnsRequest> {
-    Ok(PdnsRequest {
-        method: "PATCH".to_string(),
-        path: pdns_zone_path(zone, server_id)?,
-        body: Some(serde_json::json!({ "rrsets": rrsets })),
-    })
-}
-
-pub fn pdns_create_zone(
-    zone: &str,
-    records: &[ZoneRecord],
-    kind: &str,
-    server_id: &str,
-) -> Result<PdnsRequest> {
-    let z = normalize_zone(zone)?;
-    let sid = if server_id.is_empty() {
-        "localhost"
-    } else {
-        server_id
-    };
-    let rrsets = pdns_rrsets(&z, records)?;
-    let body = PdnsZoneBody {
-        name: format!("{z}."),
-        kind: if kind.is_empty() {
-            "Native".to_string()
-        } else {
-            kind.to_string()
-        },
-        rrsets,
-    };
-    Ok(PdnsRequest {
-        method: "POST".to_string(),
-        path: format!("/api/v1/servers/{sid}/zones"),
-        body: Some(serde_json::to_value(body).map_err(|e| {
-            XpanelError::new(
-                ErrorCode::ServiceUnavailable,
-                format!("serialize pdns zone: {e}"),
-            )
-        })?),
-    })
-}
-
-pub fn pdns_delete_zone(zone: &str, server_id: &str) -> Result<PdnsRequest> {
-    Ok(PdnsRequest {
-        method: "DELETE".to_string(),
-        path: pdns_zone_path(zone, server_id)?,
-        body: None,
-    })
-}
-
-pub fn pdns_notify(zone: &str, server_id: &str) -> Result<PdnsRequest> {
-    Ok(PdnsRequest {
-        method: "PUT".to_string(),
-        path: format!("{}/notify", pdns_zone_path(zone, server_id)?),
-        body: None,
-    })
-}
-
-pub fn from_pdns_rrsets(zone: &str, rrsets: &[PdnsRrset]) -> Result<Vec<ZoneRecord>> {
-    let z = normalize_zone(zone)?;
-    let mut out = Vec::new();
-    for rr in rrsets {
-        let owner = normalize_owner(&rr.name, &z)?;
-        for rec in &rr.records {
-            if rec.disabled {
-                continue;
-            }
-            let (content, priority) = match rr.record_type {
-                ZoneRecordType::Txt => (parse_txt_presentation(&rec.content, "PDNS TXT")?, None),
-                ZoneRecordType::Mx => {
-                    let (p_s, host) = rec
-                        .content
-                        .trim()
-                        .split_once(char::is_whitespace)
-                        .ok_or_else(|| {
-                            invalid("PDNS MX", &rec.content, "expected \"prio host\"")
-                        })?;
-                    let prio: u16 = p_s
-                        .parse()
-                        .map_err(|_| invalid("PDNS MX priority", p_s, "invalid integer"))?;
-                    (host.trim().to_string(), Some(prio))
-                }
-                ZoneRecordType::Srv => {
-                    let (p_s, rest) = rec
-                        .content
-                        .trim()
-                        .split_once(char::is_whitespace)
-                        .ok_or_else(|| {
-                            invalid(
-                                "PDNS SRV",
-                                &rec.content,
-                                "expected \"prio weight port target\"",
-                            )
-                        })?;
-                    let prio: u16 = p_s
-                        .parse()
-                        .map_err(|_| invalid("PDNS SRV priority", p_s, "invalid integer"))?;
-                    (rest.trim().to_string(), Some(prio))
-                }
-                _ => (rec.content.clone(), None),
-            };
-            out.push(validate_record(&RecordInput {
-                zone: z.clone(),
-                name: owner.clone(),
-                record_type: rr.record_type.as_str().to_string(),
-                ttl: rr.ttl,
-                content,
-                priority,
-            })?);
-        }
-    }
-    Ok(out)
-}
-
-pub fn acme_challenge_fqdn(name: &str) -> Result<String> {
-    let clean = name.trim().trim_start_matches("*.").trim_end_matches('.');
-    let d = normalize_dns_name(clean, "ACME challenge name")?;
-    Ok(format!("_acme-challenge.{d}."))
-}
-
-pub fn acme_txt_change(zone: &str, name: &str, tokens: &[String], ttl: u32) -> Result<PdnsRrset> {
-    let z = normalize_zone(zone)?;
-    let fqdn = acme_challenge_fqdn(name)?;
-    let suffix = format!(".{z}.");
-    if fqdn != format!("{z}.") && !fqdn.ends_with(&suffix) {
-        return Err(invalid(
-            "ACME challenge name",
-            name,
-            &format!("does not fall under zone \"{z}\""),
-        ));
-    }
-    if tokens.is_empty() {
-        return Ok(PdnsRrset {
-            name: fqdn,
-            record_type: ZoneRecordType::Txt,
-            ttl: 0,
-            changetype: PdnsChangeType::Delete,
-            records: Vec::new(),
-        });
-    }
-    let valid_ttl = validate_ttl(ttl)?;
-    let mut records = Vec::with_capacity(tokens.len());
-    for tok in tokens {
-        assert_no_control("ACME TXT token", tok, 255)?;
-        records.push(PdnsRecord {
-            content: quote_txt(tok)?,
-            disabled: false,
-        });
-    }
-    Ok(PdnsRrset {
-        name: fqdn,
-        record_type: ZoneRecordType::Txt,
-        ttl: valid_ttl,
-        changetype: PdnsChangeType::Replace,
-        records,
-    })
-}
-
-pub fn dns01_changes(
-    zone: &str,
-    entries: &[(&str, Vec<String>)],
-    ttl: u32,
-) -> Result<Vec<PdnsRrset>> {
-    let mut grouped = BTreeMap::<String, Vec<String>>::new();
-    for (name, tokens) in entries {
-        let fqdn = acme_challenge_fqdn(name)?;
-        grouped
-            .entry(fqdn)
-            .or_default()
-            .extend(tokens.iter().cloned());
-    }
-    let mut out = Vec::with_capacity(grouped.len());
-    for (fqdn, tokens) in grouped {
-        let bare = fqdn
-            .strip_prefix("_acme-challenge.")
-            .unwrap_or(&fqdn)
-            .trim_end_matches('.');
-        out.push(acme_txt_change(zone, bare, &tokens, ttl)?);
     }
     Ok(out)
 }
@@ -1684,115 +1408,11 @@ pub struct CertPair {
     pub key: String,
 }
 
-pub fn cert_files(id: &str, fullchain: &str, key: &str) -> Result<Vec<RenderedFile>> {
-    assert_id(id, "certificate id")?;
-    if !fullchain.contains("-----BEGIN CERTIFICATE-----") {
-        return Err(invalid(
-            "certificate fullchain",
-            preview_str(fullchain).as_str(),
-            "missing PEM certificate header",
-        ));
-    }
-    if !key.contains("-----BEGIN ") || !key.contains(" PRIVATE KEY-----") {
-        return Err(invalid(
-            "certificate private key",
-            "[redacted]",
-            "missing PEM private key header",
-        ));
-    }
-    let paths = cert_paths(id)?;
-    let fc = if fullchain.ends_with('\n') {
-        fullchain.to_string()
-    } else {
-        format!("{fullchain}\n")
-    };
-    let ky = if key.ends_with('\n') {
-        key.to_string()
-    } else {
-        format!("{key}\n")
-    };
-    Ok(vec![
-        RenderedFile {
-            path: paths.0,
-            content: fc,
-            mode: 0o644,
-        },
-        RenderedFile {
-            path: paths.1,
-            content: ky,
-            mode: 0o600,
-        },
-    ])
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CertInstallPlan {
     pub files: Vec<RenderedFile>,
     pub actions: Vec<HostAction>,
-}
-
-pub fn cert_install(
-    id: &str,
-    fullchain: &str,
-    key: &str,
-    web_service: Option<&str>,
-) -> Result<CertInstallPlan> {
-    let files = cert_files(id, fullchain, key)?;
-    let paths = cert_paths(id)?;
-    let dir = std::path::Path::new(&paths.0)
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "/etc/xpanel/tls".to_string());
-    let mut actions = vec![HostAction::EnsureDir {
-        path: dir,
-        mode: 0o755,
-        owner: "root".to_string(),
-        group: "root".to_string(),
-    }];
-    if let Some(svc) = web_service {
-        actions.push(HostAction::Systemd {
-            verb: crate::types::SystemdVerb::Reload,
-            unit: svc.to_string(),
-        });
-    }
-    Ok(CertInstallPlan { files, actions })
-}
-
-pub fn certs_for_auto_renew(
-    certs: &[Certificate],
-    now_ms: Option<i64>,
-    renew_before_days: u32,
-) -> Vec<Certificate> {
-    let now = now_ms.unwrap_or_else(now_epoch_millis);
-    let threshold = now + (renew_before_days as i64) * 86_400_000;
-    certs
-        .iter()
-        .filter(|c| {
-            c.auto_renew
-                && c.source == CertificateSource::Acme
-                && parse_iso_millis(&c.not_after)
-                    .map(|exp| exp <= threshold)
-                    .unwrap_or(false)
-        })
-        .cloned()
-        .collect()
-}
-
-pub fn select_certificate(certs: &[Certificate], host: &str) -> Option<Certificate> {
-    let h = host.trim().to_ascii_lowercase();
-    let mut matching: Vec<&Certificate> = certs.iter().filter(|c| cert_covers(c, &h)).collect();
-    // Exact match first, then wildcard, then latest expiry.
-    matching.sort_by(|a, b| {
-        let a_exact = a.names.iter().any(|n| n.eq_ignore_ascii_case(&h));
-        let b_exact = b.names.iter().any(|n| n.eq_ignore_ascii_case(&h));
-        b_exact.cmp(&a_exact).then_with(|| {
-            let ta = parse_iso_millis(&a.not_after).unwrap_or(0);
-            let tb = parse_iso_millis(&b.not_after).unwrap_or(0);
-            tb.cmp(&ta)
-        })
-    });
-    matching.into_iter().next().cloned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1811,86 +1431,6 @@ pub struct AcmeOrderPlan {
     pub directory_url: String,
     pub email: String,
     pub key_type: String,
-}
-
-pub fn plan_acme_order(
-    names: &[String],
-    challenge: AcmeChallengeType,
-    account: &AcmeAccountInput,
-) -> Result<AcmeOrderPlan> {
-    if names.is_empty() {
-        return Err(validation_err("ACME order requires at least one name"));
-    }
-    let mut clean = Vec::with_capacity(names.len());
-    let mut has_wildcard = false;
-    for raw in names {
-        let n = raw.trim().to_ascii_lowercase();
-        if let Some(rest) = n.strip_prefix("*.") {
-            has_wildcard = true;
-            if !is_domain_name(rest) {
-                return Err(invalid("ACME wildcard name", raw, "invalid domain name"));
-            }
-            clean.push(format!("*.{rest}"));
-        } else {
-            let d = normalize_dns_name(&n, "ACME domain")?;
-            clean.push(d);
-        }
-    }
-    if has_wildcard && challenge != AcmeChallengeType::Dns01 {
-        return Err(validation_err(
-            "wildcard certificates require dns-01 ACME challenge",
-        ));
-    }
-    let dir = account
-        .directory_url
-        .as_deref()
-        .unwrap_or("https://acme-v02.api.letsencrypt.org/directory");
-    if !is_valid_url(dir) {
-        return Err(invalid("ACME directory URL", dir, "must be http(s) URL"));
-    }
-    assert_no_control("ACME account email", &account.email, 254)?;
-    if !account.email.contains('@') {
-        return Err(invalid("ACME email", &account.email, "must contain '@'"));
-    }
-    Ok(AcmeOrderPlan {
-        names: clean,
-        challenge,
-        directory_url: dir.to_string(),
-        email: account.email.trim().to_string(),
-        key_type: "ecdsa-p256".to_string(),
-    })
-}
-
-pub fn http01_file(
-    token: &str,
-    key_authorization: &str,
-    acme_dir: Option<&str>,
-) -> Result<RenderedFile> {
-    if token.is_empty()
-        || token.len() > 128
-        || !token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(invalid(
-            "ACME token",
-            token,
-            "must be base64url token characters [A-Za-z0-9_-]",
-        ));
-    }
-    assert_no_control("ACME keyAuthorization", key_authorization, 512)?;
-    let base = assert_abs_path("acme_dir", acme_dir.unwrap_or(XP_ACME_DIR))?;
-    Ok(RenderedFile {
-        path: format!("{base}/.well-known/acme-challenge/{token}"),
-        content: key_authorization.to_string(),
-        mode: 0o644,
-    })
-}
-
-pub fn dns01_value(key_authorization: &str) -> Result<String> {
-    assert_no_control("ACME keyAuthorization", key_authorization, 512)?;
-    let digest = sha256(key_authorization.as_bytes());
-    Ok(base64url_encode_nopad(&digest))
 }
 
 // =================================================================================================
@@ -1922,136 +1462,6 @@ pub struct ZoneTemplateOptions {
     pub tenant_mx_prefix: Option<String>,
 }
 
-pub fn render_zone_from_template(opts: &ZoneTemplateOptions) -> Result<Vec<ZoneRecord>> {
-    let zone = normalize_zone(&opts.zone)?;
-    let ipv4 = canonical_ipv4(&opts.ipv4, "ipv4")?;
-    let mut base = default_zone_records(&DefaultZoneOptions {
-        zone: zone.clone(),
-        ipv4: ipv4.clone(),
-        ipv6: opts.ipv6.clone(),
-        nameservers: opts.nameservers.clone(),
-        hostmaster: opts.hostmaster.clone(),
-        serial: None,
-        mx_host: None,
-        with_mail: matches!(opts.template, ZoneTemplateKind::StandardWebMail),
-        spf_extra: None,
-    })?;
-
-    match opts.template {
-        ZoneTemplateKind::StandardWebMail | ZoneTemplateKind::ParkRedirect => {}
-        ZoneTemplateKind::GoogleWorkspace => {
-            let mut inputs: Vec<RecordInput> = base
-                .into_iter()
-                .map(|r| RecordInput {
-                    zone: r.zone,
-                    name: r.name,
-                    record_type: r.record_type.as_str().to_string(),
-                    ttl: r.ttl,
-                    content: r.content,
-                    priority: r.priority,
-                })
-                .collect();
-            for (prio, host) in [
-                (1u16, "aspmx.l.google.com."),
-                (5, "alt1.aspmx.l.google.com."),
-                (5, "alt2.aspmx.l.google.com."),
-                (10, "alt3.aspmx.l.google.com."),
-                (10, "alt4.aspmx.l.google.com."),
-            ] {
-                inputs.push(RecordInput {
-                    zone: zone.clone(),
-                    name: "@".to_string(),
-                    record_type: "MX".to_string(),
-                    ttl: DEFAULT_TTL,
-                    content: host.to_string(),
-                    priority: Some(prio),
-                });
-            }
-            inputs.push(RecordInput {
-                zone: zone.clone(),
-                name: "@".to_string(),
-                record_type: "TXT".to_string(),
-                ttl: DEFAULT_TTL,
-                content: "v=spf1 include:_spf.google.com ~all".to_string(),
-                priority: None,
-            });
-            if let Some(tok) = &opts.verification_token {
-                assert_no_control("verification_token", tok, 255)?;
-                inputs.push(RecordInput {
-                    zone: zone.clone(),
-                    name: "@".to_string(),
-                    record_type: "TXT".to_string(),
-                    ttl: DEFAULT_TTL,
-                    content: format!("google-site-verification={tok}"),
-                    priority: None,
-                });
-            }
-            base = validate_zone(&inputs)?;
-        }
-        ZoneTemplateKind::Microsoft365 => {
-            let mut inputs: Vec<RecordInput> = base
-                .into_iter()
-                .map(|r| RecordInput {
-                    zone: r.zone,
-                    name: r.name,
-                    record_type: r.record_type.as_str().to_string(),
-                    ttl: r.ttl,
-                    content: r.content,
-                    priority: r.priority,
-                })
-                .collect();
-            let prefix = opts
-                .tenant_mx_prefix
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(zone.as_str());
-            let clean_prefix = prefix.replace('.', "-");
-            if !is_dns_label(&clean_prefix) {
-                return Err(invalid("tenantMxPrefix", prefix, "invalid DNS label"));
-            }
-            inputs.push(RecordInput {
-                zone: zone.clone(),
-                name: "@".to_string(),
-                record_type: "MX".to_string(),
-                ttl: DEFAULT_TTL,
-                content: format!("{clean_prefix}.mail.protection.outlook.com."),
-                priority: Some(0),
-            });
-            inputs.push(RecordInput {
-                zone: zone.clone(),
-                name: "autodiscover".to_string(),
-                record_type: "CNAME".to_string(),
-                ttl: DEFAULT_TTL,
-                content: "autodiscover.outlook.com.".to_string(),
-                priority: None,
-            });
-            inputs.push(RecordInput {
-                zone: zone.clone(),
-                name: "@".to_string(),
-                record_type: "TXT".to_string(),
-                ttl: DEFAULT_TTL,
-                content: "v=spf1 include:spf.protection.outlook.com -all".to_string(),
-                priority: None,
-            });
-            if let Some(tok) = &opts.verification_token {
-                assert_no_control("verification_token", tok, 255)?;
-                inputs.push(RecordInput {
-                    zone: zone.clone(),
-                    name: "@".to_string(),
-                    record_type: "TXT".to_string(),
-                    ttl: DEFAULT_TTL,
-                    content: format!("MS={tok}"),
-                    priority: None,
-                });
-            }
-            base = validate_zone(&inputs)?;
-        }
-    }
-
-    Ok(base)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchDkimSpfDmarcZoneInput {
@@ -2070,89 +1480,6 @@ pub struct BatchDkimSpfDmarcResult {
     pub zone: String,
     pub rrsets: Vec<PdnsRrset>,
     pub request: PdnsRequest,
-}
-
-pub fn provision_batch_dkim_spf_dmarc(
-    zones: &[BatchDkimSpfDmarcZoneInput],
-    server_id: &str,
-) -> Result<Vec<BatchDkimSpfDmarcResult>> {
-    let mut out = Vec::with_capacity(zones.len());
-    for entry in zones {
-        let z = normalize_zone(&entry.zone)?;
-        if !is_dns_label(&entry.dkim_selector) {
-            return Err(invalid(
-                "DKIM selector",
-                &entry.dkim_selector,
-                "invalid DNS label",
-            ));
-        }
-        assert_no_control("DKIM public key", &entry.dkim_public_key_b64, 2048)?;
-        let spf = entry.spf_policy.as_deref().unwrap_or("v=spf1 mx a ~all");
-        let dmarc = entry.dmarc_policy.as_deref().unwrap_or("v=DMARC1; p=none");
-
-        let recs = vec![
-            validate_record(&RecordInput {
-                zone: z.clone(),
-                name: format!("{}._domainkey", entry.dkim_selector),
-                record_type: "TXT".to_string(),
-                ttl: DEFAULT_TTL,
-                content: format!("v=DKIM1; k=rsa; p={}", entry.dkim_public_key_b64.trim()),
-                priority: None,
-            })?,
-            validate_record(&RecordInput {
-                zone: z.clone(),
-                name: "@".to_string(),
-                record_type: "TXT".to_string(),
-                ttl: DEFAULT_TTL,
-                content: spf.to_string(),
-                priority: None,
-            })?,
-            validate_record(&RecordInput {
-                zone: z.clone(),
-                name: "_dmarc".to_string(),
-                record_type: "TXT".to_string(),
-                ttl: DEFAULT_TTL,
-                content: dmarc.to_string(),
-                priority: None,
-            })?,
-        ];
-        let rrsets = pdns_rrsets(&z, &recs)?;
-        let request = pdns_patch_zone(&z, rrsets.clone(), server_id)?;
-        out.push(BatchDkimSpfDmarcResult {
-            zone: z,
-            rrsets,
-            request,
-        });
-    }
-    Ok(out)
-}
-
-pub fn find_orphan_dns_zones(
-    server_zones: &[String],
-    panel_domains: &[String],
-) -> Result<Vec<String>> {
-    let mut known = BTreeSet::new();
-    for d in panel_domains {
-        known.insert(normalize_zone(d)?);
-    }
-    let mut orphans = Vec::new();
-    for z in server_zones {
-        let norm = normalize_zone(z)?;
-        if !known.contains(&norm) {
-            orphans.push(norm);
-        }
-    }
-    orphans.sort();
-    orphans.dedup();
-    Ok(orphans)
-}
-
-pub fn hex_fingerprint_is_valid(s: &str) -> bool {
-    is_ascii_hex_str(s)
-}
-
-pub fn stamp_serial_utc(epoch_secs: i64) -> String {
-    format_compact_utc_stamp(epoch_secs)
 }
 
 #[cfg(test)]

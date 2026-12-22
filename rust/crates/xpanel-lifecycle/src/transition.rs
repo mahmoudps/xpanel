@@ -140,17 +140,11 @@ impl LifecyclePaths {
     pub fn coordinator_path(&self) -> PathBuf {
         self.lifecycle_root.join("coordinator.json")
     }
-    pub fn dependencies_path(&self) -> PathBuf {
-        self.lifecycle_root.join("install-dependencies.json")
-    }
     pub fn launcher_key_path(&self) -> PathBuf {
         self.etc_dir.join("lifecycle-launcher.key")
     }
     pub fn launcher_pub_path(&self) -> PathBuf {
         self.etc_dir.join("lifecycle-launcher.pub")
-    }
-    pub fn release_trust_path(&self) -> PathBuf {
-        self.etc_dir.join("release-trust.json")
     }
     pub fn release_hmac_key_path(&self) -> PathBuf {
         self.etc_dir.join("release-hmac.key")
@@ -1494,29 +1488,6 @@ pub fn write_managed_units(
     panel_entries.push(capture_owned_entry(&timer_link)?);
 
     Ok((panel_entries, coord_entries))
-}
-
-/// Remove obsolete Node runtime & N-API addon artifacts from `/opt/xpanel/bin/`.
-pub fn remove_node_runtime_artifacts(paths: &LifecyclePaths) -> Result<Vec<String>> {
-    let mut removed = Vec::new();
-    for name in [
-        "node",
-        "node.sha256",
-        "xpanel-peer-identity.node",
-        "xpanel-peer-identity.node.sha256",
-    ] {
-        let p = paths.bin_dir().join(name);
-        match fs::symlink_metadata(&p) {
-            Ok(_) => {
-                fs::remove_file(&p)
-                    .map_err(|e| LifecycleError::io(format!("remove {}", p.display()), e))?;
-                removed.push(p.to_string_lossy().to_string());
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(LifecycleError::io(format!("stat {}", p.display()), e)),
-        }
-    }
-    Ok(removed)
 }
 
 /// Emit `xpanel_os::install_configuration` files/actions cleanly for `install.sh` (zero Node).

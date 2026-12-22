@@ -143,7 +143,7 @@ async fn both_protocol_eras_are_answered() {
         .handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "2024-11-05" } }))
         .await
         .unwrap();
-    assert_eq!(old["result"]["protocolVersion"], LEGACY_VERSIONS[0]);
+    assert_eq!(old["result"]["protocolVersion"], PRIOR_PROTOCOL_VERSIONS[0]);
     assert!(
         s.handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
             .await

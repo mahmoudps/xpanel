@@ -589,8 +589,3 @@ pub fn run_stdio_session() -> (HelperResponseEnvelope, u64) {
     };
     (envelope, hold_open_ms)
 }
-
-/// Entrypoint invoked by `main.rs` reading JSON from stdin and returning `HelperResponseEnvelope`.
-pub fn run_from_stdio() -> Result<HelperResponseEnvelope> {
-    Ok(run_stdio_session().0)
-}

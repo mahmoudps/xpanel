@@ -241,11 +241,6 @@ impl ApiError {
         }
         err
     }
-
-    pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        self.extra_headers.push((name, value));
-        self
-    }
 }
 
 impl From<XpanelError> for ApiError {
