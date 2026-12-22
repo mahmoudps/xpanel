@@ -50,13 +50,13 @@
     "selectHostedAccountScanUsing": "Select a hosted account to scan using the configured directory scope.",
     "targetAccount": "Target account",
     "infectedFileFindings": "Infected file findings",
-    "quarantine": "Quarantine"
+    "quarantine": "Quarantine",
+    "lastScansShown": "The last 10 scans"
   },
   "common": {
     "saveFailed": "Save failed",
     "account": "Account",
     "result": "Result",
-    "actions": "Actions",
     "unverified": "Unverified",
     "confirmConnectivity": "Confirm connectivity",
     "saveRefused": "Save refused",
@@ -595,7 +595,6 @@
     "source": "Source",
     "any": "Any",
     "action": "Action",
-    "controls": "Controls",
     "moveRuleUp": "Move rule up",
     "moveRuleDown": "Move rule down",
     "deleteRule": "Delete rule",
@@ -899,7 +898,6 @@
     "review": "Review",
     "actionNeeded": "Action needed",
     "informational": "Informational",
-    "remediation": "Remediation",
     "open": "Open",
     "okProtectedAttentionAttention": "{ok} protected · {attention} attention",
     "searchSecurityChecks": "Search security checks...",
@@ -1058,7 +1056,8 @@
     "opensshPublicKey": "OpenSSH public key",
     "startsSshed25519Sshrsa": "Paste the whole public key on one line. It starts with ssh-ed25519, ssh-rsa or ecdsa-sha2.",
     "removeRootSshKey": "Remove root SSH key",
-    "whoeverUsesKeyNoLonger": "Whoever uses this key can no longer sign in as root. Keep another working key. This cannot be undone, but you can add the key again."
+    "whoeverUsesKeyNoLonger": "Whoever uses this key can no longer sign in as root. Keep another working key. This cannot be undone, but you can add the key again.",
+    "newestAttemptsShown": "The newest 200 of the last 24 hours"
   },
   "firewallDraft": {
     "rulesWaitingReview": "Rules waiting for review",

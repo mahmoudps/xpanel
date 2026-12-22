@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  CutNotice,
   DataTable,
   Dialog,
   Field,
@@ -18,6 +19,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -254,28 +256,26 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
             <span className="text-muted">—</span>
           ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={saving || stale}
-              leadingIcon={<ShieldOff className="size-3.5" aria-hidden="true" />}
-              onClick={() => void handleUnban(row.address, row.jail)}
-            >
-              {t('xwhmSecurity.common.unban')}
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [t, formatTs, saving, stale, handleUnban],
+    [t, formatTs],
   )
+
+  const bannedActions: readonly RowAction<SshAutobanEntry>[] = [
+    {
+      id: 'unban',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={saving || stale}
+          leadingIcon={<ShieldOff className="size-3.5" aria-hidden="true" />}
+          onClick={() => void handleUnban(row.address, row.jail)}
+        >
+          {t('xwhmSecurity.common.unban')}
+        </Button>
+      ),
+    },
+  ]
 
   const jailColumns = useMemo<DataTableColumn<Fail2banJailView>[]>(
     () => [
@@ -373,7 +373,11 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
               <DataTable
                 rows={bannedRows}
                 columns={bannedColumns}
+                rowActions={bannedActions}
                 getRowId={(row) => `${row.jail}-${row.address}`}
+                toolbarExtra={!complete && bannedRows.length > 0 && (
+                  <StatusBadge tone="warn" label={t('xwhmSecurity.intrusionDetection.banListIncomplete')} />
+                )}
                 getRowLabel={(row) => row.address}
                 searchPlaceholder={t('xwhmSecurity.intrusionDetection.searchBannedIpsJails')}
                 searchMatcher={(row, q) =>
@@ -399,6 +403,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                   rows={intrusion.jails}
                   columns={jailColumns}
                   getRowId={(row) => row.name}
+                  toolbarExtra={intrusion.jailsTruncated && <CutNotice shown={intrusion.jails.length} />}
                   getRowLabel={(row) => row.name}
                   searchPlaceholder={t('xwhmSecurity.intrusionDetection.searchJails')}
                   searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
@@ -423,54 +428,52 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                   subtitle={t('xwhmSecurity.intrusionDetection.automaticallyBlockAddressesExceedingFailed')}
                 />
                 <CardBody>
-                  <div className="ds-form max-w-xl">
-                    <LiveFormNotice form={policyForm} />
+                  <LiveFormNotice form={policyForm} className="mb-4" />
+                  <div className="grid items-end gap-4 sm:grid-cols-2 @min-[50rem]/page:grid-cols-4">
                     <Switch
                       checked={enabled}
                       onCheckedChange={setEnabled}
                       label={t('xwhmSecurity.intrusionDetection.enableSshAutoban')}
                     />
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <Field label={t('xwhmSecurity.intrusionDetection.failureThreshold')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            type="number"
-                            min={1}
-                            max={500}
-                            value={failures}
-                            onChange={(e) => setFailures(e.target.value)}
-                            technicalLtr
-                          />
-                        )}
-                      </Field>
-                      <Field label={t('xwhmSecurity.intrusionDetection.detectionWindowMin')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            type="number"
-                            min={1}
-                            max={1440}
-                            value={windowMin}
-                            onChange={(e) => setWindowMin(e.target.value)}
-                            technicalLtr
-                          />
-                        )}
-                      </Field>
-                      <Field label={t('xwhmSecurity.intrusionDetection.banDurationMin')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            type="number"
-                            min={1}
-                            max={10080}
-                            value={banMin}
-                            onChange={(e) => setBanMin(e.target.value)}
-                            technicalLtr
-                          />
-                        )}
-                      </Field>
-                    </div>
+                    <Field label={t('xwhmSecurity.intrusionDetection.failureThreshold')}>
+                      {({ id }) => (
+                        <Input
+                          id={id}
+                          type="number"
+                          min={1}
+                          max={500}
+                          value={failures}
+                          onChange={(e) => setFailures(e.target.value)}
+                          technicalLtr
+                        />
+                      )}
+                    </Field>
+                    <Field label={t('xwhmSecurity.intrusionDetection.detectionWindowMin')}>
+                      {({ id }) => (
+                        <Input
+                          id={id}
+                          type="number"
+                          min={1}
+                          max={1440}
+                          value={windowMin}
+                          onChange={(e) => setWindowMin(e.target.value)}
+                          technicalLtr
+                        />
+                      )}
+                    </Field>
+                    <Field label={t('xwhmSecurity.intrusionDetection.banDurationMin')}>
+                      {({ id }) => (
+                        <Input
+                          id={id}
+                          type="number"
+                          min={1}
+                          max={10080}
+                          value={banMin}
+                          onChange={(e) => setBanMin(e.target.value)}
+                          technicalLtr
+                        />
+                      )}
+                    </Field>
                   </div>
                 </CardBody>
                 <CardFooter>

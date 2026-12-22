@@ -498,11 +498,6 @@ const UNCONVERTED = {
     /whm/software/runtimes /whm/software/catalog /whm/software/site-software /whm/software/modules
     /whm/software/addon-services /whm/software/containers /whm/software/containers/engine /whm/software/updates
     /whm/software/deployments /whm/software/application-projects /whm/software/composer`,
-  'xwhm/security': `/whm/services /whm/services/web /whm/services/health /whm/services/ftp /whm/services/dns
-    /whm/services/certificates /whm/services/ftp-log-analysis /whm/services/default-index /whm/services/nginx-proxy
-    /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf
-    /whm/security/isolation /whm/security/antivirus /whm/security/ssh /whm/security/panel-access
-    /whm/security/sign-in`,
   'xwhm/server': `/whm/backups /whm/backups/destinations /whm/backups/restore /whm/backups/files /whm/transfers
     /whm/transfers/convert-addon /whm/transfers/server /whm/server/terminal /whm/server/file-sharing
     /whm/server/setup /whm/server/networking /whm/server/ips /whm/server/trusted-proxies /whm/server/cron

@@ -103,6 +103,16 @@ export function SecurityPageShell({
   )
 }
 
+/** A form and the short status that belongs to it: beside the form and in sight while it scrolls, under it where the page is narrow. */
+export function WithStatus({ status, children }: { readonly status: ReactNode; readonly children: ReactNode }) {
+  return (
+    <div className={status ? 'grid items-start gap-6 @min-[56rem]/page:grid-cols-[minmax(0,1fr)_20rem]' : undefined}>
+      {children}
+      {status && <div className="min-w-0 @min-[56rem]/page:sticky @min-[56rem]/page:top-20">{status}</div>}
+    </div>
+  )
+}
+
 export interface FactItem {
   readonly id: string
   readonly label: string
@@ -111,28 +121,13 @@ export interface FactItem {
   readonly badge?: { readonly tone: StatusTone; readonly label: string }
 }
 
-export function FactGrid({
-  items,
-  columns = 3,
-  className = '',
-}: {
-  readonly items: readonly FactItem[]
-  readonly columns?: 2 | 3 | 4
-  readonly className?: string
-}) {
-  const colClass =
-    columns === 4
-      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
-      : columns === 2
-        ? 'grid-cols-1 sm:grid-cols-2'
-        : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-
+export function FactGrid({ items }: { readonly items: readonly FactItem[] }) {
   return (
-    <dl className={`grid ${colClass} gap-4 ${className}`.trim()}>
+    <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
       {items.map((item) => (
         <div key={item.id} className="flex flex-col gap-2 min-w-0 rounded-control border border-line bg-subtle px-4 py-3">
           <dt className="text-[12px] leading-[18px] font-semibold text-muted">{item.label}</dt>
-          <dd className="flex flex-wrap items-center gap-2 text-[14px] leading-[22px] font-medium text-text min-w-0 break-words">
+          <dd className="flex min-h-7 flex-wrap items-center gap-2 text-[14px] leading-[22px] font-medium text-text min-w-0 break-words">
             {item.technical && typeof item.value === 'string' ? (
               <span className="font-mono">
                 <Bdi>{item.value}</Bdi>
@@ -199,6 +194,23 @@ export function HostNoticeCard({
   )
 }
 
+/** An amber band for a change that comes back by itself unless it is confirmed in time. */
+export function ConfirmationBand({ title, action, children }: {
+  readonly title: string
+  readonly action?: ReactNode
+  readonly children: ReactNode
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-4 rounded-card border border-warn-line bg-warn-soft p-4">
+      <div className="min-w-0 grow basis-64 space-y-2 text-[14px]" role="status">
+        <p className="font-semibold text-text">{title}</p>
+        {children}
+      </div>
+      {action}
+    </div>
+  )
+}
+
 export function ListTextareaField({
   label,
   value,
@@ -226,6 +238,8 @@ export function ListTextareaField({
         <textarea
           id={id}
           rows={rows}
+          // One entry per line: a long one scrolls instead of breaking inside a path.
+          wrap="off"
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}

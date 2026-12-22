@@ -11,6 +11,7 @@ import {
   StatusBadge,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -202,27 +203,25 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
         mobileRole: 'metric',
         cell: (row) => <StatusBadge tone="neutral" label={stateLabel(locale, row.siteType)} />,
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<FileCode2 className="size-3.5" aria-hidden="true" />}
-              onClick={() => void openDomain(row.name)}
-            >
-              {t('xwhmSecurity.defaultIndex.configure')}
-            </Button>
-          </div>
-        ),
-      },
     ],
     [locale, t],
   )
+
+  const rowActions: readonly RowAction<DefaultIndexDomainRow>[] = [
+    {
+      id: 'configure',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<FileCode2 className="size-3.5" aria-hidden="true" />}
+          onClick={() => void openDomain(row.name)}
+        >
+          {t('xwhmSecurity.defaultIndex.configure')}
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <SecurityPageShell
@@ -239,6 +238,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
       <DataTable
         rows={domains}
         columns={columns}
+        rowActions={rowActions}
         getRowId={(row) => row.name}
         getRowLabel={(row) => row.name}
         searchPlaceholder={t('xwhmSecurity.common.searchDomains')}

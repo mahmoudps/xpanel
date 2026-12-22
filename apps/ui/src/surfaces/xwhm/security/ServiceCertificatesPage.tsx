@@ -387,10 +387,12 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
                   actions={webdiskTls && <StatusBadge {...tlsStatus(webdiskTls)} />}
                 />
                 <CardBody>
-                  <div className="ds-form max-w-xl">
+                  <div className="ds-form">
                     <LiveFormNotice form={tlsForm} />
-                    <Switch checked={tls12} onCheckedChange={setTls12} label="TLSv1.2" />
-                    <Switch checked={tls13} onCheckedChange={setTls13} label="TLSv1.3" />
+                    <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+                      <Switch checked={tls12} onCheckedChange={setTls12} label="TLSv1.2" />
+                      <Switch checked={tls13} onCheckedChange={setTls13} label="TLSv1.3" />
+                    </div>
                     <Field label={t('xwhmSecurity.serviceCertificates.opensslCipherList')}>
                       {({ id }) => (
                         <Input

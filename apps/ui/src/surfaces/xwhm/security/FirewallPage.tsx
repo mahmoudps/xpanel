@@ -23,6 +23,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -35,7 +36,7 @@ import { describeApiError, useSecurityText } from './i18n.ts'
 import { FirewallImportDialog, StagedRulesCard, type StagedRules } from './FirewallDraft.tsx'
 import { NEW_LIST, type PrefixList } from './prefix-lists.ts'
 import { PrefixListForm, SavedPrefixLists } from './PrefixLists.tsx'
-import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
+import { ConfirmationBand, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import { readFirewall, type FirewallObservation, type WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
@@ -333,50 +334,56 @@ export function FirewallPage(props: WorkspacePageProps) {
           return <StatusBadge tone={tone} label={label} />
         },
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.firewall.controls'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => {
-          const isSystem = row.id.startsWith('default-')
-          const position = fw?.rules.findIndex((rule) => rule.id === row.id) ?? -1
-          return (
-            <div className="flex justify-end">
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={rulesLocked || position <= 0}
-                aria-label={t('xwhmSecurity.firewall.moveRuleUp')}
-                onClick={() => void handleMoveRule(row, position - 1)}
-              >
-                <ArrowUp className="size-4" aria-hidden="true" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={rulesLocked || position >= fw.rules.length - 1}
-                aria-label={t('xwhmSecurity.firewall.moveRuleDown')}
-                onClick={() => void handleMoveRule(row, position + 1)}
-              >
-                <ArrowDown className="size-4" aria-hidden="true" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={isSystem || rulesLocked}
-                aria-label={t('xwhmSecurity.firewall.deleteRule')}
-                onClick={() => setDeleteTarget(row)}
-              >
-                <Trash2 className={`size-4 ${isSystem ? 'text-muted' : 'text-bad'}`} aria-hidden="true" />
-              </Button>
-            </div>
-          )
-        },
-      },
     ],
-    [t, rulesLocked, fw],
+    [t],
   )
+
+  const placeOf = (row: FirewallRule) => fw?.rules.indexOf(row) ?? -1
+  const isSystem = (row: FirewallRule) => row.id.startsWith('default-')
+  const ruleActions: readonly RowAction<FirewallRule>[] = [
+    {
+      id: 'up',
+      action: (row) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={rulesLocked || placeOf(row) <= 0}
+          aria-label={t('xwhmSecurity.firewall.moveRuleUp')}
+          onClick={() => void handleMoveRule(row, placeOf(row) - 1)}
+        >
+          <ArrowUp className="size-4" aria-hidden="true" />
+        </Button>
+      ),
+    },
+    {
+      id: 'down',
+      action: (row) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={rulesLocked || placeOf(row) >= fw.rules.length - 1}
+          aria-label={t('xwhmSecurity.firewall.moveRuleDown')}
+          onClick={() => void handleMoveRule(row, placeOf(row) + 1)}
+        >
+          <ArrowDown className="size-4" aria-hidden="true" />
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: (row) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={isSystem(row) || rulesLocked}
+          aria-label={t('xwhmSecurity.firewall.deleteRule')}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className={`size-4 ${isSystem(row) ? 'text-muted' : 'text-bad'}`} aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const banColumns = useMemo<DataTableColumn<FirewallBanEntry>[]>(
     () => [
@@ -403,28 +410,26 @@ export function FirewallPage(props: WorkspacePageProps) {
             <span className="text-muted">{t('xwhmSecurity.firewall.permanent')}</span>
           ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={saving}
-              leadingIcon={<ShieldOff className="size-3.5" aria-hidden="true" />}
-              onClick={() => void handleUnban([row.address])}
-            >
-              {t('xwhmSecurity.common.unban')}
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [t, formatDur, saving],
+    [t, formatDur],
   )
+
+  const banActions: readonly RowAction<FirewallBanEntry>[] = [
+    {
+      id: 'unban',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={saving}
+          leadingIcon={<ShieldOff className="size-3.5" aria-hidden="true" />}
+          onClick={() => void handleUnban([row.address])}
+        >
+          {t('xwhmSecurity.common.unban')}
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <SecurityPageShell
@@ -472,24 +477,9 @@ export function FirewallPage(props: WorkspacePageProps) {
       ]}
     >
       {pending && !stale && (
-        <div className="rounded-card border border-warn-line bg-warn-soft p-4 flex flex-wrap items-center gap-4">
-          <div className="min-w-0 grow basis-64 flex flex-col gap-2" role="status">
-            <span className="text-[14px] font-semibold text-text">
-              {t('xwhmSecurity.firewall.firewallConfirmationRequired')}
-            </span>
-            <span className="text-[13px] text-text-2" data-ds-ts="true">
-              {t('xwhmSecurity.firewall.automaticRollbackUnlessConfirmed')}{' '}
-              <Bdi>{formatDeadline(pending.deadline)}</Bdi>
-            </span>
-            {pending.kind === 'rules' && (
-              <span className="text-sm">
-                {canConfirm
-                  ? t('xwhmSecurity.firewall.checkConnectivityConfirmManuallySame')
-                  : notice}
-              </span>
-            )}
-          </div>
-          {pending.kind === 'flood' ? (
+        <ConfirmationBand
+          title={t('xwhmSecurity.firewall.firewallConfirmationRequired')}
+          action={pending.kind === 'flood' ? (
             <a className="ds-btn ds-btn--primary" href="/whm/security/flood">
               {t('xwhmSecurity.firewall.reviewFloodLimits')}
             </a>
@@ -504,7 +494,14 @@ export function FirewallPage(props: WorkspacePageProps) {
               {t('xwhmSecurity.common.confirmConnectivity')}
             </Button>
           )}
-        </div>
+        >
+          <p data-ds-ts="true">
+            {t('xwhmSecurity.firewall.automaticRollbackUnlessConfirmed')} <Bdi>{formatDeadline(pending.deadline)}</Bdi>
+          </p>
+          {pending.kind === 'rules' && (
+            <p>{canConfirm ? t('xwhmSecurity.firewall.checkConnectivityConfirmManuallySame') : notice}</p>
+          )}
+        </ConfirmationBand>
       )}
 
       {fw?.staged && !stale && (
@@ -530,6 +527,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                   </a>
                 }
                 columns={ruleColumns}
+                rowActions={ruleActions}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => `${row.kind} ${row.port ?? row.source ?? row.id}`}
                 searchPlaceholder={t('xwhmSecurity.firewall.searchPortsCidrsComments')}
@@ -552,6 +550,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={bans.bans}
                   columns={banColumns}
+                  rowActions={banActions}
                   getRowId={(row) => row.address}
                   getRowLabel={(row) => row.address}
                   selectable

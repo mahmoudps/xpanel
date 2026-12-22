@@ -7,11 +7,13 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Columns,
   Combobox,
   DataTable,
   Field,
   Input,
   LiveFormNotice,
+  ScrollRegion,
   Select,
   StatusBadge,
   Switch,
@@ -126,9 +128,12 @@ function JailExceptions({
   const { t } = useSecurityText()
   const [username, setUsername] = useState('')
   const [reason, setReason] = useState('')
+  const [query, setQuery] = useState('')
+  const wanted = query.trim().toLowerCase()
+  const found = exceptions.filter(item => item.username.toLowerCase().includes(wanted) || item.reason.toLowerCase().includes(wanted))
   return (
-    <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-[1fr_1fr_auto]">
+    <div className="@container flex flex-col gap-4">
+      <div className="grid items-end gap-4 @min-[28rem]:grid-cols-[1fr_1fr_auto]">
         <Field label={t('xwhmSecurity.accountIsolation.exceptionAccount')}>
           {({ id }) => (
             <Combobox
@@ -158,23 +163,25 @@ function JailExceptions({
         </Button>
       </div>
       {exceptions.length > 0 && (
-        <ul className="flex flex-col gap-2">
-          {exceptions.map((item) => (
-            <li key={item.username} className="flex items-center gap-2 text-[13px] text-text-2">
-              <Bdi className="font-mono text-text">{item.username}</Bdi>
-              <span className="min-w-0 flex-1 wrap-anywhere">{item.reason}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                iconOnly
-                aria-label={t('xwhmSecurity.accountIsolation.removeAccount', { account: item.username })}
-                onClick={() => onChange(exceptions.filter((other) => other.username !== item.username))}
-              >
-                <X className="size-4" aria-hidden="true" />
-              </Button>
-            </li>
-          ))}
-        </ul>
+        <ScrollRegion label={t('xwhmSecurity.accountIsolation.exceptionAccount')} count={found.length} query={query} onQuery={setQuery}>
+          <ul className="flex flex-col gap-2">
+            {found.map((item) => (
+              <li key={item.username} className="flex items-center gap-2 text-[13px] text-text-2">
+                <Bdi className="font-mono text-text">{item.username}</Bdi>
+                <span className="min-w-0 flex-1 wrap-anywhere">{item.reason}</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  aria-label={t('xwhmSecurity.accountIsolation.removeAccount', { account: item.username })}
+                  onClick={() => onChange(exceptions.filter((other) => other.username !== item.username))}
+                >
+                  <X className="size-4" aria-hidden="true" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </ScrollRegion>
       )}
     </div>
   )
@@ -587,34 +594,41 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                   subtitle={t('xwhmSecurity.accountIsolation.controlMountNamespaceIsolationCompiler')}
                 />
                 <CardBody>
-                  <div className="ds-form max-w-2xl">
-                    <LiveFormNotice form={boundariesForm} />
-                    <p className="text-[13px] text-text-2">
-                      {t('xwhmSecurity.accountIsolation.phpCronJobsBrowserTerminal')}
-                    </p>
-                    <Switch
-                      checked={privateTmp}
-                      onCheckedChange={(value) => boundariesForm.set('privateTmp', value)}
-                      label={t('xwhmSecurity.accountIsolation.privateTmpEachLogin')}
-                    />
-                    <Switch
-                      checked={hiddenHomes}
-                      onCheckedChange={(value) => boundariesForm.set('hiddenHomes', value)}
-                      label={t('xwhmSecurity.accountIsolation.hideOtherAccountDirectoriesHome')}
-                    />
-                    <BoundarySwitch
-                      checked={systemView}
-                      onCheckedChange={(value) => boundariesForm.set('systemView', value)}
-                      label={t('xwhmSecurity.accountIsolation.hideOtherUsersTheirProcesses')}
-                      status={jailResp && jailStatus(jailResp.observation)}
-                    />
-                    {(privateTmp || hiddenHomes || systemView) && (
-                      <JailExceptions
-                        accounts={(isolation?.accounts ?? []).map((account) => account.username)}
-                        exceptions={exceptions}
-                        onChange={(value) => boundariesForm.set('exceptions', value)}
-                      />
-                    )}
+                  <LiveFormNotice form={boundariesForm} className="mb-4" />
+                  <p className="text-[13px] text-text-2">
+                    {t('xwhmSecurity.accountIsolation.phpCronJobsBrowserTerminal')}
+                  </p>
+                  {/* A rule stands at the start, the accounts it leaves out beside it. */}
+                  <div className="mt-4">
+                    <Columns>
+                      <div className="ds-form">
+                        <Switch
+                          checked={privateTmp}
+                          onCheckedChange={(value) => boundariesForm.set('privateTmp', value)}
+                          label={t('xwhmSecurity.accountIsolation.privateTmpEachLogin')}
+                        />
+                        <Switch
+                          checked={hiddenHomes}
+                          onCheckedChange={(value) => boundariesForm.set('hiddenHomes', value)}
+                          label={t('xwhmSecurity.accountIsolation.hideOtherAccountDirectoriesHome')}
+                        />
+                        <BoundarySwitch
+                          checked={systemView}
+                          onCheckedChange={(value) => boundariesForm.set('systemView', value)}
+                          label={t('xwhmSecurity.accountIsolation.hideOtherUsersTheirProcesses')}
+                          status={jailResp && jailStatus(jailResp.observation)}
+                        />
+                      </div>
+                      {(privateTmp || hiddenHomes || systemView) && (
+                        <JailExceptions
+                          accounts={(isolation?.accounts ?? []).map((account) => account.username)}
+                          exceptions={exceptions}
+                          onChange={(value) => boundariesForm.set('exceptions', value)}
+                        />
+                      )}
+                    </Columns>
+                  </div>
+                  <div className="mt-6 grid items-start gap-6 border-t border-line pt-6 @min-[50rem]/page:grid-cols-2">
                     <BoundarySwitch
                       checked={compilerRestricted}
                       onCheckedChange={setCompilerRestricted}
@@ -628,6 +642,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                     />
                     {compilerRestricted && compilerResp && (
                       <Field
+                        className="@min-[50rem]/page:row-span-2"
                         label={t('xwhmSecurity.accountIsolation.accountsMayCompile')}
                         hint={t('xwhmSecurity.accountIsolation.accountJailedShellStaysRestricted')}
                       >

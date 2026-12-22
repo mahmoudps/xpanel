@@ -19,6 +19,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
@@ -308,31 +309,27 @@ export function SshPage(props: WorkspacePageProps) {
           />
         ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => {
-          const canRemove = Boolean(secSsh?.keyActions.remove) && row.managed && !row.protected
-          return (
-            <div className="flex justify-end">
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={!canRemove}
-                aria-label={t('xwhmSecurity.ssh.removeKey')}
-                onClick={() => setRemoveKeyTarget(row)}
-              >
-                <Trash2 className={`size-4 ${canRemove ? 'text-bad' : 'text-muted'}`} aria-hidden="true" />
-              </Button>
-            </div>
-          )
-        },
-      },
     ],
-    [t, secSsh?.keyActions.remove],
+    [t],
   )
+
+  const canRemove = (row: SshKeyItem) => Boolean(secSsh?.keyActions.remove) && row.managed && !row.protected
+  const keyActions: readonly RowAction<SshKeyItem>[] = [
+    {
+      id: 'remove',
+      action: (row) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={!canRemove(row)}
+          aria-label={t('xwhmSecurity.ssh.removeKey')}
+          onClick={() => setRemoveKeyTarget(row)}
+        >
+          <Trash2 className={`size-4 ${canRemove(row) ? 'text-bad' : 'text-muted'}`} aria-hidden="true" />
+        </Button>
+      ),
+    },
+  ]
 
   const failureColumns = useMemo<DataTableColumn<FailedLoginItem>[]>(
     () => [
@@ -442,7 +439,6 @@ export function SshPage(props: WorkspacePageProps) {
               <div className="space-y-6">
                 {sshData?.host && (
                   <FactGrid
-                    columns={4}
                     items={[
                       {
                         id: 'today-acc',
@@ -482,38 +478,35 @@ export function SshPage(props: WorkspacePageProps) {
                   />
                   <CardBody>
                     <LiveFormNotice form={policyForm} className="mb-4" />
-                    <div className="ds-form max-w-xl">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={t('xwhmSecurity.ssh.sshPort')}>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              type="number"
-                              min={1}
-                              max={65535}
-                              value={port}
-                              onChange={(e) => setPort(e.target.value)}
-                              technicalLtr
-                            />
-                          )}
-                        </Field>
-                        <Field label={t('xwhmSecurity.ssh.rootLoginPolicy')}>
-                          {({ id }) => (
-                            <Select
-                              id={id}
-                              value={rootLogin}
-                              onValueChange={(v) => setRootLogin(v as SshRootLogin)}
-                              options={[
-                                { value: 'prohibit-password', label: t('xwhmSecurity.ssh.prohibitpasswordKeysOnly') },
-                                { value: 'no', label: t('xwhmSecurity.ssh.noDisableRootSsh') },
-                                { value: 'forced-commands-only', label: 'forced-commands-only' },
-                                { value: 'yes', label: 'yes' },
-                              ]}
-                            />
-                          )}
-                        </Field>
-                      </div>
-
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field label={t('xwhmSecurity.ssh.sshPort')}>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            type="number"
+                            min={1}
+                            max={65535}
+                            value={port}
+                            onChange={(e) => setPort(e.target.value)}
+                            technicalLtr
+                          />
+                        )}
+                      </Field>
+                      <Field label={t('xwhmSecurity.ssh.rootLoginPolicy')}>
+                        {({ id }) => (
+                          <Select
+                            id={id}
+                            value={rootLogin}
+                            onValueChange={(v) => setRootLogin(v as SshRootLogin)}
+                            options={[
+                              { value: 'prohibit-password', label: t('xwhmSecurity.ssh.prohibitpasswordKeysOnly') },
+                              { value: 'no', label: t('xwhmSecurity.ssh.noDisableRootSsh') },
+                              { value: 'forced-commands-only', label: 'forced-commands-only' },
+                              { value: 'yes', label: 'yes' },
+                            ]}
+                          />
+                        )}
+                      </Field>
                       <Switch
                         checked={pubkeyAuth}
                         onCheckedChange={setPubkeyAuth}
@@ -557,6 +550,7 @@ export function SshPage(props: WorkspacePageProps) {
               <DataTable
                 rows={secSsh.ssh.keys.items}
                 columns={keyColumns}
+                rowActions={keyActions}
                 getRowId={(row) => row.fingerprint}
                 getRowLabel={(row) => row.comment || row.fingerprint}
                 searchPlaceholder={t('xwhmSecurity.ssh.searchFingerprintsComments')}
@@ -594,6 +588,7 @@ export function SshPage(props: WorkspacePageProps) {
                 columns={failureColumns}
                 getRowId={(row, ) => `${row.at}-${row.address}-${row.username}-${row.method}`}
                 getRowLabel={(row) => row.address}
+                toolbarExtra={<span className="text-[13px] text-muted">{t('xwhmSecurity.ssh.newestAttemptsShown')}</span>}
                 searchPlaceholder={t('xwhmSecurity.ssh.searchIpUsername')}
                 searchMatcher={(row, q) =>
                   row.address.toLowerCase().includes(q) || row.username.toLowerCase().includes(q)

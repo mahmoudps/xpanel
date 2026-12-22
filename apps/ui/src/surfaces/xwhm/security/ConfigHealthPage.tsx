@@ -8,6 +8,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
@@ -169,29 +170,27 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
           </span>
         ),
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={repairingToken === row.token}
-              disabled={!health?.canRepair || repairingToken !== null}
-              leadingIcon={<Wrench className="size-3.5" aria-hidden="true" />}
-              onClick={() => void handleRepair(row)}
-            >
-              {t('xwhmSecurity.configHealth.repairFile')}
-            </Button>
-          </div>
-        ),
-      },
     ],
-    [t, handleRepair, health?.canRepair, repairingToken],
+    [t],
   )
+
+  const targetActions: readonly RowAction<ConfigHealthTarget>[] = [
+    {
+      id: 'repair',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          loading={repairingToken === row.token}
+          disabled={!health?.canRepair || repairingToken !== null}
+          leadingIcon={<Wrench className="size-3.5" aria-hidden="true" />}
+          onClick={() => void handleRepair(row)}
+        >
+          {t('xwhmSecurity.configHealth.repairFile')}
+        </Button>
+      ),
+    },
+  ]
 
   const statusPill = useMemo(() => {
     if (!health) return undefined
@@ -247,7 +246,6 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
                     searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
                   />
                   <FactGrid
-                    columns={4}
                     items={[
                       {
                         id: 'generation',
@@ -289,6 +287,7 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={health.targets}
                   columns={targetColumns}
+                  rowActions={targetActions}
                   getRowId={(row) => row.token}
                   getRowLabel={(row) => row.path}
                   searchPlaceholder={t('xwhmSecurity.configHealth.searchManagedPaths')}

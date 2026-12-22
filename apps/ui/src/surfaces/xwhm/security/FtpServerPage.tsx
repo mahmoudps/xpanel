@@ -283,43 +283,47 @@ export function FtpServerPage(props: WorkspacePageProps) {
                         onCheckedChange={setEnabled}
                         label={t('xwhmSecurity.ftpServer.enableFtpServerPureftpd')}
                       />
-                      <Field label={t('xwhmSecurity.ftpServer.tlsEncryptionMode')}>
-                        {({ id }) => (
-                          <Select
-                            id={id}
-                            value={tls}
-                            onValueChange={(v) => setTls(v as 'required' | 'optional')}
-                            options={[
-                              { value: 'required', label: t('xwhmSecurity.ftpServer.requiredTlsOnly') },
-                              { value: 'optional', label: t('xwhmSecurity.ftpServer.optionalTlsPlaintext') },
-                            ]}
-                          />
-                        )}
-                      </Field>
-                      <Field label={t('xwhmSecurity.common.tlsCipherSuite')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            value={tlsCipherSuite}
-                            onChange={(e) => setTlsCipherSuite(e.target.value)}
-                            technicalLtr
-                          />
-                        )}
-                      </Field>
-                      <Switch
-                        checked={anonymous}
-                        onCheckedChange={(checked) => {
-                          setAnonymous(checked)
-                          if (!checked) setAnonymousUploads(false)
-                        }}
-                        label={t('xwhmSecurity.ftpServer.allowAnonymousFtp')}
-                      />
-                      <Switch
-                        checked={anonymousUploads}
-                        onCheckedChange={setAnonymousUploads}
-                        disabled={!anonymous}
-                        label={t('xwhmSecurity.ftpServer.allowAnonymousUploads')}
-                      />
+                      <div className="ds-form border-t border-line pt-4">
+                        <Field label={t('xwhmSecurity.ftpServer.tlsEncryptionMode')}>
+                          {({ id }) => (
+                            <Select
+                              id={id}
+                              value={tls}
+                              onValueChange={(v) => setTls(v as 'required' | 'optional')}
+                              options={[
+                                { value: 'required', label: t('xwhmSecurity.ftpServer.requiredTlsOnly') },
+                                { value: 'optional', label: t('xwhmSecurity.ftpServer.optionalTlsPlaintext') },
+                              ]}
+                            />
+                          )}
+                        </Field>
+                        <Field label={t('xwhmSecurity.common.tlsCipherSuite')}>
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              value={tlsCipherSuite}
+                              onChange={(e) => setTlsCipherSuite(e.target.value)}
+                              technicalLtr
+                            />
+                          )}
+                        </Field>
+                      </div>
+                      <div className="ds-form border-t border-line pt-4">
+                        <Switch
+                          checked={anonymous}
+                          onCheckedChange={(checked) => {
+                            setAnonymous(checked)
+                            if (!checked) setAnonymousUploads(false)
+                          }}
+                          label={t('xwhmSecurity.ftpServer.allowAnonymousFtp')}
+                        />
+                        <Switch
+                          checked={anonymousUploads}
+                          onCheckedChange={setAnonymousUploads}
+                          disabled={!anonymous}
+                          label={t('xwhmSecurity.ftpServer.allowAnonymousUploads')}
+                        />
+                      </div>
                     </div>
                   </CardBody>
                 </Card>
@@ -421,7 +425,6 @@ export function FtpServerPage(props: WorkspacePageProps) {
             content: detail ? (
               <div className="space-y-6">
                 <FactGrid
-                  columns={4}
                   items={[
                     {
                       id: 'svc',

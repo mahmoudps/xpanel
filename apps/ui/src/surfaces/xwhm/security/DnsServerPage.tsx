@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  CutNotice,
   DataTable,
   Dialog,
   ErrorState,
@@ -18,6 +19,7 @@ import {
   useForm,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
@@ -78,6 +80,15 @@ interface ServerSettingsResp {
     readonly nameservers?: string[]
     readonly defaultTtl?: number
   } | null
+}
+
+function NameList({ names }: { readonly names: readonly string[] }) {
+  if (!names.length) return <span className="text-muted">—</span>
+  return (
+    <ul className="font-mono text-[13px] text-text-2">
+      {names.map(name => <li key={name}><Bdi>{name}</Bdi></li>)}
+    </ul>
+  )
 }
 
 export function DnsServerPage(props: WorkspacePageProps) {
@@ -224,27 +235,25 @@ export function DnsServerPage(props: WorkspacePageProps) {
           return <StatusBadge tone={tone} label={stateLabel(locale, row.file)} />
         },
       },
-      {
-        id: 'actions',
-        header: t('xwhmSecurity.common.actions'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<SearchCheck className="size-3.5" aria-hidden="true" />}
-              onClick={() => void runZoneCheck(row.zone)}
-            >
-              {t('xwhmSecurity.dnsServer.checkZone')}
-            </Button>
-          </div>
-        ),
-      },
     ],
     [t, locale],
   )
+
+  const zoneActions: readonly RowAction<DnsZoneRow>[] = [
+    {
+      id: 'check',
+      action: (row) => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<SearchCheck className="size-3.5" aria-hidden="true" />}
+          onClick={() => void runZoneCheck(row.zone)}
+        >
+          {t('xwhmSecurity.dnsServer.checkZone')}
+        </Button>
+      ),
+    },
+  ]
 
   const reportColumns = useMemo<DataTableColumn<NameserverReportZone>[]>(
     () => [
@@ -264,18 +273,14 @@ export function DnsServerPage(props: WorkspacePageProps) {
         header: t('xwhmSecurity.dnsServer.zoneNsRecords'),
         mobileRole: 'secondary',
         cell: (row) => (
-          <span className="font-mono text-[13px] text-text-2">
-            <Bdi>{row.nameservers.join(', ') || '—'}</Bdi>
-          </span>
+          <NameList names={row.nameservers} />
         ),
       },
       {
         id: 'expected',
         header: t('xwhmSecurity.dnsServer.expectedNameservers'),
         cell: (row) => (
-          <span className="font-mono text-[13px] text-text-2">
-            <Bdi>{row.expected.join(', ') || '—'}</Bdi>
-          </span>
+          <NameList names={row.expected} />
         ),
       },
       {
@@ -330,13 +335,14 @@ export function DnsServerPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={dnsDetail.zones}
                   columns={zoneColumns}
+                  rowActions={zoneActions}
                   getRowId={(row) => row.zone}
                   getRowLabel={(row) => row.zone}
+                  toolbarExtra={dnsDetail.truncated && <CutNotice shown={dnsDetail.zones.length} />}
                   searchPlaceholder={t('xwhmSecurity.dnsServer.searchZones')}
                   searchMatcher={(row, q) => row.zone.toLowerCase().includes(q)}
                 />
                 <FactGrid
-                  columns={4}
                   items={[
                     {
                       id: 'pdns-svc',
@@ -389,8 +395,8 @@ export function DnsServerPage(props: WorkspacePageProps) {
                   subtitle={t('xwhmSecurity.dnsServer.defaultNameserversRecordTtlApplied')}
                 />
                 <CardBody>
-                  <div className="ds-form max-w-xl">
-                    <LiveFormNotice form={settingsForm} />
+                  <LiveFormNotice form={settingsForm} className="mb-4" />
+                  <div className="grid gap-4 @min-[50rem]/page:grid-cols-2">
                     <ListTextareaField
                       label={t('xwhmSecurity.dnsServer.defaultNameserversOneHostnamePer')}
                       value={nameserversText}

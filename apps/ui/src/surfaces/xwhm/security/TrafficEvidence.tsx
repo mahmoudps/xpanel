@@ -1,4 +1,4 @@
-import { Bdi, Button } from '../../../components/index.ts'
+import { Bdi, Button, Card, CardBody, CardHeader } from '../../../components/index.ts'
 import {
   adjustments, hasTrafficReport, protocols, trafficChange, type Adjustment, type FloodResponse,
 } from './flood-policy.ts'
@@ -18,7 +18,7 @@ export function TrafficEvidence({ data, now, disabled, dirty, review }: Props) {
   const traffic = data.traffic
   const heading = t('xwhmSecurity.trafficEvidence.observedTraffic')
   const missing = t('common.unavailable')
-  if (!hasTrafficReport(traffic)) return <p className="text-sm text-text-2">{heading} · {missing}</p>
+  if (!hasTrafficReport(traffic)) return <Card><CardHeader title={heading} /><CardBody className="text-sm text-text-2">{missing}</CardBody></Card>
   const old = traffic.observedAt !== null && (now < traffic.observedAt || now - traffic.observedAt > 90)
   const actions = adjustments.filter(action => trafficChange(data, action, now))
   const names = {
@@ -41,17 +41,17 @@ export function TrafficEvidence({ data, now, disabled, dirty, review }: Props) {
   }
   const elevated = !old && protocols.some(key => traffic[key].state === 'sustained')
   const unavailable = protocols.every(key => traffic[key].state === 'missing')
-  return <details className="min-w-0 border-y border-line py-3">
-    <summary className="cursor-pointer text-sm font-medium">
-      {heading} · {old ? descriptions.stale : unavailable ? missing : elevated ? descriptions.sustained
+  return <Card>
+    <CardHeader title={heading} subtitle={<>
+      {old ? descriptions.stale : unavailable ? missing : elevated ? descriptions.sustained
         : t('xwhmSecurity.trafficEvidence.samplesCollected')} {!old && !unavailable && !elevated && <Bdi>{formatNum(traffic.samples)}</Bdi>}
-    </summary>
-    <div className="mt-4 space-y-4">
+    </>} />
+    <CardBody className="space-y-4">
       {traffic.observedAt !== null && <p className="text-sm text-text-2" data-ds-ts="true">
         {t('xwhmSecurity.trafficEvidence.latestSample')} <Bdi>{formatTs(traffic.observedAt * 1000)}</Bdi>
       </p>}
       <p className="text-sm text-text-2">{t('xwhmSecurity.trafficEvidence.hostTotalsPerSecondInclude')}</p>
-      <dl className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <dl className="grid gap-4 @min-[28rem]/page:grid-cols-2 @min-[56rem]/page:grid-cols-1">
         {protocols.map(key => {
           const signal = traffic[key]
           const state = old ? 'stale' : signal.state
@@ -75,6 +75,6 @@ export function TrafficEvidence({ data, now, disabled, dirty, review }: Props) {
             onClick={() => review(action)}>{labels[action]}</Button>)}
         </div>
       </>}
-    </div>
-  </details>
+    </CardBody>
+  </Card>
 }

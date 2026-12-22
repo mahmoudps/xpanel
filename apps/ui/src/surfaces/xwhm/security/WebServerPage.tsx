@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Columns,
   Field,
   Input,
   LiveFormNotice,
@@ -21,7 +22,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { webStackName } from '../../../lib/web-stack.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
-import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
+import { FactGrid, HostNoticeCard, SecurityPageShell, WithStatus } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
@@ -455,7 +456,6 @@ export function WebServerPage(props: WorkspacePageProps) {
               content: (
                 <div className="space-y-6">
                   <FactGrid
-                    columns={4}
                     items={[
                       {
                         id: 'edge',
@@ -489,7 +489,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                     ]}
                   />
 
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <Columns>
                     <Card>
                       <CardHeader
                         title={t('xwhmSecurity.webServer.webBackendApacheMpm')}
@@ -621,7 +621,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                         </div>
                       </CardBody>
                     </Card>
-                  </div>
+                  </Columns>
                 </div>
               ),
             },
@@ -751,156 +751,164 @@ export function WebServerPage(props: WorkspacePageProps) {
               value: 'stack',
               label: t('xwhmSecurity.webServer.stackBuilder'),
               content: (
-                <Card>
-                  <CardHeader
-                    title={t('xwhmSecurity.webServer.webStackProfileModules')}
-                    subtitle={
-                      webStack?.hostConnected
-                        ? t('xwhmSecurity.webServer.connectedHostPackageManager')
-                        : t('xwhmSecurity.webServer.previewModeHostAgentDisconnected')
-                    }
-                    actions={
-                      <StatusBadge
-                        tone={webStack?.hostConnected ? 'ok' : 'warn'}
-                        label={
-                          webStack?.hostConnected
-                            ? t('xwhmSecurity.webServer.hostConnected')
-                            : t('xwhmSecurity.webServer.localPreview')
+                <WithStatus
+                  status={previewResult && (
+                    <Card>
+                      <CardHeader
+                        title={
+                          <span className="flex items-center gap-2">
+                            <CheckCircle2 className="size-4 shrink-0 text-ok" aria-hidden="true" />
+                            {t('xwhmSecurity.webServer.stackPlanPreview')}
+                          </span>
                         }
                       />
-                    }
-                  />
-                  <CardBody>
-                    <div className="ds-form">
-                      <LiveFormNotice form={stackForm} />
-                      <Field label={t('xwhmSecurity.webServer.stackProfile')}>
-                        {({ id }) => (
-                          <Select
-                            id={id}
-                            value={selectedProfileId}
-                            onValueChange={(nextId) => {
-                              setSelectedProfileId(nextId)
-                              const prof = webStack?.profiles?.find((p) => p.id === nextId)
-                              if (prof) {
-                                setSelectedModules([...prof.modules])
-                                setSelectedPhp([...prof.phpVersions])
-                              }
-                            }}
-                            options={(webStack?.profiles ?? []).map((p) => ({
-                              value: p.id,
-                              label: p.name,
-                            }))}
-                          />
+                      <CardBody className="space-y-2 text-[13px]">
+                        {previewResult.summary && <p className="text-text-2">{previewResult.summary}</p>}
+                        {previewResult.warnings && previewResult.warnings.length > 0 && (
+                          <ul className="ps-5 text-warn">
+                            {previewResult.warnings.map((w, i) => (
+                              <li key={i}>{w}</li>
+                            ))}
+                          </ul>
                         )}
-                      </Field>
-
-                      {activeProfile && (
-                        <p className="text-[13px] leading-[20px] text-text-2">{activeProfile.summary}</p>
-                      )}
-
-                      {webStack?.availablePhpVersions && (
-                        <div className="space-y-2">
-                          <span className="block text-[14px] leading-[22px] font-medium text-text">
-                            {t('xwhmSecurity.webServer.phpVersions')}
-                          </span>
-                          <div className="flex flex-wrap gap-2">
-                            {webStack.availablePhpVersions.map((ver) => {
-                              const checked = selectedPhp.includes(ver)
-                              return (
-                                <Button
-                                  key={ver}
-                                  variant={checked ? 'primary' : 'secondary'}
-                                  size="sm"
-                                  onClick={() =>
-                                    setSelectedPhp((prev) =>
-                                      prev.includes(ver)
-                                        ? prev.length > 1
-                                          ? prev.filter((item) => item !== ver)
-                                          : prev
-                                        : [...prev, ver],
-                                    )
-                                  }
-                                >
-                                  <Bdi>{`PHP ${ver}`}</Bdi>
-                                </Button>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {webStack?.availableModules && (
-                        <div className="space-y-2">
-                          <span className="block text-[14px] leading-[22px] font-medium text-text">
-                            {t('xwhmSecurity.webServer.apacheModules')}
-                          </span>
-                          <div className="flex flex-wrap gap-2">
-                            {webStack.availableModules.map((mod) => {
-                              const checked = selectedModules.includes(mod)
-                              return (
-                                <Button
-                                  key={mod}
-                                  variant={checked ? 'primary' : 'secondary'}
-                                  size="sm"
-                                  onClick={() =>
-                                    setSelectedModules((prev) =>
-                                      prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod],
-                                    )
-                                  }
-                                >
-                                  <Bdi>{mod}</Bdi>
-                                </Button>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {previewResult && (
-                        <div className="rounded-control border border-line bg-subtle p-4 space-y-2">
-                          <div className="flex items-center gap-2 font-semibold text-text">
-                            <CheckCircle2 className="size-4 text-ok" aria-hidden="true" />
-                            <span>{t('xwhmSecurity.webServer.stackPlanPreview')}</span>
-                          </div>
-                          {previewResult.summary && (
-                            <p className="text-[13px] text-text-2">{previewResult.summary}</p>
+                      </CardBody>
+                    </Card>
+                  )}
+                >
+                  <Card>
+                    <CardHeader
+                      title={t('xwhmSecurity.webServer.webStackProfileModules')}
+                      subtitle={
+                        webStack?.hostConnected
+                          ? t('xwhmSecurity.webServer.connectedHostPackageManager')
+                          : t('xwhmSecurity.webServer.previewModeHostAgentDisconnected')
+                      }
+                      actions={
+                        <StatusBadge
+                          tone={webStack?.hostConnected ? 'ok' : 'warn'}
+                          label={
+                            webStack?.hostConnected
+                              ? t('xwhmSecurity.webServer.hostConnected')
+                              : t('xwhmSecurity.webServer.localPreview')
+                          }
+                        />
+                      }
+                    />
+                    <CardBody>
+                      <div className="ds-form">
+                        <LiveFormNotice form={stackForm} />
+                        <Field label={t('xwhmSecurity.webServer.stackProfile')} className="sm:max-w-md">
+                          {({ id }) => (
+                            <Select
+                              id={id}
+                              value={selectedProfileId}
+                              onValueChange={(nextId) => {
+                                setSelectedProfileId(nextId)
+                                const prof = webStack?.profiles?.find((p) => p.id === nextId)
+                                if (prof) {
+                                  setSelectedModules([...prof.modules])
+                                  setSelectedPhp([...prof.phpVersions])
+                                }
+                              }}
+                              options={(webStack?.profiles ?? []).map((p) => ({
+                                value: p.id,
+                                label: p.name,
+                              }))}
+                            />
                           )}
-                          {previewResult.warnings && previewResult.warnings.length > 0 && (
-                            <ul className="ps-5 text-[13px] text-warn">
-                              {previewResult.warnings.map((w, i) => (
-                                <li key={i}>{w}</li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      )}
+                        </Field>
 
-                      {ols?.observedAt && (
-                        <p className="text-[12px] text-muted" data-ds-ts="true">
-                          {t('xwhmSecurity.webServer.lastObserved')} <Bdi>{formatTs(ols.observedAt)}</Bdi>
-                        </p>
-                      )}
-                    </div>
-                  </CardBody>
-                  <CardFooter>
-                    <Button
-                      variant="secondary"
-                      leadingIcon={<Eye className="size-4" aria-hidden="true" />}
-                      loading={previewPending}
-                      onClick={() => void handlePreviewStack()}
-                    >
-                      {t('xwhmSecurity.webServer.previewPlan')}
-                    </Button>
-                    <Button
-                      variant="primary"
-                      loading={saving}
-                      disabled={!webStack?.hostConnected}
-                      onClick={() => void handleApplyStack()}
-                    >
-                      {t('xwhmSecurity.webServer.applyStack')}
-                    </Button>
-                  </CardFooter>
-                </Card>
+                        {activeProfile && (
+                          <p className="text-[13px] leading-[20px] text-text-2">{activeProfile.summary}</p>
+                        )}
+
+                        {webStack?.availablePhpVersions && (
+                          <div className="space-y-2">
+                            <span className="block text-[14px] leading-[22px] font-medium text-text">
+                              {t('xwhmSecurity.webServer.phpVersions')}
+                            </span>
+                            <div className="flex flex-wrap gap-2">
+                              {webStack.availablePhpVersions.map((ver) => {
+                                const checked = selectedPhp.includes(ver)
+                                return (
+                                  <Button
+                                    key={ver}
+                                    variant={checked ? 'primary' : 'secondary'}
+                                    size="sm"
+                                    aria-pressed={checked}
+                                    onClick={() =>
+                                      setSelectedPhp((prev) =>
+                                        prev.includes(ver)
+                                          ? prev.length > 1
+                                            ? prev.filter((item) => item !== ver)
+                                            : prev
+                                          : [...prev, ver],
+                                      )
+                                    }
+                                  >
+                                    <Bdi>{`PHP ${ver}`}</Bdi>
+                                  </Button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {webStack?.availableModules && (
+                          <div className="space-y-2">
+                            <span className="block text-[14px] leading-[22px] font-medium text-text">
+                              {t('xwhmSecurity.webServer.apacheModules')}
+                            </span>
+                            <div className="flex flex-wrap gap-2">
+                              {webStack.availableModules.map((mod) => {
+                                const checked = selectedModules.includes(mod)
+                                return (
+                                  <Button
+                                    key={mod}
+                                    variant={checked ? 'primary' : 'secondary'}
+                                    size="sm"
+                                    aria-pressed={checked}
+                                    onClick={() =>
+                                      setSelectedModules((prev) =>
+                                        prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod],
+                                      )
+                                    }
+                                  >
+                                    <Bdi>{mod}</Bdi>
+                                  </Button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {ols?.observedAt && (
+                          <p className="text-[12px] text-muted" data-ds-ts="true">
+                            {t('xwhmSecurity.webServer.lastObserved')} <Bdi>{formatTs(ols.observedAt)}</Bdi>
+                          </p>
+                        )}
+                      </div>
+                    </CardBody>
+                    <CardFooter>
+                      <Button
+                        variant="secondary"
+                        leadingIcon={<Eye className="size-4" aria-hidden="true" />}
+                        loading={previewPending}
+                        onClick={() => void handlePreviewStack()}
+                      >
+                        {t('xwhmSecurity.webServer.previewPlan')}
+                      </Button>
+                      <Button
+                        variant="primary"
+                        loading={saving}
+                        disabled={!webStack?.hostConnected}
+                        onClick={() => void handleApplyStack()}
+                      >
+                        {t('xwhmSecurity.webServer.applyStack')}
+                      </Button>
+                    </CardFooter>
+                  </Card>
+                </WithStatus>
               ),
             },
           ]}
