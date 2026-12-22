@@ -2272,10 +2272,74 @@ fn restore_request(rec: &Value, request: Value, delta: bool) -> Value {
     request
 }
 
-/// Restores the archive into the account the import created, then records the result. Any
-/// failure removes that account, so a retry starts clean.
-pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String) {
-    let outcome = restore_steps(&state, &caller, &id).await;
+/// How long the host may restore one archive: as long as the archive is large.
+const RESTORE_LIMIT: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
+
+/// Asks the host to restore an import's archive into its account. What the host can refuse it
+/// refuses at once; the restore runs as a `restore.cpanel-import` job, which the reply names.
+async fn host_restore(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    request: Value,
+) -> std::result::Result<Value, ApiError> {
+    state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            &format!("/transfers/cpanel-imports/{id}/restore"),
+            Some(request),
+        )
+        .await
+}
+
+fn planned_databases(plan: &Value) -> Vec<Value> {
+    plan["databases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| json!({ "sourceName": d["sourceName"], "target": d["name"] }))
+        .collect()
+}
+
+fn saved_record(state: &AppState, id: &str) -> std::result::Result<Value, ApiError> {
+    read_all(&state.store)
+        .map_err(ApiError::from_xpanel)?
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))
+}
+
+/// Starts the restore of the archive into the account the import created; answers the host's
+/// reply with its job.
+pub(crate) async fn start_restore(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+) -> std::result::Result<Value, ApiError> {
+    let rec = saved_record(state, id)?;
+    let plan = &rec["plan"];
+    let request = restore_request(
+        &rec,
+        json!({
+            "username": plan["account"]["username"],
+            "sha256": rec["sha256"],
+            "databases": planned_databases(plan),
+            "certificates": certificate_choices(plan),
+        }),
+        false,
+    );
+    host_restore(state, caller, id, request).await
+}
+
+/// Waits for the restore job `started`, then finishes the import and records the result. Any
+/// failure removes the account the import created, so a retry starts clean.
+pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String, started: Value) {
+    let outcome = async {
+        let restored = crate::routes::job_outcome(&state, &caller, &started, RESTORE_LIMIT).await?;
+        restore_steps(&state, &caller, &id, &restored).await
+    }
+    .await;
     // A completed restore settled its record, which ended the run; a later sync may run already.
     if let Err(e) = outcome
         && !rollback(&state, &caller, &id, e.message).await
@@ -2288,37 +2352,11 @@ async fn restore_steps(
     state: &AppState,
     caller: &CallerContext,
     id: &str,
+    restored: &Value,
 ) -> std::result::Result<(), ApiError> {
-    let rec = read_all(&state.store)
-        .map_err(ApiError::from_xpanel)?
-        .into_iter()
-        .find(|r| r["id"] == id)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    let rec = saved_record(state, id)?;
     let plan = &rec["plan"];
     let username = plan["account"]["username"].as_str().unwrap_or_default();
-    let databases: Vec<Value> = plan["databases"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|d| json!({ "sourceName": d["sourceName"], "target": d["name"] }))
-        .collect();
-    let restored = state
-        .forward_agent_json(
-            Some(caller),
-            Method::POST,
-            &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(restore_request(
-                &rec,
-                json!({
-                    "username": username,
-                    "sha256": rec["sha256"],
-                    "databases": databases,
-                    "certificates": certificate_choices(plan),
-                }),
-                false,
-            )),
-        )
-        .await?;
     if plan["cleanup"]
         .as_array()
         .into_iter()
@@ -2495,11 +2533,7 @@ async fn sync_steps(
     id: &str,
     sign_in: &Value,
 ) -> std::result::Result<Value, ApiError> {
-    let rec = read_all(&state.store)
-        .map_err(ApiError::from_xpanel)?
-        .into_iter()
-        .find(|r| r["id"] == id)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    let rec = saved_record(state, id)?;
     let mut source = if rec["ssh"].is_object() {
         rec["ssh"].clone()
     } else {
@@ -2536,30 +2570,25 @@ async fn sync_steps(
         ));
     }
     let plan = &rec["plan"];
-    let databases: Vec<Value> = plan["databases"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|d| json!({ "sourceName": d["sourceName"], "target": d["name"] }))
-        .collect();
+    let databases = planned_databases(plan);
     // Certificates were placed by the import; a sync moves only files and data.
-    let restored = state
-        .forward_agent_json(
-            Some(caller),
-            Method::POST,
-            &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(restore_request(
-                &rec,
-                json!({
-                    "username": plan["account"]["username"],
-                    "sha256": got["sha256"],
-                    "databases": databases,
-                    "certificates": [],
-                }),
-                true,
-            )),
-        )
-        .await?;
+    let started = host_restore(
+        state,
+        caller,
+        id,
+        restore_request(
+            &rec,
+            json!({
+                "username": plan["account"]["username"],
+                "sha256": got["sha256"],
+                "databases": databases,
+                "certificates": [],
+            }),
+            true,
+        ),
+    )
+    .await?;
+    let restored = crate::routes::job_outcome(state, caller, &started, RESTORE_LIMIT).await?;
     if restored["home"]["compared"] != true
         || !restored["databases"].as_array().is_some_and(|loaded| {
             loaded.len() == databases.len()

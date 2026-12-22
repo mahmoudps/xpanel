@@ -4242,7 +4242,7 @@ async fn account_certificate_issue_handler(
     Path(username): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -4268,22 +4268,29 @@ async fn account_certificate_issue_handler(
         .to_owned();
     let cert_id = payload
         .get("certificateId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let path = uri.path().to_string();
-    // A certificate request waits on the CA's validation, which outlasts the default timeout.
-    with_route_timeout(
-        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
-        path,
-        async move {
-            let row =
-                crate::autossl::issue_domain(&state, &acc.account.id, &domain, cert_id.as_deref())
-                    .await
-                    .map_err(|e| RouteError::from_err(e, &uri))?;
-            Ok(json_response(StatusCode::CREATED, &row))
-        },
-    )
-    .await
+        .and_then(serde_json::Value::as_str);
+    let request = crate::autossl::prepare_issue(&state, &acc.account.id, &domain, cert_id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let actor = job_actor(&state, &headers, &acc).await;
+    // The request waits on the CA's validation, so it runs as a job whose result is the row.
+    let spec = account_job(
+        "ssl.issue",
+        &acc,
+        &actor,
+        "Issue a certificate for a domain of",
+        crate::autossl::ISSUE_STEPS,
+        false,
+    );
+    let work = {
+        let state = state.clone();
+        async move { crate::autossl::issue(&state, request).await }
+    };
+    let started = start_job(&state, permit, spec, &uri, work).await;
+    // A job that never started gives the AutoSSL slot back; a started one does at its end.
+    if started.is_err() {
+        crate::autossl::finish_run();
+    }
+    started
 }
 
 async fn account_certificates_handler(
@@ -11224,7 +11231,10 @@ async fn transfers_inbox_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// Restores a reviewed cPanel archive into the account the panel created from its plan.
+/// Restores a reviewed cPanel archive into the account the panel created from its plan: what
+/// can be refused is refused at once, then the restore runs as a `restore.cpanel-import` job
+/// (`202 {"job": …}`) whose result is the restore's reply. One job restores one account whole; a
+/// failure leaves the API to remove that account, so the job is not stopped halfway.
 async fn transfers_cpanel_restore_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -11233,11 +11243,11 @@ async fn transfers_cpanel_restore_handler(
     Path(id): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let username = parsed
         .get("username")
@@ -11253,27 +11263,50 @@ async fn transfers_cpanel_restore_handler(
         .store
         .get_plan(&acc.account.plan_id)
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let files = plan
-        .as_ref()
-        .zip(state.file_runner.as_ref())
-        .map(|(plan, runner)| crate::staging::ConfinedStagingFiles {
-            runner,
-            account: &acc,
-            disk_quota_mb: acc.effective_resources(plan).disk_mb,
-        });
-    // The home and the databases of the account are extracted, compared and loaded here.
-    let out = crate::cpanel_import::restore(
-        &LinuxHostExecutor::for_account_data(),
+    let executor = LinuxHostExecutor::for_account_data();
+    let prepared = crate::cpanel_import::prepare_restore(
+        &executor,
         &state.store,
         &id,
         &acc,
-        &databases,
         &parsed,
-        files.as_ref(),
+        plan.is_some() && state.file_runner.is_some(),
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    let spec = account_job(
+        "restore.cpanel-import",
+        &acc,
+        &caller.actor,
+        "Restore the imported archive into",
+        crate::cpanel_import::RESTORE_STEPS,
+        false,
+    );
+    let work = {
+        let state = state.clone();
+        async move {
+            let files = plan
+                .as_ref()
+                .zip(state.file_runner.as_ref())
+                .map(|(plan, runner)| crate::staging::ConfinedStagingFiles {
+                    runner,
+                    account: &acc,
+                    disk_quota_mb: acc.effective_resources(plan).disk_mb,
+                });
+            // The home and the databases of the account are extracted, compared and loaded here.
+            crate::cpanel_import::restore(
+                &executor,
+                &id,
+                &acc,
+                &databases,
+                prepared,
+                &state.store,
+                files.as_ref(),
+            )
+            .await
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 fn uuid_path(id: &str, uri: &Uri) -> RouteResult<()> {
