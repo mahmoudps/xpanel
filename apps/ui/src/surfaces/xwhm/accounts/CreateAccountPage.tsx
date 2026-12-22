@@ -146,18 +146,19 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [choices])
 
-  const { data: allocation } = useLiveResource(
+  const { data: allocation, error: allocationFailure, reload: reloadAllocation } = useLiveResource(
     async (signal) => {
       if (!planId) return null
       const params = new URLSearchParams({ view: 'allocation', planId })
       if (isRoot && ownerId) params.set('ownerId', ownerId)
-      const result = await apiGet<IpAllocationResponse>(`/api/ips?${params.toString()}`, { signal }).catch(() => null)
+      const result = await apiGet<IpAllocationResponse>(`/api/ips?${params.toString()}`, { signal })
       return { result, planId, ownerId, isRoot }
     },
     { deps: [planId, ownerId, isRoot] },
   )
   const ipAllocation = allocation?.planId === planId && allocation.ownerId === ownerId && allocation.isRoot === isRoot
     ? allocation.result : null
+  const ipAllocationError = allocationFailure ? extractErrorMessage(allocationFailure, locale) : null
 
   useEffect(() => {
     if (ipAllocation && !ipAllocation.dedicated.entitled && ipMode !== 'shared') setIpMode('shared')
@@ -529,6 +530,15 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
               )}
             </Field>
           </div>
+          {ipAllocationError && (
+            <ErrorState
+              tone="warn"
+              title={t('states.partialDataTitle')}
+              message={ipAllocationError.message}
+              unknownOutcome={ipAllocationError.unknownOutcome}
+              onRetry={() => void reloadAllocation()}
+            />
+          )}
         </div>
       ),
     },
@@ -633,6 +643,8 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     ipMode,
     ipv6,
     ipAllocation,
+    ipAllocationError,
+    reloadAllocation,
     shell,
     enableSpf,
     enableDkim,

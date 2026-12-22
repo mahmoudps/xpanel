@@ -869,14 +869,24 @@ async fn create(
             id: id.clone(),
             created_at: now_iso_utc(),
             path: path.to_owned(),
-            bytes: std::fs::metadata(&archive).map(|m| m.len()).unwrap_or(0),
+            bytes: std::fs::metadata(&archive).map(|m| m.len()).map_err(|_| {
+                xpanel_err(
+                    ErrorCode::ServiceUnavailable,
+                    "the site archive could not be measured after it was written",
+                )
+            })?,
             site_bytes,
             databases: dumps,
         };
         executor
             .write_file(
                 &target.join(MANIFEST).to_string_lossy(),
-                &serde_json::to_string(&manifest).unwrap_or_default(),
+                &serde_json::to_string(&manifest).map_err(|_| {
+                    xpanel_err(
+                        ErrorCode::ServiceUnavailable,
+                        "the backup manifest could not be written",
+                    )
+                })?,
                 0o600,
                 "root",
                 "root",

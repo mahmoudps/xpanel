@@ -187,7 +187,8 @@
     "noResultsBody": "لا توجد عناصر تطابق \"{query}\". امسح المرشحات لعرض جميع السجلات.",
     "errorDefaultTitle": "تعذّر تحميل البيانات",
     "errorDefaultBody": "حدث خطأ منع تحميل هذا القسم.",
-    "notSetOnServer": "غير مضبوط على هذا الخادم"
+    "notSetOnServer": "غير مضبوط على هذا الخادم",
+    "notMeasured": "لم يُقس"
   },
   "table": {
     "jumpToPage": "الانتقال إلى الصفحة",

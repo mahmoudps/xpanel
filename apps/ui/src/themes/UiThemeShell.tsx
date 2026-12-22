@@ -82,6 +82,7 @@ export function UiThemeShell({ children }: UiThemeShellProps) {
           adopt(view)
         }
       })
+      // Best effort: unread, the account copy changes nothing and this browser's choice stays applied.
       .catch(() => undefined)
     return () => controller.abort()
   }, [adopt, saveToAccount])

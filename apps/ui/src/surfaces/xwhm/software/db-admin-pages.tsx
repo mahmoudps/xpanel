@@ -6,6 +6,7 @@ import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -63,7 +64,7 @@ interface PmaAccessPayload {
 }
 
 export function PhpMyAdminPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [busy, setBusy] = useState(false)
@@ -72,17 +73,23 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
 
   const { data, loading, error: loadError, reload } = useLiveResource(
     async (signal) => {
-      const [clientRes, accessRes] = await Promise.all([
+      const [clientRes, accessRes] = await Promise.allSettled([
         apiGet<WebClientPayload>('/api/server/databases/web-clients', { signal }),
-        apiGet<PmaAccessPayload>('/api/server/databases/phpmyadmin-access', { signal }).catch(() => null),
+        apiGet<PmaAccessPayload>('/api/server/databases/phpmyadmin-access', { signal }),
       ])
-      return { webClient: clientRes, access: accessRes }
+      if (clientRes.status === 'rejected') throw clientRes.reason
+      return {
+        webClient: clientRes.value,
+        access: accessRes.status === 'fulfilled' ? accessRes.value : null,
+        partFailure: accessRes.status === 'rejected' ? (accessRes.reason as unknown) : null,
+      }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
   const webClient = data?.webClient ?? null
   const access = data?.access ?? null
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const partError = data?.partFailure ? parseApiFailure(data.partFailure, locale) : null
   const load = async () => {
     setError(null)
     await reload()
@@ -236,6 +243,15 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
       />
 
       <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
+      {partError && (
+        <ErrorState
+          tone="warn"
+          title={t('states.partialDataTitle')}
+          message={partError.message}
+          unknownOutcome={partError.unknownOutcome}
+          onRetry={() => void load()}
+        />
+      )}
 
       {loading && !webClient ? (
         <Card>
@@ -859,7 +875,7 @@ interface RootPasswordState {
 }
 
 export function DatabaseServersPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [busy, setBusy] = useState(false)
@@ -867,14 +883,23 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
 
   const { data, loading, error: loadError, reload } = useLiveResource(
     async (signal) => {
-      const [srv, prof, cfg, pg, rootPwd] = await Promise.all([
+      const [srv, prof, cfg, pg, rootPwd] = await Promise.allSettled([
         apiGet<DbServersPayload>('/api/server/databases/servers', { signal }),
-        apiGet<DbProfilesPayload>('/api/server/db-profiles', { signal }).catch(() => null),
-        apiGet<DbSettingsPayload>('/api/server/databases/settings', { signal }).catch(() => null),
-        apiGet<PgToolsPayload>('/api/server/databases/postgresql', { signal }).catch(() => null),
-        apiGet<RootPasswordState>('/api/server/databases/root-password', { signal }).catch(() => null),
+        apiGet<DbProfilesPayload>('/api/server/db-profiles', { signal }),
+        apiGet<DbSettingsPayload>('/api/server/databases/settings', { signal }),
+        apiGet<PgToolsPayload>('/api/server/databases/postgresql', { signal }),
+        apiGet<RootPasswordState>('/api/server/databases/root-password', { signal }),
       ])
-      return { servers: srv, profiles: prof, dbSettings: cfg, pgTools: pg, rootPwdState: rootPwd }
+      if (srv.status === 'rejected') throw srv.reason
+      const value = <T,>(r: PromiseSettledResult<T>) => (r.status === 'fulfilled' ? r.value : null)
+      return {
+        servers: srv.value,
+        profiles: value(prof),
+        dbSettings: value(cfg),
+        pgTools: value(pg),
+        rootPwdState: value(rootPwd),
+        partFailure: [prof, cfg, pg, rootPwd].find(r => r.status === 'rejected')?.reason as unknown,
+      }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
@@ -884,6 +909,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
   const pgTools = data?.pgTools ?? null
   const rootPwdState = data?.rootPwdState ?? null
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const partError = data?.partFailure ? parseApiFailure(data.partFailure, locale) : null
   const load = async () => {
     setError(null)
     await reload()
@@ -1168,6 +1194,15 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
       />
 
       <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
+      {partError && (
+        <ErrorState
+          tone="warn"
+          title={t('states.partialDataTitle')}
+          message={partError.message}
+          unknownOutcome={partError.unknownOutcome}
+          onRetry={() => void load()}
+        />
+      )}
 
       {loading && !servers ? (
         <Card>

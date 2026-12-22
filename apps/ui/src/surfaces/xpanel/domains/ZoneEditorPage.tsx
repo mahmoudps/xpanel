@@ -80,18 +80,25 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
   const [pickedZoneName, setSelectedZoneName] = useState('')
   const [typeFilter, setTypeFilter] = useState<'ALL' | DnsRecordType>('ALL')
   const { data, loading, error: dataError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [zonesRes, domRes] = await Promise.all([
+    const [zonesRes, domRes] = await Promise.allSettled([
       apiGet<{ zones: DnsZoneItem[] }>('/api/dns/zones', { signal }),
-      apiGet<DomainWorkspaceResponse>('/api/domains', { signal }).catch(() => null),
+      apiGet<DomainWorkspaceResponse>('/api/domains', { signal }),
     ])
-    const loadedZones = zonesRes.zones ?? []
+    if (zonesRes.status === 'rejected') throw zonesRes.reason
+    const loadedZones = zonesRes.value.zones ?? []
     const ownedNames = Array.from(new Set([
       ...loadedZones.map(z => z.name),
-      ...(domRes?.domains.map(d => d.name) ?? []),
+      ...(domRes.status === 'fulfilled' ? domRes.value.domains.map(d => d.name) : []),
     ])).sort()
-    return { zones: loadedZones, domainNames: ownedNames }
+    return {
+      zones: loadedZones,
+      domainNames: ownedNames,
+      domainsFailure: domRes.status === 'rejected' ? (domRes.reason as unknown) : null,
+    }
   })
   const loadError = dataError ? parseApiError(dataError, t('states.errorDefaultBody')).message : null
+  // Without the domain list the picker holds only domains that already have a zone.
+  const domainsError = data?.domainsFailure ? parseApiError(data.domainsFailure, t('states.errorDefaultBody')).message : null
   const zones = useMemo(() => data?.zones ?? [], [data])
   const domainNames = useMemo(() => data?.domainNames ?? [], [data])
   const requestedZone = searchParams.get('zone')?.toLowerCase()
@@ -398,52 +405,57 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       ) : loading && zones.length === 0 && domainNames.length === 0 ? (
         <TableSkeleton rows={6} columns={5} />
       ) : (
-        <DataTable
-          rows={filteredRecords}
-          columns={columns}
-          getRowId={r => r.id}
-          getRowLabel={r => `${r.name} ${r.type}`}
-          selectable
-          bulkActions={bulkActions}
-          searchable
-          searchPlaceholder={copy.zoneEditor.searchPlaceholder}
-          searchMatcher={(r, q) => r.name.toLowerCase().includes(q) || r.content.toLowerCase().includes(q) || r.type.toLowerCase().includes(q)}
-          toolbarExtra={
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-[190px]">
-                <Select
-                  ariaLabel={copy.zoneEditor.zoneLabel}
-                  value={selectedZoneName}
-                  onValueChange={(next) => {
-                    setSelectedZoneName(next)
-                    setSearchParams({ zone: next }, { replace: true })
-                  }}
-                  options={domainNames.map(name => ({ value: name, label: name }))}
-                />
+        <>
+          {domainsError && (
+            <ErrorState tone="warn" title={t('states.partialDataTitle')} message={domainsError} onRetry={loadAll} />
+          )}
+          <DataTable
+            rows={filteredRecords}
+            columns={columns}
+            getRowId={r => r.id}
+            getRowLabel={r => `${r.name} ${r.type}`}
+            selectable
+            bulkActions={bulkActions}
+            searchable
+            searchPlaceholder={copy.zoneEditor.searchPlaceholder}
+            searchMatcher={(r, q) => r.name.toLowerCase().includes(q) || r.content.toLowerCase().includes(q) || r.type.toLowerCase().includes(q)}
+            toolbarExtra={
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-[190px]">
+                  <Select
+                    ariaLabel={copy.zoneEditor.zoneLabel}
+                    value={selectedZoneName}
+                    onValueChange={(next) => {
+                      setSelectedZoneName(next)
+                      setSearchParams({ zone: next }, { replace: true })
+                    }}
+                    options={domainNames.map(name => ({ value: name, label: name }))}
+                  />
+                </div>
+                <div className="min-w-[130px]">
+                  <Select
+                    ariaLabel={copy.zoneEditor.recordType}
+                    value={typeFilter}
+                    onValueChange={v => setTypeFilter(v as 'ALL' | DnsRecordType)}
+                    options={[
+                      { value: 'ALL', label: copy.zoneEditor.filterAll },
+                      ...RECORD_TYPES.map(rt => ({ value: rt, label: rt })),
+                    ]}
+                  />
+                </div>
               </div>
-              <div className="min-w-[130px]">
-                <Select
-                  ariaLabel={copy.zoneEditor.recordType}
-                  value={typeFilter}
-                  onValueChange={v => setTypeFilter(v as 'ALL' | DnsRecordType)}
-                  options={[
-                    { value: 'ALL', label: copy.zoneEditor.filterAll },
-                    ...RECORD_TYPES.map(rt => ({ value: rt, label: rt })),
-                  ]}
-                />
-              </div>
-            </div>
-          }
-          emptyTitle={activeZone ? t('states.emptyDefaultTitle') : copy.zoneEditor.uncreatedZoneTitle}
-          emptyDescription={activeZone ? copy.zoneEditor.emptyZoneDesc : copy.zoneEditor.uncreatedZoneDesc}
-          emptyAction={
-            selectedZoneName ? (
-              <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={openAddDrawer}>
-                {copy.zoneEditor.addRecord}
-              </Button>
-            ) : undefined
-          }
-        />
+            }
+            emptyTitle={activeZone ? t('states.emptyDefaultTitle') : copy.zoneEditor.uncreatedZoneTitle}
+            emptyDescription={activeZone ? copy.zoneEditor.emptyZoneDesc : copy.zoneEditor.uncreatedZoneDesc}
+            emptyAction={
+              selectedZoneName ? (
+                <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={openAddDrawer}>
+                  {copy.zoneEditor.addRecord}
+                </Button>
+              ) : undefined
+            }
+          />
+        </>
       )}
 
       <Drawer

@@ -8,6 +8,7 @@ import { DataTable, type DataTableColumn } from '../../../components/DataTable.t
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -364,7 +365,7 @@ interface AppProjectLogResponse {
 }
 
 export function ApplicationProjectsPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs, baseCapability } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs, baseCapability } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [chosenAccount, setSelectedAccount] = useState('')
@@ -397,9 +398,12 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
     async (signal) => {
       const [projectsRes, runtimeRes] = await Promise.all([
         apiGet<AppProjectsResponse>('/api/server/application-projects', { signal }),
-        apiGet<SoftwareCenterRuntimeResponse>('/api/server/software-center?page=runtime', { signal }).catch(() => null),
+        apiGet<SoftwareCenterRuntimeResponse>('/api/server/software-center?page=runtime', { signal }).then(
+          value => ({ value, failure: null }),
+          (failure: unknown) => ({ value: null, failure }),
+        ),
       ])
-      return { projects: projectsRes, runtime: runtimeRes }
+      return { projects: projectsRes, runtime: runtimeRes.value, runtimeFailure: runtimeRes.failure }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
@@ -409,6 +413,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
     [loaded],
   )
   const error = loadError ? parseApiFailure(loadError, locale) : null
+  const runtimeError = loaded?.runtimeFailure ? parseApiFailure(loaded.runtimeFailure, locale) : null
   const selectedAccount = chosenAccount || data?.accounts?.[0]?.account || ''
 
   const activeAccount = useMemo(
@@ -680,6 +685,15 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
           <Card>
             <CardHeader title={bi(locale, 'Host Application Toolchains', 'أدوات تشغيل التطبيقات على الخادم')} />
             <CardBody className="space-y-4">
+              {runtimeError && (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={runtimeError.message}
+                  unknownOutcome={runtimeError.unknownOutcome}
+                  onRetry={() => void loadAll()}
+                />
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {toolchainComponents.map(comp => (
                   <div key={comp.id} className="rounded-card border border-line bg-subtle p-3 space-y-1.5">

@@ -306,6 +306,14 @@ pub fn plan(
     }
 }
 
+/// The next ledger after the host refused to remove `address` from the ban sets: its ban stays
+/// recorded, so the intrusion page still lists it and the next pass removes it again.
+pub fn keep_unremoved(next: &mut Ledger, before: &Ledger, address: &str) {
+    if let Some(ban) = before.bans.iter().find(|b| b.address == address) {
+        next.bans.push(ban.clone());
+    }
+}
+
 /// Forgets a panel ban and stops its old failures from banning the address again.
 pub fn record_unban(ledger: &mut Ledger, address: &str, now: i64) {
     if let Some((_, canon)) = set_for(address) {
@@ -436,6 +444,13 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
         let off = plan(&policy(false), LOG, &live, &ledger, &[], 1_000_060);
         assert_eq!(off.remove, vec!["203.0.113.9".to_owned()]);
         assert!(off.add.is_empty() && off.ledger.bans.is_empty());
+
+        // The host refused the removal: the ban stays recorded and the next pass retries it.
+        let mut refused = off.ledger.clone();
+        keep_unremoved(&mut refused, &ledger, "203.0.113.9");
+        assert_eq!(refused.bans, ledger.bans);
+        let retry = plan(&policy(false), "", &live, &refused, &[], 1_000_120);
+        assert_eq!(retry.remove, vec!["203.0.113.9".to_owned()]);
 
         record_unban(&mut ledger, "203.0.113.9", 1_000_100);
         assert!(ledger.bans.is_empty());

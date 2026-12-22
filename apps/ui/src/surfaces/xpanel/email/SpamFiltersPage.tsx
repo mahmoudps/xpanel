@@ -147,17 +147,37 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
   const [saving, setSaving] = useState(false)
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [spamRes, toolsRes, greyRes] = await Promise.all([
+    const [spamRes, toolsRes, greyRes] = await Promise.allSettled([
       apiGet<{ settings: SpamSettingsState }>('/api/mail/spam-settings', { signal }),
-      apiGet<MailToolsView>('/api/account/mailx/mail-tools', { signal }).catch(() => null),
-      apiGet<GreylistingView>('/api/account/mailx/greylisting', { signal }).catch(() => null),
+      apiGet<MailToolsView>('/api/account/mailx/mail-tools', { signal }),
+      apiGet<GreylistingView>('/api/account/mailx/greylisting', { signal }),
     ])
-    return { settings: spamRes.settings, toolsView: toolsRes, greylisting: greyRes }
+    if (spamRes.status === 'rejected') throw spamRes.reason
+    return {
+      settings: spamRes.value.settings,
+      toolsView: toolsRes.status === 'fulfilled' ? toolsRes.value : null,
+      toolsFailure: toolsRes.status === 'rejected' ? (toolsRes.reason as unknown) : null,
+      greylisting: greyRes.status === 'fulfilled' ? greyRes.value : null,
+      greylistFailure: greyRes.status === 'rejected' ? (greyRes.reason as unknown) : null,
+    }
   }, { topics: ['state', 'job'] })
   const error = useMemo(
     () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
     [loadError, t],
   )
+  const partFailure = (reason: unknown) => {
+    if (!reason) return null
+    const detail = getErrorDetail(reason, t('states.errorDefaultBody'))
+    return (
+      <ErrorState
+        tone="warn"
+        title={t('states.partialDataTitle')}
+        message={detail.message}
+        unknownOutcome={detail.unknownOutcome}
+        onRetry={loadAll}
+      />
+    )
+  }
 
   // /api/mail/spam-settings state
   const savedPolicy = useMemo(() => (data ? spamPolicyFormValues(data.settings) : null), [data])
@@ -415,7 +435,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
             ? tx('Save greylisting', 'حفظ القائمة الرمادية')
             : tx('Review & apply', 'مراجعة وتطبيق'),
         icon: <Check className="size-4" />,
-        disabled: loading || saving,
+        disabled: loading || saving || (activeTab === 'greylist' && !greylistRev),
         onClick: () => {
           if (activeTab === 'greylist') {
             void handleSaveGreylisting()
@@ -609,7 +629,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
             {
               value: 'mailboxes',
               label: tx('Per-mailbox & training', 'صناديق البريد والتدريب'),
-              content: (
+              content: partFailure(data?.toolsFailure) ?? (
                 <DataTable
                   rows={toolsView?.mailboxes ?? []}
                   columns={mailboxColumns}
@@ -645,7 +665,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
             {
               value: 'greylist',
               label: tx('Greylisting', 'القائمة الرمادية'),
-              content: (
+              content: partFailure(data?.greylistFailure) ?? (
                 <div className="space-y-6">
                   <LiveFormNotice form={greylistForm} />
                   <DataTable

@@ -185,15 +185,24 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   useEffect(() => () => request.current?.abort(), [])
 
   const { data, loading, error, stale, reload } = useLiveResource(async signal => {
-    const [account, dns] = await Promise.all([
+    const [accountRes, dns] = await Promise.allSettled([
       apiGet<{ domains: Domain[]; maxCheck: number }>(endpoint, { signal }),
-      apiGet<{ zones: DnsZoneItem[] }>('/api/dns/zones', { signal }).catch(() => null),
+      apiGet<{ zones: DnsZoneItem[] }>('/api/dns/zones', { signal }),
     ])
+    if (accountRes.status === 'rejected') throw accountRes.reason
+    const account = accountRes.value
     if (!Array.isArray(account?.domains) || !Number.isSafeInteger(account.maxCheck) || account.maxCheck < 1) {
       throw new Error(tx('The domain list is unavailable.', 'قائمة النطاقات غير متاحة.'))
     }
-    const zones = Array.isArray(dns?.zones) ? new Map(dns.zones.map(zone => [bare(zone.name), zone])) : null
-    return { ...account, zones }
+    const zones = dns.status === 'fulfilled' && Array.isArray(dns.value?.zones)
+      ? new Map(dns.value.zones.map(zone => [bare(zone.name), zone]))
+      : null
+    // Without DNS access (refused or host-gated) the saved records are not offered; any other failure is shown.
+    const dnsFailure = dns.status === 'rejected'
+      && !(dns.reason instanceof ApiError && (dns.reason.status === 403 || dns.reason.hostGated))
+      ? getErrorDetail(dns.reason, t('states.errorDefaultBody'))
+      : null
+    return { ...account, zones, dnsFailure }
   })
   const rows = useMemo<Row[]>(() => {
     if (!data || stale) return []
@@ -493,7 +502,15 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
 
             <section className="space-y-3">
               <h3 className="font-semibold">{tx('Saved TXT records', 'سجلات TXT المحفوظة')}</h3>
-              {!data?.zones ? (
+              {data?.dnsFailure ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={data.dnsFailure.message}
+                  unknownOutcome={data.dnsFailure.unknownOutcome}
+                  onRetry={reload}
+                />
+              ) : !data?.zones ? (
                 <p>{tx('DNS management is unavailable. Contact your DNS provider.', 'إدارة DNS غير متاحة. تواصل مع مزوّد DNS.')}</p>
               ) : (
                 <>

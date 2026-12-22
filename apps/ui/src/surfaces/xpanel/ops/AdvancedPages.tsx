@@ -28,6 +28,7 @@ import { CronBuilder, describeCronExpression } from '../../../components/CronBui
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -101,19 +102,25 @@ interface CronMailtoResponse {
 }
 
 export function CronPage({ surface, section, page }: WorkspacePageProps) {
-  const { locale } = useOpsPageMeta(surface, section, page)
+  const { locale, t } = useOpsPageMeta(surface, section, page)
   const { pushToast } = useToast()
 
   const { data: loaded, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
-    const [cronRes, mailRes] = await Promise.all([
+    const [cronRes, mailRes] = await Promise.allSettled([
       apiGet<CronWorkspaceResponse>('/api/account/cron', { signal }),
-      apiGet<CronMailtoResponse>('/api/account/cron/mailto', { signal }).catch(() => null),
+      apiGet<CronMailtoResponse>('/api/account/cron/mailto', { signal }),
     ])
-    return { cronRes, mailRes }
+    if (cronRes.status === 'rejected') throw cronRes.reason
+    return {
+      cronRes: cronRes.value,
+      mailRes: mailRes.status === 'fulfilled' ? mailRes.value : null,
+      mailFailure: mailRes.status === 'rejected' ? (mailRes.reason as unknown) : null,
+    }
   })
   const error = loadError ? formatApiError(loadError, tr(locale, 'Could not load cron jobs', 'تعذر تحميل المهام المجدولة')) : null
   const data = loaded?.cronRes ?? null
   const mailtoData = loaded?.mailRes ?? null
+  const mailtoError = loaded?.mailFailure ? formatApiError(loaded.mailFailure, t('states.errorDefaultBody')) : null
 
   const [dialogOpen, setDialogOpen] = useState(false)
   // The revision the dialog's edits are based on; a change saved meanwhile is refused, never overwritten.
@@ -434,6 +441,8 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
           label: tr(locale, 'Output email', 'بريد المخرجات'),
           value: !data.capabilities.outputEmail ? (
             tr(locale, 'No mail server on this host', 'لا يوجد خادم بريد على هذا الخادم')
+          ) : mailtoError ? (
+            t('states.unavailable')
           ) : mailtoData?.mailto ? (
             <TechnicalCode>{mailtoData.mailto}</TechnicalCode>
           ) : (
@@ -491,6 +500,15 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
           />
           <StatStrip items={stats} />
 
+          {data.capabilities.outputEmail && mailtoError && (
+            <ErrorState
+              tone="warn"
+              title={t('states.partialDataTitle')}
+              message={mailtoError.message}
+              unknownOutcome={mailtoError.unknownOutcome}
+              onRetry={load}
+            />
+          )}
           {data.capabilities.outputEmail && mailtoData && (
             <Card>
               <CardHeader

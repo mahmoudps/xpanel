@@ -158,6 +158,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
       })
       personalForm.markSaved()
       await loadPreferences()
+      // The save is confirmed above; a failed session refresh only delays the new values elsewhere in this tab.
       await refreshSession().catch(() => undefined)
       pushToast({
         title: bi(locale, 'Preferences saved', 'تم حفظ التفضيلات'),

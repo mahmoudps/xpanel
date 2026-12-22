@@ -60,16 +60,19 @@ pub(crate) async fn renew(state: &AgentAppState, expected: Option<&str>) -> Resu
     if !missing(PATH_ACCESS_NEXT) {
         return Err(unavailable());
     }
-    let access = state.executor.read_file(PATH_ACCESS).await?;
-    if (access.is_none() && !missing(PATH_ACCESS))
-        || parse_access(access.as_deref())?.trial.is_some()
-    {
+    let access = state
+        .executor
+        .read_file(PATH_ACCESS)
+        .await
+        .map_err(|_| unavailable())?;
+    if parse_access(access.as_deref())?.trial.is_some() {
         return Err(unavailable());
     }
     let raw = state
         .executor
         .read_file(PATH_CONFIG)
-        .await?
+        .await
+        .map_err(|_| unavailable())?
         .ok_or_else(unavailable)?;
     let config =
         validate_management_tls_config(&serde_json::from_str(&raw).map_err(|_| unavailable())?)

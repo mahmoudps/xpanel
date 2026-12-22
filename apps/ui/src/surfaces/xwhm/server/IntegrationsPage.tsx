@@ -76,17 +76,26 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [intRes, metRes, errRes] = await Promise.all([
+    const [intRes, metRes, errRes] = await Promise.allSettled([
       apiGet<IntegrationsResponse>('/api/server/integrations', { signal }),
-      apiGet<MetricsExportResponse>('/api/server/metrics-export', { signal }).catch(() => null),
-      apiGet<ErrorReportingResponse>('/api/server/error-reporting', { signal }).catch(() => null),
+      apiGet<MetricsExportResponse>('/api/server/metrics-export', { signal }),
+      apiGet<ErrorReportingResponse>('/api/server/error-reporting', { signal }),
     ])
-    return { intData: intRes, metricsData: metRes, errRepData: errRes }
+    if (intRes.status === 'rejected') throw intRes.reason
+    return {
+      intData: intRes.value,
+      metricsData: metRes.status === 'fulfilled' ? metRes.value : null,
+      metricsFailure: metRes.status === 'rejected' ? (metRes.reason as unknown) : null,
+      errRepData: errRes.status === 'fulfilled' ? errRes.value : null,
+      errRepFailure: errRes.status === 'rejected' ? (errRes.reason as unknown) : null,
+    }
   })
   const intData = data?.intData ?? null
   const metricsData = data?.metricsData ?? null
   const errRepData = data?.errRepData ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const metricsError = data?.metricsFailure ? extractErrorInfo(data.metricsFailure, locale) : null
+  const errRepError = data?.errRepFailure ? extractErrorInfo(data.errRepFailure, locale) : null
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
@@ -479,24 +488,36 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={metricsForm} />
-                    <Switch
-                      checked={metricsEnabled}
-                      onCheckedChange={setMetricsEnabled}
-                      label={bi(locale, 'Enable metrics export endpoint', 'تفعيل نقطة تصدير القياسات')}
-                    />
-                    <Field label={bi(locale, 'Allowed scraper IP / CIDR addresses (one per line)', 'عناوين IP أو CIDR المسموح لها بالسحب')}>
-                      {({ id }) => (
-                        <textarea
-                          id={id}
-                          rows={4}
-                          dir="ltr"
-                          value={metricsAllowText}
-                          onChange={(e) => setMetricsAllowText(e.target.value)}
-                          placeholder={'127.0.0.1\n10.0.0.0/8'}
-                          className="ds-input font-mono"
+                    {metricsError ? (
+                      <ErrorState
+                        tone="warn"
+                        title={t('states.partialDataTitle')}
+                        message={metricsError.message}
+                        unknownOutcome={metricsError.unknownOutcome}
+                        onRetry={() => void loadAll()}
+                      />
+                    ) : (
+                      <>
+                        <Switch
+                          checked={metricsEnabled}
+                          onCheckedChange={setMetricsEnabled}
+                          label={bi(locale, 'Enable metrics export endpoint', 'تفعيل نقطة تصدير القياسات')}
                         />
-                      )}
-                    </Field>
+                        <Field label={bi(locale, 'Allowed scraper IP / CIDR addresses (one per line)', 'عناوين IP أو CIDR المسموح لها بالسحب')}>
+                          {({ id }) => (
+                            <textarea
+                              id={id}
+                              rows={4}
+                              dir="ltr"
+                              value={metricsAllowText}
+                              onChange={(e) => setMetricsAllowText(e.target.value)}
+                              placeholder={'127.0.0.1\n10.0.0.0/8'}
+                              className="ds-input font-mono"
+                            />
+                          )}
+                        </Field>
+                      </>
+                    )}
                   </CardBody>
                   <CardFooter>
                     <Button
@@ -523,45 +544,57 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={errRepForm} />
-                    <Field
-                      label={bi(locale, 'Sentry DSN (leave empty to disable)', 'رابط DSN (اتركه فارغاً للتعطيل)')}
-                    >
-                      {({ id }) => (
-                        <Input
-                          id={id}
-                          technicalLtr
-                          value={sentryDsn}
-                          onChange={(e) => setSentryDsn(e.target.value)}
-                          placeholder="https://key@sentry.example.com/1"
-                        />
-                      )}
-                    </Field>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <Field label={bi(locale, 'Environment tag', 'وسم البيئة')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            technicalLtr
-                            value={sentryEnv}
-                            onChange={(e) => setSentryEnv(e.target.value)}
-                          />
-                        )}
-                      </Field>
-                      <Field label={bi(locale, 'Sample rate (0.0 – 1.0)', 'معدل العينات (0.0 – 1.0)')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            technicalLtr
-                            type="number"
-                            step="0.05"
-                            min={0}
-                            max={1}
-                            value={sentrySampleRate}
-                            onChange={(e) => setSentrySampleRate(e.target.value)}
-                          />
-                        )}
-                      </Field>
-                    </div>
+                    {errRepError ? (
+                      <ErrorState
+                        tone="warn"
+                        title={t('states.partialDataTitle')}
+                        message={errRepError.message}
+                        unknownOutcome={errRepError.unknownOutcome}
+                        onRetry={() => void loadAll()}
+                      />
+                    ) : (
+                      <>
+                        <Field
+                          label={bi(locale, 'Sentry DSN (leave empty to disable)', 'رابط DSN (اتركه فارغاً للتعطيل)')}
+                        >
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              technicalLtr
+                              value={sentryDsn}
+                              onChange={(e) => setSentryDsn(e.target.value)}
+                              placeholder="https://key@sentry.example.com/1"
+                            />
+                          )}
+                        </Field>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <Field label={bi(locale, 'Environment tag', 'وسم البيئة')}>
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                technicalLtr
+                                value={sentryEnv}
+                                onChange={(e) => setSentryEnv(e.target.value)}
+                              />
+                            )}
+                          </Field>
+                          <Field label={bi(locale, 'Sample rate (0.0 – 1.0)', 'معدل العينات (0.0 – 1.0)')}>
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                technicalLtr
+                                type="number"
+                                step="0.05"
+                                min={0}
+                                max={1}
+                                value={sentrySampleRate}
+                                onChange={(e) => setSentrySampleRate(e.target.value)}
+                              />
+                            )}
+                          </Field>
+                        </div>
+                      </>
+                    )}
                   </CardBody>
                   <CardFooter className="flex flex-wrap items-center gap-3">
                     <Button

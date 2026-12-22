@@ -1033,12 +1033,14 @@ async fn pg_save_settings(state: &AgentAppState, body: &Value) -> Result<Value> 
     // ALTER SYSTEM writes postgresql.auto.conf, PostgreSQL's own managed settings file; the
     // candidate is what it wrote, and a refusal puts the previous file back.
     let wrote = crate::postgres::psql(&state.executor, &statements.join("\n")).await;
-    let candidate = state.executor.read_file(&auto).await?.unwrap_or_default();
-    if let Err(e) = wrote {
+    let candidate = state.executor.read_file(&auto).await;
+    if wrote.is_err() || candidate.is_err() {
         let _ = state
             .executor
             .write(&auto, previous.as_deref(), owner)
             .await;
+    }
+    if let Err(e) = wrote {
         return Err(xpanel_err_detail(
             ErrorCode::Validation,
             format!("PostgreSQL refused the settings: {}", e.message),
@@ -1048,6 +1050,7 @@ async fn pg_save_settings(state: &AgentAppState, body: &Value) -> Result<Value> 
             ],
         ));
     }
+    let candidate = candidate?.unwrap_or_default();
     // ALTER SYSTEM was the check; the previous file goes back so the one rollback path below
     // starts from it. Values of postmaster context need a restart, the others a reload.
     state

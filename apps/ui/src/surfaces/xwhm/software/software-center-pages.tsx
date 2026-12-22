@@ -588,7 +588,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
 }
 
 export function AppRuntimesPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
   const sc = useSoftwareCenter('runtime', locale)
   const [runtimeFilter, setRuntimeFilter] = useState('')
@@ -598,9 +598,10 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
   const [pyName, setPyName] = useState('')
   const [confirmRemoveEnv, setConfirmRemoveEnv] = useState<{ account: string; name: string; revision: string } | null>(null)
 
-  const { data: pyData, reload: loadPython } = useLiveResource((signal) =>
-    apiGet<PythonProjectsView>('/api/server/application-projects', { signal }).catch(() => null),
+  const { data: pyData, error: pyLoadError, reload: loadPython } = useLiveResource((signal) =>
+    apiGet<PythonProjectsView>('/api/server/application-projects', { signal }),
   )
+  const pyError = pyLoadError ? parseApiFailure(pyLoadError, locale) : null
   const pyAccount = chosenPyAccount || pyData?.accounts?.[0]?.account || ''
   const pyVersion = chosenPyVersion || (pyData?.python ?? []).find(p => p.installed)?.version || ''
 
@@ -719,7 +720,15 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
             {
               value: 'python-envs',
               label: bi(locale, 'Python virtual environments', 'بيئات Python الافتراضية'),
-              content: (
+              content: pyError ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={pyError.message}
+                  unknownOutcome={pyError.unknownOutcome}
+                  onRetry={() => void loadPython()}
+                />
+              ) : (
                 <div className="space-y-4">
                   <Card>
                     <CardHeader title={bi(locale, 'Create Python environment', 'إنشاء بيئة Python')} />
@@ -976,7 +985,7 @@ interface OneClickData {
 }
 
 export function SiteSoftwarePage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [busy, setBusy] = useState(false)
@@ -988,14 +997,18 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       const [sv, inst, oc] = await Promise.all([
         apiGet<SiteSoftwareView>('/api/server/site-software', { signal }),
         readIfAllowed(apiGet<{ instances: readonly SiteInstanceRow[] }>('/api/server/site-software/instances', { signal }), { instances: [] }),
-        apiGet<OneClickData>('/api/server/software/one-click', { signal }).catch(() => null),
+        apiGet<OneClickData>('/api/server/software/one-click', { signal }).then(
+          value => ({ value, failure: null }),
+          (failure: unknown) => ({ value: null, failure }),
+        ),
       ])
-      return { siteView: sv, instances: inst.instances, oneClick: oc }
+      return { siteView: sv, instances: inst.instances, oneClick: oc.value, oneClickFailure: oc.failure }
     },
   )
   const siteView = data?.siteView ?? null
   const instances = data?.instances ?? []
   const oneClick = data?.oneClick ?? null
+  const oneClickError = data?.oneClickFailure ? parseApiFailure(data.oneClickFailure, locale) : null
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = async () => {
     setError(null)
@@ -1406,7 +1419,15 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
             {
               value: 'deploy',
               label: bi(locale, 'One-click deploy', 'النشر بنقرة واحدة'),
-              content: (
+              content: oneClickError ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={oneClickError.message}
+                  unknownOutcome={oneClickError.unknownOutcome}
+                  onRetry={() => void load()}
+                />
+              ) : (
                 <Card>
                   <CardHeader
                     title={bi(locale, 'Deploy signed application onto domain', 'نشر تطبيق موقع على نطاق')}

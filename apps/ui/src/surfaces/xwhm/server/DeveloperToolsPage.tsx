@@ -58,15 +58,21 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [ovRes, fnRes] = await Promise.all([
+    const [ovRes, fnRes] = await Promise.allSettled([
       apiGet<DeveloperOverviewResponse>('/api/server/panel/developer', { signal }),
-      apiGet<DeveloperFunctionsResponse>('/api/server/panel/developer/functions', { signal }).catch(() => null),
+      apiGet<DeveloperFunctionsResponse>('/api/server/panel/developer/functions', { signal }),
     ])
-    return { overview: ovRes, functionsData: fnRes }
+    if (ovRes.status === 'rejected') throw ovRes.reason
+    return {
+      overview: ovRes.value,
+      functionsData: fnRes.status === 'fulfilled' ? fnRes.value : null,
+      functionsFailure: fnRes.status === 'rejected' ? (fnRes.reason as unknown) : null,
+    }
   })
   const overview = data?.overview ?? null
   const functionsData = data?.functionsData ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const functionsError = data?.functionsFailure ? extractErrorInfo(data.functionsFailure, locale) : null
 
   const [selectedChoice, setSelectedKey] = useState('')
   const firstFunction = functionsData?.functions[0]
@@ -181,52 +187,64 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                       }
                     />
                     <CardBody className="ds-form">
-                      <Field label={bi(locale, 'Module function', 'دالة الوحدة')}>
-                        {({ id }) => (
-                          <Select
-                            id={id}
-                            value={selectedKey}
-                            onValueChange={(val) => {
-                              setSelectedKey(val)
-                              const found = functionsData?.functions.find((f) => `${f.module}.${f.fn}` === val)
-                              if (found?.params?.length) {
-                                setParamsJsonText(
-                                  JSON.stringify(
-                                    Object.fromEntries(found.params.map((p) => [p, ''])),
-                                    null,
-                                    2,
-                                  ),
-                                )
-                              } else {
-                                setParamsJsonText('{}')
-                              }
-                            }}
-                            options={(functionsData?.functions ?? []).map((f) => ({
-                              value: `${f.module}.${f.fn}`,
-                              label: `${f.module}.${f.fn} (${f.method} ${f.path})`,
-                            }))}
-                          />
-                        )}
-                      </Field>
+                      {functionsError ? (
+                        <ErrorState
+                          tone="warn"
+                          title={t('states.partialDataTitle')}
+                          message={functionsError.message}
+                          unknownOutcome={functionsError.unknownOutcome}
+                          onRetry={() => void loadAll()}
+                        />
+                      ) : (
+                        <>
+                          <Field label={bi(locale, 'Module function', 'دالة الوحدة')}>
+                            {({ id }) => (
+                              <Select
+                                id={id}
+                                value={selectedKey}
+                                onValueChange={(val) => {
+                                  setSelectedKey(val)
+                                  const found = functionsData?.functions.find((f) => `${f.module}.${f.fn}` === val)
+                                  if (found?.params?.length) {
+                                    setParamsJsonText(
+                                      JSON.stringify(
+                                        Object.fromEntries(found.params.map((p) => [p, ''])),
+                                        null,
+                                        2,
+                                      ),
+                                    )
+                                  } else {
+                                    setParamsJsonText('{}')
+                                  }
+                                }}
+                                options={(functionsData?.functions ?? []).map((f) => ({
+                                  value: `${f.module}.${f.fn}`,
+                                  label: `${f.module}.${f.fn} (${f.method} ${f.path})`,
+                                }))}
+                              />
+                            )}
+                          </Field>
 
-                      {selectedFunction ? (
-                        <div className="text-[13px] font-mono text-text-2">
-                          <Bdi>{`${selectedFunction.method} ${selectedFunction.path}`}</Bdi>
-                        </div>
-                      ) : null}
+                          {selectedFunction ? (
+                            <div className="text-[13px] font-mono text-text-2">
+                              <Bdi>{`${selectedFunction.method} ${selectedFunction.path}`}</Bdi>
+                            </div>
+                          ) : null}
 
-                      <Field label={bi(locale, 'Parameters (JSON object)', 'المعاملات (كائن JSON)')}>
-                        {({ id }) => (
-                          <textarea
-                            id={id}
-                            rows={6}
-                            dir="ltr"
-                            value={paramsJsonText}
-                            onChange={(e) => setParamsJsonText(e.target.value)}
-                            className="ds-input font-mono text-[12px]"
-                          />
-                        )}
-                      </Field>
+                          <Field label={bi(locale, 'Parameters (JSON object)', 'المعاملات (كائن JSON)')}>
+                            {({ id }) => (
+                              <textarea
+                                id={id}
+                                rows={6}
+                                dir="ltr"
+                                value={paramsJsonText}
+                                onChange={(e) => setParamsJsonText(e.target.value)}
+                                className="ds-input font-mono text-[12px]"
+                              />
+                            )}
+                          </Field>
+                        </>
+                      )}
                     </CardBody>
                     <CardFooter className="flex flex-wrap items-center gap-3">
                       <Button

@@ -187,7 +187,8 @@
     "noResultsBody": "No items match \"{query}\". Clear filters to view all entries.",
     "errorDefaultTitle": "Could not load data",
     "errorDefaultBody": "An unexpected error prevented loading this section.",
-    "notSetOnServer": "Not set on this server"
+    "notSetOnServer": "Not set on this server",
+    "notMeasured": "Not measured"
   },
   "table": {
     "jumpToPage": "Go to page",
