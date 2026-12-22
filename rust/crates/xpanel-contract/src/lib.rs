@@ -261,10 +261,10 @@ impl Operation {
     /// `required` those any caller relies on. The reply may carry more fields. An empty schema
     /// when the interface does not read this operation with a typed reply.
     pub fn reply(&self) -> Value {
-        reply::declared_replies()
-            .get(&self.interface_key())
-            .cloned()
-            .unwrap_or_else(|| json!({}))
+        let key = self.interface_key();
+        reply::declared_on(self.surface)
+            .find(|(method, path, _)| key.split_once(' ') == Some((*method, *path)))
+            .map_or_else(|| json!({}), |(_, _, reply)| reply.clone())
     }
 
     /// `METHOD /path` with every parameter as `{param}`: the key of the interface's tables.

@@ -677,7 +677,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         r#"{"versions":["8.2","8.3"]}"#
                     } else if head.starts_with("GET /host/php/manage ") {
                         // The host has PHP-FPM 8.3 and 8.2; 8.1 is only the CLI.
-                        r#"{"state":"read","revision":"host-php-rev","versions":[{"version":"8.1","fpmInstalled":false},{"version":"8.2","fpmInstalled":true},{"version":"8.3","fpmInstalled":true}],"actions":{"manage":true}}"#
+                        r#"{"unmodelled":true,"state":"read","revision":"host-php-rev","versions":[{"version":"8.1","fpmInstalled":false},{"version":"8.2","fpmInstalled":true},{"version":"8.3","fpmInstalled":true}],"actions":{"manage":true}}"#
                     } else if head.starts_with("GET /host/backups/runs ") {
                         r#"{"revision":"runs-rev","lastScheduledAt":"2026-12-16T02:00:00Z","scheduler":{"state":"running","tickSeconds":300},"runs":[{"id":"r1","trigger":"scheduled","state":"succeeded","startedAt":"2026-12-16T02:00:00Z","finishedAt":"2026-12-16T02:01:00Z","accounts":[{"username":"alice","archive":"xpanel-backup-alice-20261216T020000Z.tar.gz","outcome":"created"}]}]}"#
                     } else if head.starts_with("POST /host/backups/runs ") {
@@ -715,7 +715,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.contains("/leech-protection ") {
                         r#"{"capabilities":{"canSave":true,"reason":null},"folders":[]}"#
                     } else if head.contains("/htaccess/") {
-                        r#"{"context":{"accountId":"a","domainId":"d","domainName":"alice.example.test","path":"public_html/.htaccess","engine":"apache","phpHandler":null},"document":{"exists":true,"content":"","sizeBytes":0,"mtime":null,"revision":"r1"},"versions":[],"policy":{"valid":true,"issues":[],"phpLines":[],"lines":0},"capabilities":{"canValidate":true,"canSave":true,"canRestore":true,"canMigrate":false,"reason":null,"reasonCode":null},"application":{"status":"saved","nativeQualified":false,"syntaxChecked":false,"httpStatus":null},"reviewRequired":false}"#
+                        r#"{"unmodelled":true,"context":{"accountId":"a","domainId":"d","domainName":"alice.example.test","path":"public_html/.htaccess","engine":"apache","phpHandler":null},"document":{"exists":true,"content":"","sizeBytes":0,"mtime":null,"revision":"r1"},"versions":[],"policy":{"valid":true,"issues":[],"phpLines":[],"lines":0},"capabilities":{"canValidate":true,"canSave":true,"canRestore":true,"canMigrate":false,"reason":null,"reasonCode":null},"application":{"status":"saved","nativeQualified":false,"syntaxChecked":false,"httpStatus":null},"reviewRequired":false}"#
                     } else if head.starts_with("POST /host/hooks/") {
                         r#"{"status":202}"#
                     } else if head.starts_with("POST /host/daemons ") {
@@ -744,7 +744,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /host/dns-ops/lookup?") {
                         r#"{"name":"panel.example.test","state":"answered","addresses":["203.0.113.10"]}"#
                     } else if head.contains(" /host/dns-ops/cleanup ") {
-                        r#"{"cleaned":{"files":1,"catalog":true},"before":{},"after":{}}"#
+                        r#"{"unmodelled":true,"cleaned":{"files":1,"catalog":true},"before":{},"after":{}}"#
                     } else if head.starts_with("POST /host/server/resolvers/apply ") {
                         r#"{"applied":true,"resolvers":["9.9.9.9","1.1.1.1"]}"#
                     } else if head.starts_with("GET /host/addresses ") {
@@ -788,7 +788,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /accounts/alice/runtime ") {
                         // One running project on 4000 and one published container on 4100; the
                         // stopped ones on 5000 and 5100 are not reachable.
-                        r#"{"apps":[{"enabled":true,"project":{"port":4000}},{"enabled":false,"project":{"port":5000}}],"containers":[{"enabled":true,"publish":{"port":4100,"containerPort":80}},{"enabled":false,"publish":{"port":5100,"containerPort":80}}]}"#
+                        r#"{"unmodelled":true,"apps":[{"enabled":true,"project":{"port":4000}},{"enabled":false,"project":{"port":5000}}],"containers":[{"enabled":true,"publish":{"port":4100,"containerPort":80}},{"enabled":false,"publish":{"port":5100,"containerPort":80}}]}"#
                     } else if head.starts_with("POST /host/mail/queue/held ") {
                         // Releases leave nothing held; a delete leaves one message for review.
                         if head.contains(r#""action":"delete""#) {
@@ -896,7 +896,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /host/upgrade/packages ") {
                         r#"{"state":"read","summary":"missing","release":"0.1.80","revision":"1111111111111111111111111111111111111111111111111111111111111111","features":[{"id":"tools","state":"missing","missing":["jq"]}],"missing":["jq"],"jobStatus":"none","jobReference":""}"#
                     } else if head.starts_with("GET /host/updates/plan") {
-                        r#"{"plan":{"state":"read","revision":"2222222222222222222222222222222222222222222222222222222222222222","packages":[{"name":"curl","security":true}]},"safety":{"state":"read","writers":[],"database":"clean"},"actions":{"refresh":true,"apply":true}}"#
+                        r#"{"unmodelled":true,"plan":{"state":"read","revision":"2222222222222222222222222222222222222222222222222222222222222222","packages":[{"name":"curl","security":true}]},"safety":{"state":"read","writers":[],"database":"clean"},"actions":{"refresh":true,"apply":true}}"#
                     } else if head.contains(" /accounts/alice/ssh/keys ") {
                         r#"{"username":"alice","file":{"exists":true,"revision":"2222222222222222222222222222222222222222222222222222222222222222"},"capacity":{"maxKeys":100,"used":0},"login":{"enabled":true,"port":22},"keys":[],"capabilities":{"canAdd":true,"canRemove":false,"reason":null},"application":{"status":"removed"}}"#
                     } else if head.contains(" /host/db-profiles") {
@@ -905,7 +905,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /host/services/web-status ") {
                         r#"{"state":"partial","observedAt":"2026-12-16T00:00:00.000Z","engine":"apache","apache":null,"nginx":{"active":12,"accepted":100,"handled":100,"requests":250,"reading":1,"writing":2,"waiting":9}}"#
                     } else if head.starts_with("GET /host/services/certificates ") {
-                        r#"{"kind":"certificates","observedAt":"2026-12-16T00:00:00.000Z","hostname":"panel.example.test","endpoints":[{"id":"panel","state":"read","warnings":[]}]}"#
+                        r#"{"unmodelled":true,"kind":"certificates","observedAt":"2026-12-16T00:00:00.000Z","hostname":"panel.example.test","endpoints":[{"id":"panel","state":"read","warnings":[]}]}"#
                     } else if head.starts_with("POST /host/services/openlitespeed/action ") {
                         r#"{"observedAt":"2026-12-16T00:00:00.000Z","installed":true,"state":"active","unit":"lshttpd.service","active":true,"enabled":true,"hostConnected":true}"#
                     } else if head.starts_with("GET /host/repair/diagnostics ") {
@@ -938,9 +938,9 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /host/mail/queue/action ") {
                         r#"{"action":"deliver","queueId":"3F2A1B4C5D","queue":"deferred","outcome":"attempted","verificationRequired":true,"after":{"present":true,"queue":"deferred"},"observedRevision":"3333333333333333333333333333333333333333333333333333333333333333","revision":"4444444444444444444444444444444444444444444444444444444444444444","observedAt":"2026-12-16T00:00:01.000Z"}"#
                     } else if head.starts_with("GET /host/mail/log?") {
-                        r#"{"state":"read","observedAt":"2026-12-16T00:00:00.000Z","window":{"since":"2026-12-15T00:00:00Z","until":"2026-12-16T00:00:00Z"},"limit":20000,"lineLimitReached":false,"counts":{"records":4,"events":4,"skipped":0,"unparsed":0,"untrusted":0},"complete":true,"scope":"server","summary":{"messages":2},"filters":{},"matched":2,"omittedMessages":0,"messages":[{"queueId":"AAAAAAAAAA","status":"sent","sender":"info@alice.example.test","recipients":[{"address":"x@remote.example","status":"sent"}]},{"queueId":"BBBBBBBBBB","status":"deferred","sender":"news@rb.example.test","recipients":[{"address":"y@remote.example","status":"deferred"}]}]}"#
+                        r#"{"unmodelled":true,"state":"read","observedAt":"2026-12-16T00:00:00.000Z","window":{"since":"2026-12-15T00:00:00Z","until":"2026-12-16T00:00:00Z"},"limit":20000,"lineLimitReached":false,"counts":{"records":4,"events":4,"skipped":0,"unparsed":0,"untrusted":0},"complete":true,"scope":"server","summary":{"messages":2},"filters":{},"matched":2,"omittedMessages":0,"messages":[{"queueId":"AAAAAAAAAA","status":"sent","sender":"info@alice.example.test","recipients":[{"address":"x@remote.example","status":"sent"}]},{"queueId":"BBBBBBBBBB","status":"deferred","sender":"news@rb.example.test","recipients":[{"address":"y@remote.example","status":"deferred"}]}]}"#
                     } else if head.starts_with("GET /host/mail/log/report?") {
-                        r#"{"state":"read","observedAt":"2026-12-16T00:00:00.000Z","window":{"since":"2026-12-15T00:00:00Z","until":"2026-12-16T00:00:00Z"},"limit":20000,"lineLimitReached":false,"counts":{"records":4,"events":4,"skipped":0,"unparsed":0,"untrusted":0},"complete":true,"relayers":[{"user":"info@alice.example.test","domain":"alice.example.test","account":"alice","messages":3,"recipients":3,"sent":3,"deferred":0,"failed":0,"bytes":10}],"relayersOmitted":0,"domains":[{"domain":"alice.example.test","account":"alice","messages":12,"sent":2,"deferred":1,"failed":0,"bytes":10}],"domainsOmitted":0}"#
+                        r#"{"unmodelled":true,"state":"read","observedAt":"2026-12-16T00:00:00.000Z","window":{"since":"2026-12-15T00:00:00Z","until":"2026-12-16T00:00:00Z"},"limit":20000,"lineLimitReached":false,"counts":{"records":4,"events":4,"skipped":0,"unparsed":0,"untrusted":0},"complete":true,"relayers":[{"user":"info@alice.example.test","domain":"alice.example.test","account":"alice","messages":3,"recipients":3,"sent":3,"deferred":0,"failed":0,"bytes":10}],"relayersOmitted":0,"domains":[{"domain":"alice.example.test","account":"alice","messages":12,"sent":2,"deferred":1,"failed":0,"bytes":10}],"domainsOmitted":0}"#
                     } else if head.starts_with("GET /host/mail/server/routing ") {
                         r#"{"page":"routing","host":"connected","observedAt":"2026-12-16T00:00:00.000Z","sources":{"postfix":"read","master":"read","dovecot":"read","desired":"rendered"},"settings":[{"source":"postfix","key":"relayhost","observed":"","desired":null,"state":"not-managed"}],"services":[]}"#
                     } else if head.starts_with("POST /host/mail/trace ") {
@@ -995,7 +995,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
                         r#"{"host":"cp.example.test","port":22,"hostKeys":[{"type":"ssh-ed25519","fingerprint":"SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc"}]}"#
                     } else if head.starts_with("GET /host/monitoring/disk ") {
-                        r#"{"accounts":{"state":"read","items":[{"username":"alice","usedBytes":4096},{"username":"bob","usedBytes":8192}]}}"#
+                        r#"{"unmodelled":true,"accounts":{"state":"read","items":[{"username":"alice","usedBytes":4096},{"username":"bob","usedBytes":8192}]}}"#
                     } else if head.starts_with("GET /host/databases/phpmyadmin-access ") {
                         r#"{"installed":true,"phpVersions":["8.3"],"allowedPorts":null}"#
                     } else if head.starts_with("GET /accounts/alice/database-engines/phpmyadmin ") {
@@ -1494,7 +1494,7 @@ fn notifications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<
         ] }),
         ("GET", "/host/alerting/alerts") => json!({ "alerts": [],
             "counts": { "firing": 0, "acknowledged": 0, "resolved": 0 }, "evaluatedAt": null }),
-        _ => json!({}),
+        _ => json!({ "unmodelled": true }),
     };
     Some((200, answer.to_string()))
 }
@@ -1838,11 +1838,19 @@ fn sign_in(
 
 /// Why a successful reply does not fit the reply the interface declares for it: every reply a test
 /// receives is checked, unless the fake agent answered part of it with something it does not model.
-fn reply_mismatch(method: &Method, path: &str, reply: &Value) -> Option<String> {
-    let schema = xpanel_contract::reply::declared(method.as_str(), path)?;
+fn reply_mismatch(ep: EntryPoint, method: &Method, path: &str, reply: &Value) -> Option<String> {
+    let schema = xpanel_contract::reply::declared(surface_of(ep), method.as_str(), path)?;
     let why = xpanel_contract::reply::mismatch(schema, reply)?;
     (!reply.to_string().contains("\"unmodelled\":"))
         .then(|| format!("{method} {path} does not fit the reply the interface declares: {why}"))
+}
+
+fn surface_of(ep: EntryPoint) -> xpanel_contract::Surface {
+    match ep {
+        EntryPoint::Xpanel => xpanel_contract::Surface::Account,
+        EntryPoint::Xwhm => xpanel_contract::Surface::Server,
+        EntryPoint::Xmail => xpanel_contract::Surface::Mailbox,
+    }
 }
 
 /// A saved item of the fixture for the parameter that ends `prefix`, where a read names one.
@@ -1875,10 +1883,10 @@ async fn every_read_of_the_interface_fits_its_declared_reply() {
         let router = build_router(fix.base_state.with_entry_point(ep));
         let (_, cookie, csrf, _) = sign_in(&fix, ep, user);
         let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
-        for key in xpanel_contract::reply::declared_replies().keys() {
-            let Some(read) = key.strip_prefix("GET ") else {
+        for (method, read, _) in xpanel_contract::reply::declared_on(surface_of(ep)) {
+            if method != "GET" {
                 continue;
-            };
+            }
             let path = match read.split_once("{param}") {
                 None => read.to_owned(),
                 Some((prefix, tail)) => match sample_item(&fix, prefix) {
@@ -1886,12 +1894,22 @@ async fn every_read_of_the_interface_fits_its_declared_reply() {
                     _ => continue,
                 },
             };
+            // A root reads enhancements at its own path; this one is the reseller's.
+            if user == "root" && read == "/api/accounts/enhancements" {
+                continue;
+            }
             let (status, reply) =
                 unchecked_request(&router, ep, Method::GET, &path, &cookie, Some(&csrf), None)
                     .await;
             if status.is_success() {
                 checked.insert(read);
-                wrong.extend(reply_mismatch(&Method::GET, &path, &reply));
+                let why = reply_mismatch(ep, &Method::GET, &path, &reply);
+                wrong.extend(why.map(|why| format!("{why}\n{reply}")));
+                for secret in ["tokenHash", "passwordHash"] {
+                    if reply.to_string().contains(secret) {
+                        wrong.insert(format!("GET {path} answers {secret}"));
+                    }
+                }
             }
         }
     }
@@ -1915,7 +1933,7 @@ async fn authed_request(
         unchecked_request(router, ep, method.clone(), path, cookie, csrf, body).await;
     if status.is_success()
         && !reply.is_null()
-        && let Some(why) = reply_mismatch(&method, path, &reply)
+        && let Some(why) = reply_mismatch(ep, &method, path, &reply)
     {
         panic!("{why}\n{reply}");
     }
@@ -14683,7 +14701,7 @@ async fn the_nameserver_report_compares_each_zone_with_its_owners_nameservers() 
     // Case, the closing dot and the order are no difference; a delegation below the zone is not its own.
     let records = json!([
         ns(own, "@", "NS2.example.test."),
-        ns(own, "", "ns1.example.test"),
+        ns(own, "@", "ns1.example.test"),
         ns(own, "sub", "ns9.example.test."),
     ]);
     seed_zone(&fix, own, Some(&alice), records);

@@ -145,10 +145,16 @@ function together(a, b) {
   }
 }
 
-/** One schema for every reply type the interface declares for an operation. */
-function replySchema(types) {
-  const all = types.map(replyShape).reduce(together)
-  return Object.keys(all).length ? all : null
+/** The replies by the call that reads them. One path can answer each surface with its own fields, as `/api/domains`
+ *  does: then every surface that reads it has a row of its own, named `account GET /api/domains`. */
+const SURFACES = { xpanel: 'account', xwhm: 'server', xmail: 'mailbox' }
+function replyRows([key, readers]) {
+  const surfaces = [...new Set(readers.map(reader => reader.surface).filter(Boolean))].sort()
+  const read = surface => readers.filter(reader => !surface || !reader.surface || reader.surface === surface)
+    .map(reader => replyShape(reader.type)).reduce(together)
+  const own = surfaces.map(surface => [`${surface} ${key}`, read(surface)])
+  const rows = new Set(own.map(([, described]) => JSON.stringify(described))).size > 1 ? own : [[key, read()]]
+  return rows.filter(([, described]) => Object.keys(described).length)
 }
 
 const sent = new Map()
@@ -156,16 +162,19 @@ const replies = new Map()
 const add = (map, key, items) => map.set(key, [...(map.get(key) ?? []), ...items])
 for (const file of program.getSourceFileNames()) {
   if (!file.startsWith(resolve(UI, 'src')) || /\.test\.tsx?$/.test(file)) continue
+  const surface = SURFACES[/\/surfaces\/(\w+)\//.exec(file)?.[1]]
   const visit = node => {
     if (isCallExpression(node) && isIdentifier(node.expression) && METHODS[node.expression.text]) {
       const method = METHODS[node.expression.text]
       const body = method !== 'GET' && node.arguments[1] ? checker.getTypeAtLocation(node.arguments[1]) : undefined
       const reply = replyOf(node)
       for (const path of body || reply ? pathsOf(node.arguments[0]) : []) {
-        const key = `${method} ${path.split('?')[0]}`
+        const [route, query = ''] = path.split('?')
+        const key = `${method} ${route}`
         if (body && published.has(key)) add(sent, key, union(body).filter(t => t.flags & TypeFlags.Object))
-        // A route with a view in its path answers each view with its own fields, so the path stays as the call names it.
-        if (reply && path.startsWith('/api/')) add(replies, key, [reply])
+        // A route with a view in its path or its query answers each view with its own fields, so the call keeps its name.
+        const view = /^view=[\w-]+/.exec(query)
+        if (reply && path.startsWith('/api/')) add(replies, view ? `${key}?${view[0]}` : key, [{ surface, type: reply }])
       }
     }
     node.forEachChild(visit)
@@ -174,17 +183,19 @@ for (const file of program.getSourceFileNames()) {
 }
 const table = (map, describe) => [...map]
   .sort(([a], [b]) => (a < b ? -1 : 1))
-  .map(([key, types]) => {
+  .flatMap(entry => {
     try {
-      return [key, describe(types)]
+      return describe(entry)
     } catch (cause) {
-      throw new Error(key, { cause })
+      throw new Error(entry[0], { cause })
     }
   })
-  .filter(([, described]) => described)
 const outputs = [
-  ['request_bodies.json', table(sent, fields)],
-  ['reply_bodies.json', table(replies, replySchema)],
+  ['request_bodies.json', table(sent, ([key, types]) => {
+    const described = fields(types)
+    return described ? [[key, described]] : []
+  })],
+  ['reply_bodies.json', table(replies, replyRows)],
 ]
 api.close()
 let stale = false

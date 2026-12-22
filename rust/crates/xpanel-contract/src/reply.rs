@@ -3,12 +3,15 @@
 //! `examples` lists values the interface knows and constrains nothing; fields the schema does not
 //! name are allowed.
 
+use crate::Surface;
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
 /// The reply of every call the interface makes, by `METHOD /path` with `{param}` for each value it
-/// fills in. A route with a view in its path has one reply for each view the interface names.
-pub fn declared_replies() -> &'static Map<String, Value> {
+/// fills in. A route with a view in its path, or in its query as `?view=allocation`, has one reply for
+/// each view the interface names, and a path that answers each surface with its own fields one for
+/// each, as `account GET /api/domains`.
+fn table() -> &'static Map<String, Value> {
     static REPLIES: OnceLock<Map<String, Value>> = OnceLock::new();
     REPLIES.get_or_init(|| {
         serde_json::from_str(include_str!("reply_bodies.json"))
@@ -16,23 +19,37 @@ pub fn declared_replies() -> &'static Map<String, Value> {
     })
 }
 
-/// The reply the interface declares for one request: the key that names the most of its path.
-pub fn declared(method: &str, path: &str) -> Option<&'static Value> {
-    let path = path.split('?').next().unwrap_or_default();
-    declared_replies()
-        .iter()
-        .filter(|(key, _)| {
-            key.split_once(' ').is_some_and(|(m, pattern)| {
-                m == method
-                    && pattern.split('/').count() == path.split('/').count()
-                    && pattern
-                        .split('/')
-                        .zip(path.split('/'))
-                        .all(|(named, given)| named == "{param}" || named == given)
-            })
+/// The replies declared for one surface, as `(METHOD, path, schema)`.
+pub fn declared_on(
+    surface: Surface,
+) -> impl Iterator<Item = (&'static str, &'static str, &'static Value)> {
+    table().iter().filter_map(move |(key, reply)| {
+        let (call, path) = key.rsplit_once(' ')?;
+        let method = match call.split_once(' ') {
+            Some((named, method)) if named == surface.as_str() => method,
+            Some(_) => return None,
+            None => call,
+        };
+        Some((method, path, reply))
+    })
+}
+
+/// The reply declared for one request: the path that names the most of it.
+pub fn declared(surface: Surface, method: &str, path: &str) -> Option<&'static Value> {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    declared_on(surface)
+        .filter(|(m, pattern, _)| {
+            let (pattern, view) = pattern.split_once('?').unwrap_or((pattern, ""));
+            *m == method
+                && (view.is_empty() || query.split('&').any(|part| part == view))
+                && pattern.split('/').count() == path.split('/').count()
+                && pattern
+                    .split('/')
+                    .zip(path.split('/'))
+                    .all(|(named, given)| named == "{param}" || named == given)
         })
-        .min_by_key(|(key, _)| key.matches("{param}").count())
-        .map(|(_, reply)| reply)
+        .min_by_key(|(_, pattern, _)| (pattern.matches("{param}").count(), !pattern.contains('?')))
+        .map(|(_, _, reply)| reply)
 }
 
 fn type_name(value: &Value) -> &'static str {
@@ -103,14 +120,23 @@ fn at(schema: &Value, value: &Value, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{declared, mismatch};
+    use crate::Surface;
     use serde_json::json;
 
     #[test]
     fn a_request_is_checked_against_the_view_it_names() {
-        let view = declared("GET", "/api/server/services/dns?page=1").unwrap();
+        let view = declared(Surface::Server, "GET", "/api/server/services/dns?page=1").unwrap();
         assert!(view["properties"]["zones"].is_object());
-        assert!(declared("GET", "/api/accounts/0123/ssl").is_some());
-        assert!(declared("GET", "/api/not-a-route").is_none());
+        assert!(declared(Surface::Server, "GET", "/api/not-a-route").is_none());
+        let ips = |path| declared(Surface::Server, "GET", path).unwrap()["properties"].clone();
+        assert!(ips("/api/ips?planId=1&view=allocation")["dedicated"].is_object());
+        assert!(ips("/api/ips?planId=1")["dedicated"].is_null());
+        // An account's own domains come with what its pages need; the server's list does not.
+        let context = |surface| {
+            let reply = declared(surface, "GET", "/api/domains").unwrap();
+            reply["properties"].get("context").is_some()
+        };
+        assert!(context(Surface::Account) && !context(Surface::Server));
     }
 
     #[test]
