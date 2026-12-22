@@ -175,7 +175,6 @@
   "ftpLogAnalysis": {
     "timestamp": "Timestamp",
     "userClient": "User / client",
-    "anonymous": "Anonymous",
     "event": "Event",
     "path": "Path",
     "bytes": "Bytes",
@@ -186,7 +185,18 @@
     "eventType": "Event type",
     "allEvents": "All events",
     "noFtpEventsLast24": "No FTP events in the last 24 hours",
-    "pureftpdConnectionLoginTransferEvents": "Pure-FTPd connection, login, and transfer events appear here as activity occurs."
+    "pureftpdConnectionLoginTransferEvents": "Pure-FTPd connection, login, and transfer events appear here as activity occurs.",
+    "beforeSignIn": "Before sign-in",
+    "kinds": {
+      "connect": "Connection",
+      "login": "Sign-in",
+      "login-failed": "Failed sign-in",
+      "logout": "Session ended",
+      "timeout": "Timed out",
+      "upload": "Upload",
+      "download": "Download",
+      "delete": "Deletion"
+    }
   },
   "signIn": {
     "signinSessionPolicySaved": "Sign-in & session policy saved",

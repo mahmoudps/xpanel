@@ -175,7 +175,6 @@
   "ftpLogAnalysis": {
     "timestamp": "الوقت",
     "userClient": "المستخدم / العميل",
-    "anonymous": "مجهول",
     "event": "الحدث",
     "path": "المسار",
     "bytes": "الحجم",
@@ -186,7 +185,18 @@
     "eventType": "نوع الحدث",
     "allEvents": "جميع الأحداث",
     "noFtpEventsLast24": "لا توجد أحداث FTP خلال آخر 24 ساعة",
-    "pureftpdConnectionLoginTransferEvents": "تظهر أحداث الاتصال وتسجيل الدخول ونقل الملفات عبر FTP هنا عند حدوث نشاط."
+    "pureftpdConnectionLoginTransferEvents": "تظهر أحداث الاتصال وتسجيل الدخول ونقل الملفات عبر FTP هنا عند حدوث نشاط.",
+    "beforeSignIn": "قبل تسجيل الدخول",
+    "kinds": {
+      "connect": "اتصال",
+      "login": "تسجيل دخول",
+      "login-failed": "تسجيل دخول فاشل",
+      "logout": "انتهت الجلسة",
+      "timeout": "انتهت المهلة",
+      "upload": "رفع",
+      "download": "تنزيل",
+      "delete": "حذف"
+    }
   },
   "signIn": {
     "signinSessionPolicySaved": "تم حفظ سياسة الدخول والجلسات",

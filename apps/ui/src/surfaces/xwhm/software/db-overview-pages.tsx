@@ -190,7 +190,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
         helper: totals
           ? translate(locale, 'xwhmSoftware.dbOverview.grantsGrantsAcrossAccountsAccounts', {
               grants: formatNumber(totals.grants, locale),
-              accounts: formatNumber(totals.accounts, locale),
+              accounts: formatNumber((overview?.saved.accounts ?? []).filter(account => account.grants > 0).length, locale),
             })
           : undefined,
       },
