@@ -24,18 +24,13 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import {
-  bi,
-  extractErrorInfo,
-  formatTimestamp,
-  sectionLabel,
-  usePageIdentity,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, formatTimestamp, sectionLabel, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
 import { InplaceMigrations } from './InplaceMigrations.tsx'
 import { TRANSFER_SETUP_STATES, TransferSessionWizard, type TransferSessionEntry } from './TransferSessionWizard.tsx'
 import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './TransferRunPanel.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface MigrationNode {
   readonly id: string
@@ -63,10 +58,10 @@ const GRANT_WINDOWS = ['1', '24', '168', 'standing'] as const
 
 function windowLabel(locale: LocaleCode, w: string): string {
   switch (w) {
-    case '1': return bi(locale, 'One hour', 'ساعة واحدة')
-    case '24': return bi(locale, 'One day', 'يوم واحد')
-    case '168': return bi(locale, 'Seven days', 'سبعة أيام')
-    default: return bi(locale, 'Until I withdraw it', 'حتى أسحبه')
+    case '1': return translate(locale, 'xwhmServer.serverMigration.oneHour')
+    case '24': return translate(locale, 'xwhmServer.serverMigration.oneDay')
+    case '168': return translate(locale, 'xwhmServer.serverMigration.sevenDays')
+    default: return translate(locale, 'xwhmServer.serverMigration.untilIWithdraw')
   }
 }
 
@@ -115,9 +110,9 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
         live: false,
       })
       await apiPatch(`/api/transfers/sessions/${res.session.id}`, { expectedRevision: res.revision, action: 'discover' })
-      pushToast({ title: bi(locale, 'The source server was read', 'تمت قراءة الخادم المصدر'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.serverMigration.sourceServerRead'), tone: 'ok' })
     } catch (err) {
-      fail(bi(locale, 'The migration did not start', 'لم يبدأ الترحيل'), err)
+      fail(translate(locale, 'xwhmServer.serverMigration.migrationDidNotStart'), err)
     } finally {
       setBusy(false)
       await reload()
@@ -129,10 +124,10 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
     setBusy(true)
     try {
       await apiPost(`/api/server/nodes/${grantFor.id}/migration-grant`, grantWindow === 'standing' ? { standing: true } : { hours: Number(grantWindow) })
-      pushToast({ title: bi(locale, 'Migration allowed', 'تم السماح بالترحيل'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.serverMigration.migrationAllowed'), tone: 'ok' })
       setGrantFor(null)
     } catch (err) {
-      fail(bi(locale, 'Migration was not allowed', 'لم يُسمح بالترحيل'), err)
+      fail(translate(locale, 'xwhmServer.serverMigration.migrationNotAllowed'), err)
     } finally {
       setBusy(false)
       await reload()
@@ -143,12 +138,12 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
     try {
       const res = await apiDelete<{ peerNotified: boolean }>(`/api/server/nodes/${node.id}/migration-grant`)
       pushToast({
-        title: bi(locale, 'Migration access withdrawn', 'تم سحب صلاحية الترحيل'),
-        description: res.peerNotified ? undefined : bi(locale, 'The other server did not answer; its access already ended here.', 'لم يُجب الخادم الآخر؛ انتهت صلاحيته هنا بالفعل.'),
+        title: translate(locale, 'xwhmServer.serverMigration.migrationAccessWithdrawn'),
+        description: res.peerNotified ? undefined : translate(locale, 'xwhmServer.serverMigration.otherServerDidNotAnswer'),
         tone: res.peerNotified ? 'ok' : 'warn',
       })
     } catch (err) {
-      fail(bi(locale, 'Access was not withdrawn', 'لم تُسحب الصلاحية'), err)
+      fail(translate(locale, 'xwhmServer.serverMigration.accessNotWithdrawn'), err)
     } finally {
       await reload()
     }
@@ -161,7 +156,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
       setPreview({ nodeId: node.id, value })
       setPicked(value.sections.filter(s => s.changed && s.valid).map(s => s.id))
     } catch (err) {
-      fail(bi(locale, 'The settings could not be read', 'تعذرت قراءة الإعدادات'), err)
+      fail(translate(locale, 'xwhmServer.serverMigration.settingsCouldNotRead'), err)
     } finally {
       setBusy(false)
     }
@@ -171,9 +166,9 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
     setBusy(true)
     try {
       await apiPost(`/api/transfers/server-settings/${node.id}`, { sections: picked, digest })
-      pushToast({ title: bi(locale, 'Server settings taken', 'تم أخذ إعدادات الخادم'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.serverMigration.serverSettingsTaken'), tone: 'ok' })
     } catch (err) {
-      fail(bi(locale, 'The settings were not taken', 'لم تُؤخذ الإعدادات'), err)
+      fail(translate(locale, 'xwhmServer.serverMigration.settingsNotTaken'), err)
     } finally {
       setBusy(false)
       await compareSettings(node)
@@ -183,9 +178,9 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
   const rollbackSettings = async (node: MigrationNode, version: number) => {
     try {
       await apiDelete(`/api/transfers/server-settings/${node.id}`, { version, overwrite: false })
-      pushToast({ title: bi(locale, 'The previous settings are back', 'عادت الإعدادات السابقة'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.serverMigration.previousSettingsBack'), tone: 'ok' })
     } catch (err) {
-      fail(bi(locale, 'The settings were not put back', 'لم تُستعد الإعدادات'), err)
+      fail(translate(locale, 'xwhmServer.serverMigration.settingsNotPutBack'), err)
     } finally {
       await compareSettings(node)
     }
@@ -194,7 +189,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
   const columns: DataTableColumn<MigrationNode>[] = [
     {
       id: 'server',
-      header: bi(locale, 'Server', 'الخادم'),
+      header: translate(locale, 'xwhmServer.serverMigration.server'),
       cell: n => (
         <div>
           <div className="font-medium">{n.label}</div>
@@ -205,19 +200,19 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
     },
     {
       id: 'from',
-      header: bi(locale, 'Migrate from it to here', 'الترحيل منه إلى هنا'),
+      header: translate(locale, 'xwhmServer.serverMigration.migrateHere'),
       cell: n => n.migrationReceived ? (
         <div className="space-y-1">
-          <StatusBadge tone="ok" label={bi(locale, 'Allowed', 'مسموح')} />
+          <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.serverMigration.allowed')} />
           <p className="text-[12px] text-muted">
-            {bi(locale, 'Until', 'حتى')} <Bdi>{formatTimestamp(n.migrationReceived.expiresAt, locale)}</Bdi>
+            {translate(locale, 'xwhmServer.serverMigration.until')} <Bdi>{formatTimestamp(n.migrationReceived.expiresAt, locale)}</Bdi>
           </p>
         </div>
       ) : (
         <div className="space-y-1">
-          <StatusBadge tone="neutral" label={bi(locale, 'Not allowed yet', 'غير مسموح بعد')} />
+          <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.serverMigration.notAllowedYet')} />
           <p className="text-[12px] text-muted">
-            {bi(locale, 'Allow it on that server, on this same page.', 'اسمح به من الخادم الآخر، من هذه الصفحة نفسها.')}
+            {translate(locale, 'xwhmServer.serverMigration.allowServerSamePage')}
           </p>
         </div>
       ),
@@ -225,17 +220,17 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
     },
     {
       id: 'to',
-      header: bi(locale, 'It may migrate from here', 'يمكنه الترحيل من هنا'),
+      header: translate(locale, 'xwhmServer.serverMigration.mayMigrateHere'),
       cell: n => n.migrationGrant ? (
         <div className="space-y-1">
-          <StatusBadge tone="warn" label={n.migrationGrant.standing ? bi(locale, 'Until withdrawn', 'حتى السحب') : bi(locale, 'Allowed', 'مسموح')} />
+          <StatusBadge tone="warn" label={n.migrationGrant.standing ? translate(locale, 'xwhmServer.serverMigration.untilWithdrawn') : translate(locale, 'xwhmServer.serverMigration.allowed')} />
           {!n.migrationGrant.standing && (
             <p className="text-[12px] text-muted">
-              {bi(locale, 'Until', 'حتى')} <Bdi>{formatTimestamp(n.migrationGrant.expiresAt, locale)}</Bdi>
+              {translate(locale, 'xwhmServer.serverMigration.until')} <Bdi>{formatTimestamp(n.migrationGrant.expiresAt, locale)}</Bdi>
             </p>
           )}
         </div>
-      ) : <StatusBadge tone="neutral" label={bi(locale, 'No', 'لا')} />,
+      ) : <StatusBadge tone="neutral" label={translate(locale, 'common.no')} />,
     },
     {
       id: 'actions',
@@ -246,16 +241,16 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
         <div className="inline-flex flex-wrap justify-end gap-2">
           {n.migrationReceived && (
             <Button size="sm" variant={chosen?.id === n.id ? 'primary' : 'secondary'} onClick={() => setChosenId(n.id)}>
-              {bi(locale, 'Open', 'فتح')}
+              {translate(locale, 'xwhmServer.common.open')}
             </Button>
           )}
           {n.migrationGrant ? (
             <Button size="sm" variant="ghost" onClick={() => setWithdrawFor(n)}>
-              {bi(locale, 'Withdraw access', 'سحب الصلاحية')}
+              {translate(locale, 'xwhmServer.serverMigration.withdrawAccess')}
             </Button>
           ) : (
             <Button size="sm" variant="ghost" leadingIcon={<KeyRound className="size-4" />} onClick={() => { setGrantWindow('24'); setGrantFor(n) }}>
-              {bi(locale, 'Allow migration from here', 'السماح بالترحيل من هنا')}
+              {translate(locale, 'xwhmServer.serverMigration.allowMigrationHere')}
             </Button>
           )}
         </div>
@@ -283,15 +278,11 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
         <Skeleton heightClass="h-64" />
       ) : nodes.length === 0 ? (
         <EmptyState
-          title={bi(locale, 'No linked servers', 'لا توجد خوادم مرتبطة')}
-          description={bi(
-            locale,
-            'Link the old xPanel server under Server nodes first. For a cPanel server, use the Transfer tool.',
-            'اربط خادم xPanel القديم من عقد الخوادم أولاً. لخادم cPanel استخدم أداة النقل.',
-          )}
+          title={translate(locale, 'xwhmServer.common.noLinkedServers')}
+          description={translate(locale, 'xwhmServer.serverMigration.linkOldXpanelServerUnder')}
           action={
             <Link to="/whm/server/nodes" className="ds-btn ds-btn--primary">
-              <span>{bi(locale, 'Open Server nodes', 'فتح عقد الخوادم')}</span>
+              <span>{translate(locale, 'xwhmServer.serverMigration.openServerNodes')}</span>
               <ArrowRight className="size-4 rtl:-scale-x-100" aria-hidden="true" />
             </Link>
           }
@@ -304,7 +295,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
             getRowId={n => n.id}
             getRowLabel={n => n.label}
             searchable={nodes.length > 10}
-            emptyTitle={bi(locale, 'No linked servers', 'لا توجد خوادم مرتبطة')}
+            emptyTitle={translate(locale, 'xwhmServer.common.noLinkedServers')}
           />
 
           {chosen?.migrationReceived && (
@@ -312,12 +303,8 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
               {(!session || sessionDone) && (
                 <Card>
                   <CardHeader
-                    title={bi(locale, `Migrate from ${chosen.label}`, `الترحيل من ${chosen.label}`)}
-                    subtitle={bi(
-                      locale,
-                      'Reads the source accounts. Then choose one, several or all of them, settle the clashes and check this server before the copy.',
-                      'يقرأ حسابات المصدر. ثم اختر حساباً أو عدة حسابات أو جميعها، وحلّ التعارضات وافحص هذا الخادم قبل النسخ.',
-                    )}
+                    title={translate(locale, 'xwhmServer.serverMigration.migrateLabel', { label: chosen.label })}
+                    subtitle={translate(locale, 'xwhmServer.serverMigration.readsSourceAccountsChooseOne')}
                     actions={session && <StatusBadge tone={sessionStateTone(session.session.state)} label={stateLabel(locale, session.session.state)} />}
                   />
                   <CardBody>
@@ -328,7 +315,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
                       disabled={busy || !data?.workspace.capabilities.discover}
                       onClick={() => void startMigration(chosen)}
                     >
-                      {session ? bi(locale, 'Start a new migration', 'بدء ترحيل جديد') : bi(locale, 'Read the source server', 'قراءة الخادم المصدر')}
+                      {session ? translate(locale, 'xwhmServer.serverMigration.startNewMigration') : translate(locale, 'xwhmServer.serverMigration.readSourceServer')}
                     </Button>
                   </CardBody>
                 </Card>
@@ -351,15 +338,11 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
 
               <Card>
                 <CardHeader
-                  title={bi(locale, 'Server settings', 'إعدادات الخادم')}
-                  subtitle={bi(
-                    locale,
-                    'Compare the portable settings of the source with this server, take the ones you choose and put them back if needed.',
-                    'قارن الإعدادات القابلة للنقل في المصدر مع هذا الخادم، وخذ ما تختاره منها، وأعدها كما كانت عند الحاجة.',
-                  )}
+                  title={translate(locale, 'xwhmServer.serverMigration.serverSettings')}
+                  subtitle={translate(locale, 'xwhmServer.serverMigration.comparePortableSettingsSourceServer')}
                   actions={
                     <Button variant="secondary" size="sm" loading={busy} disabled={busy} onClick={() => void compareSettings(chosen)}>
-                      {settings ? bi(locale, 'Compare again', 'مقارنة مجدداً') : bi(locale, 'Compare settings', 'مقارنة الإعدادات')}
+                      {settings ? translate(locale, 'xwhmServer.serverMigration.compareAgain') : translate(locale, 'xwhmServer.serverMigration.compareSettings')}
                     </Button>
                   }
                 />
@@ -383,12 +366,12 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
                                 <StatusBadge
                                   tone={!s.valid ? 'bad' : s.changed ? 'info' : 'ok'}
                                   label={!s.valid
-                                    ? bi(locale, 'Not valid here', 'غير صالح هنا')
+                                    ? translate(locale, 'xwhmServer.serverMigration.notValidHere')
                                     : !s.changed
-                                      ? bi(locale, 'Same as here', 'مطابق لما هنا')
+                                      ? translate(locale, 'xwhmServer.serverMigration.sameHere')
                                       : s.sourceDefault
-                                        ? bi(locale, 'Defaults on the source', 'الافتراضي في المصدر')
-                                        : bi(locale, 'Differs', 'مختلف')}
+                                        ? translate(locale, 'xwhmServer.serverMigration.defaultsSource')
+                                        : translate(locale, 'xwhmServer.serverMigration.differs')}
                                 />
                               </span>
                             </label>
@@ -397,21 +380,19 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
                       })}
                     </ul>
                     <p className="text-sm text-muted">
-                      {bi(locale,
-                        'Move firewall rules with Export and Import on the firewall page, where each change is confirmed.',
-                        'انقل قواعد الجدار الناري بالتصدير والاستيراد من صفحته، حيث يُؤكَّد كل تغيير.')}
+                      {translate(locale, 'xwhmServer.serverMigration.moveFirewallRulesExportImport')}
                     </p>
                     <div className="flex flex-wrap items-center gap-4">
                       <Button variant="primary" loading={busy} disabled={busy || picked.length === 0} onClick={() => void takeSettings(chosen, settings.digest)}>
-                        {bi(locale, 'Take the chosen settings', 'أخذ الإعدادات المختارة')}
+                        {translate(locale, 'xwhmServer.serverMigration.takeChosenSettings')}
                       </Button>
                       {settings.lastApplied && (
                         <>
                           <span className="text-sm text-muted">
-                            {bi(locale, 'Last taken', 'آخر أخذ')} <Bdi>{formatTimestamp(settings.lastApplied.appliedAt, locale)}</Bdi>
+                            {translate(locale, 'xwhmServer.serverMigration.lastTaken')} <Bdi>{formatTimestamp(settings.lastApplied.appliedAt, locale)}</Bdi>
                           </span>
                           <Button variant="ghost" leadingIcon={<RotateCcw className="size-4" />} disabled={busy} onClick={() => setRollbackOpen(true)}>
-                            {bi(locale, 'Put the previous settings back', 'إعادة الإعدادات السابقة')}
+                            {translate(locale, 'xwhmServer.serverMigration.putPreviousSettingsBack')}
                           </Button>
                         </>
                       )}
@@ -423,13 +404,9 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
               <ConfirmDialog
                 open={rollbackOpen}
                 onOpenChange={setRollbackOpen}
-                title={bi(locale, 'Put the previous settings back', 'إعادة الإعدادات السابقة')}
-                description={bi(
-                  locale,
-                  'The settings the last take replaced come back exactly, and the taken ones are removed. A file changed here since then is not overwritten. You can take the settings again.',
-                  'تعود الإعدادات التي استبدلها آخر أخذ كما كانت تمامًا، وتُزال الإعدادات المأخوذة. لا يُستبدل ملف تغيّر هنا بعد ذلك. يمكنك أخذ الإعدادات من جديد.',
-                )}
-                confirmLabel={bi(locale, 'Put back', 'إعادة')}
+                title={translate(locale, 'xwhmServer.serverMigration.putPreviousSettingsBack')}
+                description={translate(locale, 'xwhmServer.serverMigration.settingsLastTakeReplacedCome')}
+                confirmLabel={translate(locale, 'xwhmServer.serverMigration.putBack')}
                 onConfirm={async () => {
                   if (settings?.lastApplied) await rollbackSettings(chosen, settings.lastApplied.version)
                 }}
@@ -444,22 +421,18 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
       <Dialog
         open={grantFor !== null}
         onOpenChange={open => { if (!open) setGrantFor(null) }}
-        title={bi(locale, 'Allow migration from here', 'السماح بالترحيل من هنا')}
-        description={bi(
-          locale,
-          `${grantFor?.label ?? ''} can read the accounts here, copy their content and read the portable server settings. It cannot change anything here.`,
-          `يستطيع ${grantFor?.label ?? ''} قراءة الحسابات هنا ونسخ محتواها وقراءة إعدادات الخادم القابلة للنقل. لا يستطيع تغيير أي شيء هنا.`,
-        )}
+        title={translate(locale, 'xwhmServer.serverMigration.allowMigrationHere')}
+        description={translate(locale, 'xwhmServer.serverMigration.labelReadAccountsHereCopy', { label: grantFor?.label ?? '' })}
         footer={
           <>
             <Button variant="ghost" onClick={() => setGrantFor(null)}>{t('common.cancel')}</Button>
             <Button variant="primary" loading={busy} disabled={busy} onClick={() => void grant()}>
-              {bi(locale, 'Allow', 'سماح')}
+              {translate(locale, 'xwhmServer.serverMigration.allow')}
             </Button>
           </>
         }
       >
-        <Field label={bi(locale, 'For how long', 'لأي مدة')}>
+        <Field label={translate(locale, 'xwhmServer.serverMigration.howLong')}>
           {({ id }) => (
             <Select
               id={id}
@@ -474,14 +447,10 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
       <ConfirmDialog
         open={withdrawFor !== null}
         onOpenChange={open => { if (!open) setWithdrawFor(null) }}
-        title={bi(locale, 'Withdraw migration access', 'سحب صلاحية الترحيل')}
-        description={bi(
-          locale,
-          `${withdrawFor?.label ?? ''} can no longer read the accounts or settings here. A copy in progress can no longer read from here. This cannot be undone, but you can give access again.`,
-          `لن يستطيع ${withdrawFor?.label ?? ''} قراءة الحسابات أو الإعدادات هنا. ولا يستطيع أي نسخ جارٍ القراءة من هنا. لا يمكن التراجع، لكن يمكنك منح الصلاحية من جديد.`,
-        )}
+        title={translate(locale, 'xwhmServer.serverMigration.withdrawMigrationAccess')}
+        description={translate(locale, 'xwhmServer.serverMigration.labelNoLongerReadAccounts', { label: withdrawFor?.label ?? '' })}
         targetLabel={withdrawFor?.label}
-        confirmLabel={bi(locale, 'Withdraw', 'سحب')}
+        confirmLabel={translate(locale, 'xwhmServer.serverMigration.withdraw')}
         destructive
         onConfirm={async () => { if (withdrawFor) await withdraw(withdrawFor) }}
       />

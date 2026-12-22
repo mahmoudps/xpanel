@@ -4,9 +4,10 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiPost } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { bi, extractErrorInfo } from './shared.tsx'
+import { extractErrorInfo } from './shared.tsx'
+import './messages.ts'
 
 const TEMPLATES = '/api/server/notification-templates'
 
@@ -42,7 +43,7 @@ export function TemplateActions({ event, revision, dirty, onReset }: TemplateAct
     try {
       setPreview(await Promise.all((['en', 'ar'] as const).map(tag => apiPost<Rendered>(`${TEMPLATES}/preview`, { event, locale: tag }))))
     } catch (err) {
-      failed(err, bi(locale, 'The preview could not be made', 'تعذرت المعاينة'))
+      failed(err, translate(locale, 'xwhmServer.templateActions.previewCouldNotMade'))
     } finally {
       setBusy(null)
     }
@@ -52,9 +53,9 @@ export function TemplateActions({ event, revision, dirty, onReset }: TemplateAct
     setBusy(tag)
     try {
       await apiPost(`${TEMPLATES}/test`, { event, locale: tag })
-      pushToast({ tone: 'ok', title: bi(locale, 'Test message handed to the mail server', 'سُلّمت رسالة الاختبار إلى خادم البريد') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.templateActions.testMessageHandedMailServer') })
     } catch (err) {
-      failed(err, bi(locale, 'The test message was not sent', 'لم تُرسل رسالة الاختبار'))
+      failed(err, translate(locale, 'xwhmServer.templateActions.testMessageNotSent'))
     } finally {
       setBusy(null)
     }
@@ -62,30 +63,30 @@ export function TemplateActions({ event, revision, dirty, onReset }: TemplateAct
 
   return (
     <>
-      {dirty && <p className="text-[13px] text-muted">{bi(locale, 'Save first to preview or test your changes.', 'احفظ أولاً لمعاينة تغييراتك أو اختبارها.')}</p>}
+      {dirty && <p className="text-[13px] text-muted">{translate(locale, 'xwhmServer.templateActions.saveFirstPreviewTestChanges')}</p>}
       <Button variant="secondary" loading={busy === 'preview'} disabled={!event || dirty} onClick={() => void show()}>
-        {bi(locale, 'Preview and test', 'معاينة واختبار')}
+        {translate(locale, 'xwhmServer.templateActions.previewTest')}
       </Button>
       <Button variant="secondary" disabled={!event} onClick={() => setResetting(true)}>
-        {bi(locale, 'Restore original text', 'استعادة النص الأصلي')}
+        {translate(locale, 'xwhmServer.templateActions.restoreOriginalText')}
       </Button>
 
       <Dialog
         open={preview !== null}
         onOpenChange={(open) => { if (!open) setPreview(null) }}
-        title={bi(locale, 'Template with sample values', 'القالب بقيم تجريبية')}
-        description={bi(locale, 'A test message goes to the server’s administrator address.', 'تُرسل رسالة الاختبار إلى عنوان مدير الخادم.')}
+        title={translate(locale, 'xwhmServer.templateActions.templateSampleValues')}
+        description={translate(locale, 'xwhmServer.templateActions.testMessageGoesServersAdministrator')}
         footer={<Button variant="secondary" onClick={() => setPreview(null)}>{t('common.close')}</Button>}
       >
         <div className="space-y-6">
           {preview?.map(message => (
-            <section key={message.locale} className="space-y-2" aria-label={message.locale === 'ar' ? bi(locale, 'Arabic', 'العربية') : bi(locale, 'English', 'الإنجليزية')}>
+            <section key={message.locale} className="space-y-2" aria-label={message.locale === 'ar' ? translate(locale, 'xwhmServer.templateActions.arabic') : translate(locale, 'xwhmServer.templateActions.english')}>
               <div dir={message.locale === 'ar' ? 'rtl' : 'ltr'} lang={message.locale} className="space-y-2 rounded-md border border-line p-4">
                 <p className="wrap-anywhere font-medium text-text">{message.subject}</p>
                 <p className="wrap-anywhere whitespace-pre-wrap text-[14px] text-text-2">{message.body}</p>
               </div>
               <Button size="sm" variant="secondary" loading={busy === message.locale} disabled={busy !== null} onClick={() => void test(message.locale)}>
-                {message.locale === 'ar' ? bi(locale, 'Send Arabic test', 'إرسال اختبار بالعربية') : bi(locale, 'Send English test', 'إرسال اختبار بالإنجليزية')}
+                {message.locale === 'ar' ? translate(locale, 'xwhmServer.templateActions.sendArabicTest') : translate(locale, 'xwhmServer.templateActions.sendEnglishTest')}
               </Button>
             </section>
           ))}
@@ -95,11 +96,11 @@ export function TemplateActions({ event, revision, dirty, onReset }: TemplateAct
       <ConfirmDialog
         open={resetting}
         onOpenChange={setResetting}
-        title={bi(locale, 'Restore original text', 'استعادة النص الأصلي')}
-        description={bi(locale, 'The English and Arabic text of this event go back to the original. Your text is lost and cannot be brought back.', 'يعود النص الإنجليزي والعربي لهذا الحدث إلى الأصل، ويُفقد نصك ولا يمكن استرجاعه.')}
+        title={translate(locale, 'xwhmServer.templateActions.restoreOriginalText')}
+        description={translate(locale, 'xwhmServer.templateActions.englishArabicTextEventGo')}
         targetLabel={event}
         destructive
-        confirmLabel={bi(locale, 'Restore', 'استعادة')}
+        confirmLabel={translate(locale, 'xwhmServer.common.restore')}
         onConfirm={async () => {
           await apiPost(`${TEMPLATES}/reset`, { event, expectedRevision: revision })
           await onReset()

@@ -1,9 +1,10 @@
 import { useMemo } from 'react'
 import { ApiError } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import type { CapabilityState, LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { getDefaultHomeRoute } from '../../manifests.ts'
+import './messages.ts'
 
 export interface WorkspacePageProps {
   readonly surface: Surface
@@ -17,8 +18,8 @@ export function bi(locale: LocaleCode, en: string, ar: string): string {
 
 /** A built-in theme has no package name; installed packages carry their own. */
 export function builtInThemeLabel(id: string, locale: LocaleCode): string {
-  if (id === 'standard') return bi(locale, 'Standard interface', 'الواجهة القياسية')
-  if (id === 'tools-grid') return bi(locale, 'Tools interface', 'واجهة الأدوات')
+  if (id === 'standard') return translate(locale, 'xwhmServer.shared.standardInterface')
+  if (id === 'tools-grid') return translate(locale, 'xwhmServer.shared.toolsInterface')
   return id
 }
 
@@ -75,7 +76,7 @@ export function extractErrorInfo(err: unknown, locale: LocaleCode): ParsedErrorI
     }
   }
   return {
-    message: bi(locale, 'The request could not be completed.', 'تعذر إكمال الطلب.'),
+    message: translate(locale, 'xwhmServer.shared.requestCouldNotCompleted'),
     unknownOutcome: false,
     code: null,
     reason: null,
@@ -99,9 +100,9 @@ export function formatReconcileSummary(
   if (!reconcile) return null
   const status = typeof reconcile.status === 'string' ? reconcile.status : null
   if (!status) return null
-  if (status === 'applied') return bi(locale, 'Configuration applied to host.', 'تم تطبيق الإعدادات على الخادم.')
-  if (status === 'noop') return bi(locale, 'Host configuration is already in sync.', 'إعدادات الخادم متطابقة بالفعل.')
-  if (status === 'failed') return bi(locale, 'Host configuration check failed.', 'فشل التحقق من إعدادات الخادم.')
+  if (status === 'applied') return translate(locale, 'xwhmServer.shared.configurationAppliedHost')
+  if (status === 'noop') return translate(locale, 'xwhmServer.shared.hostConfigurationAlreadySync')
+  if (status === 'failed') return translate(locale, 'xwhmServer.shared.hostConfigurationCheckFailed')
   return toAsciiDigits(status)
 }
 
@@ -132,17 +133,17 @@ export function readFileAsBase64Chunk(blob: Blob): Promise<string> {
 /** The name of one portable section of the server settings. */
 export function sectionLabel(locale: LocaleCode, id: string): string {
   switch (id) {
-    case 'tweak-settings': return bi(locale, 'Panel settings', 'إعدادات اللوحة')
-    case 'update-preferences': return bi(locale, 'Update preferences', 'تفضيلات التحديث')
-    case 'maintenance-schedule': return bi(locale, 'Maintenance schedule', 'جدول الصيانة')
-    case 'sign-in-policy': return bi(locale, 'Sign-in policy', 'سياسة تسجيل الدخول')
-    case 'feature-lists': return bi(locale, 'Feature lists', 'قوائم الميزات')
-    case 'plans': return bi(locale, 'Hosting plans', 'خطط الاستضافة')
-    case 'php-defaults': return bi(locale, 'PHP defaults', 'إعدادات PHP الافتراضية')
-    case 'web-defaults': return bi(locale, 'Web server defaults', 'إعدادات خادم الويب الافتراضية')
-    case 'mail-policy': return bi(locale, 'Mail and spam settings', 'إعدادات البريد والبريد المزعج')
-    case 'backup-schedule': return bi(locale, 'Backup schedule and retention', 'جدول النسخ الاحتياطي ومدة الاحتفاظ')
-    case 'branding': return bi(locale, 'Branding and default theme', 'الهوية البصرية والسمة الافتراضية')
+    case 'tweak-settings': return translate(locale, 'xwhmServer.shared.panelSettings')
+    case 'update-preferences': return translate(locale, 'xwhmServer.shared.updatePreferences')
+    case 'maintenance-schedule': return translate(locale, 'xwhmServer.common.maintenanceSchedule')
+    case 'sign-in-policy': return translate(locale, 'xwhmServer.shared.signinPolicy')
+    case 'feature-lists': return translate(locale, 'xwhmServer.shared.featureLists')
+    case 'plans': return translate(locale, 'xwhmServer.shared.hostingPlans')
+    case 'php-defaults': return translate(locale, 'xwhmServer.shared.phpDefaults')
+    case 'web-defaults': return translate(locale, 'xwhmServer.shared.webServerDefaults')
+    case 'mail-policy': return translate(locale, 'xwhmServer.shared.mailSpamSettings')
+    case 'backup-schedule': return translate(locale, 'xwhmServer.shared.backupScheduleRetention')
+    case 'branding': return translate(locale, 'xwhmServer.shared.brandingDefaultTheme')
     default: return id
   }
 }

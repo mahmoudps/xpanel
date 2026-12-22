@@ -30,15 +30,10 @@ import { cancelJob, useJobRun, useRunningJobs, type JobStarted } from '../../../
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
-import {
-  bi,
-  extractErrorInfo,
-  formatCount,
-  formatTimestamp,
-  usePageIdentity,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, formatCount, formatTimestamp, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface BackupDestinationItem {
   readonly id: string
@@ -208,14 +203,14 @@ export default function BackupsPage(props: WorkspacePageProps) {
       })
       scheduleForm.markSaved()
       pushToast({
-        title: bi(locale, 'Backup schedule saved', 'تم حفظ جدول النسخ الاحتياطي'),
+        title: translate(locale, 'xwhmServer.backups.backupScheduleSaved'),
         tone: 'ok',
       })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       pushToast({
-        title: bi(locale, 'Failed to save schedule', 'تعذر حفظ الجدول'),
+        title: translate(locale, 'xwhmServer.common.failedSaveSchedule'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -237,7 +232,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
       void runJob.follow(started).catch(() => undefined)
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: bi(locale, 'Could not start the backup', 'تعذر بدء النسخ الاحتياطي'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: translate(locale, 'xwhmServer.backups.couldNotStartBackup'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       setStartingRun(false)
     }
@@ -276,7 +271,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
     return [
       {
         id: 'schedule',
-        label: bi(locale, 'Schedule state', 'حالة الجدول'),
+        label: translate(locale, 'xwhmServer.backups.scheduleState'),
         value: draft.enabled ? t('common.enabled') : t('common.disabled'),
         badge: {
           tone: draft.enabled ? 'ok' : 'neutral',
@@ -285,18 +280,18 @@ export default function BackupsPage(props: WorkspacePageProps) {
       },
       {
         id: 'destinations',
-        label: bi(locale, 'Active destinations', 'الوجهات النشطة'),
+        label: translate(locale, 'xwhmServer.backups.activeDestinations'),
         value: formatCount(enabledDests, locale),
-        helper: bi(locale, `${formatCount(workspace?.destinations.length ?? 0, locale)} configured`, `${formatCount(workspace?.destinations.length ?? 0, locale)} مهيأة`),
+        helper: translate(locale, 'xwhmServer.backups.destinationscountConfigured', { destinationsCount: formatCount(workspace?.destinations.length ?? 0, locale) }),
       },
       {
         id: 'restore-points',
-        label: bi(locale, 'Local archives', 'الأرشيفات المحلية'),
+        label: translate(locale, 'xwhmServer.backups.localArchives'),
         value: formatCount(workspace?.restorePoints?.length ?? 0, locale),
       },
       {
         id: 'scheduler',
-        label: bi(locale, 'Host timer', 'مؤقت الخادم'),
+        label: translate(locale, 'xwhmServer.backups.hostTimer'),
         value: workspace?.application?.schedulerVerified ? t('states.verified') : t('states.hostGated'),
         // The reason is a sentence: it wraps as helper text, never inside the one-line badge.
         helper: workspace?.application?.schedulerReason ?? undefined,
@@ -311,7 +306,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
   const runColumns = useMemo<DataTableColumn<BackupRunRecord>[]>(() => [
     {
       id: 'startedAt',
-      header: bi(locale, 'Started', 'وقت البدء'),
+      header: translate(locale, 'xwhmServer.backups.started'),
       cell: row => (
         <span data-ds-ts="true">
           <Bdi>{formatTimestamp(row.startedAt, locale)}</Bdi>
@@ -322,18 +317,18 @@ export default function BackupsPage(props: WorkspacePageProps) {
     },
     {
       id: 'trigger',
-      header: bi(locale, 'Trigger', 'المشغّل'),
+      header: translate(locale, 'xwhmServer.backups.trigger'),
       cell: row => (
         <StatusBadge
           tone="info"
-          label={row.trigger === 'scheduled' ? bi(locale, 'Scheduled', 'مجدول') : bi(locale, 'Manual', 'يدوي')}
+          label={row.trigger === 'scheduled' ? translate(locale, 'xwhmServer.backups.scheduled') : translate(locale, 'xwhmServer.backups.manual')}
         />
       ),
       mobileRole: 'secondary',
     },
     {
       id: 'accounts',
-      header: bi(locale, 'Accounts', 'الحسابات'),
+      header: translate(locale, 'xwhmServer.common.accounts'),
       cell: row => <span className="tabular-nums">{formatNumber(row.accounts.length, locale)}</span>,
       numeric: true,
       mobileRole: 'metric',
@@ -345,28 +340,28 @@ export default function BackupsPage(props: WorkspacePageProps) {
     },
     {
       id: 'retention',
-      header: bi(locale, 'Remote cleanup', 'التنظيف في الوجهات'),
+      header: translate(locale, 'xwhmServer.backups.remoteCleanup'),
       cell: row => {
-        if (row.retention.length === 0) return <span className="text-text-muted">{bi(locale, 'Not run', 'لم يُشغَّل')}</span>
+        if (row.retention.length === 0) return <span className="text-text-muted">{translate(locale, 'xwhmServer.common.notRun')}</span>
         const failed = row.retention.filter(r => r.outcome === 'failed').length
         const skipped = row.retention.filter(r => r.outcome === 'skipped').length
         const deleted = row.retention.reduce((n, r) => n + (r.deleted ?? 0), 0)
-        if (failed > 0) return <StatusBadge tone="bad" label={bi(locale, `Failed on ${formatNumber(failed, locale)} of ${formatNumber(row.retention.length, locale)}`, `فشل في ${formatNumber(failed, locale)} من ${formatNumber(row.retention.length, locale)}`)} />
-        if (skipped > 0) return <StatusBadge tone="warn" label={bi(locale, 'Held: an upload failed', 'لم يُنفَّذ: فشل رفع')} />
-        if (deleted === 0) return <StatusBadge tone="ok" label={bi(locale, 'Nothing due', 'لا شيء مستحق للحذف')} />
-        return <StatusBadge tone="ok" label={bi(locale, `Removed ${formatNumber(deleted, locale)}`, `حُذف ${formatNumber(deleted, locale)}`)} />
+        if (failed > 0) return <StatusBadge tone="bad" label={translate(locale, 'xwhmServer.backups.failedFailedRetentioncount', { failed: formatNumber(failed, locale), retentionCount: formatNumber(row.retention.length, locale) })} />
+        if (skipped > 0) return <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.backups.heldUploadFailed')} />
+        if (deleted === 0) return <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.backups.nothingDue')} />
+        return <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.backups.removedDeleted', { deleted: formatNumber(deleted, locale) })} />
       },
     },
   ], [locale, t])
 
   const weekdays = [
-    bi(locale, 'Sunday', 'الأحد'),
-    bi(locale, 'Monday', 'الاثنين'),
-    bi(locale, 'Tuesday', 'الثلاثاء'),
-    bi(locale, 'Wednesday', 'الأربعاء'),
-    bi(locale, 'Thursday', 'الخميس'),
-    bi(locale, 'Friday', 'الجمعة'),
-    bi(locale, 'Saturday', 'السبت'),
+    translate(locale, 'xwhmServer.common.sunday'),
+    translate(locale, 'xwhmServer.common.monday'),
+    translate(locale, 'xwhmServer.common.tuesday'),
+    translate(locale, 'xwhmServer.common.wednesday'),
+    translate(locale, 'xwhmServer.common.thursday'),
+    translate(locale, 'xwhmServer.common.friday'),
+    translate(locale, 'xwhmServer.common.saturday'),
   ]
 
   const archiveColumns = useMemo<DataTableColumn<BackupRestorePoint>[]>(() => [
@@ -383,7 +378,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
     },
     {
       id: 'file',
-      header: bi(locale, 'Archive file', 'ملف الأرشيف'),
+      header: translate(locale, 'xwhmServer.backups.archiveFile'),
       cell: row => (
         <div className="min-w-0">
           <span className="font-mono text-[13px] text-text-2">
@@ -395,7 +390,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
               {row.base ? (
                 <>
                   {' · '}
-                  {bi(locale, 'restores over', 'تُستعاد فوق')} <Bdi className="font-mono">{row.base}</Bdi>
+                  {translate(locale, 'xwhmServer.backups.restoresOver')} <Bdi className="font-mono">{row.base}</Bdi>
                 </>
               ) : null}
             </span>
@@ -407,7 +402,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
     },
     {
       id: 'bytes',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xwhmServer.common.size'),
       cell: row => <span className="tabular-nums">{formatBytes(row.bytes, locale)}</span>,
       sortValue: row => row.bytes,
       numeric: true,
@@ -415,7 +410,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
     },
     {
       id: 'createdAt',
-      header: bi(locale, 'Created', 'تاريخ الإنشاء'),
+      header: translate(locale, 'xwhmServer.common.created'),
       cell: row => (
         <span data-ds-ts="true" className="text-text-2">
           <Bdi>{formatTimestamp(row.createdAt, locale)}</Bdi>
@@ -432,7 +427,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Save schedule', 'حفظ الجدول'),
+          label: translate(locale, 'xwhmServer.backups.saveSchedule'),
           icon: <Save className="size-4" />,
           disabled: saving || loading || !workspace,
           onClick: () => {
@@ -442,7 +437,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'run-now',
-            label: bi(locale, 'Run backup now', 'تشغيل النسخ الآن'),
+            label: translate(locale, 'xwhmServer.backups.runBackupNow'),
             icon: <Play className="size-4" />,
             disabled: !workspace || !runsData || startingRun,
             onSelect: () => void handleRunNow(),
@@ -476,13 +471,13 @@ export default function BackupsPage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'schedule',
-                label: bi(locale, 'Schedule & Retention', 'الجدول والاحتفاظ'),
+                label: translate(locale, 'xwhmServer.backups.scheduleRetention'),
                 content: (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     <Card className="lg:col-span-8">
                       <CardHeader
-                        title={bi(locale, 'Backup policy', 'سياسة النسخ الاحتياطي')}
-                        subtitle={bi(locale, 'Configure automatic backup cadence, retention, and payload scope.', 'اضبط وتيرة النسخ الاحتياطي التلقائي وسياسة الاحتفاظ ونطاق البيانات.')}
+                        title={translate(locale, 'xwhmServer.backups.backupPolicy')}
+                        subtitle={translate(locale, 'xwhmServer.backups.configureAutomaticBackupCadenceRetention')}
                       />
                       <CardBody>
                         <div className="ds-form">
@@ -490,18 +485,18 @@ export default function BackupsPage(props: WorkspacePageProps) {
                           <Switch
                             checked={draft.enabled}
                             onCheckedChange={(checked) => setDraft(prev => ({ ...prev, enabled: checked }))}
-                            label={bi(locale, 'Enable scheduled backups', 'تفعيل النسخ الاحتياطي المجدول')}
-                            description={bi(locale, 'Runs automatically via the host backup timer.', 'يعمل تلقائياً عبر مؤقت النسخ الاحتياطي على الخادم.')}
+                            label={translate(locale, 'xwhmServer.backups.enableScheduledBackups')}
+                            description={translate(locale, 'xwhmServer.backups.runsAutomaticallyViaHostBackup')}
                           />
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <Field
-                              label={bi(locale, 'Backup type', 'نوع النسخ')}
+                              label={translate(locale, 'xwhmServer.backups.backupType')}
                               hint={draft.kind === 'incremental'
-                                ? bi(locale, 'One full archive a week, then each run saves only what changed since it. A restore reads at most two archives.', 'نسخة كاملة كل أسبوع، ثم يحفظ كل تشغيل ما تغيّر منذها فقط. تقرأ الاستعادة أرشيفين على الأكثر.')
+                                ? translate(locale, 'xwhmServer.backups.oneFullArchiveWeekEach')
                                 : draft.kind === 'uncompressed'
-                                  ? bi(locale, 'Each run saves a whole archive of every account without compression: larger, but quicker to make and restore.', 'يحفظ كل تشغيل أرشيفاً كاملاً لكل حساب دون ضغط: أكبر حجماً، لكنه أسرع في الإنشاء والاستعادة.')
-                                  : bi(locale, 'Each run saves a whole compressed archive of every account.', 'يحفظ كل تشغيل أرشيفاً مضغوطاً كاملاً لكل حساب.')}
+                                  ? translate(locale, 'xwhmServer.backups.eachRunSavesWholeArchive')
+                                  : translate(locale, 'xwhmServer.backups.eachRunSavesWholeCompressed')}
                             >
                               {({ id, describedBy }) => (
                                 <Select
@@ -510,9 +505,9 @@ export default function BackupsPage(props: WorkspacePageProps) {
                                   value={draft.kind}
                                   onValueChange={(val) => setDraft(prev => ({ ...prev, kind: val as BackupSchedule['kind'] }))}
                                   options={[
-                                    { value: 'compressed', label: bi(locale, 'Compressed', 'مضغوط') },
-                                    { value: 'uncompressed', label: bi(locale, 'Uncompressed', 'غير مضغوط') },
-                                    { value: 'incremental', label: bi(locale, 'Incremental', 'تزايدي') },
+                                    { value: 'compressed', label: translate(locale, 'xwhmServer.backups.compressed') },
+                                    { value: 'uncompressed', label: translate(locale, 'xwhmServer.backups.uncompressed') },
+                                    { value: 'incremental', label: translate(locale, 'xwhmServer.backups.incremental') },
                                   ]}
                                 />
                               )}
@@ -520,8 +515,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
 
                             {draft.kind === 'incremental' ? (
                               <Field
-                                label={bi(locale, 'Full archive day', 'يوم النسخة الكاملة')}
-                                hint={bi(locale, 'UTC. A missed day makes the full on the next run.', 'بتوقيت UTC. إذا فات اليوم تُنشأ النسخة الكاملة في التشغيل التالي.')}
+                                label={translate(locale, 'xwhmServer.backups.fullArchiveDay')}
+                                hint={translate(locale, 'xwhmServer.backups.utcMissedDayMakesFull')}
                               >
                                 {({ id, describedBy }) => (
                                   <Select
@@ -537,23 +532,23 @@ export default function BackupsPage(props: WorkspacePageProps) {
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <Field label={bi(locale, 'Frequency', 'التكرار')}>
+                            <Field label={translate(locale, 'xwhmServer.backups.frequency')}>
                               {({ id }) => (
                                 <Select
                                   id={id}
                                   value={draft.frequency}
                                   onValueChange={(val) => setDraft(prev => ({ ...prev, frequency: val as BackupSchedule['frequency'] }))}
                                   options={[
-                                    { value: 'daily', label: bi(locale, 'Daily', 'يومي') },
-                                    { value: 'weekly', label: bi(locale, 'Weekly', 'أسبوعي') },
-                                    { value: 'monthly', label: bi(locale, 'Monthly', 'شهري') },
+                                    { value: 'daily', label: translate(locale, 'xwhmServer.backups.daily') },
+                                    { value: 'weekly', label: translate(locale, 'xwhmServer.backups.weekly') },
+                                    { value: 'monthly', label: translate(locale, 'xwhmServer.backups.monthly') },
                                   ]}
                                 />
                               )}
                             </Field>
 
                             {draft.kind === 'uncompressed' ? null : (
-                              <Field label={bi(locale, 'Compression', 'الضغط')}>
+                              <Field label={translate(locale, 'xwhmServer.backups.compression')}>
                                 {({ id }) => (
                                   <Select
                                     id={id}
@@ -572,8 +567,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
                           <Switch
                             checked={draft.cron !== null}
                             onCheckedChange={(checked) => setDraft(prev => ({ ...prev, cron: checked ? '0 2 * * *' : null }))}
-                            label={bi(locale, 'Run at an exact UTC time', 'التشغيل في وقت محدد بتوقيت UTC')}
-                            description={bi(locale, 'Off: the frequency alone decides when backups run.', 'عند الإيقاف: يحدد التكرار وحده موعد النسخ الاحتياطي.')}
+                            label={translate(locale, 'xwhmServer.backups.runExactUtcTime')}
+                            description={translate(locale, 'xwhmServer.backups.offFrequencyAloneDecidesWhen')}
                           />
 
                           {draft.cron !== null ? (
@@ -584,7 +579,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
                           ) : null}
 
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <Field label={bi(locale, 'Daily copies', 'النسخ اليومية')}>
+                            <Field label={translate(locale, 'xwhmServer.backups.dailyCopies')}>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -597,7 +592,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
                                 />
                               )}
                             </Field>
-                            <Field label={bi(locale, 'Weekly copies', 'النسخ الأسبوعية')}>
+                            <Field label={translate(locale, 'xwhmServer.backups.weeklyCopies')}>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -610,7 +605,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
                                 />
                               )}
                             </Field>
-                            <Field label={bi(locale, 'Monthly copies', 'النسخ الشهرية')}>
+                            <Field label={translate(locale, 'xwhmServer.backups.monthlyCopies')}>
                               {({ id }) => (
                                 <Input
                                   id={id}
@@ -628,8 +623,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
                           <Switch
                             checked={draft.strictRetention}
                             onCheckedChange={(v) => setDraft(prev => ({ ...prev, strictRetention: v }))}
-                            label={bi(locale, 'Strict retention', 'احتفاظ صارم')}
-                            description={bi(locale, 'Remove old archives after every run, even when a backup or upload failed. Off: only after the account was backed up and sent everywhere.', 'حذف الأرشيفات القديمة بعد كل تشغيل حتى إذا فشل النسخ أو الرفع. عند الإيقاف: فقط بعد نسخ الحساب وإرساله إلى كل الوجهات.')}
+                            label={translate(locale, 'xwhmServer.backups.strictRetention')}
+                            description={translate(locale, 'xwhmServer.backups.removeOldArchivesAfterEvery')}
                           />
                         </div>
                       </CardBody>
@@ -642,11 +637,11 @@ export default function BackupsPage(props: WorkspacePageProps) {
 
                     <div className="lg:col-span-4 space-y-6">
                       <Card>
-                        <CardHeader title={bi(locale, 'Target destinations', 'وجهات النسخ')} />
+                        <CardHeader title={translate(locale, 'xwhmServer.backups.targetDestinations')} />
                         <CardBody>
                           {(workspace?.destinations.length ?? 0) === 0 ? (
                             <p className="text-[13px] text-muted">
-                              {bi(locale, 'No remote destinations configured; local archives remain active.', 'لا توجد وجهات بعيدة؛ سيتم حفظ الأرشيفات محلياً.')}
+                              {translate(locale, 'xwhmServer.backups.noRemoteDestinationsConfiguredLocal')}
                             </p>
                           ) : (
                             <div className="space-y-3">
@@ -666,7 +661,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
                       </Card>
 
                       <Card>
-                        <CardHeader title={bi(locale, 'Account selection', 'اختيار الحسابات')} />
+                        <CardHeader title={translate(locale, 'xwhmServer.backups.accountSelection')} />
                         <CardBody>
                           <div className="space-y-3">
                             <Switch
@@ -677,7 +672,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
                                   selectedAccounts: all ? 'all' : workspace?.accounts.map(a => a.username) ?? [],
                                 }))
                               }
-                              label={bi(locale, 'Back up all accounts', 'نسخ جميع الحسابات')}
+                              label={translate(locale, 'xwhmServer.backups.backUpAllAccounts')}
                             />
                             {draft.selectedAccounts !== 'all' && (
                               <div className="max-h-56 overflow-y-auto space-y-2 border-t border-line pt-3">
@@ -697,28 +692,28 @@ export default function BackupsPage(props: WorkspacePageProps) {
                       </Card>
 
                       <Card>
-                        <CardHeader title={bi(locale, 'Backup content', 'محتوى النسخ الاحتياطي')} />
+                        <CardHeader title={translate(locale, 'xwhmServer.backups.backupContent')} />
                         <CardBody>
                           <div className="space-y-3">
                             <Switch
                               checked={draft.includeDatabases}
                               onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDatabases: v }))}
-                              label={bi(locale, 'Include databases', 'تضمين قواعد البيانات')}
+                              label={translate(locale, 'xwhmServer.backups.includeDatabases')}
                             />
                             <Switch
                               checked={draft.includeMail}
                               onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeMail: v }))}
-                              label={bi(locale, 'Include mailboxes', 'تضمين صناديق البريد')}
+                              label={translate(locale, 'xwhmServer.backups.includeMailboxes')}
                             />
                             <Switch
                               checked={draft.includeDns}
                               onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDns: v }))}
-                              label={bi(locale, 'Include DNS zones', 'تضمين مناطق DNS')}
+                              label={translate(locale, 'xwhmServer.backups.includeDnsZones')}
                             />
                             <Switch
                               checked={draft.includeControl}
                               onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeControl: v }))}
-                              label={bi(locale, 'Include panel state', 'تضمين حالة اللوحة')}
+                              label={translate(locale, 'xwhmServer.backups.includePanelState')}
                             />
                           </div>
                         </CardBody>
@@ -729,7 +724,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
               },
               {
                 value: 'runs',
-                label: bi(locale, 'Run history', 'سجل التشغيل'),
+                label: translate(locale, 'xwhmServer.backups.runHistory'),
                 content: runsUnavailableReason ? (
                   <ErrorState message={runsUnavailableReason} onRetry={() => void loadAll()} />
                 ) : (
@@ -738,22 +733,22 @@ export default function BackupsPage(props: WorkspacePageProps) {
                     columns={runColumns}
                     getRowId={r => r.id}
                     getRowLabel={r => r.startedAt}
-                    emptyTitle={bi(locale, 'No backup runs recorded', 'لا توجد عمليات نسخ مسجلة')}
-                    emptyDescription={bi(locale, 'Trigger a manual backup run or wait for the scheduled timer.', 'قم بتشغيل نسخة يدوية أو انتظر الموعد المجدول.')}
+                    emptyTitle={translate(locale, 'xwhmServer.backups.noBackupRunsRecorded')}
+                    emptyDescription={translate(locale, 'xwhmServer.backups.triggerManualBackupRunWait')}
                   />
                 ),
               },
               {
                 value: 'archives',
-                label: bi(locale, 'Local restore points', 'نقاط الاستعادة المحلية'),
+                label: translate(locale, 'xwhmServer.backups.localRestorePoints'),
                 content: (
                   <DataTable
                     rows={workspace?.restorePoints ?? []}
                     columns={archiveColumns}
                     getRowId={r => `${r.username}:${r.file}`}
                     getRowLabel={r => r.file}
-                    emptyTitle={bi(locale, 'No local archives discovered', 'لم يتم العثور على أرشيفات محلية')}
-                    emptyDescription={bi(locale, 'Completed account backups appear here once stored on disk.', 'تظهر نسخ الحسابات المكتملة هنا بعد حفظها على القرص.')}
+                    emptyTitle={translate(locale, 'xwhmServer.backups.noLocalArchivesDiscovered')}
+                    emptyDescription={translate(locale, 'xwhmServer.backups.completedAccountBackupsAppearHere')}
                   />
                 ),
               },

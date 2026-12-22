@@ -19,16 +19,10 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  extractErrorInfo,
-  formatCount,
-  formatTimestamp,
-  parseCommaOrLineList,
-  usePageIdentity,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, formatCount, formatTimestamp, parseCommaOrLineList, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface TrustedProxiesPolicy {
   readonly cidrs: readonly string[]
@@ -88,13 +82,13 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
       await loadData()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Trusted proxies policy saved', 'تم حفظ سياسة الوكلاء الموثوقين'),
+        title: translate(locale, 'xwhmServer.trustedProxies.trustedProxiesPolicySaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save trusted proxies', 'تعذر حفظ الوكلاء الموثوقين'),
+        title: translate(locale, 'xwhmServer.trustedProxies.failedSaveTrustedProxies'),
         description: parsed.message,
       })
     } finally {
@@ -113,14 +107,14 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
       })
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Trusted proxy rules applied', 'تم تطبيق قواعد الوكلاء الموثوقين'),
+        title: translate(locale, 'xwhmServer.trustedProxies.trustedProxyRulesApplied'),
       })
       await loadData()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Apply failed', 'فشل التطبيق'),
+        title: translate(locale, 'xwhmServer.common.applyFailed'),
         description: parsed.message,
       })
     } finally {
@@ -139,7 +133,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Save policy', 'حفظ السياسة'),
+          label: translate(locale, 'xwhmServer.trustedProxies.savePolicy'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSave(),
           disabled: loading || saving || !data,
@@ -147,7 +141,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'apply',
-            label: bi(locale, 'Apply to host proxy', 'تطبيق على خادم الوكيل'),
+            label: translate(locale, 'xwhmServer.trustedProxies.applyHostProxy'),
             onSelect: () => void handleApply(),
             disabled: loading || applying || !data || !activationAvailable,
           },
@@ -174,12 +168,12 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
             items={[
               {
                 id: 'policy-state',
-                label: bi(locale, 'Policy status', 'حالة السياسة'),
+                label: translate(locale, 'xwhmServer.trustedProxies.policyStatus'),
                 value: data?.state === 'saved'
-                  ? bi(locale, 'Saved', 'محفوظة')
+                  ? translate(locale, 'xwhmServer.trustedProxies.saved')
                   : data?.state === 'invalid'
-                    ? bi(locale, 'Invalid', 'غير صالحة')
-                    : bi(locale, 'Default', 'افتراضية'),
+                    ? translate(locale, 'xwhmServer.common.invalid')
+                    : translate(locale, 'xwhmServer.common.default'),
                 badge: {
                   tone: data?.state === 'saved' ? 'ok' : data?.state === 'invalid' ? 'bad' : 'neutral',
                   label: stateLabel(locale, data?.state ?? 'default'),
@@ -187,24 +181,24 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
               },
               {
                 id: 'cidr-count',
-                label: bi(locale, 'Configured CIDRs', 'نطاقات CIDR المكونة'),
+                label: translate(locale, 'xwhmServer.trustedProxies.configuredCidrs'),
                 value: formatCount(savedCount, locale),
                 helper: data?.policy?.header ?? FORWARDED_HEADER,
               },
               {
                 id: 'active-count',
-                label: bi(locale, 'Host active CIDRs', 'نطاقات CIDR النشطة'),
+                label: translate(locale, 'xwhmServer.trustedProxies.hostActiveCidrs'),
                 value: data?.observation.state === 'read' ? formatCount(activeCount, locale) : '—',
                 badge: {
                   tone: data?.observation.state === 'read' ? 'ok' : 'warn',
                   label: data?.observation.state === 'read'
-                    ? bi(locale, 'Live', 'متزامن')
-                    : bi(locale, 'Unavailable', 'غير متاح'),
+                    ? translate(locale, 'xwhmServer.trustedProxies.live')
+                    : translate(locale, 'common.unavailable'),
                 },
               },
               {
                 id: 'updated-at',
-                label: bi(locale, 'Last saved', 'آخر حفظ'),
+                label: translate(locale, 'xwhmServer.trustedProxies.lastSaved'),
                 value: formatTimestamp(data?.updatedAt, locale),
               },
             ]}
@@ -213,22 +207,14 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <Card className="lg:col-span-7">
               <CardHeader
-                title={bi(locale, 'Reverse proxy trust policy', 'سياسة الثقة بالوكيل العكسي')}
-                subtitle={bi(
-                  locale,
-                  'Only requests arriving from these proxy addresses or CIDR subnets may supply the forwarded client IP header.',
-                  'يُسمح فقط للطلبات القادمة من عناوين أو شبكات الوكيل هذه بتمرير ترويسة عنوان IP الحقيقي للعميل.',
-                )}
+                title={translate(locale, 'xwhmServer.trustedProxies.reverseProxyTrustPolicy')}
+                subtitle={translate(locale, 'xwhmServer.trustedProxies.onlyRequestsArrivingProxyAddresses')}
               />
               <CardBody className="ds-form">
                 <LiveFormNotice form={policyForm} />
                 <Field
-                  label={bi(locale, 'Trusted proxy networks in CIDR form (one per line)', 'شبكات الوكلاء الموثوقة بصيغة CIDR (واحدة لكل سطر)')}
-                  hint={bi(
-                    locale,
-                    'Public IPv4 or IPv6 networks such as 203.0.113.0/24 or 2001:db8::/48. Private and local networks, and networks wider than /16 (IPv4) or /32 (IPv6), are refused.',
-                    'شبكات IPv4 أو IPv6 عامة مثل 203.0.113.0/24 أو 2001:db8::/48. تُرفض الشبكات الخاصة والمحلية والشبكات الأوسع من /16 في IPv4 أو /32 في IPv6.',
-                  )}
+                  label={translate(locale, 'xwhmServer.trustedProxies.trustedProxyNetworksCidrForm')}
+                  hint={translate(locale, 'xwhmServer.trustedProxies.publicIpv4Ipv6NetworksSuch')}
                 >
                   {({ id }) => (
                     <textarea
@@ -250,7 +236,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                   loading={saving}
                   onClick={() => void handleSave()}
                 >
-                  {bi(locale, 'Save policy', 'حفظ السياسة')}
+                  {translate(locale, 'xwhmServer.trustedProxies.savePolicy')}
                 </Button>
                 <Button
                   variant="secondary"
@@ -259,40 +245,40 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                   disabled={!activationAvailable}
                   onClick={() => void handleApply()}
                 >
-                  {bi(locale, 'Apply to host proxy', 'تطبيق على الخادم')}
+                  {translate(locale, 'xwhmServer.trustedProxies.applyHostProxyButton')}
                 </Button>
               </CardFooter>
             </Card>
 
             <Card className="lg:col-span-5">
               <CardHeader
-                title={bi(locale, 'Host observation & activation', 'مراقبة الخادم والتفعيل')}
+                title={translate(locale, 'xwhmServer.trustedProxies.hostObservationActivation')}
                 actions={
                   <StatusBadge
                     tone={activationAvailable ? 'ok' : 'warn'}
                     label={activationAvailable
-                      ? bi(locale, 'Apply ready', 'جاهز للتطبيق')
-                      : bi(locale, 'Host gated', 'مقيد بالخادم')}
+                      ? translate(locale, 'xwhmServer.trustedProxies.applyReady')
+                      : translate(locale, 'xwhmServer.trustedProxies.hostGated')}
                   />
                 }
               />
               <CardBody className="space-y-4 text-[14px]">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{bi(locale, 'Observation state', 'حالة المراقبة')}</span>
+                  <span className="text-text-2">{translate(locale, 'xwhmServer.trustedProxies.observationState')}</span>
                   <span className="font-medium">
                     {data?.observation.state === 'read'
-                      ? bi(locale, 'Verified on host', 'متحقق منه على الخادم')
-                      : bi(locale, 'Unavailable', 'غير متاح')}
+                      ? translate(locale, 'xwhmServer.trustedProxies.verifiedHost')
+                      : translate(locale, 'common.unavailable')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{bi(locale, 'Active header', 'الترويسة النشطة')}</span>
+                  <span className="text-text-2">{translate(locale, 'xwhmServer.trustedProxies.activeHeader')}</span>
                   <span className="font-mono">
                     <Bdi>{data?.observation.active?.header ?? '—'}</Bdi>
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-text-2">{bi(locale, 'Application mode', 'وضع التطبيق')}</span>
+                  <span className="text-text-2">{translate(locale, 'xwhmServer.trustedProxies.applicationMode')}</span>
                   <span>{stateLabel(locale, data?.application ?? 'saved_only')}</span>
                 </div>
                 {data?.observation.reason ? (
@@ -305,7 +291,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                   <div className="border-t border-border-1 pt-3 space-y-2">
                     <div className="flex items-center gap-2 text-[13px] font-medium text-text-2">
                       <ShieldCheck className="size-4" />
-                      <span>{bi(locale, 'Active host CIDRs', 'نطاقات CIDR النشطة على الخادم')}</span>
+                      <span>{translate(locale, 'xwhmServer.trustedProxies.activeHostCidrs')}</span>
                     </div>
                     <ul className="space-y-1 font-mono text-[13px]">
                       {data.observation.active.cidrs.map((cidr) => (

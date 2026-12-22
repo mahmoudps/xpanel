@@ -26,13 +26,10 @@ import {
 import { useWizardReview } from '../../../components/Wizard.tsx'
 import { ApiError, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  extractErrorInfo,
-  usePageIdentity,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type ServerProfileId = 'full' | 'dns-only' | 'mail-only' | 'database'
 type ServerRoleName = 'web' | 'mail' | 'spam' | 'dns' | 'ftp' | 'mysql' | 'postgresql'
@@ -132,9 +129,9 @@ export default function ServerRolePage(props: WorkspacePageProps) {
   const canApply = Boolean(review && !review.noChanges && !profileForm.changedUnderneath
     && review.revision && review.revision === profileForm.values.revision && review.revision === roleData?.revision)
   const dryRunPlan = !review ? [] : review.noChanges
-    ? [bi(locale, 'This is the current configuration.', 'هذا هو الإعداد الحالي.')]
+    ? [translate(locale, 'xwhmServer.serverRole.currentConfiguration')]
     : review.changes.length === 0
-      ? [bi(locale, 'Only the saved profile changes.', 'سيتغير ملف الإعدادات المحفوظ فقط.')]
+      ? [translate(locale, 'xwhmServer.serverRole.onlySavedProfileChanges')]
       : review.changes.map(c => `${c.change === 'enable' ? '+' : '-'} ${stateLabel(locale, c.role)}`)
   const [submittingProfile, setSubmittingProfile] = useState(false)
   const [savingDaemons, setSavingDaemons] = useState(false)
@@ -159,17 +156,17 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       optional: optionalRoles,
     }, { signal })
     if (!res.revision || res.revision !== profileForm.values.revision || profileForm.changedUnderneath) {
-      return { ok: false, message: bi(locale, 'Settings changed. Reload the current profile.', 'تغيّرت الإعدادات. أعِد تحميل الملف الحالي.') }
+      return { ok: false, message: translate(locale, 'xwhmServer.serverRole.settingsChangedReloadCurrentProfile') }
     }
     publish(signal, res)
     if (res.noChanges) {
-      return { ok: false, message: bi(locale, 'This is the current configuration.', 'هذا هو الإعداد الحالي.') }
+      return { ok: false, message: translate(locale, 'xwhmServer.serverRole.currentConfiguration') }
     }
     return {
       ok: true,
       message: res.changes.length === 0
-        ? bi(locale, 'No service changes needed', 'لا توجد تغييرات خدمات مطلوبة')
-        : bi(locale, `${res.changes.length} role transition(s) staged`, `تم تجهيز ${res.changes.length} تغييرات في الأدوار`),
+        ? translate(locale, 'xwhmServer.serverRole.noServiceChangesNeeded')
+        : translate(locale, 'xwhmServer.serverRole.changescountRoleTransitionSStaged', { changesCount: res.changes.length }),
     }
   }
 
@@ -178,7 +175,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
     setSubmittingProfile(true)
     setJobProgress({
       status: 'running',
-      message: bi(locale, 'Applying server role profile…', 'جارٍ تطبيق ملف أدوار الخادم…'),
+      message: translate(locale, 'xwhmServer.serverRole.applyingServerRoleProfile'),
     })
     try {
       const saved = await apiPut<{ revision: string; savedOnly: readonly unknown[] }>('/api/server/role-profile', {
@@ -193,12 +190,12 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       setJobProgress({
         status: 'succeeded',
         message: saved.savedOnly.length
-          ? bi(locale, 'Profile saved. Manage the remaining services in Service Manager.', 'حُفظ ملف الأدوار. أدِر الخدمات المتبقية من مدير الخدمات.')
-          : bi(locale, 'Server role profile saved.', 'حُفظ ملف أدوار الخادم.'),
+          ? translate(locale, 'xwhmServer.serverRole.profileSavedManageRemainingServices')
+          : translate(locale, 'xwhmServer.serverRole.serverRoleProfileSaved'),
       })
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Server role profile updated', 'تم تحديث ملف أدوار الخادم'),
+        title: translate(locale, 'xwhmServer.serverRole.serverRoleProfileUpdated'),
       })
       await loadAll()
     } catch (err) {
@@ -206,7 +203,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       setJobProgress({ status: parsed.unknownOutcome ? 'warning' : 'failed', message: parsed.message })
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: parsed.unknownOutcome ? t('states.unknownOutcomeTitle') : bi(locale, 'Role profile update failed', 'فشل تحديث ملف الأدوار'),
+        title: parsed.unknownOutcome ? t('states.unknownOutcomeTitle') : translate(locale, 'xwhmServer.serverRole.roleProfileUpdateFailed'),
         description: parsed.message,
       })
     } finally {
@@ -226,14 +223,14 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       daemonsForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Service daemons updated', 'تم تحديث خدمات النظام'),
+        title: translate(locale, 'xwhmServer.serverRole.serviceDaemonsUpdated'),
       })
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save service selection', 'تعذر حفظ اختيار الخدمات'),
+        title: translate(locale, 'xwhmServer.serverRole.failedSaveServiceSelection'),
         description: parsed.message,
       })
     } finally {
@@ -245,10 +242,10 @@ export default function ServerRolePage(props: WorkspacePageProps) {
 
   const profileOptions = useMemo(
     () => [
-      { value: 'full', label: bi(locale, 'Full hosting server (Web, Mail, DNS, FTP, MySQL)', 'خادم استضافة كامل (ويب، بريد، DNS، FTP، MySQL)') },
-      { value: 'dns-only', label: bi(locale, 'DNS-only nameserver', 'خادم DNS فقط') },
-      { value: 'mail-only', label: bi(locale, 'Mail & anti-spam server', 'خادم بريد ومكافحة رسائل مزعجة') },
-      { value: 'database', label: bi(locale, 'Dedicated database server', 'خادم قواعد بيانات مخصص') },
+      { value: 'full', label: translate(locale, 'xwhmServer.serverRole.fullHostingServerWebMail') },
+      { value: 'dns-only', label: translate(locale, 'xwhmServer.serverRole.dnsonlyNameserver') },
+      { value: 'mail-only', label: translate(locale, 'xwhmServer.serverRole.mailAntispamServer') },
+      { value: 'database', label: translate(locale, 'xwhmServer.serverRole.dedicatedDatabaseServer') },
     ],
     [locale],
   )
@@ -257,16 +254,12 @@ export default function ServerRolePage(props: WorkspacePageProps) {
     () => [
       {
         id: 'profile',
-        title: bi(locale, 'Select profile', 'اختيار الملف'),
-        description: bi(
-          locale,
-          'Choose the primary server profile defining which core services run on this node.',
-          'اختر الملف الأساسي للخادم الذي يحدد الخدمات الرئيسية العاملة عليه.',
-        ),
+        title: translate(locale, 'xwhmServer.serverRole.selectProfile'),
+        description: translate(locale, 'xwhmServer.serverRole.choosePrimaryServerProfileDefining'),
         content: (
           <div className="ds-form">
             <LiveFormNotice form={profileForm} />
-            <Field label={bi(locale, 'Server role profile', 'ملف دور الخادم')} required>
+            <Field label={translate(locale, 'xwhmServer.serverRole.serverRoleProfile')} required>
               {({ id }) => (
                 <Select
                   id={id}
@@ -286,12 +279,8 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       },
       {
         id: 'optional',
-        title: bi(locale, 'Optional roles', 'الأدوار الاختيارية'),
-        description: bi(
-          locale,
-          'Enable optional workloads offered by this profile.',
-          'فعّل أحمال العمل الاختيارية المتاحة لهذا الملف.',
-        ),
+        title: translate(locale, 'xwhmServer.serverRole.optionalRoles'),
+        description: translate(locale, 'xwhmServer.serverRole.enableOptionalWorkloadsOfferedProfile'),
         content: (
           <div className="space-y-3">
             {profileDefinition.optional.map((role) => (
@@ -300,7 +289,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                 checked={optionalRoles.includes(role)}
                 onCheckedChange={(checked) => toggleOptionalRole(role, checked)}
                 label={role.toUpperCase()}
-                description={bi(locale, `Allow ${role} service management on this node.`, `السماح بإدارة خدمة ${role} على هذه العقدة.`)}
+                description={translate(locale, 'xwhmServer.serverRole.allowRoleServiceManagementNode', { role })}
               />
             ))}
           </div>
@@ -308,19 +297,11 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       },
       {
         id: 'review',
-        title: bi(locale, 'Review & apply', 'المراجعة والتطبيق'),
-        description: bi(
-          locale,
-          'Run a preflight check to inspect role transitions before applying.',
-          'نفّذ فحصاً تمهيدياً لمراجعة تغييرات الأدوار قبل التطبيق.',
-        ),
+        title: translate(locale, 'xwhmServer.serverRole.reviewApply'),
+        description: translate(locale, 'xwhmServer.serverRole.runPreflightCheckInspectRole'),
         content: (
           <div className="text-[14px] text-text-2">
-            {bi(
-              locale,
-              'Applying a role profile reconciles service units and updates feature availability across hosting plans.',
-              'يؤدي تطبيق ملف الدور إلى مزامنة وحدات الخدمات وتحديث الميزات المتاحة في باقات الاستضافة.',
-            )}
+            {translate(locale, 'xwhmServer.serverRole.applyingRoleProfileReconcilesService')}
           </div>
         ),
       },
@@ -332,20 +313,20 @@ export default function ServerRolePage(props: WorkspacePageProps) {
     () => [
       {
         id: 'label',
-        header: bi(locale, 'Service', 'الخدمة'),
+        header: translate(locale, 'xwhmServer.serverRole.service'),
         mobileRole: 'primary',
         sortValue: (row) => row.label,
         cell: (row) => <span className="font-medium">{row.label}</span>,
       },
       {
         id: 'unit',
-        header: bi(locale, 'Systemd unit', 'وحدة النظام'),
+        header: translate(locale, 'xwhmServer.common.systemdUnit'),
         mobileRole: 'secondary',
         cell: (row) => <span className="font-mono text-[13px]"><Bdi>{row.unit}</Bdi></span>,
       },
       {
         id: 'state',
-        header: bi(locale, 'Runtime state', 'حالة التشغيل'),
+        header: translate(locale, 'xwhmServer.serverRole.runtimeState'),
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
@@ -388,25 +369,25 @@ export default function ServerRolePage(props: WorkspacePageProps) {
           items={[
             {
               value: 'profile',
-              label: bi(locale, 'Role profile wizard', 'معالج ملف الأدوار'),
+              label: translate(locale, 'xwhmServer.serverRole.roleProfileWizard'),
               content: (
                 <Wizard
                   steps={wizardSteps}
                   summaryItems={[
-                    { label: bi(locale, 'Profile', 'الملف'), value: profileOptions.find((o) => o.value === profile)?.label ?? profile },
+                    { label: translate(locale, 'xwhmServer.serverRole.profile'), value: profileOptions.find((o) => o.value === profile)?.label ?? profile },
                     {
-                      label: bi(locale, 'Optional roles', 'الأدوار الاختيارية'),
-                      value: optionalRoles.length > 0 ? optionalRoles.map((role) => stateLabel(locale, role)).join(', ') : bi(locale, 'None', 'لا يوجد'),
+                      label: translate(locale, 'xwhmServer.serverRole.optionalRoles'),
+                      value: optionalRoles.length > 0 ? optionalRoles.map((role) => stateLabel(locale, role)).join(', ') : translate(locale, 'xwhmServer.common.none'),
                     },
-                    { label: bi(locale, 'DNS daemon', 'خدمة DNS'), value: dnsServer === 'powerdns' ? <Bdi>PowerDNS</Bdi> : stateLabel(locale, dnsServer) },
-                    { label: bi(locale, 'FTP daemon', 'خدمة FTP'), value: ftpServer === 'pure-ftpd' ? <Bdi>Pure-FTPd</Bdi> : stateLabel(locale, ftpServer) },
+                    { label: translate(locale, 'xwhmServer.serverRole.dnsDaemon'), value: dnsServer === 'powerdns' ? <Bdi>PowerDNS</Bdi> : stateLabel(locale, dnsServer) },
+                    { label: translate(locale, 'xwhmServer.serverRole.ftpDaemon'), value: ftpServer === 'pure-ftpd' ? <Bdi>Pure-FTPd</Bdi> : stateLabel(locale, ftpServer) },
                   ]}
                   preflightKey={preflightKey}
                   submitDisabled={!canApply}
                   onPreflight={handlePreflight}
                   dryRunPlan={dryRunPlan}
                   jobProgress={jobProgress}
-                  submitLabel={bi(locale, 'Apply role profile', 'تطبيق ملف الأدوار')}
+                  submitLabel={translate(locale, 'xwhmServer.serverRole.applyRoleProfile')}
                   onSubmit={handleSubmitProfile}
                   submitting={submittingProfile}
                 />
@@ -414,20 +395,16 @@ export default function ServerRolePage(props: WorkspacePageProps) {
             },
             {
               value: 'daemons',
-              label: bi(locale, 'DNS & FTP daemons', 'خدمات DNS و FTP'),
+              label: translate(locale, 'xwhmServer.serverRole.dnsFtpDaemons'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'DNS and FTP daemon selection', 'اختيار خدمات DNS و FTP')}
-                    subtitle={bi(
-                      locale,
-                      'Select the active DNS and FTP server implementations or disable unused daemons.',
-                      'اختر مزودي خدمتي DNS و FTP أو عطّل الخدمات غير المستخدمة.',
-                    )}
+                    title={translate(locale, 'xwhmServer.serverRole.dnsFtpDaemonSelection')}
+                    subtitle={translate(locale, 'xwhmServer.serverRole.selectActiveDnsFtpServer')}
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={daemonsForm} />
-                    <Field label={bi(locale, 'DNS server daemon', 'خادم DNS')}>
+                    <Field label={translate(locale, 'xwhmServer.serverRole.dnsServerDaemon')}>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -435,13 +412,13 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                           onValueChange={(v) => setDnsServer(v as 'powerdns' | 'disabled')}
                           options={[
                             { value: 'powerdns', label: 'PowerDNS' },
-                            { value: 'disabled', label: bi(locale, 'Disabled', 'معطل') },
+                            { value: 'disabled', label: translate(locale, 'xwhmServer.common.disabled') },
                           ]}
                         />
                       )}
                     </Field>
 
-                    <Field label={bi(locale, 'FTP server daemon', 'خادم FTP')}>
+                    <Field label={translate(locale, 'xwhmServer.serverRole.ftpServerDaemon')}>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -449,7 +426,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                           onValueChange={(v) => setFtpServer(v as 'pure-ftpd' | 'disabled')}
                           options={[
                             { value: 'pure-ftpd', label: 'Pure-FTPd' },
-                            { value: 'disabled', label: bi(locale, 'Disabled', 'معطل') },
+                            { value: 'disabled', label: translate(locale, 'xwhmServer.common.disabled') },
                           ]}
                         />
                       )}
@@ -462,7 +439,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                       loading={savingDaemons}
                       onClick={() => void handleSaveDaemons()}
                     >
-                      {bi(locale, 'Save daemon selection', 'حفظ اختيار الخدمات')}
+                      {translate(locale, 'xwhmServer.serverRole.saveDaemonSelection')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -470,7 +447,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
             },
             {
               value: 'services',
-              label: bi(locale, 'Observed role services', 'الخدمات المرصودة'),
+              label: translate(locale, 'xwhmServer.serverRole.observedRoleServices'),
               content: (
                 <DataTable
                   rows={[...(obsData?.services.items ?? [])]}
@@ -478,12 +455,8 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                   getRowId={(r) => r.id}
                   getRowLabel={(r) => r.label}
                   searchable
-                  emptyTitle={bi(locale, 'No role service states available', 'لا توجد حالات خدمات متاحة')}
-                  emptyDescription={bi(
-                    locale,
-                    'Host service unit state will appear when host observation is accessible.',
-                    'ستظهر حالة وحدات الخدمات عندما تكون المراقبة متاحة على الخادم.',
-                  )}
+                  emptyTitle={translate(locale, 'xwhmServer.serverRole.noRoleServiceStatesAvailable')}
+                  emptyDescription={translate(locale, 'xwhmServer.serverRole.hostServiceUnitStateAppear')}
                 />
               ),
             },

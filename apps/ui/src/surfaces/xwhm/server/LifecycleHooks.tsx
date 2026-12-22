@@ -13,11 +13,12 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { RecordInput, type RecordField, type RecordValues } from './RecordList.tsx'
-import { bi, extractErrorInfo, formatTimestamp } from './shared.tsx'
+import { extractErrorInfo, formatTimestamp } from './shared.tsx'
+import './messages.ts'
 
 interface Hook {
   readonly id: string
@@ -48,32 +49,32 @@ interface HooksView {
 
 const ENDPOINT = '/api/server/hooks'
 
-const POINTS: Readonly<Record<string, readonly [string, string]>> = {
-  'account.create': ['Account created', 'إنشاء حساب'],
-  'account.suspend': ['Account suspended', 'تعليق حساب'],
-  'account.unsuspend': ['Account unsuspended', 'إلغاء تعليق حساب'],
-  'account.trash': ['Account moved to the trash', 'نقل حساب إلى المهملات'],
-  'account.restore': ['Account restored', 'استعادة حساب'],
-  'account.terminate': ['Account removed for good', 'حذف حساب نهائيًا'],
-  'service.restart': ['Service restarted from the panel', 'إعادة تشغيل خدمة من اللوحة'],
-  'service.failure': ['Service failed', 'تعطّل خدمة'],
-  'service.recovery': ['Service recovered', 'عودة خدمة'],
+const POINTS: Readonly<Record<string, string>> = {
+  'account.create': 'xwhmServer.lifecycleHooks.points.accountCreate',
+  'account.suspend': 'xwhmServer.lifecycleHooks.points.accountSuspend',
+  'account.unsuspend': 'xwhmServer.lifecycleHooks.points.accountUnsuspend',
+  'account.trash': 'xwhmServer.lifecycleHooks.points.accountTrash',
+  'account.restore': 'xwhmServer.lifecycleHooks.points.accountRestore',
+  'account.terminate': 'xwhmServer.lifecycleHooks.points.accountTerminate',
+  'service.restart': 'xwhmServer.lifecycleHooks.points.serviceRestart',
+  'service.failure': 'xwhmServer.lifecycleHooks.points.serviceFailure',
+  'service.recovery': 'xwhmServer.lifecycleHooks.points.serviceRecovery',
 }
 
 const pointLabel = (point: string, locale: LocaleCode) => {
-  const names = POINTS[point]
-  return names ? bi(locale, names[0], names[1]) : point
+  const key = POINTS[point]
+  return key ? translate(locale, key) : point
 }
 
 const stageLabel = (stage: string, locale: LocaleCode) =>
-  stage === 'pre' ? bi(locale, 'Before', 'قبله') : bi(locale, 'After', 'بعده')
+  stage === 'pre' ? translate(locale, 'xwhmServer.lifecycleHooks.before') : translate(locale, 'xwhmServer.lifecycleHooks.after')
 
 function outcomeLabel(outcome: HookRun['outcome'], locale: LocaleCode): string {
   switch (outcome) {
-    case 'ok': return bi(locale, 'Finished', 'انتهى بنجاح')
-    case 'timeout': return bi(locale, 'Stopped at its time limit', 'أُوقف عند انتهاء مهلته')
-    case 'refused': return bi(locale, 'Not run', 'لم يُشغَّل')
-    default: return bi(locale, 'Failed', 'فشل')
+    case 'ok': return translate(locale, 'xwhmServer.lifecycleHooks.finished')
+    case 'timeout': return translate(locale, 'xwhmServer.lifecycleHooks.stoppedTimeLimit')
+    case 'refused': return translate(locale, 'xwhmServer.common.notRun')
+    default: return translate(locale, 'common.failed')
   }
 }
 
@@ -104,25 +105,25 @@ export function LifecycleHooks() {
   }
   const fields: RecordField[] = [
     {
-      id: 'point', kind: 'select', initial: data.points[0]?.point ?? '', label: bi(locale, 'Event', 'الحدث'),
+      id: 'point', kind: 'select', initial: data.points[0]?.point ?? '', label: translate(locale, 'xwhmServer.common.event'),
       options: data.points.map(row => ({ value: row.point, label: pointLabel(row.point, locale) })),
     },
     {
-      id: 'stage', kind: 'select', initial: 'post', label: bi(locale, 'Runs', 'يعمل'),
+      id: 'stage', kind: 'select', initial: 'post', label: translate(locale, 'xwhmServer.lifecycleHooks.runs'),
       options: stages(form?.values.point).map(stage => ({ value: stage, label: stageLabel(stage, locale) })),
     },
     {
-      id: 'program', kind: 'technical', initial: '', required: true, label: bi(locale, 'Program file', 'ملف البرنامج'),
-      hint: bi(locale, `A file in ${data.directory} that root owns and nobody else can change. It runs as the user nobody and reads the event as JSON from its standard input.`, `ملف في ${data.directory} يملكه root ولا يستطيع غيره تغييره. يعمل بالمستخدم nobody ويقرأ الحدث بصيغة JSON من دخله القياسي.`),
+      id: 'program', kind: 'technical', initial: '', required: true, label: translate(locale, 'xwhmServer.lifecycleHooks.programFile'),
+      hint: translate(locale, 'xwhmServer.lifecycleHooks.fileDirectoryRootOwnsNobody', { directory: data.directory }),
     },
-    { id: 'args', kind: 'lines', initial: '', label: bi(locale, 'Arguments, one per line', 'الوسائط، واحد في كل سطر') },
-    { id: 'timeoutSeconds', kind: 'number', initial: 10, min: 1, max: 60, label: bi(locale, 'Time limit (s)', 'المهلة (ث)') },
+    { id: 'args', kind: 'lines', initial: '', label: translate(locale, 'xwhmServer.lifecycleHooks.argumentsOnePerLine') },
+    { id: 'timeoutSeconds', kind: 'number', initial: 10, min: 1, max: 60, label: translate(locale, 'xwhmServer.lifecycleHooks.timeLimitS') },
     {
       id: 'blocking', kind: 'switch', initial: false, when: (values) => stageOf(values) === 'pre',
-      label: bi(locale, 'May stop the change', 'يمكنه إيقاف التغيير'),
-      hint: bi(locale, 'The change does not happen when the program fails or takes too long.', 'لا يحدث التغيير إذا فشل البرنامج أو تجاوز المهلة.'),
+      label: translate(locale, 'xwhmServer.lifecycleHooks.mayStopChange'),
+      hint: translate(locale, 'xwhmServer.lifecycleHooks.changeDoesNotHappenWhen'),
     },
-    { id: 'description', kind: 'text', initial: '', label: bi(locale, 'Remark', 'ملاحظة') },
+    { id: 'description', kind: 'text', initial: '', label: translate(locale, 'xwhmServer.common.remark') },
   ]
   const shown = form ? fields.filter(field => field.when?.(form.values) ?? true) : []
 
@@ -149,7 +150,7 @@ export function LifecycleHooks() {
         expectedRevision: form.revision,
       })
       setForm(null)
-      pushToast({ tone: 'ok', title: bi(locale, 'Hook added', 'أُضيف الخطاف') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.lifecycleHooks.hookAdded') })
       await reload()
     } catch (err) {
       setRefused(extractErrorInfo(err, locale).message)
@@ -162,7 +163,7 @@ export function LifecycleHooks() {
     try {
       await request
     } catch (err) {
-      pushToast({ tone: 'bad', title: bi(locale, 'The hook was not changed', 'لم يتغيّر الخطاف'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmServer.lifecycleHooks.hookNotChanged'), description: extractErrorInfo(err, locale).message })
     }
     await reload()
   }
@@ -170,14 +171,14 @@ export function LifecycleHooks() {
   const path = (hook: Hook) => `${ENDPOINT}/${encodeURIComponent(hook.id)}`
   const nameOf = (hook: Hook) => hook.executable.slice(data.directory.length + 1)
   const seen = (hook: Hook) => data.observation?.find(row => row.id === hook.id)
-  const add = <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={open}>{bi(locale, 'Add hook', 'إضافة خطاف')}</Button>
+  const add = <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={open}>{translate(locale, 'xwhmServer.lifecycleHooks.addHook')}</Button>
 
   return (
     <div className="space-y-4">
       {data.state === 'invalid' && (
         <ErrorState
-          message={bi(locale, 'The saved hooks cannot be read. Account changes and service restarts stop until you repair the file on the server or delete the list.', 'تعذّرت قراءة الخطافات المحفوظة. تتوقف تغييرات الحسابات وإعادة تشغيل الخدمات حتى تصلح الملف على الخادم أو تحذف القائمة.')}
-          action={<Button variant="danger" onClick={() => setClearing(true)}>{bi(locale, 'Delete the list', 'حذف القائمة')}</Button>}
+          message={translate(locale, 'xwhmServer.lifecycleHooks.savedHooksCannotReadAccount')}
+          action={<Button variant="danger" onClick={() => setClearing(true)}>{translate(locale, 'xwhmServer.lifecycleHooks.deleteList')}</Button>}
         />
       )}
       <DataTable
@@ -186,12 +187,12 @@ export function LifecycleHooks() {
         getRowLabel={nameOf}
         searchable
         toolbarExtra={data.hooks.length > 0 ? add : null}
-        emptyTitle={bi(locale, 'No hooks', 'لا توجد خطافات')}
-        emptyDescription={bi(locale, 'A hook runs your own program when an account or a service changes.', 'يشغّل الخطاف برنامجك عندما يتغيّر حساب أو خدمة.')}
+        emptyTitle={translate(locale, 'xwhmServer.lifecycleHooks.noHooks')}
+        emptyDescription={translate(locale, 'xwhmServer.lifecycleHooks.hookRunsOwnProgramWhen')}
         emptyAction={add}
         columns={[
           {
-            id: 'program', header: bi(locale, 'Program', 'البرنامج'), mobileRole: 'primary',
+            id: 'program', header: translate(locale, 'xwhmServer.lifecycleHooks.program'), mobileRole: 'primary',
             cell: (row) => (
               <div>
                 <Bdi className="font-mono font-medium text-text">{nameOf(row)}</Bdi>
@@ -200,31 +201,31 @@ export function LifecycleHooks() {
             ),
           },
           {
-            id: 'event', header: bi(locale, 'Event', 'الحدث'), mobileRole: 'secondary', sortValue: (row) => row.point,
+            id: 'event', header: translate(locale, 'xwhmServer.common.event'), mobileRole: 'secondary', sortValue: (row) => row.point,
             cell: (row) => (
               <div className="flex flex-wrap items-center gap-2">
                 <span>{pointLabel(row.point, locale)} · {stageLabel(row.stage, locale)}</span>
-                {row.blocking && <StatusBadge tone="info" label={bi(locale, 'May stop it', 'يمكنه إيقافه')} />}
+                {row.blocking && <StatusBadge tone="info" label={translate(locale, 'xwhmServer.lifecycleHooks.mayStop')} />}
               </div>
             ),
           },
           {
-            id: 'state', header: bi(locale, 'Status', 'الحالة'), mobileRole: 'metric',
+            id: 'state', header: translate(locale, 'common.status'), mobileRole: 'metric',
             cell: (row) => {
               const state = seen(row)?.state
-              if (!row.enabled) return <StatusBadge tone="neutral" label={bi(locale, 'Paused', 'متوقف')} />
-              if (!state) return <StatusBadge tone="neutral" label={bi(locale, 'Not checked', 'لم يُفحص')} />
-              if (state === 'reviewed') return <StatusBadge tone="ok" label={bi(locale, 'Ready', 'جاهز')} />
+              if (!row.enabled) return <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.common.paused')} />
+              if (!state) return <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.lifecycleHooks.notChecked')} />
+              if (state === 'reviewed') return <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.common.ready')} />
               return <StatusBadge tone="bad" label={state === 'hook_executable_changed'
-                ? bi(locale, 'File changed; add it again', 'تغيّر الملف؛ أضفه من جديد')
-                : bi(locale, 'File missing or not safe', 'الملف مفقود أو غير آمن')} />
+                ? translate(locale, 'xwhmServer.lifecycleHooks.fileChangedAddAgain')
+                : translate(locale, 'xwhmServer.lifecycleHooks.fileMissingNotSafe')} />
             },
           },
           {
-            id: 'last', header: bi(locale, 'Last run', 'آخر تشغيل'),
+            id: 'last', header: translate(locale, 'xwhmServer.common.lastRun'),
             cell: (row) => {
               const run = seen(row)?.runs[0]
-              if (!run) return <span className="text-muted">{bi(locale, 'Not run yet', 'لم يعمل بعد')}</span>
+              if (!run) return <span className="text-muted">{translate(locale, 'xwhmServer.lifecycleHooks.notRunYet')}</span>
               return (
                 <div className="grid gap-1" title={run.output}>
                   <StatusBadge tone={run.outcome === 'ok' ? 'ok' : 'bad'} label={outcomeLabel(run.outcome, locale)} />
@@ -246,12 +247,12 @@ export function LifecycleHooks() {
                   items={[
                     {
                       id: 'switch',
-                      label: row.enabled ? bi(locale, 'Pause', 'إيقاف مؤقت') : bi(locale, 'Resume', 'استئناف'),
+                      label: row.enabled ? translate(locale, 'xwhmServer.lifecycleHooks.pause') : translate(locale, 'xwhmServer.lifecycleHooks.resume'),
                       icon: row.enabled ? <Pause className="size-4" /> : <Play className="size-4" />,
                       onSelect: () => void change(apiPatch(path(row), { enabled: !row.enabled, expectedRevision: data.revision })),
                     },
-                    { id: 'up', label: bi(locale, 'Run earlier', 'تشغيله أبكر'), icon: <ArrowUp className="size-4" />, disabled: at <= 0, onSelect: () => move('up') },
-                    { id: 'down', label: bi(locale, 'Run later', 'تشغيله لاحقًا'), icon: <ArrowDown className="size-4" />, disabled: at === peers.length - 1, onSelect: () => move('down') },
+                    { id: 'up', label: translate(locale, 'xwhmServer.lifecycleHooks.runEarlier'), icon: <ArrowUp className="size-4" />, disabled: at <= 0, onSelect: () => move('up') },
+                    { id: 'down', label: translate(locale, 'xwhmServer.lifecycleHooks.runLater'), icon: <ArrowDown className="size-4" />, disabled: at === peers.length - 1, onSelect: () => move('down') },
                     { id: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" />, destructive: true, onSelect: () => setRemoving(row) },
                   ]}
                 />
@@ -264,7 +265,7 @@ export function LifecycleHooks() {
       <Drawer
         open={form !== null}
         onOpenChange={(next) => { if (!next) setForm(null) }}
-        title={bi(locale, 'Add hook', 'إضافة خطاف')}
+        title={translate(locale, 'xwhmServer.lifecycleHooks.addHook')}
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => setForm(null)}>{t('common.cancel')}</Button>
@@ -290,8 +291,8 @@ export function LifecycleHooks() {
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
-        title={bi(locale, 'Remove this hook?', 'إزالة هذا الخطاف؟')}
-        description={bi(locale, 'The program no longer runs at this event. Its file stays on the server, and you can add the hook again.', 'لن يعمل البرنامج عند هذا الحدث. يبقى ملفه على الخادم ويمكنك إضافة الخطاف من جديد.')}
+        title={translate(locale, 'xwhmServer.lifecycleHooks.removeHook')}
+        description={translate(locale, 'xwhmServer.lifecycleHooks.programNoLongerRunsEvent')}
         targetLabel={removing ? nameOf(removing) : ''}
         confirmLabel={t('common.delete')}
         destructive
@@ -304,8 +305,8 @@ export function LifecycleHooks() {
       <ConfirmDialog
         open={clearing}
         onOpenChange={setClearing}
-        title={bi(locale, 'Delete the saved hooks?', 'حذف الخطافات المحفوظة؟')}
-        description={bi(locale, 'The unreadable list is replaced by an empty one. The program files stay on the server. This cannot be undone.', 'تحل قائمة فارغة محل القائمة غير المقروءة. تبقى ملفات البرامج على الخادم. لا يمكن التراجع.')}
+        title={translate(locale, 'xwhmServer.lifecycleHooks.deleteSavedHooks')}
+        description={translate(locale, 'xwhmServer.lifecycleHooks.unreadableListReplacedEmptyOne')}
         targetLabel="hooks.json"
         confirmLabel={t('common.delete')}
         destructive

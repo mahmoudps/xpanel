@@ -25,17 +25,11 @@ import {
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { DynamicDnsSection } from './DynamicDnsSection.tsx'
-import {
-  bi,
-  extractErrorInfo,
-  formatCount,
-  formatTimestamp,
-  parseCommaOrLineList,
-  usePageIdentity,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, formatCount, formatTimestamp, parseCommaOrLineList, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
 import { FrpTab } from './FrpTab.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface NetworkObservationResponse {
   readonly observedAt: string
@@ -107,16 +101,12 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       })
       remoteForm.markSaved()
       pushToast({
-        title: bi(locale, 'Remote service IPs saved', 'تم حفظ عناوين الخدمات البعيدة'),
+        title: translate(locale, 'xwhmServer.networking.remoteServiceIpsSaved'),
         ...(res.dns.state === 'applied'
           ? { tone: 'ok' as const }
           : {
               tone: 'warn' as const,
-              description: bi(
-                locale,
-                'PowerDNS does not let these nameservers transfer zones yet.',
-                'لا يسمح PowerDNS لخوادم الأسماء هذه بنقل المناطق بعد.',
-              ),
+              description: translate(locale, 'xwhmServer.networking.powerdnsDoesNotLetNameservers'),
             }),
       })
       await loadAll()
@@ -139,7 +129,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       setForwardDrawer(false)
       setFwdDomain('')
       setFwdUrl('')
-      pushToast({ title: bi(locale, 'Domain forward created', 'تم إنشاء توجيه النطاق'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.networking.domainForwardCreated'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -152,13 +142,13 @@ export default function NetworkingPage(props: WorkspacePageProps) {
   const ifaceColumns = useMemo<DataTableColumn<NetworkObservationResponse['interfaces']['items'][number]>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Interface', 'الواجهة'),
+      header: translate(locale, 'xwhmServer.common.interface'),
       cell: row => <span className="font-mono font-semibold"><Bdi>{row.name}</Bdi></span>,
       mobileRole: 'primary',
     },
     {
       id: 'addresses',
-      header: bi(locale, 'Addresses', 'العناوين'),
+      header: translate(locale, 'xwhmServer.networking.addresses'),
       cell: row => (
         <div className="font-mono text-[12px] text-text-2 space-y-0.5">
           {row.addresses.map((a, idx) => (
@@ -187,13 +177,13 @@ export default function NetworkingPage(props: WorkspacePageProps) {
   const forwardColumns = useMemo<DataTableColumn<DomainForwardRow>[]>(() => [
     {
       id: 'domain',
-      header: bi(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xwhmServer.common.domain'),
       cell: row => <span className="font-mono font-medium"><Bdi>{row.domain}</Bdi></span>,
       mobileRole: 'primary',
     },
     {
       id: 'url',
-      header: bi(locale, 'Target URL', 'الرابط المستهدف'),
+      header: translate(locale, 'xwhmServer.networking.targetUrl'),
       cell: row => <span className="font-mono text-[13px] text-text-2"><Bdi>{row.url}</Bdi></span>,
       mobileRole: 'secondary',
     },
@@ -232,7 +222,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Save remote IPs', 'حفظ العناوين البعيدة'),
+          label: translate(locale, 'xwhmServer.networking.saveRemoteIps'),
           icon: <Save className="size-4" />,
           disabled: loading || submitting,
           onClick: () => {
@@ -242,7 +232,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'add-forward',
-            label: bi(locale, 'Add domain forward', 'إضافة توجيه نطاق'),
+            label: translate(locale, 'xwhmServer.networking.addDomainForward'),
             icon: <Plus className="size-4" />,
             onSelect: () => setForwardDrawer(true),
           },
@@ -271,45 +261,45 @@ export default function NetworkingPage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'interfaces',
-                label: bi(locale, 'Interfaces & Routes', 'الواجهات والمسارات'),
+                label: translate(locale, 'xwhmServer.networking.interfacesRoutes'),
                 content: (
                   <DataTable
                     rows={network?.interfaces.items ?? []}
                     columns={ifaceColumns}
                     getRowId={r => r.name}
                     getRowLabel={r => r.name}
-                    emptyTitle={bi(locale, 'Host network interfaces unavailable', 'واجهات الشبكة غير متاحة')}
+                    emptyTitle={translate(locale, 'xwhmServer.networking.hostNetworkInterfacesUnavailable')}
                   />
                 ),
               },
               {
                 value: 'forwards',
-                label: bi(locale, 'Domain forwards', 'توجيهات النطاقات'),
+                label: translate(locale, 'xwhmServer.networking.domainForwards'),
                 content: (
                   <DataTable
                     rows={forwards.items}
                     columns={forwardColumns}
                     getRowId={r => r.domain}
                     getRowLabel={r => r.domain}
-                    emptyTitle={bi(locale, 'No domain forwards', 'لا توجد توجيهات نطاقات')}
+                    emptyTitle={translate(locale, 'xwhmServer.networking.noDomainForwards')}
                   />
                 ),
               },
-              { value: 'ddns', label: bi(locale, 'Dynamic DNS', 'DNS الديناميكي'), content: <DynamicDnsSection /> },
+              { value: 'ddns', label: translate(locale, 'xwhmServer.networking.dynamicDns'), content: <DynamicDnsSection /> },
               {
                 value: 'remote',
-                label: bi(locale, 'Remote service IPs', 'عناوين الخدمات البعيدة'),
+                label: translate(locale, 'xwhmServer.networking.remoteServiceIps'),
                 content: (
                   <Card>
-                    <CardHeader title={bi(locale, 'External SMTP & nameserver peers', 'خوادم البريد والأسماء الخارجية')} />
+                    <CardHeader title={translate(locale, 'xwhmServer.networking.externalSmtpNameserverPeers')} />
                     <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <LiveFormNotice form={remoteForm} className="sm:col-span-2" />
-                      <Field label={bi(locale, 'Remote SMTP IPs (one per line)', 'عناوين SMTP البعيدة')}>
+                      <Field label={translate(locale, 'xwhmServer.networking.remoteSmtpIpsOnePer')}>
                         {({ id }) => (
                           <textarea id={id} rows={4} dir="ltr" value={remoteSmtp} onChange={(e) => setRemoteSmtp(e.target.value)} className="ds-input font-mono" />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Remote nameserver IPs (one per line)', 'عناوين خوادم الأسماء البعيدة')}>
+                      <Field label={translate(locale, 'xwhmServer.networking.remoteNameserverIpsOnePer')}>
                         {({ id }) => (
                           <textarea id={id} rows={4} dir="ltr" value={remoteNs} onChange={(e) => setRemoteNs(e.target.value)} className="ds-input font-mono" />
                         )}
@@ -323,14 +313,14 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                   </Card>
                 ),
               },
-              { value: 'frp', label: bi(locale, 'Tunnels (frp)', 'الأنفاق (frp)'), content: <FrpTab /> },
+              { value: 'frp', label: translate(locale, 'xwhmServer.networking.tunnelsFrp'), content: <FrpTab /> },
             ]}
           />
           <StatStrip
             items={[
               {
                 id: 'interfaces',
-                label: bi(locale, 'Network interfaces', 'واجهات الشبكة'),
+                label: translate(locale, 'xwhmServer.networking.networkInterfaces'),
                 value: formatCount(network?.interfaces.items.length ?? 0, locale),
                 badge: {
                   tone: network?.interfaces.state === 'read' ? 'ok' : 'warn',
@@ -339,7 +329,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
               },
               {
                 id: 'hostname',
-                label: bi(locale, 'Kernel hostname', 'اسم مضيف النواة'),
+                label: translate(locale, 'xwhmServer.networking.kernelHostname'),
                 value: <Bdi>{network?.hostname.value ?? '—'}</Bdi>,
                 badge: {
                   tone: network?.hostnameComparison === 'match' ? 'ok' : 'warn',
@@ -348,12 +338,12 @@ export default function NetworkingPage(props: WorkspacePageProps) {
               },
               {
                 id: 'routes',
-                label: bi(locale, 'Active routes', 'المسارات النشطة'),
+                label: translate(locale, 'xwhmServer.networking.activeRoutes'),
                 value: formatCount((network?.routes4.items.length ?? 0) + (network?.routes6.items.length ?? 0), locale),
               },
               {
                 id: 'observedAt',
-                label: bi(locale, 'Observed', 'آخر قراءة'),
+                label: translate(locale, 'xwhmServer.networking.observed'),
                 value: <span data-ds-ts="true" className="text-[16px]"><Bdi>{formatTimestamp(network?.observedAt, locale)}</Bdi></span>,
               },
             ]}
@@ -364,7 +354,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
       <Drawer
         open={forwardDrawer}
         onOpenChange={setForwardDrawer}
-        title={bi(locale, 'Add domain forward', 'إضافة توجيه نطاق')}
+        title={translate(locale, 'xwhmServer.networking.addDomainForward')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setForwardDrawer(false)} disabled={submitting}>{t('common.cancel')}</Button>
@@ -373,10 +363,10 @@ export default function NetworkingPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Domain name', 'اسم النطاق')} required>
+          <Field label={translate(locale, 'xwhmServer.networking.domainName')} required>
             {({ id }) => <Input id={id} technicalLtr value={fwdDomain} onChange={(e) => setFwdDomain(e.target.value)} placeholder="promo.example.com" />}
           </Field>
-          <Field label={bi(locale, 'Destination URL', 'الرابط المستهدف')} required>
+          <Field label={translate(locale, 'xwhmServer.networking.destinationUrl')} required>
             {({ id }) => <Input id={id} technicalLtr value={fwdUrl} onChange={(e) => setFwdUrl(e.target.value)} placeholder="https://example.com" />}
           </Field>
         </div>

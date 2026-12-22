@@ -15,10 +15,11 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { ALL_RESELLER_ACLS } from '../accounts/shared.tsx'
 import { bi, extractErrorInfo } from './shared.tsx'
+import './messages.ts'
 
 interface RegisteredApp {
   readonly name: string
@@ -55,7 +56,7 @@ export function RegisteredAppsSection() {
       await apiPost(route, editing.app)
       close()
       await reload()
-      pushToast({ tone: 'ok', title: bi(locale, 'Application saved', 'حُفظ التطبيق') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.registeredAppsSection.applicationSaved') })
     } catch (err) {
       setProblem(extractErrorInfo(err, locale).message)
     } finally {
@@ -72,7 +73,7 @@ export function RegisteredAppsSection() {
   const columns: readonly DataTableColumn<RegisteredApp>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Application', 'التطبيق'),
+      header: translate(locale, 'xwhmServer.registeredAppsSection.application'),
       mobileRole: 'primary',
       sortValue: row => row.displayName,
       cell: row => (
@@ -84,11 +85,11 @@ export function RegisteredAppsSection() {
     },
     {
       id: 'acls',
-      header: bi(locale, 'Shown to', 'يظهر لـ'),
+      header: translate(locale, 'xwhmServer.registeredAppsSection.shown'),
       mobileRole: 'secondary',
       cell: row => row.acls.length === 0
-        ? bi(locale, 'Root only', 'الجذر فقط')
-        : `${bi(locale, 'Root and resellers with', 'الجذر والموزعون بصلاحية')}: ${row.acls.map(acl => names.get(acl) ?? acl).join(', ')}`,
+        ? translate(locale, 'xwhmServer.registeredAppsSection.rootOnly')
+        : `${translate(locale, 'xwhmServer.registeredAppsSection.rootResellers')}: ${row.acls.map(acl => names.get(acl) ?? acl).join(', ')}`,
     },
     {
       id: 'actions',
@@ -111,15 +112,15 @@ export function RegisteredAppsSection() {
         columns={columns}
         getRowId={row => row.name}
         getRowLabel={row => row.displayName}
-        toolbarExtra={<Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => setEditing({ app: NEW_APP, saved: false })}>{bi(locale, 'Register application', 'تسجيل تطبيق')}</Button>}
-        emptyTitle={bi(locale, 'No applications registered', 'لا توجد تطبيقات مسجلة')}
-        emptyDescription={bi(locale, 'A registered application is a link on the xWHM home.', 'التطبيق المسجل رابط في الصفحة الرئيسية لـ xWHM.')}
+        toolbarExtra={<Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => setEditing({ app: NEW_APP, saved: false })}>{translate(locale, 'xwhmServer.registeredAppsSection.registerApplication')}</Button>}
+        emptyTitle={translate(locale, 'xwhmServer.registeredAppsSection.noApplicationsRegistered')}
+        emptyDescription={translate(locale, 'xwhmServer.registeredAppsSection.registeredApplicationLinkXwhmHome')}
       />
       <Dialog
         open={editing !== null}
         onOpenChange={(open) => { if (!open) close() }}
         busy={busy}
-        title={editing?.saved ? bi(locale, 'Edit application', 'تعديل التطبيق') : bi(locale, 'Register application', 'تسجيل تطبيق')}
+        title={editing?.saved ? translate(locale, 'xwhmServer.registeredAppsSection.editApplication') : translate(locale, 'xwhmServer.registeredAppsSection.registerApplication')}
         footer={
           <>
             <Button variant="secondary" disabled={busy} onClick={close}>{t('common.cancel')}</Button>
@@ -131,18 +132,18 @@ export function RegisteredAppsSection() {
           <form id="registered-app-form" className="ds-form" noValidate onSubmit={event => void save(event)}>
             {problem && <ErrorState message={problem} />}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label={bi(locale, 'Display name', 'الاسم الظاهر')} required>
+              <Field label={translate(locale, 'xwhmServer.registeredAppsSection.displayName')} required>
                 {({ id }) => <Input id={id} maxLength={80} value={editing.app.displayName} onChange={event => change({ displayName: event.target.value })} />}
               </Field>
-              <Field label={bi(locale, 'Name', 'المعرّف')} hint={bi(locale, 'Lowercase letters, digits, - and _.', 'أحرف إنجليزية صغيرة وأرقام و- و_.')} required>
+              <Field label={translate(locale, 'xwhmServer.registeredAppsSection.name')} hint={translate(locale, 'xwhmServer.registeredAppsSection.lowercaseLettersDigits')} required>
                 {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr maxLength={64} disabled={editing.saved} value={editing.app.name} onChange={event => change({ name: event.target.value })} />}
               </Field>
             </div>
-            <Field label={bi(locale, 'Address', 'العنوان')} required>
+            <Field label={translate(locale, 'xwhmServer.common.address')} required>
               {({ id }) => <Input id={id} type="url" technicalLtr value={editing.app.url} onChange={event => change({ url: event.target.value.trim() })} />}
             </Field>
             <fieldset className="space-y-2">
-              <legend className="text-[13px] font-medium text-text">{bi(locale, 'Also show to resellers with any of these privileges', 'إظهاره أيضًا للموزعين بأي من هذه الصلاحيات')}</legend>
+              <legend className="text-[13px] font-medium text-text">{translate(locale, 'xwhmServer.registeredAppsSection.alsoShowResellersAnyPrivileges')}</legend>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {ALL_RESELLER_ACLS.map(acl => (
                   <Switch
@@ -160,8 +161,8 @@ export function RegisteredAppsSection() {
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
-        title={bi(locale, 'Remove application', 'إزالة التطبيق')}
-        description={bi(locale, 'Its link disappears from the xWHM home. You can add the application again.', 'يختفي رابطه من الصفحة الرئيسية لـ xWHM. يمكنك إضافة التطبيق من جديد.')}
+        title={translate(locale, 'xwhmServer.registeredAppsSection.removeApplication')}
+        description={translate(locale, 'xwhmServer.registeredAppsSection.linkDisappearsXwhmHomeAdd')}
         targetLabel={removing?.displayName}
         destructive
         onConfirm={async () => {

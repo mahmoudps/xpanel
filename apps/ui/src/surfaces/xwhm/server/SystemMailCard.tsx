@@ -8,9 +8,10 @@ import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { bi, extractErrorInfo } from './shared.tsx'
+import { extractErrorInfo } from './shared.tsx'
+import './messages.ts'
 
 const SYSTEM_USERS = ['root', 'nobody', 'xpanel'] as const
 type SystemUser = (typeof SYSTEM_USERS)[number]
@@ -49,10 +50,10 @@ export function SystemMailCard() {
       })
       form.markSaved()
       await reload()
-      pushToast({ tone: 'ok', title: bi(locale, 'System mail forwarding saved', 'تم حفظ توجيه بريد النظام') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.systemMailCard.systemMailForwardingSaved') })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
-      pushToast({ tone: parsed.unknownOutcome ? 'warn' : 'bad', title: bi(locale, 'System mail forwarding was not saved', 'لم يُحفظ توجيه بريد النظام'), description: parsed.message })
+      pushToast({ tone: parsed.unknownOutcome ? 'warn' : 'bad', title: translate(locale, 'xwhmServer.systemMailCard.systemMailForwardingNotSaved'), description: parsed.message })
     } finally {
       setBusy(false)
     }
@@ -61,22 +62,22 @@ export function SystemMailCard() {
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'System mail forwarding', 'توجيه بريد النظام')}
-        subtitle={bi(locale, 'Send mail for the server’s own users to an address or a hosting account.', 'إرسال بريد مستخدمي الخادم إلى عنوان بريد أو حساب استضافة.')}
+        title={translate(locale, 'xwhmServer.systemMailCard.systemMailForwarding')}
+        subtitle={translate(locale, 'xwhmServer.systemMailCard.sendMailServersOwnUsers')}
       />
       <CardBody className="ds-form">
         {error ? <ErrorState message={extractErrorInfo(error, locale).message} onRetry={reload} /> : (
           <>
             <LiveFormNotice form={form} />
             {data && data.forwards === null && (
-              <p className="text-[13px] text-muted">{bi(locale, 'Nothing is saved here yet; the server keeps its own aliases.', 'لا يوجد شيء محفوظ هنا بعد، ويحتفظ الخادم بأسمائه البديلة.')}</p>
+              <p className="text-[13px] text-muted">{translate(locale, 'xwhmServer.systemMailCard.nothingSavedHereYetServer')}</p>
             )}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               {SYSTEM_USERS.map(user => (
                 <Field
                   key={user}
                   label={<Bdi className="font-mono">{user}</Bdi>}
-                  hint={bi(locale, 'Empty keeps no forward.', 'الفارغ يعني بلا توجيه.')}
+                  hint={translate(locale, 'xwhmServer.systemMailCard.emptyKeepsNoForward')}
                 >
                   {({ id, describedBy }) => (
                     <Input id={id} aria-describedby={describedBy} technicalLtr disabled={!data} value={form.values[user]} onChange={event => form.set(user, event.target.value)} />

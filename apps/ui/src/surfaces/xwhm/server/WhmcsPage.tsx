@@ -27,16 +27,10 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  extractErrorInfo,
-  formatCount,
-  formatTimestamp,
-  parseCommaOrLineList,
-  usePageIdentity,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, formatCount, formatTimestamp, parseCommaOrLineList, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface WhmcsPlan {
   readonly id: string
@@ -132,7 +126,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
     } catch {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Plan map must be valid JSON object', 'يجب أن تكون خريطة الباقات كائن JSON صالحاً'),
+        title: translate(locale, 'xwhmServer.whmcs.planMapMustValidJson'),
       })
       return
     }
@@ -152,13 +146,13 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'WHMCS provisioning settings saved', 'تم حفظ إعدادات ربط WHMCS'),
+        title: translate(locale, 'xwhmServer.whmcs.whmcsProvisioningSettingsSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save WHMCS settings', 'تعذر حفظ إعدادات WHMCS'),
+        title: translate(locale, 'xwhmServer.whmcs.failedSaveWhmcsSettings'),
         description: parsed.message,
       })
     } finally {
@@ -177,7 +171,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
     }
     pushToast({
       tone: 'ok',
-      title: bi(locale, 'Provisioning token rotated', 'تم تدوير رمز التزويد'),
+      title: translate(locale, 'xwhmServer.whmcs.provisioningTokenRotated'),
     })
   }
 
@@ -191,7 +185,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       await handleRotateToken()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: bi(locale, 'Could not issue the token', 'تعذر إصدار الرمز'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: translate(locale, 'xwhmServer.whmcs.couldNotIssueToken'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     }
   }
 
@@ -199,7 +193,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'action',
-        header: bi(locale, 'Action', 'الإجراء'),
+        header: translate(locale, 'xwhmServer.whmcs.action'),
         mobileRole: 'primary',
         cell: (row) => (
           <div>
@@ -210,7 +204,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       },
       {
         id: 'result',
-        header: bi(locale, 'Result', 'النتيجة'),
+        header: translate(locale, 'xwhmServer.common.result'),
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
@@ -221,13 +215,13 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       },
       {
         id: 'ip',
-        header: bi(locale, 'Source IP', 'عنوان المصدر'),
+        header: translate(locale, 'xwhmServer.whmcs.sourceIp'),
         mobileRole: 'secondary',
         cell: (row) => <span className="font-mono text-[13px]"><Bdi>{row.ip ?? '—'}</Bdi></span>,
       },
       {
         id: 'at',
-        header: bi(locale, 'Time', 'الوقت'),
+        header: translate(locale, 'xwhmServer.common.time'),
         sortValue: (row) => row.at,
         cell: (row) => <Bdi>{formatTimestamp(row.at, locale)}</Bdi>,
       },
@@ -242,7 +236,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Save WHMCS settings', 'حفظ إعدادات WHMCS'),
+          label: translate(locale, 'xwhmServer.whmcs.saveWhmcsSettings'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSave(),
           disabled: loading || saving || !data,
@@ -250,7 +244,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'rotate-token',
-            label: bi(locale, 'Issue / rotate API token', 'إصدار / تدوير رمز API'),
+            label: translate(locale, 'xwhmServer.whmcs.issueRotateApiToken'),
             icon: <KeyRound className="size-4" />,
             onSelect: () => void requestToken(),
             disabled: loading || !data,
@@ -278,27 +272,27 @@ export default function WhmcsPage(props: WorkspacePageProps) {
             items={[
               {
                 id: 'status',
-                label: bi(locale, 'Provisioning status', 'حالة التزويد'),
-                value: enabled ? bi(locale, 'Enabled', 'مفعل') : bi(locale, 'Disabled', 'معطل'),
+                label: translate(locale, 'xwhmServer.whmcs.provisioningStatus'),
+                value: enabled ? translate(locale, 'xwhmServer.whmcs.enabled') : translate(locale, 'xwhmServer.common.disabled'),
                 badge: {
                   tone: enabled ? 'ok' : 'neutral',
-                  label: enabled ? bi(locale, 'Active', 'نشط') : bi(locale, 'Off', 'متوقف'),
+                  label: enabled ? translate(locale, 'common.active') : translate(locale, 'xwhmServer.whmcs.off'),
                 },
               },
               {
                 id: 'endpoint',
-                label: bi(locale, 'Provisioning endpoint', 'نقطة نهاية التزويد'),
+                label: translate(locale, 'xwhmServer.whmcs.provisioningEndpoint'),
                 value: <Bdi className="block wrap-anywhere font-mono text-sm">/api/integrations/whmcs</Bdi>,
               },
               {
                 id: 'token-hint',
-                label: bi(locale, 'Active token', 'الرمز النشط'),
-                value: data?.token?.hint ? <Bdi className="font-mono text-sm">{data.token.hint}</Bdi> : bi(locale, 'Not issued', 'لم يُصدر بعد'),
+                label: translate(locale, 'xwhmServer.whmcs.activeToken'),
+                value: data?.token?.hint ? <Bdi className="font-mono text-sm">{data.token.hint}</Bdi> : translate(locale, 'xwhmServer.whmcs.notIssued'),
                 helper: data?.token?.createdAt ? formatTimestamp(data.token.createdAt, locale) : undefined,
               },
               {
                 id: 'plans-count',
-                label: bi(locale, 'Hosting plans available', 'الباقات المتاحة'),
+                label: translate(locale, 'xwhmServer.whmcs.hostingPlansAvailable'),
                 value: formatCount(data?.plans.length ?? 0, locale),
               },
             ]}
@@ -309,12 +303,12 @@ export default function WhmcsPage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'configuration',
-                label: bi(locale, 'Provisioning configuration', 'إعدادات التزويد'),
+                label: translate(locale, 'xwhmServer.whmcs.provisioningConfiguration'),
                 content: (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     <Card className="lg:col-span-7">
                       <CardHeader
-                        title={bi(locale, 'Billing & provisioning integration', 'التكامل مع الفوترة والتزويد')}
+                        title={translate(locale, 'xwhmServer.whmcs.billingProvisioningIntegration')}
                         actions={<ShoppingBag className="size-4 text-text-2" />}
                       />
                       <CardBody className="ds-form">
@@ -322,10 +316,10 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                         <Switch
                           checked={enabled}
                           onCheckedChange={setEnabled}
-                          label={bi(locale, 'Enable WHMCS provisioning API', 'تفعيل واجهة تزويد WHMCS')}
+                          label={translate(locale, 'xwhmServer.whmcs.enableWhmcsProvisioningApi')}
                         />
 
-                        <Field label={bi(locale, 'WHMCS portal URL', 'رابط بوابة WHMCS')}>
+                        <Field label={translate(locale, 'xwhmServer.whmcs.whmcsPortalUrl')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -338,7 +332,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           )}
                         </Field>
 
-                        <Field label={bi(locale, 'Allowed billing server IP / CIDR addresses', 'عناوين IP المسموحة لخادم الفوترة')}>
+                        <Field label={translate(locale, 'xwhmServer.whmcs.allowedBillingServerIpCidr')}>
                           {({ id }) => (
                             <textarea
                               id={id}
@@ -351,16 +345,16 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           )}
                         </Field>
 
-                        <Field label={bi(locale, 'Single sign-on landing surface', 'واجهة الدخول الموحد')}>
+                        <Field label={translate(locale, 'xwhmServer.whmcs.singleSignonLandingSurface')}>
                           {({ id }) => (
                             <Select
                               id={id}
                               value={ssoTarget}
                               onValueChange={(v) => setSsoTarget(v as 'xpanel' | 'xwhm' | 'xmail')}
                               options={[
-                                { value: 'xpanel', label: bi(locale, 'xPanel (User Panel)', 'xPanel (لوحة المستخدم)') },
-                                { value: 'xwhm', label: bi(locale, 'xWHM (Reseller / Admin)', 'xWHM (الموزع / المدير)') },
-                                { value: 'xmail', label: bi(locale, 'xMail (Webmail)', 'xMail (بريد الويب)') },
+                                { value: 'xpanel', label: translate(locale, 'xwhmServer.whmcs.xpanelUserPanel') },
+                                { value: 'xwhm', label: translate(locale, 'xwhmServer.whmcs.xwhmResellerAdmin') },
+                                { value: 'xmail', label: translate(locale, 'xwhmServer.whmcs.xmailWebmail') },
                               ]}
                             />
                           )}
@@ -369,10 +363,10 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                         <Switch
                           checked={autoCreate}
                           onCheckedChange={setAutoCreate}
-                          label={bi(locale, 'Create missing hosting packages automatically', 'إنشاء باقات الاستضافة المفقودة تلقائياً')}
+                          label={translate(locale, 'xwhmServer.whmcs.createMissingHostingPackagesAutomatically')}
                         />
 
-                        <Field label={bi(locale, 'WHMCS package to xPanel plan mapping (JSON)', 'خريطة ربط الباقات (JSON)')}>
+                        <Field label={translate(locale, 'xwhmServer.whmcs.whmcsPackageXpanelPlanMapping')}>
                           {({ id }) => (
                             <textarea
                               id={id}
@@ -392,24 +386,24 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           loading={saving}
                           onClick={() => void handleSave()}
                         >
-                          {bi(locale, 'Save WHMCS settings', 'حفظ إعدادات WHMCS')}
+                          {translate(locale, 'xwhmServer.whmcs.saveWhmcsSettings')}
                         </Button>
                       </CardFooter>
                     </Card>
 
                     <Card className="lg:col-span-5">
-                      <CardHeader title={bi(locale, 'Credentials & module package', 'بيانات الاعتماد ووحدة الربط')} />
+                      <CardHeader title={translate(locale, 'xwhmServer.whmcs.credentialsModulePackage')} />
                       <CardBody className="space-y-4 text-[14px]">
                         <div className="grid min-w-0 gap-2 wrap-anywhere">
-                          <span className="text-text-2">{bi(locale, 'API identifier', 'معرّف API')}</span>
+                          <span className="text-text-2">{translate(locale, 'xwhmServer.whmcs.apiIdentifier')}</span>
                           <span className="font-mono"><Bdi>{data?.apiIdentifier ?? '—'}</Bdi></span>
                         </div>
                         <div className="grid min-w-0 gap-2 wrap-anywhere">
-                          <span className="text-text-2">{bi(locale, 'Provisioning path', 'مسار التزويد')}</span>
+                          <span className="text-text-2">{translate(locale, 'xwhmServer.whmcs.provisioningPath')}</span>
                           <span className="font-mono text-[13px]"><Bdi>/api/integrations/whmcs</Bdi></span>
                         </div>
                         <div className="grid min-w-0 gap-2 wrap-anywhere">
-                          <span className="text-text-2">{bi(locale, 'Token hint', 'تلميح الرمز')}</span>
+                          <span className="text-text-2">{translate(locale, 'xwhmServer.whmcs.tokenHint')}</span>
                           <span className="font-mono"><Bdi>{data?.token?.hint ?? '—'}</Bdi></span>
                         </div>
                       </CardBody>
@@ -419,7 +413,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           leadingIcon={<KeyRound className="size-4" />}
                           onClick={() => void requestToken()}
                         >
-                          {bi(locale, 'Rotate token', 'تدوير الرمز')}
+                          {translate(locale, 'xwhmServer.whmcs.rotateToken')}
                         </Button>
                         <a
                           href="/api/server/panel/whmcs/module"
@@ -427,7 +421,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           className="ds-btn ds-btn-ghost ds-btn-md"
                         >
                           <Download className="size-4 me-1.5" />
-                          {bi(locale, 'Download PHP module', 'تنزيل وحدة PHP')}
+                          {translate(locale, 'xwhmServer.whmcs.downloadPhpModule')}
                         </a>
                       </CardFooter>
                     </Card>
@@ -436,7 +430,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
               },
               {
                 value: 'activity',
-                label: bi(locale, 'Provisioning activity log', 'سجل نشاط التزويد'),
+                label: translate(locale, 'xwhmServer.whmcs.provisioningActivityLog'),
                 content: (
                   <DataTable
                     rows={[...activity]}
@@ -444,12 +438,8 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                     getRowId={(r) => `${r.at}:${r.action}:${r.username}:${r.result}`}
                     getRowLabel={(r) => `${r.action} ${r.username}`}
                     searchable
-                    emptyTitle={bi(locale, 'No WHMCS provisioning calls logged', 'لا توجد طلبات تزويد مسجلة من WHMCS')}
-                    emptyDescription={bi(
-                      locale,
-                      'Account create, suspend, terminate, and SSO events from WHMCS appear here.',
-                      'تظهر هنا عمليات الإنشاء والتعليق والإنهاء والدخول الموحد من WHMCS.',
-                    )}
+                    emptyTitle={translate(locale, 'xwhmServer.whmcs.noWhmcsProvisioningCallsLogged')}
+                    emptyDescription={translate(locale, 'xwhmServer.whmcs.accountCreateSuspendTerminateSso')}
                   />
                 ),
               },
@@ -461,14 +451,10 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       <ConfirmDialog
         open={rotateConfirmOpen}
         onOpenChange={setRotateConfirmOpen}
-        title={bi(locale, 'Rotate WHMCS provisioning token', 'تدوير رمز تزويد WHMCS')}
-        description={bi(
-          locale,
-          'WHMCS cannot reach this server until you enter the new token there. The old token cannot be brought back.',
-          'لن يتصل WHMCS بهذا الخادم حتى تُدخل الرمز الجديد فيه. لا يمكن إعادة الرمز القديم.',
-        )}
+        title={translate(locale, 'xwhmServer.whmcs.rotateWhmcsProvisioningToken')}
+        description={translate(locale, 'xwhmServer.whmcs.whmcsCannotReachServerUntil')}
         targetLabel={data?.token?.hint}
-        confirmLabel={bi(locale, 'Generate token', 'إنشاء الرمز')}
+        confirmLabel={translate(locale, 'xwhmServer.whmcs.generateToken')}
         destructive
         onConfirm={handleRotateToken}
       />
@@ -478,7 +464,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setRevealedToken(null)
         }}
-        title={bi(locale, 'WHMCS provisioning token issued', 'تم إصدار رمز تزويد WHMCS')}
+        title={translate(locale, 'xwhmServer.whmcs.whmcsProvisioningTokenIssued')}
         footer={
           <Button variant="primary" onClick={() => setRevealedToken(null)}>
             {t('common.close')}
@@ -487,11 +473,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       >
         <div className="space-y-3 text-[14px]">
           <p className="text-text-2">
-            {bi(
-              locale,
-              'Copy this token into your WHMCS xPanel server configuration now. It will not be shown again.',
-              'انسخ هذا الرمز إلى إعدادات خادم xPanel في WHMCS الآن. لن يظهر مرة أخرى.',
-            )}
+            {translate(locale, 'xwhmServer.whmcs.copyTokenWhmcsXpanelServer')}
           </p>
           <pre dir="ltr" className="ds-code text-[13px] break-all whitespace-pre-wrap">
             {revealedToken ?? ''}

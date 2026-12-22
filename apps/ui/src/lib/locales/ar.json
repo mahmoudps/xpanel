@@ -44,7 +44,8 @@
     "skipToContent": "الانتقال إلى المحتوى الرئيسي",
     "showPassword": "إظهار كلمة المرور",
     "hidePassword": "إخفاء كلمة المرور",
-    "generatePassword": "توليد كلمة مرور قوية"
+    "generatePassword": "توليد كلمة مرور قوية",
+    "listSeparator": "، "
   },
   "softwareCenter": {
     "choose": "اختيار الحزم",

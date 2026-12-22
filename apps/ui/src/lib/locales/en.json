@@ -44,7 +44,8 @@
     "skipToContent": "Skip to main content",
     "showPassword": "Show password",
     "hidePassword": "Hide password",
-    "generatePassword": "Generate a strong password"
+    "generatePassword": "Generate a strong password",
+    "listSeparator": ", "
   },
   "softwareCenter": {
     "choose": "Choose packages",

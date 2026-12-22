@@ -16,11 +16,11 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
-import type { LocaleCode } from '../../../lib/types.ts'
-import { bi, extractErrorInfo, sectionLabel } from './shared.tsx'
+import { extractErrorInfo, sectionLabel } from './shared.tsx'
+import './messages.ts'
 
 const CLUSTER = '/api/server/cluster'
 const PUSH_REFRESH_MS = 3000
@@ -75,8 +75,8 @@ export function ConfigCluster() {
     return (
       <Card>
         <EmptyState
-          title={bi(locale, 'No linked servers', 'لا توجد خوادم مرتبطة')}
-          description={bi(locale, 'Link a server first, then send it the settings of this one.', 'اربط خادماً أولاً، ثم أرسل إليه إعدادات هذا الخادم.')}
+          title={translate(locale, 'xwhmServer.common.noLinkedServers')}
+          description={translate(locale, 'xwhmServer.configCluster.linkServerFirstSendSettings')}
         />
       </Card>
     )
@@ -93,7 +93,7 @@ export function ConfigCluster() {
       pushToast({ tone: 'ok', title: done })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
-      pushToast({ tone: parsed.unknownOutcome ? 'warn' : 'bad', title: bi(locale, 'The change was not saved', 'لم يُحفظ التغيير'), description: parsed.message })
+      pushToast({ tone: parsed.unknownOutcome ? 'warn' : 'bad', title: translate(locale, 'xwhmServer.configCluster.changeNotSaved'), description: parsed.message })
     } finally {
       setBusy(null)
     }
@@ -102,7 +102,7 @@ export function ConfigCluster() {
   const columns: DataTableColumn<Version>[] = [
     {
       id: 'number',
-      header: bi(locale, 'Version', 'الإصدار'),
+      header: translate(locale, 'xwhmServer.configCluster.version'),
       cell: row => (
         <div>
           <div className="font-medium text-text">{formatNumber(row.number, locale)}{row.note && <> · <span dir="auto">{row.note}</span></>}</div>
@@ -111,13 +111,13 @@ export function ConfigCluster() {
       ),
       mobileRole: 'primary',
     },
-    { id: 'sections', header: bi(locale, 'Settings', 'الإعدادات'), cell: row => row.sections.map(id => sectionLabel(locale, id)).join(locale === 'ar' ? '، ' : ', ') },
+    { id: 'sections', header: translate(locale, 'xwhmServer.configCluster.settings'), cell: row => row.sections.map(id => sectionLabel(locale, id)).join(translate(locale, 'common.listSeparator')) },
     {
       id: 'pushes',
-      header: bi(locale, 'Servers', 'الخوادم'),
+      header: translate(locale, 'xwhmServer.configCluster.servers'),
       cell: (row) => {
         const entries = Object.entries(row.pushes)
-        if (entries.length === 0) return <span className="text-muted">{bi(locale, 'Not sent', 'لم يُرسل')}</span>
+        if (entries.length === 0) return <span className="text-muted">{translate(locale, 'xwhmServer.configCluster.notSent')}</span>
         return (
           <ul className="space-y-2">
             {entries.map(([id, push]) => (
@@ -138,12 +138,12 @@ export function ConfigCluster() {
         <ActionMenu
           label={t('common.actions')}
           items={[
-            { id: 'push', label: bi(locale, 'Send to members', 'إرسال إلى الأعضاء'), disabled: data.members.length === 0 || running, onSelect: () => setPushing(row) },
+            { id: 'push', label: translate(locale, 'xwhmServer.configCluster.sendMembers'), disabled: data.members.length === 0 || running, onSelect: () => setPushing(row) },
             ...Object.entries(row.pushes).filter(([, push]) => push.state === 'applied').flatMap(([id]) => [false, true].map(overwrite => ({
               id: `undo-${id}-${overwrite}`,
               label: overwrite
-                ? bi(locale, `Undo on ${nodeName(id)}, with later changes`, `تراجع على ${nodeName(id)} مع التغييرات اللاحقة`)
-                : bi(locale, `Undo on ${nodeName(id)}`, `تراجع على ${nodeName(id)}`),
+                ? translate(locale, 'xwhmServer.configCluster.undoNodeLaterChanges', { node: nodeName(id) })
+                : translate(locale, 'xwhmServer.configCluster.undoNode', { node: nodeName(id) }),
               destructive: true,
               onSelect: () => setUndo({ version: row, member: id, overwrite }),
             }))),
@@ -157,7 +157,7 @@ export function ConfigCluster() {
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card>
-          <CardHeader title={bi(locale, 'Members', 'الأعضاء')} subtitle={bi(locale, 'Linked servers that receive settings from this one.', 'الخوادم المرتبطة التي تستقبل الإعدادات من هذا الخادم.')} />
+          <CardHeader title={translate(locale, 'xwhmServer.configCluster.members')} subtitle={translate(locale, 'xwhmServer.configCluster.linkedServersReceiveSettingsOne')} />
           <CardBody className="ds-form">
             <LiveFormNotice form={members} />
             {data.nodes.map(node => (
@@ -177,19 +177,19 @@ export function ConfigCluster() {
               onClick={() => void run('members', async () => {
                 await apiPut(`${CLUSTER}/members`, { members: members.values.ids, expectedRevision: members.values.revision })
                 members.markSaved()
-              }, bi(locale, 'Members saved', 'تم حفظ الأعضاء'))}
+              }, translate(locale, 'xwhmServer.configCluster.membersSaved'))}
             >
               {t('common.save')}
             </Button>
           </CardFooter>
         </Card>
         <Card>
-          <CardHeader title={bi(locale, 'New version', 'إصدار جديد')} subtitle={bi(locale, 'A copy of the chosen settings as they are now.', 'نسخة من الإعدادات المختارة كما هي الآن.')} />
+          <CardHeader title={translate(locale, 'xwhmServer.configCluster.newVersion')} subtitle={translate(locale, 'xwhmServer.configCluster.copyChosenSettingsTheyNow')} />
           <CardBody className="ds-form">
             {data.sections.map(id => (
               <Switch key={id} label={sectionLabel(locale, id)} checked={sections.includes(id)} onCheckedChange={on => setSections(toggle(sections, id, on))} />
             ))}
-            <Field label={bi(locale, 'Note', 'ملاحظة')}>
+            <Field label={translate(locale, 'xwhmServer.configCluster.note')}>
               {({ id }) => <Input id={id} dir="auto" maxLength={200} value={note} onChange={event => setNote(event.target.value)} />}
             </Field>
           </CardBody>
@@ -202,9 +202,9 @@ export function ConfigCluster() {
                 await apiPost(`${CLUSTER}/versions`, { sections, note: note.trim() })
                 setSections([])
                 setNote('')
-              }, bi(locale, 'Version created', 'تم إنشاء الإصدار'))}
+              }, translate(locale, 'xwhmServer.configCluster.versionCreated'))}
             >
-              {bi(locale, 'Create version', 'إنشاء إصدار')}
+              {translate(locale, 'xwhmServer.configCluster.createVersion')}
             </Button>
           </CardFooter>
         </Card>
@@ -214,22 +214,18 @@ export function ConfigCluster() {
         rows={[...data.versions]}
         columns={columns}
         getRowId={row => String(row.number)}
-        getRowLabel={row => bi(locale, `Version ${formatNumber(row.number, locale)}`, `الإصدار ${formatNumber(row.number, locale)}`)}
-        emptyTitle={bi(locale, 'No versions yet', 'لا توجد إصدارات بعد')}
-        emptyDescription={bi(locale, 'Create a version, then send it to the members.', 'أنشئ إصداراً ثم أرسله إلى الأعضاء.')}
+        getRowLabel={row => translate(locale, 'xwhmServer.configCluster.versionNumber', { number: formatNumber(row.number, locale) })}
+        emptyTitle={translate(locale, 'xwhmServer.configCluster.noVersionsYet')}
+        emptyDescription={translate(locale, 'xwhmServer.configCluster.createVersionSendMembers')}
       />
 
       <ConfirmDialog
         open={pushing !== null}
         onOpenChange={(open) => { if (!open) setPushing(null) }}
-        title={bi(locale, 'Send settings to members', 'إرسال الإعدادات إلى الأعضاء')}
-        description={bi(
-          locale,
-          `These servers replace their own settings with this version: ${data.members.map(nodeName).join(', ')}. Each keeps what it had, so you can undo.`,
-          `تستبدل هذه الخوادم إعداداتها بهذا الإصدار: ${data.members.map(nodeName).join('، ')}. يحتفظ كل خادم بما كان لديه ليمكنك التراجع.`,
-        )}
+        title={translate(locale, 'xwhmServer.configCluster.sendSettingsMembers')}
+        description={translate(locale, 'xwhmServer.configCluster.serversReplaceTheirOwnSettings', { map: data.members.map(nodeName).join(translate(locale, 'common.listSeparator')) })}
         destructive
-        confirmLabel={bi(locale, 'Send', 'إرسال')}
+        confirmLabel={translate(locale, 'xwhmServer.configCluster.send')}
         onConfirm={async () => {
           if (!pushing) return
           await apiPost(`${CLUSTER}/versions/${pushing.number}/push`, { members: data.members })
@@ -240,13 +236,13 @@ export function ConfigCluster() {
       <ConfirmDialog
         open={undo !== null}
         onOpenChange={(open) => { if (!open) setUndo(null) }}
-        title={bi(locale, 'Undo on this server', 'التراجع على هذا الخادم')}
+        title={translate(locale, 'xwhmServer.configCluster.undoServer')}
         description={undo?.overwrite
-          ? bi(locale, 'The server goes back to the settings it had before this version. Changes made there since are lost.', 'يعود الخادم إلى الإعدادات التي كانت لديه قبل هذا الإصدار، وتُفقد التغييرات التي جرت هناك بعده.')
-          : bi(locale, 'The server goes back to the settings it had before this version. It refuses if they were changed there since.', 'يعود الخادم إلى الإعدادات التي كانت لديه قبل هذا الإصدار، ويرفض ذلك إذا تغيّرت هناك بعده.')}
+          ? translate(locale, 'xwhmServer.configCluster.serverGoesBackSettingsHad')
+          : translate(locale, 'xwhmServer.configCluster.serverGoesBackSettingsHadBefore')}
         targetLabel={undo ? nodeName(undo.member) : undefined}
         destructive
-        confirmLabel={bi(locale, 'Undo', 'تراجع')}
+        confirmLabel={translate(locale, 'common.undo')}
         onConfirm={async () => {
           if (!undo) return
           await apiPost(`${CLUSTER}/versions/${undo.version.number}/rollback`, { member: undo.member, overwrite: undo.overwrite })

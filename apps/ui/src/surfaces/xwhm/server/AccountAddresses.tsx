@@ -13,10 +13,11 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
-import { bi, extractErrorInfo, formatCount, type ParsedErrorInfo } from './shared.tsx'
+import { extractErrorInfo, formatCount, type ParsedErrorInfo } from './shared.tsx'
+import './messages.ts'
 
 export interface SiteAccount {
   readonly id: string
@@ -79,7 +80,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
   const siteAddresses = pool.filter(entry => entry.role !== 'mail')
   const option = (entry: PoolAddress) => ({
     value: entry.address,
-    label: `${entry.address} · ${stateLabel(locale, entry.role)}${entry.reserved ? ` · ${bi(locale, 'reserved', 'محجوز')}` : ''}`,
+    label: `${entry.address} · ${stateLabel(locale, entry.role)}${entry.reserved ? ` · ${translate(locale, 'xwhmServer.accountAddresses.reserved')}` : ''}`,
     disabled: entry.reserved === true,
   })
   const family = (version: 4 | 6) => siteAddresses.filter(entry => entry.version === version).map(option)
@@ -121,7 +122,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
   const columns = useMemo<DataTableColumn<SiteAccount>[]>(() => [
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmServer.common.account'),
       cell: row => (
         <div className="min-w-0">
           <Bdi className="font-mono font-semibold text-text">{row.username}</Bdi>
@@ -141,7 +142,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
     {
       id: 'ipv6',
       header: 'IPv6',
-      cell: row => (row.ipv6 ? <Bdi className="font-mono wrap-anywhere">{row.ipv6}</Bdi> : <span className="text-muted">{bi(locale, 'None', 'لا يوجد')}</span>),
+      cell: row => (row.ipv6 ? <Bdi className="font-mono wrap-anywhere">{row.ipv6}</Bdi> : <span className="text-muted">{translate(locale, 'xwhmServer.common.none')}</span>),
       sortValue: row => row.ipv6 ?? '',
       mobileRole: 'secondary',
     },
@@ -151,8 +152,8 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
-        <Button size="sm" variant="secondary" onClick={() => open([row])} aria-label={`${bi(locale, 'Change address', 'تغيير العنوان')}: ${row.username}`}>
-          {bi(locale, 'Change address', 'تغيير العنوان')}
+        <Button size="sm" variant="secondary" onClick={() => open([row])} aria-label={`${translate(locale, 'xwhmServer.accountAddresses.changeAddress')}: ${row.username}`}>
+          {translate(locale, 'xwhmServer.accountAddresses.changeAddress')}
         </Button>
       ),
     },
@@ -173,7 +174,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
         getRowLabel={row => row.username}
         searchMatcher={(row, q) => [row.username, row.primaryDomain, row.ipv4, row.ipv6 ?? ''].some(text => text.toLowerCase().includes(q))}
         selectable
-        bulkActions={[{ id: 'change-address', label: bi(locale, 'Change address', 'تغيير العنوان'), onAction: open }]}
+        bulkActions={[{ id: 'change-address', label: translate(locale, 'xwhmServer.accountAddresses.changeAddress'), onAction: open }]}
         toolbarExtra={
           <Button
             variant="secondary"
@@ -185,23 +186,19 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
             }}
           >
             <ArrowRightLeft className="size-4" aria-hidden="true" />
-            {bi(locale, 'Replace an address', 'استبدال عنوان')}
+            {translate(locale, 'xwhmServer.accountAddresses.replaceAddress')}
           </Button>
         }
-        emptyTitle={bi(locale, 'No accounts', 'لا توجد حسابات')}
-        emptyDescription={bi(locale, 'Create a hosting account first.', 'أنشئ حساب استضافة أولًا.')}
+        emptyTitle={translate(locale, 'xwhmServer.accountAddresses.noAccounts')}
+        emptyDescription={translate(locale, 'xwhmServer.accountAddresses.createHostingAccountFirst')}
       />
 
       <Dialog
         open={targets !== null}
         onOpenChange={next => { if (!next) setTargets(null) }}
         busy={busy}
-        title={bi(locale, 'Change site address', 'تغيير عنوان الموقع')}
-        description={bi(
-          locale,
-          'DNS records that point to the old address move with the account. A dedicated address stays held until the server has left it.',
-          'تنتقل سجلات DNS التي تشير إلى العنوان القديم مع الحساب، ويبقى العنوان المخصص محجوزًا حتى يتوقف الخادم عن استخدامه.',
-        )}
+        title={translate(locale, 'xwhmServer.accountAddresses.changeSiteAddress')}
+        description={translate(locale, 'xwhmServer.accountAddresses.dnsRecordsPointOldAddress')}
         footer={
           <>
             <Button variant="secondary" disabled={busy} onClick={() => setTargets(null)}>{t('common.cancel')}</Button>
@@ -211,7 +208,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
               disabled={requests.length === 0 || failure?.unknownOutcome}
               onClick={() => void run(async () => {
                 for (const request of requests) await apiPost(request.path, request.body)
-              }, bi(locale, 'Site address changed', 'تم تغيير عنوان الموقع'))}
+              }, translate(locale, 'xwhmServer.accountAddresses.siteAddressChanged'))}
             >
               {t('common.save')}
             </Button>
@@ -223,7 +220,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
           <p className="text-[14px] leading-(--ds-lh-14) wrap-anywhere">
             {only
               ? <Bdi className="font-mono font-semibold">{only.username}</Bdi>
-              : bi(locale, `Accounts selected: ${formatCount(targets?.length ?? 0, locale)}`, `الحسابات المحددة: ${formatCount(targets?.length ?? 0, locale)}`)}
+              : translate(locale, 'xwhmServer.accountAddresses.accountsSelectedTargetscount', { targetsCount: formatCount(targets?.length ?? 0, locale) })}
           </p>
           <Field label="IPv4">
             {({ id }) => (
@@ -231,20 +228,20 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
                 id={id}
                 value={ipv4}
                 onValueChange={setIpv4}
-                options={[...(only ? [] : [{ value: KEEP, label: bi(locale, 'Keep the current address', 'إبقاء العنوان الحالي') }]), ...family(4)]}
+                options={[...(only ? [] : [{ value: KEEP, label: translate(locale, 'xwhmServer.accountAddresses.keepCurrentAddress') }]), ...family(4)]}
               />
             )}
           </Field>
-          <Field label="IPv6" hint={bi(locale, 'A dedicated address needs a plan that allows one.', 'يتطلب العنوان المخصص خطة تسمح به.')}>
+          <Field label="IPv6" hint={translate(locale, 'xwhmServer.accountAddresses.dedicatedAddressNeedsPlanAllows')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={ipv6}
                 onValueChange={setIpv6}
                 options={[
-                  ...(only ? [] : [{ value: KEEP, label: bi(locale, 'Keep the current address', 'إبقاء العنوان الحالي') }]),
-                  { value: NONE, label: bi(locale, 'No IPv6 address', 'دون عنوان IPv6') },
-                  ...ranges.map(range => ({ value: `${FROM_RANGE}${range.id}`, label: bi(locale, `Next free address of ${range.cidr}`, `أول عنوان متاح من ${range.cidr}`) })),
+                  ...(only ? [] : [{ value: KEEP, label: translate(locale, 'xwhmServer.accountAddresses.keepCurrentAddress') }]),
+                  { value: NONE, label: translate(locale, 'xwhmServer.accountAddresses.noIpv6Address') },
+                  ...ranges.map(range => ({ value: `${FROM_RANGE}${range.id}`, label: translate(locale, 'xwhmServer.accountAddresses.nextFreeAddressCidr', { cidr: range.cidr }) })),
                   ...family(6),
                 ]}
               />
@@ -257,12 +254,8 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
         open={moving}
         onOpenChange={setMoving}
         busy={busy}
-        title={bi(locale, 'Replace an address', 'استبدال عنوان')}
-        description={bi(
-          locale,
-          'Every account, DNS record, mail route and reseller that uses the old address moves to the new one, which takes its role.',
-          'ينتقل كل حساب وسجل DNS ومسار بريد وموزّع يستخدم العنوان القديم إلى العنوان الجديد، الذي يأخذ دوره.',
-        )}
+        title={translate(locale, 'xwhmServer.accountAddresses.replaceAddress')}
+        description={translate(locale, 'xwhmServer.accountAddresses.everyAccountDnsRecordMail')}
         footer={
           <>
             <Button variant="secondary" disabled={busy} onClick={() => setMoving(false)}>{t('common.cancel')}</Button>
@@ -272,19 +265,19 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
               disabled={!from || !to || failure?.unknownOutcome}
               onClick={() => void run(async () => {
                 await apiPost('/api/ips/migrate', { mappings: [{ from, to }] })
-              }, bi(locale, 'Address replaced', 'تم استبدال العنوان'))}
+              }, translate(locale, 'xwhmServer.accountAddresses.addressReplaced'))}
             >
-              {bi(locale, 'Replace address', 'استبدال العنوان')}
+              {translate(locale, 'xwhmServer.accountAddresses.replaceAddressButton')}
             </Button>
           </>
         }
       >
         <div className="ds-form">
           {failure && <ErrorState message={failure.message} unknownOutcome={failure.unknownOutcome} />}
-          <Field label={bi(locale, 'Old address', 'العنوان القديم')} required>
+          <Field label={translate(locale, 'xwhmServer.accountAddresses.oldAddress')} required>
             {({ id }) => <Select id={id} value={from} onValueChange={(value) => { setFrom(value); setTo('') }} options={siteAddresses.map(entry => ({ ...option(entry), disabled: false }))} />}
           </Field>
-          <Field label={bi(locale, 'New address', 'العنوان الجديد')} required>
+          <Field label={translate(locale, 'xwhmServer.accountAddresses.newAddress')} required>
             {({ id }) => (
               <Select
                 id={id}

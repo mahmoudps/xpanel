@@ -21,14 +21,10 @@ import {
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { RegisteredAppsSection } from './RegisteredAppsSection.tsx'
-import {
-  bi,
-  extractErrorInfo,
-  usePageIdentity,
-  type ParsedErrorInfo,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, usePageIdentity, type ParsedErrorInfo, type WorkspacePageProps } from './shared.tsx'
 import { LifecycleHooks } from './LifecycleHooks.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface ApiShellFunction {
   readonly module: string
@@ -94,7 +90,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
     } catch {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Parameters must be a valid JSON object', 'يجب أن تكون المعاملات كائن JSON صالحاً'),
+        title: translate(locale, 'xwhmServer.developerTools.parametersMustValidJsonObject'),
       })
       return
     }
@@ -112,7 +108,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
       setCallResult(parsed)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'API shell call failed', 'فشل استدعاء واجهة المطورين'),
+        title: translate(locale, 'xwhmServer.developerTools.apiShellCallFailed'),
         description: parsed.message,
       })
     } finally {
@@ -162,26 +158,22 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'api-shell',
-              label: bi(locale, 'xWHM API Explorer', 'مستكشف xWHM API'),
+              label: translate(locale, 'xwhmServer.developerTools.xwhmApiExplorer'),
               content: (
                 <div className="space-y-6">
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'API shell call', 'استدعاء دالة API')}
-                      subtitle={bi(
-                        locale,
-                        `CLI equivalent: ${functionsData?.command ?? 'xwhmapi'}`,
-                        `الأمر المكافئ: ${functionsData?.command ?? 'xwhmapi'}`,
-                      )}
+                      title={translate(locale, 'xwhmServer.developerTools.apiShellCall')}
+                      subtitle={translate(locale, 'xwhmServer.developerTools.cliEquivalentCommand', { command: functionsData?.command ?? 'xwhmapi' })}
                       actions={
                         <StatusBadge
                           tone={functionsData?.available ? 'ok' : 'warn'}
-                          label={functionsData?.available ? bi(locale, 'Ready', 'جاهز') : bi(locale, 'Unavailable', 'غير متاح')}
+                          label={functionsData?.available ? translate(locale, 'xwhmServer.common.ready') : translate(locale, 'common.unavailable')}
                         />
                       }
                     />
                     <CardBody className="ds-form">
-                      <Field label={bi(locale, 'Module function', 'دالة الوحدة')}>
+                      <Field label={translate(locale, 'xwhmServer.developerTools.moduleFunction')}>
                         {({ id }) => (
                           <Select
                             id={id}
@@ -215,7 +207,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                         </div>
                       ) : null}
 
-                      <Field label={bi(locale, 'Parameters (JSON object)', 'المعاملات (كائن JSON)')}>
+                      <Field label={translate(locale, 'xwhmServer.developerTools.parametersJsonObject')}>
                         {({ id }) => (
                           <textarea
                             id={id}
@@ -236,7 +228,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                         disabled={!selectedFunction}
                         onClick={() => void handleRunCall()}
                       >
-                        {bi(locale, 'Execute API call', 'تنفيذ الاستدعاء')}
+                        {translate(locale, 'xwhmServer.developerTools.executeApiCall')}
                       </Button>
                       <a
                         href="/api/server/panel/developer/openapi"
@@ -244,7 +236,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                         className="ds-btn ds-btn-secondary ds-btn-md"
                       >
                         <Download className="size-4 me-1.5" />
-                        {bi(locale, 'OpenAPI 3.1 JSON', 'مواصفات OpenAPI')}
+                        {translate(locale, 'xwhmServer.developerTools.openapi31Json')}
                       </a>
                     </CardFooter>
                   </Card>
@@ -253,7 +245,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                     {typeof callResult === 'string' ? (
                       // The API shell returns raw response bodies, including session-only data.
                       <CodeBlock
-                        title={bi(locale, 'Response inspector', 'عارض الاستجابة')}
+                        title={translate(locale, 'xwhmServer.developerTools.responseInspector')}
                         language="JSON"
                         code={callResult}
                         copyable={false}
@@ -262,10 +254,10 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                       <ErrorState message={callResult.message} unknownOutcome={callResult.unknownOutcome} />
                     ) : (
                       <Card>
-                        <CardHeader title={bi(locale, 'Response inspector', 'عارض الاستجابة')} />
+                        <CardHeader title={translate(locale, 'xwhmServer.developerTools.responseInspector')} />
                         <CardBody>
                           <p className="text-[14px] text-text-2">
-                            {bi(locale, 'Select a function and run an API call to inspect its response.', 'اختر دالة ونفّذ الاستدعاء لمعاينة الاستجابة.')}
+                            {translate(locale, 'xwhmServer.developerTools.selectFunctionRunApiCall')}
                           </p>
                         </CardBody>
                       </Card>
@@ -276,15 +268,15 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
             },
             {
               value: 'diagnostics',
-              label: bi(locale, 'Read-only runtime diagnostics', 'تشخيصات التشغيل'),
+              label: translate(locale, 'xwhmServer.developerTools.readonlyRuntimeDiagnostics'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Session & capability probes', 'فحوصات الجلسة والقدرات')}
+                    title={translate(locale, 'xwhmServer.developerTools.sessionCapabilityProbes')}
                     actions={
                       <StatusBadge
                         tone={overview?.available ? 'ok' : 'warn'}
-                        label={overview?.available ? bi(locale, 'Developer mode active', 'وضع المطورين مفعل') : bi(locale, 'Read-only disabled', 'معطل')}
+                        label={overview?.available ? translate(locale, 'xwhmServer.developerTools.developerModeActive') : translate(locale, 'xwhmServer.developerTools.readonlyDisabled')}
                       />
                     }
                   />
@@ -304,7 +296,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                     </div>
 
                     {typeof diagResult === 'string' ? (
-                      <CodeBlock title={bi(locale, 'Diagnostic JSON output', 'مخرجات التشخيص')} language="JSON" code={diagResult} />
+                      <CodeBlock title={translate(locale, 'xwhmServer.developerTools.diagnosticJsonOutput')} language="JSON" code={diagResult} />
                     ) : diagResult ? (
                       <ErrorState message={diagResult.message} unknownOutcome={diagResult.unknownOutcome} />
                     ) : null}
@@ -312,10 +304,10 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                 </Card>
               ),
             },
-            { value: 'hooks', label: bi(locale, 'Lifecycle hooks', 'خطافات دورة الحياة'), content: <LifecycleHooks /> },
+            { value: 'hooks', label: translate(locale, 'xwhmServer.developerTools.lifecycleHooks'), content: <LifecycleHooks /> },
             {
               value: 'applications',
-              label: bi(locale, 'Registered applications', 'التطبيقات المسجلة'),
+              label: translate(locale, 'xwhmServer.developerTools.registeredApplications'),
               content: <RegisteredAppsSection />,
             },
           ]}

@@ -25,13 +25,9 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  extractErrorInfo,
-  formatCount,
-  usePageIdentity,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, formatCount, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface LocaleRow {
   readonly tag: string
@@ -102,7 +98,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
     if (offered.length === 0) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'At least one locale must remain enabled', 'يجب إبقاء لغة واحدة مفعلة على الأقل'),
+        title: translate(locale, 'xwhmServer.languages.leastOneLocaleMustRemain'),
       })
       return
     }
@@ -117,13 +113,13 @@ export default function LanguagesPage(props: WorkspacePageProps) {
       await loadLanguages()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Language policy saved', 'تم حفظ سياسة اللغات'),
+        title: translate(locale, 'xwhmServer.languages.languagePolicySaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save language policy', 'تعذر حفظ سياسة اللغات'),
+        title: translate(locale, 'xwhmServer.languages.failedSaveLanguagePolicy'),
         description: parsed.message,
       })
     } finally {
@@ -143,13 +139,13 @@ export default function LanguagesPage(props: WorkspacePageProps) {
       await loadLanguages()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Locale catalog validated & saved', 'تم التحقق من ملف الترجمة وحفظه'),
+        title: translate(locale, 'xwhmServer.languages.localeCatalogValidatedSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Catalog upload failed', 'فشل رفع ملف الترجمة'),
+        title: translate(locale, 'xwhmServer.languages.catalogUploadFailed'),
         description: parsed.message,
       })
     } finally {
@@ -167,13 +163,13 @@ export default function LanguagesPage(props: WorkspacePageProps) {
       await loadLanguages()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Locale catalog override removed', 'تمت إزالة تخصيص ملف الترجمة'),
+        title: translate(locale, 'xwhmServer.languages.localeCatalogOverrideRemoved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to remove override', 'تعذرت إزالة التخصيص'),
+        title: translate(locale, 'xwhmServer.languages.failedRemoveOverride'),
         description: parsed.message,
       })
     }
@@ -193,13 +189,13 @@ export default function LanguagesPage(props: WorkspacePageProps) {
       setNewCopyTag('')
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Custom locale copy created', 'تم إنشاء نسخة لغة مخصصة'),
+        title: translate(locale, 'xwhmServer.languages.customLocaleCopyCreated'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to create locale copy', 'تعذر إنشاء نسخة اللغة'),
+        title: translate(locale, 'xwhmServer.languages.failedCreateLocaleCopy'),
         description: parsed.message,
       })
     } finally {
@@ -216,7 +212,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
     await loadLanguages()
     pushToast({
       tone: 'ok',
-      title: bi(locale, 'Custom locale copy deleted', 'تم حذف نسخة اللغة المخصصة'),
+      title: translate(locale, 'xwhmServer.languages.customLocaleCopyDeleted'),
     })
   }
 
@@ -224,7 +220,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'locale',
-        header: bi(locale, 'Locale', 'اللغة'),
+        header: translate(locale, 'xwhmServer.languages.locale'),
         mobileRole: 'primary',
         sortValue: (row) => row.tag,
         cell: (row) => (
@@ -238,7 +234,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
       },
       {
         id: 'messages',
-        header: bi(locale, 'Messages', 'الرسائل'),
+        header: translate(locale, 'xwhmServer.common.messages'),
         mobileRole: 'metric',
         numeric: true,
         align: 'end',
@@ -247,24 +243,24 @@ export default function LanguagesPage(props: WorkspacePageProps) {
       },
       {
         id: 'status',
-        header: bi(locale, 'State', 'الحالة'),
+        header: translate(locale, 'xwhmServer.common.state'),
         mobileRole: 'secondary',
         cell: (row) => (
           <div className="flex flex-wrap items-center gap-1.5">
             {defaultLocale === row.tag ? (
-              <StatusBadge tone="info" label={bi(locale, 'Default', 'افتراضية')} />
+              <StatusBadge tone="info" label={translate(locale, 'xwhmServer.common.default')} />
             ) : null}
             {row.override ? (
-              <StatusBadge tone="warn" label={bi(locale, 'Custom catalog', 'ملف مخصص')} />
+              <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.languages.customCatalog')} />
             ) : (
-              <StatusBadge tone="neutral" label={row.source === 'copy' ? bi(locale, 'Copy', 'نسخة') : bi(locale, 'Built-in', 'مدمجة')} />
+              <StatusBadge tone="neutral" label={row.source === 'copy' ? translate(locale, 'xwhmServer.languages.copy') : translate(locale, 'xwhmServer.languages.builtin')} />
             )}
           </div>
         ),
       },
       {
         id: 'offered',
-        header: bi(locale, 'Offered', 'مفعلة'),
+        header: translate(locale, 'xwhmServer.languages.offered'),
         cell: (row) => (
           <Switch
             checked={offered.includes(row.tag)}
@@ -286,7 +282,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
               href={`/api/server/panel/languages/${encodeURIComponent(row.tag)}/catalog`}
               download={`${row.tag}.po`}
               className="ds-btn ds-btn-ghost ds-btn-sm"
-              aria-label={bi(locale, 'Download PO catalog', 'تنزيل ملف PO')}
+              aria-label={translate(locale, 'xwhmServer.languages.downloadPoCatalog')}
             >
               <Download className="size-4" />
             </a>
@@ -299,11 +295,11 @@ export default function LanguagesPage(props: WorkspacePageProps) {
               }}
             >
               <Upload className="size-4 me-1" />
-              {bi(locale, 'Upload .po', 'رفع .po')}
+              {translate(locale, 'xwhmServer.languages.uploadPo')}
             </Button>
             {row.override ? (
               <Button size="sm" variant="ghost" onClick={() => void handleClearOverride(row.tag)}>
-                {bi(locale, 'Revert', 'إلغاء التخصيص')}
+                {translate(locale, 'xwhmServer.languages.revert')}
               </Button>
             ) : null}
             {row.source === 'copy' ? (
@@ -330,7 +326,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Save language policy', 'حفظ سياسة اللغات'),
+          label: translate(locale, 'xwhmServer.languages.saveLanguagePolicy'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSavePolicy(),
           disabled: loading || savingPolicy || !data,
@@ -338,7 +334,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'add-copy',
-            label: bi(locale, 'Create locale copy', 'إنشاء نسخة لغة'),
+            label: translate(locale, 'xwhmServer.languages.createLocaleCopy'),
             icon: <Plus className="size-4" />,
             onSelect: () => setCopyDrawerOpen(true),
             disabled: loading || !data,
@@ -382,18 +378,18 @@ export default function LanguagesPage(props: WorkspacePageProps) {
             getRowId={(r) => r.tag}
             getRowLabel={(r) => `${r.nativeName} (${r.tag})`}
             searchable
-            emptyTitle={bi(locale, 'No locales loaded', 'لم يتم تحميل لغات')}
-            emptyDescription={bi(locale, 'Locale catalogs will appear here.', 'ستظهر قواميس اللغات هنا.')}
+            emptyTitle={translate(locale, 'xwhmServer.languages.noLocalesLoaded')}
+            emptyDescription={translate(locale, 'xwhmServer.languages.localeCatalogsAppearHere')}
           />
 
           <Card>
             <CardHeader
-              title={bi(locale, 'Default panel locale', 'اللغة الافتراضية للوحة')}
+              title={translate(locale, 'xwhmServer.languages.defaultPanelLocale')}
               actions={<Globe className="size-4 text-text-2" />}
             />
             <CardBody className="ds-form">
               <LiveFormNotice form={policyForm} />
-              <Field label={bi(locale, 'Default language for new sessions', 'اللغة الافتراضية للجلسات الجديدة')}>
+              <Field label={translate(locale, 'xwhmServer.languages.defaultLanguageNewSessions')}>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -413,7 +409,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
                 loading={savingPolicy}
                 onClick={() => void handleSavePolicy()}
               >
-                {bi(locale, 'Save language policy', 'حفظ سياسة اللغات')}
+                {translate(locale, 'xwhmServer.languages.saveLanguagePolicy')}
               </Button>
             </CardFooter>
           </Card>
@@ -423,21 +419,21 @@ export default function LanguagesPage(props: WorkspacePageProps) {
       <Drawer
         open={copyDrawerOpen}
         onOpenChange={setCopyDrawerOpen}
-        title={bi(locale, 'Create custom locale copy', 'إنشاء نسخة لغة مخصصة')}
+        title={translate(locale, 'xwhmServer.languages.createCustomLocaleCopy')}
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => setCopyDrawerOpen(false)}>{t('common.cancel')}</Button>
             <Button variant="primary" loading={creatingCopy} onClick={() => void handleCreateCopy()}>
-              {bi(locale, 'Create locale copy', 'إنشاء النسخة')}
+              {translate(locale, 'xwhmServer.languages.createLocaleCopyButton')}
             </Button>
           </div>
         }
       >
         <div className="ds-form">
           <Field
-            label={bi(locale, 'New BCP-47 locale tag', 'وسم اللغة الجديد')}
+            label={translate(locale, 'xwhmServer.languages.newBcp47LocaleTag')}
             required
-            hint={bi(locale, 'Example: en-GB or ar-SA', 'مثال: en-GB أو ar-SA')}
+            hint={translate(locale, 'xwhmServer.languages.exampleEngbArsa')}
           >
             {({ id }) => (
               <Input
@@ -449,7 +445,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Base catalog source', 'القاموس الأساسي المصدر')}>
+          <Field label={translate(locale, 'xwhmServer.languages.baseCatalogSource')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -467,12 +463,8 @@ export default function LanguagesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteCopyTag(null)
         }}
-        title={bi(locale, 'Delete locale copy', 'حذف نسخة اللغة')}
-        description={bi(
-          locale,
-          'This language and all its translations are deleted. This cannot be undone.',
-          'تُحذف هذه اللغة وجميع ترجماتها، ولا يمكن التراجع.',
-        )}
+        title={translate(locale, 'xwhmServer.languages.deleteLocaleCopy')}
+        description={translate(locale, 'xwhmServer.languages.languageAllTranslationsDeletedCannot')}
         targetLabel={deleteCopyTag ?? undefined}
         confirmLabel={t('common.delete')}
         destructive

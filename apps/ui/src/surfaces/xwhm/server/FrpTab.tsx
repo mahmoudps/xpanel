@@ -2,11 +2,12 @@ import { Download, FileText } from 'lucide-react'
 import { useState } from 'react'
 import { Bdi, Button, StatusBadge, useToast } from '../../../components/index.ts'
 import { apiPost } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { UnitStatus, type UnitObservation } from './DaemonList.tsx'
 import { PolicyCard, type PolicyView } from './PolicyCard.tsx'
 import { RecordList, RecordLog, type RecordField, type RecordsView } from './RecordList.tsx'
-import { bi, extractErrorInfo } from './shared.tsx'
+import { extractErrorInfo } from './shared.tsx'
+import './messages.ts'
 
 interface FrpView extends PolicyView {
   readonly installed: boolean
@@ -34,9 +35,9 @@ export function FrpTab() {
     setInstalling(true)
     try {
       await apiPost(`${BASE}/frp-install`, {})
-      pushToast({ tone: 'ok', title: bi(locale, 'frp is installed', 'ثُبّت frp') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.frpTab.frpInstalled') })
     } catch (err) {
-      pushToast({ tone: 'bad', title: bi(locale, 'frp was not installed', 'لم يُثبَّت frp'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmServer.frpTab.frpNotInstalled'), description: extractErrorInfo(err, locale).message })
     } finally {
       setInstalling(false)
     }
@@ -44,52 +45,52 @@ export function FrpTab() {
   }
 
   const token = (view: FrpView): RecordField => ({
-    id: 'token', kind: 'technical', initial: '', label: bi(locale, 'Token', 'الرمز'),
+    id: 'token', kind: 'technical', initial: '', label: translate(locale, 'xwhmServer.frpTab.token'),
     hint: view.policy.tokenSet === true
-      ? bi(locale, 'A token is saved. Leave the field empty to keep it.', 'يوجد رمز محفوظ. اترك الحقل فارغًا للإبقاء عليه.')
-      : bi(locale, '16 to 128 letters, digits, hyphens or underscores. Both sides use the same one.', 'من 16 إلى 128 من الأحرف أو الأرقام أو الشرطات. يستخدم الطرفان الرمز نفسه.'),
+      ? translate(locale, 'xwhmServer.frpTab.tokenSavedLeaveFieldEmpty')
+      : translate(locale, 'xwhmServer.frpTab.16128LettersDigitsHyphens'),
   })
-  const enabled: RecordField = { id: 'enabled', kind: 'switch', initial: false, label: bi(locale, 'Run on this server', 'التشغيل على هذا الخادم') }
+  const enabled: RecordField = { id: 'enabled', kind: 'switch', initial: false, label: translate(locale, 'xwhmServer.frpTab.runServer') }
 
   const observed = (view: FrpView) => (
     <div className="flex flex-wrap items-center gap-2">
       {view.installed
         ? <UnitStatus unit={view.observed} />
-        : <StatusBadge tone="neutral" label={bi(locale, 'Not installed', 'غير مثبّت')} />}
+        : <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.frpTab.notInstalled')} />}
       <Bdi className="font-mono text-[12px] text-text-2">frp {view.version}</Bdi>
     </div>
   )
   const actions = (side: 'server' | 'client') => (view: FrpView, reload: () => Promise<void>) => view.installed
-    ? <Button size="sm" leadingIcon={<FileText className="size-4" />} onClick={() => setLog(side)}>{bi(locale, 'Show log', 'عرض السجل')}</Button>
-    : <Button size="sm" variant="primary" loading={installing} leadingIcon={<Download className="size-4" />} onClick={() => void install(reload)}>{bi(locale, 'Install frp', 'تثبيت frp')}</Button>
+    ? <Button size="sm" leadingIcon={<FileText className="size-4" />} onClick={() => setLog(side)}>{translate(locale, 'xwhmServer.common.showLog')}</Button>
+    : <Button size="sm" variant="primary" loading={installing} leadingIcon={<Download className="size-4" />} onClick={() => void install(reload)}>{translate(locale, 'xwhmServer.frpTab.installFrp')}</Button>
 
   return (
     <div className="space-y-6">
       <div className="grid gap-6 lg:grid-cols-2 items-start">
         <PolicyCard<FrpView>
           endpoint={`${BASE}/frp-server`}
-          title={bi(locale, 'Public side (frp server)', 'الطرف العام (خادم frp)')}
-          subtitle={bi(locale, 'Accepts tunnels from servers without a public address. Open its ports in the firewall.', 'يقبل الأنفاق من خوادم ليس لها عنوان عام. افتح منافذه في الجدار الناري.')}
+          title={translate(locale, 'xwhmServer.frpTab.publicSideFrpServer')}
+          subtitle={translate(locale, 'xwhmServer.frpTab.acceptsTunnelsServersWithoutPublic')}
           observed={observed}
           actions={actions('server')}
           fields={(view) => [
             enabled,
-            { id: 'bindPort', kind: 'number', initial: 7000, min: 1024, max: 65535, label: bi(locale, 'Service port', 'منفذ الخدمة') },
-            { id: 'portMin', kind: 'number', initial: 7100, min: 1024, max: 65535, label: bi(locale, 'First tunnel port', 'أول منفذ للأنفاق') },
-            { id: 'portMax', kind: 'number', initial: 7199, min: 1024, max: 65535, label: bi(locale, 'Last tunnel port', 'آخر منفذ للأنفاق') },
+            { id: 'bindPort', kind: 'number', initial: 7000, min: 1024, max: 65535, label: translate(locale, 'xwhmServer.frpTab.servicePort') },
+            { id: 'portMin', kind: 'number', initial: 7100, min: 1024, max: 65535, label: translate(locale, 'xwhmServer.frpTab.firstTunnelPort') },
+            { id: 'portMax', kind: 'number', initial: 7199, min: 1024, max: 65535, label: translate(locale, 'xwhmServer.frpTab.lastTunnelPort') },
             token(view),
           ]}
         />
         <PolicyCard<FrpView>
           endpoint={`${BASE}/frp-client`}
-          title={bi(locale, 'Private side (frp client)', 'الطرف الخاص (عميل frp)')}
-          subtitle={bi(locale, 'Connects this server to a public frp server.', 'يصل هذا الخادم بخادم frp عام.')}
+          title={translate(locale, 'xwhmServer.frpTab.privateSideFrpClient')}
+          subtitle={translate(locale, 'xwhmServer.frpTab.connectsServerPublicFrpServer')}
           observed={observed}
           actions={actions('client')}
           fields={(view) => [
             enabled,
-            { id: 'serverAddr', kind: 'technical', initial: '', label: bi(locale, 'Address of the frp server', 'عنوان خادم frp') },
-            { id: 'serverPort', kind: 'number', initial: 7000, min: 1, max: 65535, label: bi(locale, 'Its service port', 'منفذ خدمته') },
+            { id: 'serverAddr', kind: 'technical', initial: '', label: translate(locale, 'xwhmServer.frpTab.addressFrpServer') },
+            { id: 'serverPort', kind: 'number', initial: 7000, min: 1, max: 65535, label: translate(locale, 'xwhmServer.frpTab.servicePortLabel') },
             token(view),
           ]}
         />
@@ -98,24 +99,24 @@ export function FrpTab() {
         endpoint={`${BASE}/frp-tunnels`}
         nameOf={(row) => row.name}
         fields={() => [
-          { id: 'name', kind: 'technical', initial: '', required: true, label: bi(locale, 'Name', 'الاسم'), hint: bi(locale, 'Lowercase letters, digits and hyphens.', 'أحرف لاتينية صغيرة وأرقام وشرطات.') },
-          { id: 'localPort', kind: 'number', initial: 80, min: 1, max: 65535, label: bi(locale, 'Port on this server', 'المنفذ على هذا الخادم') },
-          { id: 'remotePort', kind: 'number', initial: 7100, min: 1024, max: 65535, label: bi(locale, 'Port on the public server', 'المنفذ على الخادم العام') },
+          { id: 'name', kind: 'technical', initial: '', required: true, label: translate(locale, 'xwhmServer.common.name'), hint: translate(locale, 'xwhmServer.common.lowercaseLettersDigitsHyphens') },
+          { id: 'localPort', kind: 'number', initial: 80, min: 1, max: 65535, label: translate(locale, 'xwhmServer.frpTab.portServer') },
+          { id: 'remotePort', kind: 'number', initial: 7100, min: 1024, max: 65535, label: translate(locale, 'xwhmServer.frpTab.portPublicServer') },
         ]}
         columns={() => [
-          { id: 'name', header: bi(locale, 'Tunnel', 'النفق'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono font-medium text-text">{row.name}</Bdi> },
-          { id: 'local', header: bi(locale, 'Port here', 'المنفذ هنا'), numeric: true, mobileRole: 'secondary', cell: (row) => <Bdi>{row.localPort}</Bdi> },
-          { id: 'remote', header: bi(locale, 'Public port', 'المنفذ العام'), numeric: true, mobileRole: 'metric', cell: (row) => <Bdi>{row.remotePort}</Bdi> },
+          { id: 'name', header: translate(locale, 'xwhmServer.frpTab.tunnel'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono font-medium text-text">{row.name}</Bdi> },
+          { id: 'local', header: translate(locale, 'xwhmServer.frpTab.portHere'), numeric: true, mobileRole: 'secondary', cell: (row) => <Bdi>{row.localPort}</Bdi> },
+          { id: 'remote', header: translate(locale, 'xwhmServer.frpTab.publicPort'), numeric: true, mobileRole: 'metric', cell: (row) => <Bdi>{row.remotePort}</Bdi> },
         ]}
-        addLabel={bi(locale, 'Add tunnel', 'إضافة نفق')}
-        emptyTitle={bi(locale, 'No tunnels', 'لا توجد أنفاق')}
-        emptyDescription={bi(locale, 'A tunnel of the client publishes one local TCP port on the public server.', 'ينشر نفق العميل منفذ TCP محليًا واحدًا على الخادم العام.')}
-        removeDescription={bi(locale, 'The public port closes when the client applies the change. You can add the entry again.', 'يُغلق المنفذ العام عندما يطبّق العميل التغيير. يمكنك إضافة المدخل من جديد.')}
+        addLabel={translate(locale, 'xwhmServer.frpTab.addTunnel')}
+        emptyTitle={translate(locale, 'xwhmServer.frpTab.noTunnels')}
+        emptyDescription={translate(locale, 'xwhmServer.frpTab.tunnelClientPublishesOneLocal')}
+        removeDescription={translate(locale, 'xwhmServer.frpTab.publicPortClosesWhenClient')}
       />
       {log && (
         <RecordLog
           path={`${BASE}/frp-${log}/log`}
-          title={log === 'server' ? bi(locale, 'frp server log', 'سجل خادم frp') : bi(locale, 'frp client log', 'سجل عميل frp')}
+          title={log === 'server' ? translate(locale, 'xwhmServer.frpTab.frpServerLog') : translate(locale, 'xwhmServer.frpTab.frpClientLog')}
           onClose={() => setLog(null)}
         />
       )}

@@ -1,6 +1,6 @@
 import { Bdi } from '../../../components/index.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
-import { bi } from './shared.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export interface DomainMail {
   readonly domain: string
@@ -18,11 +18,8 @@ interface Props {
 export function TransferMailRouting({ rows, selection, disabled, onChange }: Props) {
   const { locale } = useI18n()
   return <fieldset disabled={disabled} className="grid min-w-0 gap-4">
-    <legend className="mb-2 font-semibold">{bi(locale, 'Mail forwarding', 'تحويل البريد')}</legend>
-    <p className="text-sm text-muted">{bi(locale,
-      'Review every destination. A forwarder can send mail to another domain. The default address handles unknown recipients.',
-      'راجع كل وجهة، فقد تُحوَّل الرسائل إلى نطاق آخر. يسري إعداد العنوان الافتراضي على الرسائل الموجّهة إلى عناوين غير موجودة.',
-    )}</p>
+    <legend className="mb-2 font-semibold">{translate(locale, 'xwhmServer.transferMailRouting.mailForwarding')}</legend>
+    <p className="text-sm text-muted">{translate(locale, 'xwhmServer.transferMailRouting.reviewEveryDestinationForwarderSend')}</p>
     {rows.map(row => (
       <dl key={row.domain} className="grid min-w-0 grid-cols-2 gap-4 text-sm">
         {row.forwarders.map(rule => (
@@ -39,8 +36,8 @@ export function TransferMailRouting({ rows, selection, disabled, onChange }: Pro
             {row.defaultAddress.kind === 'forward'
               ? <Bdi className="font-mono wrap-anywhere">{row.defaultAddress.to?.[0]}</Bdi>
               : row.defaultAddress.kind === 'discard'
-                ? bi(locale, 'Discard without a reply', 'تجاهل الرسالة دون رد')
-                : bi(locale, 'Reject', 'رفض الرسالة')}
+                ? translate(locale, 'xwhmServer.transferMailRouting.discardWithoutReply')
+                : translate(locale, 'xwhmServer.transferMailRouting.reject')}
           </dd>
         </div>
       </dl>
@@ -50,8 +47,8 @@ export function TransferMailRouting({ rows, selection, disabled, onChange }: Pro
         <label key={String(choice)} className="flex min-h-[44px] items-center gap-2">
           <input type="radio" name="importMailRouting" checked={choice === selection} onChange={() => onChange(choice)} />
           {choice
-            ? bi(locale, 'Apply these mail rules', 'تطبيق قواعد البريد هذه')
-            : bi(locale, 'Skip these rules and reject unknown recipients', 'تخطّي القواعد ورفض الرسائل الموجّهة إلى عناوين غير موجودة')}
+            ? translate(locale, 'xwhmServer.transferMailRouting.applyMailRules')
+            : translate(locale, 'xwhmServer.transferMailRouting.skipRulesRejectUnknownRecipients')}
         </label>
       ))}
     </div>

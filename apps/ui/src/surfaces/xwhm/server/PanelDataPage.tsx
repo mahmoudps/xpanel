@@ -26,15 +26,9 @@ import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
-import {
-  bi,
-  extractErrorInfo,
-  formatCount,
-  formatTimestamp,
-  usePageIdentity,
-  type ParsedErrorInfo,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, formatCount, formatTimestamp, usePageIdentity, type ParsedErrorInfo, type WorkspacePageProps } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface PanelBackupRow {
   readonly file: string
@@ -90,14 +84,14 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       await apiPost('/api/server/panel-backups', { op: 'create' })
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Control snapshot created', 'تم إنشاء لقطة بيانات اللوحة'),
+        title: translate(locale, 'xwhmServer.panelData.controlSnapshotCreated'),
       })
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to create snapshot', 'تعذر إنشاء اللقطة'),
+        title: translate(locale, 'xwhmServer.panelData.failedCreateSnapshot'),
         description: parsed.message,
       })
     } finally {
@@ -125,13 +119,12 @@ export default function PanelDataPage(props: WorkspacePageProps) {
     pushToast({
       tone: applied ? 'ok' : 'warn',
       title: applied
-        ? bi(locale, 'Control snapshot restored', 'تمت استعادة لقطة اللوحة')
-        : bi(locale, 'Snapshot restored, but the server did not apply it', 'تمت استعادة اللقطة لكن الخادم لم يطبقها'),
-      description: bi(
-        locale,
-        `Restored ${formatCount(res.restored, locale)}, skipped ${formatCount(res.skipped, locale)}.${applied ? '' : ' Review the configuration log before relying on it.'}`,
-        `تمت استعادة ${formatCount(res.restored, locale)} وتخطي ${formatCount(res.skipped, locale)}.${applied ? '' : ' راجع سجل الإعدادات قبل الاعتماد عليها.'}`,
-      ),
+        ? translate(locale, 'xwhmServer.panelData.controlSnapshotRestored')
+        : translate(locale, 'xwhmServer.panelData.snapshotRestoredButServerDid'),
+      description: translate(locale, applied ? 'xwhmServer.panelData.restoredSkipped' : 'xwhmServer.panelData.restoredSkippedReviewLog', {
+        restored: formatCount(res.restored, locale),
+        skipped: formatCount(res.skipped, locale),
+      }),
     })
     await loadAll()
   }
@@ -144,7 +137,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
     })
     pushToast({
       tone: 'ok',
-      title: bi(locale, 'Snapshot deleted', 'تم حذف اللقطة'),
+      title: translate(locale, 'xwhmServer.panelData.snapshotDeleted'),
     })
     await loadAll()
   }
@@ -164,7 +157,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
     if (!files) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Invalid configuration JSON', 'تنسيق JSON للإعدادات غير صالح'),
+        title: translate(locale, 'xwhmServer.panelData.invalidConfigurationJson'),
       })
       return
     }
@@ -174,14 +167,14 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       setPreviewOutput(JSON.stringify(res, null, 2))
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Dry-run preview complete', 'اكتملت المعاينة التجريبية'),
+        title: translate(locale, 'xwhmServer.panelData.dryrunPreviewComplete'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       setPreviewOutput(parsed)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Preview failed', 'فشلت المعاينة'),
+        title: translate(locale, 'xwhmServer.panelData.previewFailed'),
         description: parsed.message,
       })
     } finally {
@@ -195,7 +188,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
     if (!files) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Invalid configuration JSON', 'تنسيق JSON للإعدادات غير صالح'),
+        title: translate(locale, 'xwhmServer.panelData.invalidConfigurationJson'),
       })
       return
     }
@@ -208,14 +201,14 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       bundleForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Configuration bundle applied', 'تم تطبيق حزمة الإعدادات'),
+        title: translate(locale, 'xwhmServer.panelData.configurationBundleApplied'),
       })
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Apply failed', 'فشل التطبيق'),
+        title: translate(locale, 'xwhmServer.common.applyFailed'),
         description: parsed.message,
       })
     } finally {
@@ -231,14 +224,14 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       })
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Search index rebuilt', 'تمت إعادة بناء فهرس البحث'),
+        title: translate(locale, 'xwhmServer.panelData.searchIndexRebuilt'),
         description: res.counts ? JSON.stringify(res.counts) : undefined,
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Index rebuild failed', 'فشلت إعادة بناء الفهرس'),
+        title: translate(locale, 'xwhmServer.panelData.indexRebuildFailed'),
         description: parsed.message,
       })
     } finally {
@@ -250,14 +243,14 @@ export default function PanelDataPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'file',
-        header: bi(locale, 'Snapshot archive', 'أرشيف اللقطة'),
+        header: translate(locale, 'xwhmServer.panelData.snapshotArchive'),
         mobileRole: 'primary',
         sortValue: (row) => row.file,
         cell: (row) => <span className="font-mono text-[13px]"><Bdi>{row.file}</Bdi></span>,
       },
       {
         id: 'size',
-        header: bi(locale, 'Size', 'الحجم'),
+        header: translate(locale, 'xwhmServer.common.size'),
         mobileRole: 'metric',
         numeric: true,
         align: 'end',
@@ -266,7 +259,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       },
       {
         id: 'createdAt',
-        header: bi(locale, 'Created', 'تاريخ الإنشاء'),
+        header: translate(locale, 'xwhmServer.common.created'),
         mobileRole: 'secondary',
         sortValue: (row) => row.createdAt,
         cell: (row) => <Bdi>{formatTimestamp(row.createdAt, locale)}</Bdi>,
@@ -282,7 +275,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
               href={`/api/server/panel-backups/${encodeURIComponent(row.file)}`}
               download={row.file}
               className="ds-btn ds-btn-ghost ds-btn-sm"
-              aria-label={bi(locale, 'Download snapshot', 'تنزيل اللقطة')}
+              aria-label={translate(locale, 'xwhmServer.panelData.downloadSnapshot')}
             >
               <Download className="size-4" />
             </a>
@@ -292,7 +285,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
               onClick={() => setRestoreTarget(row)}
             >
               <RotateCcw className="size-4 me-1" />
-              {bi(locale, 'Restore', 'استعادة')}
+              {translate(locale, 'xwhmServer.common.restore')}
             </Button>
             <Button
               size="sm"
@@ -316,7 +309,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Create control snapshot', 'إنشاء لقطة تحكم'),
+          label: translate(locale, 'xwhmServer.panelData.createControlSnapshot'),
           icon: <Plus className="size-4" />,
           onClick: () => void handleCreateSnapshot(),
           disabled: loading || creatingBackup || backupsData === null,
@@ -324,7 +317,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'rebuild-index',
-            label: bi(locale, 'Rebuild search index', 'إعادة بناء فهرس البحث'),
+            label: translate(locale, 'xwhmServer.panelData.rebuildSearchIndex'),
             icon: <Search className="size-4" />,
             onSelect: () => void handleRebuildSearchIndex(),
             disabled: loading || rebuildingIndex,
@@ -354,7 +347,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'snapshots',
-              label: bi(locale, 'Control-plane snapshots', 'لقطات بيانات اللوحة'),
+              label: translate(locale, 'xwhmServer.panelData.controlplaneSnapshots'),
               content: (
                 <div className="space-y-4">
                   <DataTable
@@ -367,18 +360,14 @@ export default function PanelDataPage(props: WorkspacePageProps) {
                       <Switch
                         checked={overwriteRestore}
                         onCheckedChange={setOverwriteRestore}
-                        label={bi(locale, 'Overwrite existing files on restore', 'الكتابة فوق الملفات الموجودة عند الاستعادة')}
+                        label={translate(locale, 'xwhmServer.panelData.overwriteExistingFilesRestore')}
                       />
                     }
-                    emptyTitle={bi(locale, 'No control snapshots stored', 'لا توجد لقطات تحكم محفوظة')}
-                    emptyDescription={bi(
-                      locale,
-                      'Create an on-demand snapshot of xPanel control state files before major changes.',
-                      'أنشئ لقطة عند الطلب لحالة ملفات التحكم قبل إجراء تغييرات كبيرة.',
-                    )}
+                    emptyTitle={translate(locale, 'xwhmServer.panelData.noControlSnapshotsStored')}
+                    emptyDescription={translate(locale, 'xwhmServer.panelData.createOndemandSnapshotXpanelControl')}
                     emptyAction={backupsData !== null ? (
                       <Button variant="primary" onClick={() => void handleCreateSnapshot()}>
-                        {bi(locale, 'Create control snapshot', 'إنشاء لقطة تحكم')}
+                        {translate(locale, 'xwhmServer.panelData.createControlSnapshot')}
                       </Button>
                     ) : undefined}
                   />
@@ -387,21 +376,17 @@ export default function PanelDataPage(props: WorkspacePageProps) {
             },
             {
               value: 'config-as-code',
-              label: bi(locale, 'Config-as-code bundle', 'حزمة الإعدادات كشيفرة'),
+              label: translate(locale, 'xwhmServer.panelData.configascodeBundle'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Export & apply panel configuration bundle', 'تصدير وتطبيق حزمة إعدادات اللوحة')}
-                    subtitle={bi(
-                      locale,
-                      'Preview differences before applying declarative JSON state across the control plane.',
-                      'عاين الفروقات قبل تطبيق حالة JSON التصريحية على اللوحة.',
-                    )}
+                    title={translate(locale, 'xwhmServer.panelData.exportApplyPanelConfigurationBundle')}
+                    subtitle={translate(locale, 'xwhmServer.panelData.previewDifferencesBeforeApplyingDeclarative')}
                     actions={<Archive className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={bundleForm} />
-                    <Field label={bi(locale, 'Configuration files map (JSON)', 'خريطة ملفات الإعدادات (JSON)')}>
+                    <Field label={translate(locale, 'xwhmServer.panelData.configurationFilesMapJson')}>
                       {({ id }) => (
                         <textarea
                           id={id}
@@ -416,7 +401,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
 
                     {typeof previewOutput === 'string' ? (
                       // The diff may include arbitrary values from the operator's edited bundle.
-                      <CodeBlock title={bi(locale, 'Preview diff', 'معاينة الفروقات')} language="JSON" code={previewOutput} copyable={false} />
+                      <CodeBlock title={translate(locale, 'xwhmServer.panelData.previewDiff')} language="JSON" code={previewOutput} copyable={false} />
                     ) : previewOutput ? (
                       <ErrorState message={previewOutput.message} unknownOutcome={previewOutput.unknownOutcome} />
                     ) : null}
@@ -428,7 +413,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
                       loading={previewing}
                       onClick={() => void handlePreviewCac()}
                     >
-                      {bi(locale, 'Preview diff', 'معاينة الفروقات')}
+                      {translate(locale, 'xwhmServer.panelData.previewDiff')}
                     </Button>
                     <Button
                       variant="primary"
@@ -437,7 +422,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
                       disabled={!cacExport}
                       onClick={() => void handleApplyCac()}
                     >
-                      {bi(locale, 'Apply bundle', 'تطبيق الحزمة')}
+                      {translate(locale, 'xwhmServer.panelData.applyBundle')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -452,18 +437,10 @@ export default function PanelDataPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setRestoreTarget(null)
         }}
-        title={bi(locale, 'Restore control snapshot', 'استعادة لقطة التحكم')}
-        description={bi(
-          locale,
-          overwriteRestore
-            ? 'The saved panel data replaces the current data. This cannot be undone.'
-            : 'Saved files that are missing now come back. Files that exist stay as they are. This cannot be undone.',
-          overwriteRestore
-            ? 'تحل بيانات اللوحة المحفوظة محل البيانات الحالية، ولا يمكن التراجع.'
-            : 'تعود الملفات المحفوظة غير الموجودة الآن، وتبقى الملفات الموجودة كما هي. لا يمكن التراجع.',
-        )}
+        title={translate(locale, 'xwhmServer.panelData.restoreControlSnapshot')}
+        description={overwriteRestore ? translate(locale, 'xwhmServer.panelData.savedPanelDataReplacesCurrent') : translate(locale, 'xwhmServer.panelData.savedFilesMissingNowCome')}
         targetLabel={restoreTarget?.file}
-        confirmLabel={bi(locale, 'Restore snapshot', 'استعادة اللقطة')}
+        confirmLabel={translate(locale, 'xwhmServer.panelData.restoreSnapshot')}
         destructive
         onConfirm={handleRestoreSnapshot}
       />
@@ -473,12 +450,8 @@ export default function PanelDataPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={bi(locale, 'Delete control snapshot', 'حذف لقطة التحكم')}
-        description={bi(
-          locale,
-          'The snapshot is deleted and can no longer be restored. This cannot be undone.',
-          'تُحذف اللقطة ولا يمكن استعادتها بعد ذلك. لا يمكن التراجع.',
-        )}
+        title={translate(locale, 'xwhmServer.panelData.deleteControlSnapshot')}
+        description={translate(locale, 'xwhmServer.panelData.snapshotDeletedNoLongerRestored')}
         targetLabel={deleteTarget?.file}
         confirmLabel={t('common.delete')}
         destructive

@@ -19,10 +19,11 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { bi, extractErrorInfo, formatTimestamp } from './shared.tsx'
+import { extractErrorInfo, formatTimestamp } from './shared.tsx'
+import './messages.ts'
 
 type Value = string | number | boolean
 export type RecordValues = Readonly<Record<string, Value>>
@@ -94,8 +95,8 @@ interface RecordListProps<Row extends RecordRow, View extends RecordsView<Row>> 
 }
 
 export function runLabel(run: TaskRun, locale: LocaleCode): string {
-  if (run.result === 'ok') return bi(locale, 'Finished', 'انتهت بنجاح')
-  return bi(locale, `Failed (exit code ${run.code ?? '—'})`, `فشلت (رمز الخروج ${run.code ?? '—'})`)
+  if (run.result === 'ok') return translate(locale, 'xwhmServer.recordList.finished')
+  return translate(locale, 'xwhmServer.recordList.failedExitCodeCode', { code: run.code ?? '—' })
 }
 
 /** A saved list of the server: its table, the form of one record, its actions and its log. */
@@ -136,7 +137,7 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
   const save = async () => {
     if (!form) return
     if (shown.some(field => field.required && String(form.values[field.id]).trim() === '')) {
-      setRefused(bi(locale, 'Fill in the required fields.', 'املأ الحقول المطلوبة.'))
+      setRefused(translate(locale, 'xwhmServer.recordList.fillRequiredFields'))
       return
     }
     setSaving(true)
@@ -149,7 +150,7 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
       const body = { ...sent, expectedRevision: form.revision }
       const answer = form.row ? await apiPut(pathOf(form.row), body) : await apiPost(endpoint, body)
       setForm(null)
-      pushToast({ tone: 'ok', title: bi(locale, 'Saved and applied', 'حُفظ وطُبّق') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.common.savedApplied') })
       props.onAnswer?.(answer, form.row)
       await reload()
     } catch (err) {
@@ -181,7 +182,7 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
     })),
     ...(props.log ? [{
       id: 'log',
-      label: bi(locale, 'Show log', 'عرض السجل'),
+      label: translate(locale, 'xwhmServer.common.showLog'),
       icon: <FileText className="size-4" />,
       onSelect: () => setLogOf(row),
     }] : []),
@@ -260,7 +261,7 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
-        title={bi(locale, 'Remove this entry?', 'إزالة هذا المدخل؟')}
+        title={translate(locale, 'xwhmServer.recordList.removeEntry')}
         description={props.removeDescription}
         targetLabel={removing ? nameOf(removing) : ''}
         confirmLabel={t('common.delete')}
@@ -353,19 +354,19 @@ export function RecordLog({ path, title, clearable, onClose }: {
     await reload()
   }
   const outcomes: Record<string, string> = {
-    ran: bi(locale, 'Started the script', 'بدأ السكربت'),
-    refused: bi(locale, 'Refused: wrong key', 'رُفض: مفتاح خاطئ'),
-    failed: bi(locale, 'The script did not start', 'لم يبدأ السكربت'),
+    ran: translate(locale, 'xwhmServer.recordList.startedScript'),
+    refused: translate(locale, 'xwhmServer.recordList.refusedWrongKey'),
+    failed: translate(locale, 'xwhmServer.recordList.scriptDidNotStart'),
   }
   return (
     <Dialog
       open
       onOpenChange={(next) => { if (!next) onClose() }}
       title={title}
-      description={bi(locale, 'The end of the log on the server.', 'آخر السجل على الخادم.')}
+      description={translate(locale, 'xwhmServer.recordList.endLogServer')}
       footer={
         <div className="flex flex-wrap justify-end gap-2">
-          {clearable && <Button variant="ghost" onClick={() => void clear()}>{bi(locale, 'Clear log', 'مسح السجل')}</Button>}
+          {clearable && <Button variant="ghost" onClick={() => void clear()}>{translate(locale, 'xwhmServer.recordList.clearLog')}</Button>}
           <Button variant="secondary" onClick={() => void reload()}>{t('common.refresh')}</Button>
           <Button variant="primary" onClick={onClose}>{t('common.close')}</Button>
         </div>
@@ -396,7 +397,7 @@ export function RecordLog({ path, title, clearable, onClose }: {
         )}
         {data && (
           <pre dir="ltr" tabIndex={0} className="rounded-control bg-code text-code-text max-h-80 overflow-auto p-4 font-mono text-[12px] whitespace-pre-wrap wrap-anywhere">
-            {data.log || bi(locale, 'No recorded output yet.', 'لا توجد مخرجات مسجلة بعد.')}
+            {data.log || translate(locale, 'xwhmServer.recordList.noRecordedOutputYet')}
           </pre>
         )}
       </div>

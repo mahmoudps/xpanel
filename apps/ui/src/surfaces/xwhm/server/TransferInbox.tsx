@@ -12,9 +12,10 @@ import {
 } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { bi, extractErrorInfo } from './shared.tsx'
+import { extractErrorInfo } from './shared.tsx'
+import './messages.ts'
 
 interface InboxFile {
   readonly name: string
@@ -40,14 +41,10 @@ export function InboxFileList({ listing, disabled, onInspect }: ListProps) {
   if (listing.files.length === 0) {
     return (
       <EmptyState
-        title={bi(locale, 'The folder is empty', 'المجلد فارغ')}
+        title={translate(locale, 'xwhmServer.transferInbox.folderEmpty')}
         description={folder && (
           <IsolatedText
-            text={bi(
-              locale,
-              `Copy a backup into ${folder}, then refresh the list.`,
-              `انسخ نسخة احتياطية إلى ${folder} ثم حدّث القائمة.`,
-            )}
+            text={translate(locale, 'xwhmServer.transferInbox.copyBackupFolderRefreshList', { folder })}
             tokens={[folder]}
           />
         )}
@@ -57,19 +54,19 @@ export function InboxFileList({ listing, disabled, onInspect }: ListProps) {
   const columns: DataTableColumn<InboxFile>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Backup file', 'ملف النسخة الاحتياطية'),
+      header: translate(locale, 'xwhmServer.transferInbox.backupFile'),
       cell: file => <Bdi className="font-mono font-medium wrap-anywhere">{file.name}</Bdi>,
       mobileRole: 'primary',
     },
     {
       id: 'modifiedAt',
-      header: bi(locale, 'Last modified', 'آخر تعديل'),
+      header: translate(locale, 'xwhmServer.transferInbox.lastModified'),
       cell: file => <span data-ds-ts="true"><Bdi>{formatDateTime(file.modifiedAt * 1000, locale)}</Bdi></span>,
       mobileRole: 'secondary',
     },
     {
       id: 'bytes',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xwhmServer.common.size'),
       numeric: true,
       cell: file => formatBytes(file.bytes, locale),
       mobileRole: 'metric',
@@ -83,11 +80,11 @@ export function InboxFileList({ listing, disabled, onInspect }: ListProps) {
         <Button
           variant="secondary"
           size="sm"
-          aria-label={`${bi(locale, 'Inspect', 'فحص')} ${file.name}`}
+          aria-label={`${translate(locale, 'xwhmServer.transferInbox.inspect')} ${file.name}`}
           disabled={disabled}
           onClick={() => onInspect(file.name)}
         >
-          {bi(locale, 'Inspect', 'فحص')}
+          {translate(locale, 'xwhmServer.transferInbox.inspect')}
         </Button>
       ),
     },
@@ -99,7 +96,7 @@ export function InboxFileList({ listing, disabled, onInspect }: ListProps) {
       getRowId={file => file.name}
       getRowLabel={file => file.name}
       searchable={listing.files.length > 10}
-      scrollRegionLabel={bi(locale, 'Backups in the server folder', 'النسخ الاحتياطية في مجلد الخادم')}
+      scrollRegionLabel={translate(locale, 'xwhmServer.transferInbox.backupsServerFolder')}
     />
   )
 }
@@ -124,15 +121,11 @@ export function TransferInbox({ uploadLimit, busy, enabled, onInspect }: Props) 
   return (
     <div className="border-t border-line pt-4 ds-form">
       <h3 className="text-[15px] font-semibold text-text">
-        {bi(locale, 'Or choose a backup already on this server', 'أو اختيار نسخة احتياطية موجودة على هذا الخادم')}
+        {translate(locale, 'xwhmServer.transferInbox.chooseBackupAlreadyServer')}
       </h3>
       <p className="text-sm text-muted">
         <IsolatedText
-          text={bi(
-            locale,
-            `Use this for a backup larger than ${limit}. Copy it into this folder as root, with scp or rsync, then choose it here.`,
-            `استخدم هذه الطريقة لنسخة احتياطية أكبر من ${limit}. انسخها إلى هذا المجلد بحساب root باستخدام scp أو rsync، ثم اخترها هنا.`,
-          )}
+          text={translate(locale, 'xwhmServer.transferInbox.useBackupLargerLimitCopy', { limit })}
           tokens={[limit, 'scp', 'rsync']}
         />
       </p>
@@ -144,7 +137,7 @@ export function TransferInbox({ uploadLimit, busy, enabled, onInspect }: Props) 
         <>
           {data.folder && (
             <dl className="grid gap-2 min-w-0">
-              <dt className="text-muted">{bi(locale, 'Folder on this server', 'المجلد على هذا الخادم')}</dt>
+              <dt className="text-muted">{translate(locale, 'xwhmServer.transferInbox.folderServer')}</dt>
               <dd><Bdi className="font-mono wrap-anywhere">{data.folder}</Bdi></dd>
             </dl>
           )}
@@ -158,12 +151,12 @@ export function TransferInbox({ uploadLimit, busy, enabled, onInspect }: Props) 
                 void reload().finally(() => setRefreshing(false))
               }}
             >
-              {bi(locale, 'Refresh the list', 'تحديث القائمة')}
+              {translate(locale, 'xwhmServer.transferInbox.refreshList')}
             </Button>
           </div>
           {stale && (
             <p role="alert" className="text-warn">
-              {bi(locale, 'Could not refresh the folder list. It shows the last successful read.', 'تعذّر تحديث قائمة المجلد. المعروض هو آخر قراءة ناجحة.')}
+              {translate(locale, 'xwhmServer.transferInbox.couldNotRefreshFolderList')}
             </p>
           )}
           <InboxFileList listing={data} disabled={busy || !enabled} onInspect={onInspect} />

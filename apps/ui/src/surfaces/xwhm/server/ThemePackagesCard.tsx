@@ -17,7 +17,9 @@ import {
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { bi, builtInThemeLabel, extractErrorInfo, formatTimestamp } from './shared.tsx'
+import { builtInThemeLabel, extractErrorInfo, formatTimestamp } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface ThemeRow {
   readonly id: string
@@ -65,16 +67,16 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
       } catch {
         pushToast({
           tone: 'bad',
-          title: bi(locale, 'Not a theme package', 'ليست حزمة سمة'),
-          description: bi(locale, 'The file is not valid JSON.', 'الملف ليس بصيغة JSON صحيحة.'),
+          title: translate(locale, 'xwhmServer.themePackagesCard.notThemePackage'),
+          description: translate(locale, 'xwhmServer.themePackagesCard.fileNotValidJson'),
         })
         return
       }
       await apiPost<ThemesResponse>('/api/server/themes', body)
-      pushToast({ tone: 'ok', title: bi(locale, 'Theme installed', 'تم تثبيت السمة') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.themePackagesCard.themeInstalled') })
       reload()
     } catch (err) {
-      fail(bi(locale, 'Theme not installed', 'لم يتم تثبيت السمة'), err)
+      fail(translate(locale, 'xwhmServer.themePackagesCard.themeNotInstalled'), err)
     } finally {
       setBusy(false)
       if (fileRef.current) fileRef.current.value = ''
@@ -89,11 +91,11 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
         id: cloneId.trim(),
         name: cloneName.trim(),
       })
-      pushToast({ tone: 'ok', title: bi(locale, 'Theme copied', 'تم نسخ السمة') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.themePackagesCard.themeCopied') })
       setCloneFrom(null)
       reload()
     } catch (err) {
-      fail(bi(locale, 'Theme not copied', 'لم يتم نسخ السمة'), err)
+      fail(translate(locale, 'xwhmServer.themePackagesCard.themeNotCopied'), err)
     } finally {
       setBusy(false)
     }
@@ -103,10 +105,10 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
     if (!removing) return
     try {
       await apiDelete<ThemesResponse>(`/api/server/themes/${encodeURIComponent(removing.id)}`)
-      pushToast({ tone: 'ok', title: bi(locale, 'Theme removed', 'تمت إزالة السمة') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.themePackagesCard.themeRemoved') })
       reload()
     } catch (err) {
-      fail(bi(locale, 'Theme not removed', 'لم تتم إزالة السمة'), err)
+      fail(translate(locale, 'xwhmServer.themePackagesCard.themeNotRemoved'), err)
     } finally {
       setRemoving(null)
     }
@@ -117,14 +119,10 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'Theme packages', 'حزم السمات')}
+        title={translate(locale, 'xwhmServer.themePackagesCard.themePackages')}
         subtitle={
           data
-            ? bi(
-                locale,
-                `${installed} of ${data.limits.packages} installed. Each person picks a theme in My preferences.`,
-                `${installed} من ${data.limits.packages} مثبتة. يختار كل شخص سمته من تفضيلاتي.`,
-              )
+            ? translate(locale, 'xwhmServer.themePackagesCard.installedPackagesInstalledEachPerson', { installed, packages: data.limits.packages })
             : undefined
         }
         actions={
@@ -147,7 +145,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
               disabled={busy || !data}
               onClick={() => fileRef.current?.click()}
             >
-              {bi(locale, 'Install package', 'تثبيت حزمة')}
+              {translate(locale, 'xwhmServer.themePackagesCard.installPackage')}
             </Button>
           </>
         }
@@ -168,10 +166,10 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
                       tone={theme.builtIn ? 'neutral' : theme.state === 'installed' ? 'ok' : 'bad'}
                       label={
                         theme.builtIn
-                          ? bi(locale, 'Built in', 'مدمجة')
+                          ? translate(locale, 'xwhmServer.themePackagesCard.built')
                           : theme.state === 'installed'
-                            ? bi(locale, 'Installed', 'مثبتة')
-                            : bi(locale, 'Invalid', 'غير صالحة')
+                            ? translate(locale, 'xwhmServer.themePackagesCard.installed')
+                            : translate(locale, 'xwhmServer.common.invalid')
                       }
                     />
                   </div>
@@ -197,7 +195,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
                       setCloneName('')
                     }}
                   >
-                    {bi(locale, 'Copy', 'نسخ')}
+                    {translate(locale, 'xwhmServer.common.copy')}
                   </Button>
                   {theme.builtIn || theme.state !== 'installed' ? null : (
                     <Button
@@ -207,7 +205,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
                         window.location.href = `/api/server/themes/${encodeURIComponent(theme.id)}/package`
                       }}
                     >
-                      {bi(locale, 'Download', 'تنزيل')}
+                      {translate(locale, 'xwhmServer.themePackagesCard.download')}
                     </Button>
                   )}
                   {theme.builtIn ? null : (
@@ -217,7 +215,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
                       disabled={busy}
                       onClick={() => setRemoving(theme)}
                     >
-                      {bi(locale, 'Remove', 'إزالة')}
+                      {translate(locale, 'xwhmServer.common.remove')}
                     </Button>
                   )}
                 </div>
@@ -229,7 +227,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
                       void clone()
                     }}
                   >
-                    <Field label={bi(locale, 'New theme ID', 'معرّف السمة الجديدة')} required>
+                    <Field label={translate(locale, 'xwhmServer.themePackagesCard.newThemeId')} required>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -241,7 +239,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
                         />
                       )}
                     </Field>
-                    <Field label={bi(locale, 'Name', 'الاسم')} required>
+                    <Field label={translate(locale, 'xwhmServer.common.name')} required>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -254,10 +252,10 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
                     </Field>
                     <div className="flex gap-2">
                       <Button type="submit" disabled={busy}>
-                        {bi(locale, 'Create copy', 'إنشاء نسخة')}
+                        {translate(locale, 'xwhmServer.themePackagesCard.createCopy')}
                       </Button>
                       <Button variant="ghost" type="button" onClick={() => setCloneFrom(null)}>
-                        {bi(locale, 'Cancel', 'إلغاء')}
+                        {translate(locale, 'common.cancel')}
                       </Button>
                     </div>
                   </form>
@@ -272,14 +270,10 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
         onOpenChange={(open) => {
           if (!open) setRemoving(null)
         }}
-        title={bi(locale, 'Remove theme package', 'إزالة حزمة السمة')}
-        description={bi(
-          locale,
-          'People who chose it return to the built-in theme. This cannot be undone, but you can install it again.',
-          'يعود من اختارها إلى السمة المدمجة. لا يمكن التراجع، لكن يمكنك تثبيتها من جديد.',
-        )}
+        title={translate(locale, 'xwhmServer.themePackagesCard.removeThemePackage')}
+        description={translate(locale, 'xwhmServer.themePackagesCard.peopleWhoChoseReturnBuiltin')}
         targetLabel={removing ? removing.name ?? removing.id : undefined}
-        confirmLabel={bi(locale, 'Remove', 'إزالة')}
+        confirmLabel={translate(locale, 'xwhmServer.common.remove')}
         destructive
         onConfirm={remove}
       />

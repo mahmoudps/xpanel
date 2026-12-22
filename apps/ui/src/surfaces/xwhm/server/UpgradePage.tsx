@@ -26,18 +26,12 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  extractErrorInfo,
-  formatCount,
-  formatTimestamp,
-  usePageIdentity,
-  type ParsedErrorInfo,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { extractErrorInfo, formatCount, formatTimestamp, usePageIdentity, type ParsedErrorInfo, type WorkspacePageProps } from './shared.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { ChangeLog, InstalledFiles } from './ReleaseReview.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type UpdateTier = 'long-term' | 'stable' | 'current'
 
@@ -96,11 +90,11 @@ interface UpdaterResult {
 function updaterResultText(locale: LocaleCode, result: UpdaterResult): string {
   const version = result.version ?? ''
   switch (result.outcome) {
-    case 'nothing-due': return bi(locale, 'No staged release was due', 'لا يوجد إصدار مجهّز حان موعده')
-    case 'refused': return bi(locale, `The update to ${version} could not start`, `تعذر بدء التحديث إلى ${version}`)
-    case 'started': return bi(locale, `The update to ${version} started`, `بدأ التحديث إلى ${version}`)
-    case 'updated': return bi(locale, `Updated to ${version}`, `تم التحديث إلى ${version}`)
-    case 'failed': return bi(locale, `The update to ${version} did not finish`, `لم يكتمل التحديث إلى ${version}`)
+    case 'nothing-due': return translate(locale, 'xwhmServer.upgrade.noStagedReleaseDue')
+    case 'refused': return translate(locale, 'xwhmServer.upgrade.updateVersionCouldNotStart', { version })
+    case 'started': return translate(locale, 'xwhmServer.upgrade.updateVersionStarted', { version })
+    case 'updated': return translate(locale, 'xwhmServer.upgrade.updatedVersion', { version })
+    case 'failed': return translate(locale, 'xwhmServer.upgrade.updateVersionDidNotFinish', { version })
   }
 }
 
@@ -140,9 +134,9 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const tierOptions = useMemo(
     () => [
-      { value: 'long-term', label: bi(locale, 'Patches of the running minor version', 'تصحيحات الإصدار الفرعي الحالي فقط') },
-      { value: 'stable', label: bi(locale, 'Releases of the running major version', 'إصدارات الإصدار الرئيسي الحالي') },
-      { value: 'current', label: bi(locale, 'Every newer release', 'كل إصدار أحدث') },
+      { value: 'long-term', label: translate(locale, 'xwhmServer.upgrade.patchesRunningMinorVersion') },
+      { value: 'stable', label: translate(locale, 'xwhmServer.upgrade.releasesRunningMajorVersion') },
+      { value: 'current', label: translate(locale, 'xwhmServer.upgrade.everyNewerRelease') },
     ],
     [locale],
   )
@@ -220,7 +214,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
     if (!Number.isSafeInteger(delay) || delay < 0 || delay > 365) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Major upgrade delay must be between 0 and 365 days', 'يجب أن يكون تأخير الترقية الرئيسية بين 0 و 365 يوماً'),
+        title: translate(locale, 'xwhmServer.upgrade.majorUpgradeDelayMustBetween'),
       })
       return
     }
@@ -237,13 +231,13 @@ export default function UpgradePage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Update preferences saved', 'تم حفظ تفضيلات التحديث'),
+        title: translate(locale, 'xwhmServer.upgrade.updatePreferencesSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save preferences', 'تعذر حفظ التفضيلات'),
+        title: translate(locale, 'xwhmServer.common.failedSavePreferences'),
         description: parsed.message,
       })
     } finally {
@@ -255,7 +249,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
     if (!targetVersion.trim()) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Target version is required', 'الإصدار المستهدف مطلوب'),
+        title: translate(locale, 'xwhmServer.upgrade.targetVersionRequired'),
       })
       return
     }
@@ -268,14 +262,14 @@ export default function UpgradePage(props: WorkspacePageProps) {
       setPreflightOutput(JSON.stringify(res, null, 2))
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Upgrade preflight completed', 'اكتمل الفحص التمهيدي للترقية'),
+        title: translate(locale, 'xwhmServer.upgrade.upgradePreflightCompleted'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       setPreflightOutput(parsed)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Preflight failed', 'فشل الفحص التمهيدي'),
+        title: translate(locale, 'xwhmServer.upgrade.preflightFailed'),
         description: parsed.message,
       })
     } finally {
@@ -293,7 +287,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
     })
     pushToast({
       tone: 'ok',
-      title: bi(locale, 'Upgrade job queued', 'تمت جدولة عملية الترقية'),
+      title: translate(locale, 'xwhmServer.upgrade.upgradeJobQueued'),
       description: version,
     })
     await loadAll()
@@ -304,7 +298,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
     await apiPost(`/api/generations/${encodeURIComponent(String(rollbackTarget.id))}/rollback`)
     pushToast({
       tone: 'ok',
-      title: bi(locale, 'Generation rollback started', 'بدأ التراجع إلى الجيل المحدد'),
+      title: translate(locale, 'xwhmServer.upgrade.generationRollbackStarted'),
     })
     await loadAll()
   }
@@ -315,14 +309,14 @@ export default function UpgradePage(props: WorkspacePageProps) {
       await apiPost('/api/reconcile', { force: false })
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Host reconciliation triggered', 'تم تشغيل مزامنة الخادم'),
+        title: translate(locale, 'xwhmServer.upgrade.hostReconciliationTriggered'),
       })
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Reconcile failed', 'فشلت المزامنة'),
+        title: translate(locale, 'xwhmServer.upgrade.reconcileFailed'),
         description: parsed.message,
       })
     } finally {
@@ -338,14 +332,14 @@ export default function UpgradePage(props: WorkspacePageProps) {
       })
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Package repair queued', 'تمت جدولة إعادة تثبيت الحزم'),
+        title: translate(locale, 'xwhmServer.upgrade.packageRepairQueued'),
       })
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Retry failed', 'فشلت إعادة المحاولة'),
+        title: translate(locale, 'xwhmServer.upgrade.retryFailed'),
         description: parsed.message,
       })
     } finally {
@@ -372,21 +366,21 @@ export default function UpgradePage(props: WorkspacePageProps) {
     () => [
       {
         id: 'id',
-        header: bi(locale, 'Generation', 'الجيل'),
+        header: translate(locale, 'xwhmServer.upgrade.generation'),
         mobileRole: 'primary',
         sortValue: (row) => row.id,
         cell: (row) => (
           <div className="flex items-center gap-2">
             <span className="font-mono font-medium"><Bdi>#{formatCount(row.id, locale)}</Bdi></span>
             {activeGenerationId === row.id ? (
-              <StatusBadge tone="ok" label={bi(locale, 'Active', 'نشط')} />
+              <StatusBadge tone="ok" label={translate(locale, 'common.active')} />
             ) : null}
           </div>
         ),
       },
       {
         id: 'status',
-        header: bi(locale, 'Status', 'الحالة'),
+        header: translate(locale, 'common.status'),
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
@@ -397,7 +391,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
       },
       {
         id: 'createdAt',
-        header: bi(locale, 'Created', 'تاريخ الإنشاء'),
+        header: translate(locale, 'xwhmServer.common.created'),
         mobileRole: 'secondary',
         sortValue: (row) => row.createdAt,
         cell: (row) => <Bdi>{formatTimestamp(row.createdAt, locale)}</Bdi>,
@@ -419,7 +413,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
               onClick={() => setRollbackTarget(row)}
             >
               <RotateCcw className="size-4 me-1" />
-              {bi(locale, 'Rollback', 'تراجع')}
+              {translate(locale, 'xwhmServer.upgrade.rollback')}
             </Button>
           )
         },
@@ -435,7 +429,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={hostProbeUnavailable ? 'host-gated' : capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Save update preferences', 'حفظ تفضيلات التحديث'),
+          label: translate(locale, 'xwhmServer.upgrade.saveUpdatePreferences'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSavePrefs(),
           disabled: loading || savingPrefs || !prefs,
@@ -443,7 +437,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'reconcile',
-            label: bi(locale, 'Reconcile host state', 'مزامنة حالة الخادم'),
+            label: translate(locale, 'xwhmServer.upgrade.reconcileHostState'),
             onSelect: () => void handleReconcile(),
             disabled: loading || reconciling,
           },
@@ -470,23 +464,23 @@ export default function UpgradePage(props: WorkspacePageProps) {
             items={[
               {
                 id: 'staged',
-                label: bi(locale, 'Newest staged release', 'أحدث إصدار مجهّز'),
+                label: translate(locale, 'xwhmServer.upgrade.newestStagedRelease'),
                 value: upgradePlan
-                  ? <Bdi>{stagedReleases[0] ?? bi(locale, 'None', 'لا يوجد')}</Bdi>
+                  ? <Bdi>{stagedReleases[0] ?? translate(locale, 'xwhmServer.common.none')}</Bdi>
                   : '—',
                 helper: savedPrefs?.updatesMode === 'automatic'
-                  ? bi(locale, 'Automatic updates', 'تحديثات تلقائية')
-                  : bi(locale, 'Manual updates', 'تحديثات يدوية'),
+                  ? translate(locale, 'xwhmServer.upgrade.automaticUpdates')
+                  : translate(locale, 'xwhmServer.upgrade.manualUpdates'),
               },
               {
                 id: 'current-gen',
-                label: bi(locale, 'Active generation', 'الجيل النشط'),
+                label: translate(locale, 'xwhmServer.upgrade.activeGeneration'),
                 value: activeGenerationId != null ? `#${formatCount(activeGenerationId, locale)}` : '—',
                 helper: upgradePlan?.currentVersion ?? upgradePlan?.current?.version ?? undefined,
               },
               {
                 id: 'upgrade-state',
-                label: bi(locale, 'Upgrade status', 'حالة الترقية'),
+                label: translate(locale, 'xwhmServer.upgrade.upgradeStatus'),
                 value:
                   resolvedUpgradeState === 'unavailable'
                     ? t('states.unavailable')
@@ -508,7 +502,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
               },
               {
                 id: 'missing-packages',
-                label: bi(locale, 'Missing release packages', 'حزم الإصدار الناقصة'),
+                label: translate(locale, 'xwhmServer.upgrade.missingReleasePackages'),
                 value:
                   packagesInfo === null
                     ? '—'
@@ -523,20 +517,16 @@ export default function UpgradePage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'channel',
-                label: bi(locale, 'Update policy', 'سياسة التحديث'),
+                label: translate(locale, 'xwhmServer.upgrade.updatePolicy'),
                 content: (
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Update policy', 'سياسة التحديث')}
-                      subtitle={bi(
-                        locale,
-                        'An automatic update takes a signed release already staged on this server. Nothing is downloaded.',
-                        'يأخذ التحديث التلقائي إصداراً موقّعاً مجهّزاً مسبقاً على هذا الخادم. لا يُنزَّل أي شيء.',
-                      )}
+                      title={translate(locale, 'xwhmServer.upgrade.updatePolicy')}
+                      subtitle={translate(locale, 'xwhmServer.upgrade.automaticUpdateTakesSignedRelease')}
                     />
                     <CardBody className="ds-form">
                       <LiveFormNotice form={prefsForm} />
-                      <Field label={bi(locale, 'Releases to take automatically', 'الإصدارات التي تُؤخذ تلقائياً')}>
+                      <Field label={translate(locale, 'xwhmServer.upgrade.releasesTakeAutomatically')}>
                         {({ id }) => (
                           <Select
                             id={id}
@@ -547,23 +537,23 @@ export default function UpgradePage(props: WorkspacePageProps) {
                         )}
                       </Field>
 
-                      <Field label={bi(locale, 'Update delivery mode', 'وضع تسليم التحديثات')}>
+                      <Field label={translate(locale, 'xwhmServer.upgrade.updateDeliveryMode')}>
                         {({ id }) => (
                           <Select
                             id={id}
                             value={updatesMode}
                             onValueChange={(v) => setUpdatesMode(v as 'automatic' | 'manual')}
                             options={[
-                              { value: 'manual', label: bi(locale, 'Manual: you start each upgrade', 'يدوي: تبدأ كل ترقية بنفسك') },
-                              { value: 'automatic', label: bi(locale, 'Automatic at the updater time', 'تلقائي في وقت المحدّث') },
+                              { value: 'manual', label: translate(locale, 'xwhmServer.upgrade.manualStartEachUpgrade') },
+                              { value: 'automatic', label: translate(locale, 'xwhmServer.upgrade.automaticUpdaterTime') },
                             ]}
                           />
                         )}
                       </Field>
 
                       <Field
-                        label={bi(locale, 'Major upgrade delay (days)', 'تأخير الترقية الرئيسية (بالأيام)')}
-                        hint={bi(locale, '0 to 365 days before taking a new major release automatically.', 'من 0 إلى 365 يوماً قبل اعتماد إصدار رئيسي جديد تلقائياً.')}
+                        label={translate(locale, 'xwhmServer.upgrade.majorUpgradeDelayDays')}
+                        hint={translate(locale, 'xwhmServer.upgrade.0365DaysBeforeTaking')}
                       >
                         {({ id }) => (
                           <Input
@@ -580,7 +570,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
 
                       {updaterResult ? (
                         <p className="text-[13px] text-text-2">
-                          {bi(locale, 'Last automatic run', 'آخر تشغيل تلقائي')}{' '}
+                          {translate(locale, 'xwhmServer.upgrade.lastAutomaticRun')}{' '}
                           <Bdi>{formatTimestamp(updaterResult.at, locale)}</Bdi>: {updaterResultText(locale, updaterResult)}
                           {updaterResult.reason ? <>. <Bdi>{updaterResult.reason}</Bdi></> : null}
                         </p>
@@ -593,7 +583,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                         loading={savingPrefs}
                         onClick={() => void handleSavePrefs()}
                       >
-                        {bi(locale, 'Save update preferences', 'حفظ التفضيلات')}
+                        {translate(locale, 'xwhmServer.upgrade.saveUpdatePreferencesButton')}
                       </Button>
                     </CardFooter>
                   </Card>
@@ -601,11 +591,11 @@ export default function UpgradePage(props: WorkspacePageProps) {
               },
               {
                 value: 'upgrade',
-                label: bi(locale, 'Version upgrade & packages', 'ترقية الإصدار والحزم'),
+                label: translate(locale, 'xwhmServer.upgrade.versionUpgradePackages'),
                 content: (
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Execute panel upgrade', 'تنفيذ ترقية اللوحة')}
+                      title={translate(locale, 'xwhmServer.upgrade.executePanelUpgrade')}
                       actions={
                         packagesInfo?.missing?.length ? (
                           <Button
@@ -614,14 +604,14 @@ export default function UpgradePage(props: WorkspacePageProps) {
                             loading={retryingPackages}
                             onClick={() => void handleRetryPackages()}
                           >
-                            {bi(locale, 'Retry missing packages', 'إعادة محاولة الحزم الناقصة')}
+                            {translate(locale, 'xwhmServer.upgrade.retryMissingPackages')}
                           </Button>
                         ) : undefined
                       }
                     />
                     <CardBody className="ds-form">
                       <LiveFormNotice form={targetForm} />
-                      <Field label={bi(locale, 'Target version', 'الإصدار المستهدف')}>
+                      <Field label={translate(locale, 'xwhmServer.upgrade.targetVersion')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -638,7 +628,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                       ) : null}
 
                       {typeof preflightOutput === 'string' ? (
-                        <CodeBlock title={bi(locale, 'Upgrade preflight', 'فحص ما قبل الترقية')} language="JSON" code={preflightOutput} />
+                        <CodeBlock title={translate(locale, 'xwhmServer.upgrade.upgradePreflight')} language="JSON" code={preflightOutput} />
                       ) : preflightOutput ? (
                         <ErrorState message={preflightOutput.message} unknownOutcome={preflightOutput.unknownOutcome} />
                       ) : null}
@@ -650,7 +640,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                         loading={runningPreflight}
                         onClick={() => void handlePreflight()}
                       >
-                        {bi(locale, 'Run preflight check', 'تشغيل الفحص التمهيدي')}
+                        {translate(locale, 'xwhmServer.upgrade.runPreflightCheck')}
                       </Button>
                       <Button
                         variant="primary"
@@ -658,7 +648,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                         disabled={!targetVersion.trim()}
                         onClick={() => setConfirmStartOpen(true)}
                       >
-                        {bi(locale, 'Start upgrade', 'بدء الترقية')}
+                        {translate(locale, 'xwhmServer.upgrade.startUpgrade')}
                       </Button>
                     </CardFooter>
                   </Card>
@@ -666,24 +656,20 @@ export default function UpgradePage(props: WorkspacePageProps) {
               },
               {
                 value: 'generations',
-                label: bi(locale, 'Rollback generations', 'أجيال التراجع'),
+                label: translate(locale, 'xwhmServer.upgrade.rollbackGenerations'),
                 content: (
                   <DataTable
                     rows={[...(generations?.generations ?? [])]}
                     columns={generationColumns}
                     getRowId={(r) => String(r.id)}
                     getRowLabel={(r) => `#${r.id}`}
-                    emptyTitle={bi(locale, 'No generations recorded', 'لا توجد أجيال مسجلة')}
-                    emptyDescription={bi(
-                      locale,
-                      'Generations track reversible control-plane and package snapshots.',
-                      'تتبع الأجيال لقطات النظام القابلة للتراجع.',
-                    )}
+                    emptyTitle={translate(locale, 'xwhmServer.upgrade.noGenerationsRecorded')}
+                    emptyDescription={translate(locale, 'xwhmServer.upgrade.generationsTrackReversibleControlplanePackage')}
                   />
                 ),
               },
-              { value: 'changes', label: bi(locale, 'Change log', 'سجل التغييرات'), content: <ChangeLog installed={upgradePlan?.currentVersion} /> },
-              { value: 'files', label: bi(locale, 'Installed files', 'الملفات المثبّتة'), content: <InstalledFiles /> },
+              { value: 'changes', label: translate(locale, 'xwhmServer.upgrade.changeLog'), content: <ChangeLog installed={upgradePlan?.currentVersion} /> },
+              { value: 'files', label: translate(locale, 'xwhmServer.upgrade.installedFiles'), content: <InstalledFiles /> },
             ]}
           />
         </div>
@@ -692,14 +678,10 @@ export default function UpgradePage(props: WorkspacePageProps) {
       <ConfirmDialog
         open={confirmStartOpen}
         onOpenChange={setConfirmStartOpen}
-        title={bi(locale, 'Upgrade xPanel?', 'ترقية xPanel؟')}
-        description={bi(
-          locale,
-          'The panel restarts and server services may restart while the new version starts. This page cannot undo the upgrade; returning to the previous version is done from the server command line.',
-          'يُعاد تشغيل اللوحة وقد تُعاد تشغيل خدمات الخادم أثناء بدء الإصدار الجديد. لا يمكن التراجع عن الترقية من هذه الصفحة؛ العودة إلى الإصدار السابق تتم من سطر أوامر الخادم.',
-        )}
+        title={translate(locale, 'xwhmServer.upgrade.upgradeXpanel')}
+        description={translate(locale, 'xwhmServer.upgrade.panelRestartsServerServicesMay')}
         targetLabel={targetVersion.trim()}
-        confirmLabel={bi(locale, 'Start upgrade', 'بدء الترقية')}
+        confirmLabel={translate(locale, 'xwhmServer.upgrade.startUpgrade')}
         destructive
         onConfirm={handleStartUpgrade}
       />
@@ -709,14 +691,10 @@ export default function UpgradePage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setRollbackTarget(null)
         }}
-        title={bi(locale, 'Rollback to generation', 'التراجع إلى الجيل')}
-        description={bi(
-          locale,
-          'The server settings return to this generation and replace the current ones. Services may restart. You can return to the current generation the same way.',
-          'تعود إعدادات الخادم إلى هذا الجيل وتحل محل الإعدادات الحالية. قد تُعاد تشغيل الخدمات. يمكنك العودة إلى الجيل الحالي بالطريقة نفسها.',
-        )}
+        title={translate(locale, 'xwhmServer.upgrade.rollbackGeneration')}
+        description={translate(locale, 'xwhmServer.upgrade.serverSettingsReturnGenerationReplace')}
         targetLabel={rollbackTarget ? `#${rollbackTarget.id}` : undefined}
-        confirmLabel={bi(locale, 'Rollback', 'تراجع')}
+        confirmLabel={translate(locale, 'xwhmServer.upgrade.rollback')}
         destructive
         onConfirm={handleRollback}
       />

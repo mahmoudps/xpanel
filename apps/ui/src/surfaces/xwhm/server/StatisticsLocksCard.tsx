@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { Button, Card, CardBody, CardHeader, ErrorState, Field, LiveFormNotice, Select, Skeleton, useToast } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { ENGINE_NAMES, STATISTICS_ENGINES, type StatisticsEngine } from '../monitoring/WebStatisticsSection.tsx'
-import { bi, extractErrorInfo } from './shared.tsx'
+import { extractErrorInfo } from './shared.tsx'
+import './messages.ts'
 
 interface StatisticsLocksView {
   readonly locks: Partial<Record<StatisticsEngine, boolean>>
@@ -34,7 +35,7 @@ export function StatisticsLocksCard() {
       await apiPut(route, form.values)
       form.markSaved()
       await reload()
-      pushToast({ tone: 'ok', title: bi(locale, 'Statistics choice saved', 'حُفظ اختيار الإحصاءات') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.statisticsLocksCard.statisticsChoiceSaved') })
     } catch (err) {
       setProblem(extractErrorInfo(err, locale))
     } finally {
@@ -45,8 +46,8 @@ export function StatisticsLocksCard() {
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'Web statistics of my accounts', 'إحصاءات الويب لحساباتي')}
-        subtitle={bi(locale, 'A fixed engine cannot be changed by the account owner.', 'لا يستطيع مالك الحساب تغيير المحرك المثبّت.')}
+        title={translate(locale, 'xwhmServer.statisticsLocksCard.webStatisticsMyAccounts')}
+        subtitle={translate(locale, 'xwhmServer.statisticsLocksCard.fixedEngineCannotChangedAccount')}
       />
       <CardBody>
         {!data ? (
@@ -66,9 +67,9 @@ export function StatisticsLocksCard() {
                         value={lock === undefined ? 'free' : lock ? 'on' : 'off'}
                         onValueChange={choice => choose(engine, choice)}
                         options={[
-                          { value: 'free', label: bi(locale, 'Account owner chooses', 'يختار مالك الحساب') },
-                          { value: 'on', label: bi(locale, 'Always on', 'مفعّل دائمًا') },
-                          { value: 'off', label: bi(locale, 'Always off', 'متوقف دائمًا') },
+                          { value: 'free', label: translate(locale, 'xwhmServer.statisticsLocksCard.accountOwnerChooses') },
+                          { value: 'on', label: translate(locale, 'xwhmServer.statisticsLocksCard.always') },
+                          { value: 'off', label: translate(locale, 'xwhmServer.statisticsLocksCard.alwaysOff') },
                         ]}
                       />
                     )}

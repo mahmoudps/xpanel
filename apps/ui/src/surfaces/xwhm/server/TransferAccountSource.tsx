@@ -2,8 +2,9 @@ import { useId, useState, type ReactNode } from 'react'
 import { Bdi, Button, Dialog, Field, Input, StatusBadge } from '../../../components/index.ts'
 import { apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
-import { bi, extractErrorInfo, formatCount } from './shared.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
+import { extractErrorInfo, formatCount } from './shared.tsx'
+import './messages.ts'
 
 type SignInKind = 'password' | 'token'
 type FetchMode = 'backup' | 'stream'
@@ -97,26 +98,22 @@ function SignInFields({ kind, secret, disabled, initialFocus = false, onChange }
     <>
       <fieldset disabled={disabled} className="min-w-0">
         <legend className="mb-2 text-[14px] leading-(--ds-lh-14) font-medium text-text">
-          {bi(locale, 'Sign in with', 'طريقة تسجيل الدخول')}
+          {translate(locale, 'xwhmServer.transferAccountSource.sign')}
         </legend>
         <div className="flex flex-wrap gap-x-6 gap-y-2">
           {(['password', 'token'] as const).map(choice => (
             <label key={choice} className="flex min-h-[44px] items-center gap-2">
               {/* A typed password is not a token: the other choice starts empty. */}
               <input type="radio" name={name} checked={kind === choice} onChange={() => onChange(choice, '')} />
-              {choice === 'password' ? bi(locale, 'Password', 'كلمة المرور') : bi(locale, 'API token', 'رمز API')}
+              {choice === 'password' ? translate(locale, 'xwhmServer.common.password') : translate(locale, 'xwhmServer.common.apiToken')}
             </label>
           ))}
         </div>
       </fieldset>
       <Field
         required
-        label={kind === 'password' ? bi(locale, 'cPanel password', 'كلمة مرور cPanel') : bi(locale, 'cPanel API token', 'رمز API في cPanel')}
-        hint={bi(
-          locale,
-          'An account with two-factor sign-in needs an API token. Make one in cPanel under "Manage API Tokens".',
-          'إذا كان التحقق بخطوتين مفعّلًا في الحساب فاستخدم رمز API. أنشئ الرمز في cPanel من صفحة "Manage API Tokens".',
-        )}
+        label={kind === 'password' ? translate(locale, 'xwhmServer.transferAccountSource.cpanelPassword') : translate(locale, 'xwhmServer.transferAccountSource.cpanelApiToken')}
+        hint={translate(locale, 'xwhmServer.transferAccountSource.accountTwofactorSigninNeedsApi')}
       >
         {({ id, describedBy }) => (
           <Input
@@ -192,7 +189,7 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
     }
   }
 
-  const incomplete = () => new Error(bi(locale, 'The server sent an incomplete answer. Try again.', 'وصل من الخادم رد ناقص. أعد المحاولة.'))
+  const incomplete = () => new Error(translate(locale, 'xwhmServer.transferAccountSource.serverSentIncompleteAnswerTry'))
 
   const showCertificate = () => {
     changeEndpoint()
@@ -225,32 +222,20 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
   const size = (value: number | null, missing: string) => value === null ? missing : <Bdi>{formatBytes(value, locale)}</Bdi>
   const expiry = certificateExpiry(certificate?.notAfter ?? null)
   const modes: readonly (readonly [FetchMode, string, string])[] = [
-    ['backup', bi(locale, 'Full backup', 'نسخة احتياطية كاملة'), bi(
-      locale,
-      'cPanel makes a full backup in the account, this server downloads it and removes it there. Needs free space in the account about the size of the account.',
-      'ينشئ cPanel نسخة احتياطية كاملة داخل الحساب، ثم ينزّلها هذا الخادم ويحذفها من هناك. يحتاج الحساب إلى مساحة فارغة تقارب حجمه.',
-    )],
-    ['stream', bi(locale, 'Direct file transfer', 'نقل الملفات مباشرة'), bi(
-      locale,
-      'For an account short of space: cPanel backs up settings and databases only, and the files are streamed straight to this server.',
-      'للحساب الذي تضيق مساحته: ينسخ cPanel الإعدادات وقواعد البيانات فقط، وتُنقل الملفات مباشرة إلى هذا الخادم.',
-    )],
+    ['backup', translate(locale, 'xwhmServer.transferAccountSource.fullBackup'), translate(locale, 'xwhmServer.transferAccountSource.cpanelMakesFullBackupAccount')],
+    ['stream', translate(locale, 'xwhmServer.transferAccountSource.directFileTransfer'), translate(locale, 'xwhmServer.transferAccountSource.accountShortSpaceCpanelBacks')],
   ]
 
   return (
     <div className="border-t border-line pt-4 ds-form" aria-busy={busy || undefined}>
       <h3 className="text-[15px] font-semibold text-text">
-        {bi(locale, 'Or sign in to a cPanel account', 'أو تسجيل الدخول إلى حساب cPanel')}
+        {translate(locale, 'xwhmServer.transferAccountSource.signCpanelAccount')}
       </h3>
       <p className="text-sm text-muted">
-        {bi(
-          locale,
-          'For a hosting customer without root on the source: the cPanel username with its password or API token is enough. Confirm the server’s certificate first, then read the account and fetch it.',
-          'لعميل استضافة لا يملك صلاحية root على المصدر: يكفي اسم مستخدم cPanel مع كلمة المرور أو رمز API. أكّد شهادة الخادم أولًا، ثم اقرأ الحساب واجلبه.',
-        )}
+        {translate(locale, 'xwhmServer.transferAccountSource.hostingCustomerWithoutRootSource')}
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <Field required label={bi(locale, 'cPanel server address', 'عنوان خادم cPanel')}>
+        <Field required label={translate(locale, 'xwhmServer.transferAccountSource.cpanelServerAddress')}>
           {({ id }) => (
             <Input
               id={id}
@@ -267,8 +252,8 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
           )}
         </Field>
         <Field
-          label={bi(locale, 'cPanel port', 'منفذ cPanel')}
-          error={validPort ? null : bi(locale, 'Enter a port from 1 to 65535.', 'أدخل رقم منفذ من 1 إلى 65535.')}
+          label={translate(locale, 'xwhmServer.transferAccountSource.cpanelPort')}
+          error={validPort ? null : translate(locale, 'xwhmServer.common.enterPort165535')}
         >
           {({ id, describedBy, invalid }) => (
             <Input
@@ -291,26 +276,22 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
       </div>
       <div>
         <Button variant="secondary" loading={busy} disabled={busy || !canShow} onClick={() => void showCertificate()}>
-          {bi(locale, 'Show the server’s certificate', 'عرض شهادة الخادم')}
+          {translate(locale, 'xwhmServer.transferAccountSource.showServersCertificate')}
         </Button>
       </div>
       {error?.step === 'certificate' && <p role="alert" className="text-bad">{error.message}</p>}
       {certificate && (
         <div className="grid min-w-0 gap-4" aria-live="polite">
           <p className="text-sm text-text">
-            {bi(
-              locale,
-              'Open the cPanel address in your browser and compare its certificate’s SHA-256 fingerprint with this one before you confirm it.',
-              'افتح عنوان cPanel في المتصفح وقارن بصمة SHA-256 لشهادته بهذه البصمة قبل التأكيد.',
-            )}
+            {translate(locale, 'xwhmServer.transferAccountSource.openCpanelAddressBrowserCompare')}
           </p>
           <Facts
             columns="lg:grid-cols-3"
             items={[
-              [bi(locale, 'SHA-256 fingerprint', 'بصمة SHA-256'), <Bdi className="font-mono">{certificate.fingerprint}</Bdi>, 'col-span-2'],
-              [bi(locale, 'Expires', 'تاريخ الانتهاء'), <span data-ds-ts="true"><Bdi>{expiry ? formatDateTime(expiry, locale) : certificate.notAfter ?? '—'}</Bdi></span>],
-              [bi(locale, 'Issued to', 'صاحب الشهادة'), <Bdi className="font-mono">{certificate.subject ?? '—'}</Bdi>],
-              [bi(locale, 'Issued by', 'جهة الإصدار'), <Bdi className="font-mono">{certificate.issuer ?? '—'}</Bdi>],
+              [translate(locale, 'xwhmServer.transferAccountSource.sha256Fingerprint'), <Bdi className="font-mono">{certificate.fingerprint}</Bdi>, 'col-span-2'],
+              [translate(locale, 'xwhmServer.transferAccountSource.expires'), <span data-ds-ts="true"><Bdi>{expiry ? formatDateTime(expiry, locale) : certificate.notAfter ?? '—'}</Bdi></span>],
+              [translate(locale, 'xwhmServer.transferAccountSource.issued'), <Bdi className="font-mono">{certificate.subject ?? '—'}</Bdi>],
+              [translate(locale, 'xwhmServer.transferAccountSource.issuedItems'), <Bdi className="font-mono">{certificate.issuer ?? '—'}</Bdi>],
             ]}
           />
           <div className="flex flex-wrap items-center gap-2">
@@ -320,16 +301,16 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
               disabled={busy}
               onClick={() => setConfirmed(certificate.fingerprint)}
             >
-              {bi(locale, 'This is the server’s certificate', 'هذه شهادة الخادم')}
+              {translate(locale, 'xwhmServer.transferAccountSource.serversCertificate')}
             </Button>
             {confirmed === certificate.fingerprint && (
-              <StatusBadge tone="ok" label={bi(locale, 'Certificate confirmed', 'تم تأكيد الشهادة')} />
+              <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.transferAccountSource.certificateConfirmed')} />
             )}
           </div>
         </div>
       )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <Field required label={bi(locale, 'cPanel username', 'اسم مستخدم cPanel')}>
+        <Field required label={translate(locale, 'xwhmServer.transferAccountSource.cpanelUsername')}>
           {({ id }) => (
             <Input
               id={id}
@@ -357,7 +338,7 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
       </div>
       <div>
         <Button variant="secondary" loading={busy} disabled={busy || !account} onClick={() => void readAccount()}>
-          {bi(locale, 'Read account', 'قراءة الحساب')}
+          {translate(locale, 'xwhmServer.transferAccountSource.readAccount')}
         </Button>
       </div>
       {error?.step === 'account' && <p role="alert" className="text-bad">{error.message}</p>}
@@ -366,18 +347,18 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
           <Facts
             columns="lg:grid-cols-4"
             items={[
-              [bi(locale, 'Primary domain', 'النطاق الرئيسي'), <Bdi className="font-mono">{inventory.account.mainDomain ?? '—'}</Bdi>],
-              [bi(locale, 'Addon domains', 'النطاقات الإضافية'), count(inventory.account.addonDomains.length)],
-              [bi(locale, 'Subdomains', 'النطاقات الفرعية'), count(inventory.account.subDomains.length)],
-              [bi(locale, 'Aliases', 'النطاقات البديلة'), count(inventory.account.parkedDomains.length)],
-              [bi(locale, 'Databases', 'قواعد البيانات'), count(inventory.account.databases.length)],
-              [bi(locale, 'Mailboxes', 'صناديق البريد'), count(inventory.account.mailboxes)],
-              [bi(locale, 'Disk used', 'المساحة المستخدمة'), size(inventory.account.diskUsedBytes, t('common.unknown'))],
-              [bi(locale, 'Quota left', 'المتبقي من الحصة'), size(inventory.account.quotaFreeBytes, bi(locale, 'No limit or unknown', 'بلا حد أو غير معروف'))],
+              [translate(locale, 'xwhmServer.transferAccountSource.primaryDomain'), <Bdi className="font-mono">{inventory.account.mainDomain ?? '—'}</Bdi>],
+              [translate(locale, 'xwhmServer.transferAccountSource.addonDomains'), count(inventory.account.addonDomains.length)],
+              [translate(locale, 'xwhmServer.transferAccountSource.subdomains'), count(inventory.account.subDomains.length)],
+              [translate(locale, 'xwhmServer.transferAccountSource.aliases'), count(inventory.account.parkedDomains.length)],
+              [translate(locale, 'xwhmServer.common.databases'), count(inventory.account.databases.length)],
+              [translate(locale, 'xwhmServer.common.mailboxes'), count(inventory.account.mailboxes)],
+              [translate(locale, 'xwhmServer.transferAccountSource.diskUsed'), size(inventory.account.diskUsedBytes, t('common.unknown'))],
+              [translate(locale, 'xwhmServer.transferAccountSource.quotaLeft'), size(inventory.account.quotaFreeBytes, translate(locale, 'xwhmServer.transferAccountSource.noLimitUnknown'))],
             ]}
           />
           <fieldset disabled={busy} className="min-w-0">
-            <legend className="mb-2 font-semibold">{bi(locale, 'How to fetch the account', 'طريقة جلب الحساب')}</legend>
+            <legend className="mb-2 font-semibold">{translate(locale, 'xwhmServer.transferAccountSource.howFetchAccount')}</legend>
             <div className="grid gap-4 md:grid-cols-2">
               {modes.map(([choice, title, description]) => (
                 <label key={choice} className="flex min-h-[44px] items-start gap-2">
@@ -386,7 +367,7 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
                     <span className="flex flex-wrap items-center gap-2 font-medium">
                       {title}
                       {inventory.method === choice && (
-                        <StatusBadge tone="info" label={bi(locale, 'Suggested for this account', 'مقترحة لهذا الحساب')} />
+                        <StatusBadge tone="info" label={translate(locale, 'xwhmServer.transferAccountSource.suggestedAccount')} />
                       )}
                     </span>
                     <span className="text-sm text-muted">{description}</span>
@@ -397,7 +378,7 @@ export function TransferAccountSource({ target, busy, enabled, onBusy, onFetch }
           </fieldset>
           <div>
             <Button variant="primary" loading={busy} disabled={busy || !account} onClick={() => void fetchAccount()}>
-              {bi(locale, 'Fetch account', 'جلب الحساب')}
+              {translate(locale, 'xwhmServer.transferAccountSource.fetchAccount')}
             </Button>
           </div>
         </div>
@@ -429,17 +410,13 @@ function SignInPrompt({ account, onClose, onSubmit }: DialogProps & { readonly a
     <Dialog
       open
       onOpenChange={open => { if (!open) onClose() }}
-      title={bi(locale, 'Sign in to the cPanel account', 'تسجيل الدخول إلى حساب cPanel')}
-      description={bi(
-        locale,
-        'This server does not keep the password or the API token. Enter one of them again to sync what changed on the source.',
-        'لا يحتفظ هذا الخادم بكلمة المرور ولا برمز API. أدخل أحدهما مرة أخرى لمزامنة ما تغيّر على المصدر.',
-      )}
+      title={translate(locale, 'xwhmServer.transferAccountSource.signCpanelAccountTitle')}
+      description={translate(locale, 'xwhmServer.transferAccountSource.serverDoesNotKeepPassword')}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
           <Button variant="primary" type="submit" form={form} disabled={!signIn}>
-            {bi(locale, 'Sync changes', 'مزامنة التغييرات')}
+            {translate(locale, 'xwhmServer.common.syncChanges')}
           </Button>
         </>
       }
@@ -454,8 +431,8 @@ function SignInPrompt({ account, onClose, onSubmit }: DialogProps & { readonly a
       >
         <Facts
           items={[
-            [bi(locale, 'cPanel username', 'اسم مستخدم cPanel'), <Bdi className="font-mono">{account.cpanelUser}</Bdi>],
-            [bi(locale, 'cPanel server address', 'عنوان خادم cPanel'), <Bdi className="font-mono">{account.host}</Bdi>],
+            [translate(locale, 'xwhmServer.transferAccountSource.cpanelUsername'), <Bdi className="font-mono">{account.cpanelUser}</Bdi>],
+            [translate(locale, 'xwhmServer.transferAccountSource.cpanelServerAddress'), <Bdi className="font-mono">{account.host}</Bdi>],
           ]}
         />
         <SignInFields
