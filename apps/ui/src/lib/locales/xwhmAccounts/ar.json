@@ -240,7 +240,7 @@
     "filePath": "مسار الملف",
     "size": "الحجم",
     "createTemplate": "إنشاء قالب",
-    "saveTemplate": "حفظ القالب",
+    "saveChangedPages": "حفظ الصفحات المعدّلة",
     "saveFile": "حفظ الملف",
     "accountProvisioningTemplates": "قوالب إنشاء الحسابات",
     "noAccountTemplatesYet": "لا توجد قوالب حسابات بعد",

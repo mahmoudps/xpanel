@@ -240,7 +240,7 @@
     "filePath": "File path",
     "size": "Size",
     "createTemplate": "Create template",
-    "saveTemplate": "Save template",
+    "saveChangedPages": "Save changed pages",
     "saveFile": "Save file",
     "accountProvisioningTemplates": "Account provisioning templates",
     "noAccountTemplatesYet": "No account templates yet",

@@ -146,8 +146,11 @@ export interface LiveForm<F> {
   readonly changedUnderneath: boolean
   /** Replaces the edits with the latest saved values. */
   readonly discard: () => void
-  /** Records the shown values as saved (call after this form's own successful save). */
-  readonly markSaved: () => void
+  /**
+   * Records the shown values as saved (call after this form's own successful save). A save of some fields passes
+   * them as the server answered, so the edits of the others stay.
+   */
+  readonly markSaved: (part?: Partial<F>) => void
 }
 
 /**
@@ -206,7 +209,12 @@ export function useLiveForm<F>(saved: F | null, initial: F): LiveForm<F> {
     setValuesState(next)
     setChangedUnderneath(false)
   }, [])
-  const markSaved = useCallback(() => {
+  const markSaved = useCallback((part?: Partial<F>) => {
+    if (part && baseline.current) {
+      baseline.current = { ...baseline.current, ...part }
+      setValuesState(current => ({ ...current, ...part }))
+      return
+    }
     baseline.current = valuesRef.current
     setChangedUnderneath(false)
   }, [])
