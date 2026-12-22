@@ -224,15 +224,13 @@ export function ApiAccessPanel({
     [canManage, locale, roleLabel, t],
   )
 
-  const snippets = [
-    {
-      id: 'curl',
+  const snippets = {
+    curl: {
       language: 'Shell',
       title: t('apiAccess.snippet.curl'),
       code: ['curl -H "Authorization: Bearer $XPANEL_TOKEN" \\', `  "${origin}/api/access"`].join('\n'),
     },
-    {
-      id: 'sdk',
+    sdk: {
       language: 'TypeScript',
       title: t('apiAccess.snippet.sdk'),
       code: [
@@ -250,8 +248,7 @@ export function ApiAccessPanel({
         "const access = await api.call('access.get')",
       ].join('\n'),
     },
-    {
-      id: 'mcp',
+    mcp: {
       language: 'JSON',
       title: t('apiAccess.snippet.mcp'),
       code: JSON.stringify(
@@ -260,14 +257,13 @@ export function ApiAccessPanel({
         2,
       ),
     },
-    {
-      id: 'stdio',
+    stdio: {
       language: 'Shell',
       title: t('apiAccess.snippet.stdio'),
       code: surface === 'server' ? 'xpanel-mcp server' : 'xpanel-mcp account',
     },
-  ].filter((item) => item.id !== 'stdio' || (surface === 'server' && role === 'root')
-    || (surface === 'account' && role === 'user'))
+  }
+  const onServer = (surface === 'server' && role === 'root') || (surface === 'account' && role === 'user')
 
   return (
     <div className="min-w-0 space-y-6">
@@ -316,14 +312,21 @@ export function ApiAccessPanel({
           title={t('apiAccess.connectTitle')}
           subtitle={t('apiAccess.connectBody')}
           actions={
-            <a className="ds-link text-[14px]" href={openapi} target="_blank" rel="noreferrer">
+            <a className="text-[14px] text-accent underline underline-offset-2" href={openapi} target="_blank" rel="noreferrer">
               {t('apiAccess.openapi')}
             </a>
           }
         />
         <CardBody>
-          <div className="grid min-w-0 grid-cols-1 gap-4">
-            {snippets.map(({ id, ...snippet }) => <CodeBlock key={id} {...snippet} />)}
+          <div className="grid grid-cols-1 items-start gap-4 @min-[50rem]/page:grid-cols-2">
+            <div className="min-w-0 @min-[50rem]/page:col-span-2">
+              <CodeBlock {...snippets.curl} />
+            </div>
+            <CodeBlock {...snippets.sdk} />
+            <div className="min-w-0 space-y-4">
+              <CodeBlock {...snippets.mcp} />
+              {onServer && <CodeBlock {...snippets.stdio} />}
+            </div>
           </div>
         </CardBody>
       </Card>
