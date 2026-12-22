@@ -2,7 +2,7 @@ import { Download, Eye, Filter, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -173,12 +173,12 @@ export default function AuditLogPage(props: WorkspacePageProps) {
         </span>
       ),
     },
+  ], [locale])
+
+  const rowActions = useMemo<RowAction<AuditEntry>[]>(() => [
     {
       id: 'details',
-      header: t('common.details'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: (row) => (
+      action: (row) => (
         <Button
           variant="ghost"
           size="sm"
@@ -189,7 +189,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t])
+  ], [t])
 
   return (
     <div className="space-y-6">
@@ -244,6 +244,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
             },
           }}
           columns={columns}
+          rowActions={rowActions}
           getRowId={(row) => String(row.id)}
           getRowLabel={(row) => `${row.actor} ${row.action} ${row.target} ${row.outcome}`}
           searchPlaceholder={translate(locale, 'xwhmMonitoring.auditLog.searchLog')}
@@ -388,7 +389,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
               <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                 {translate(locale, 'xwhmMonitoring.auditLog.structuredPayloadChainMetadata')}
               </h3>
-              <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap break-all">
+              <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap wrap-anywhere">
                 <Bdi>{JSON.stringify(selectedEntry.detail, null, 2)}</Bdi>
               </pre>
             </div>
