@@ -1,6 +1,6 @@
 import { Check, CheckCheck } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
-import { Bdi } from '../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
 import { DataTable, type DataTableColumn } from '../../components/DataTable.tsx'
 import { Drawer } from '../../components/Drawer.tsx'
@@ -110,7 +110,7 @@ export function InboxTab({ base, view, onChanged }: {
       id: 'lastSeen',
       header: t('alerting.inbox.colLastSeen'),
       sortValue: a => a.lastSeenAt,
-      cell: a => <Bdi>{formatDateTime(a.lastSeenAt, locale)}</Bdi>,
+      cell: a => <DateCell>{formatDateTime(a.lastSeenAt, locale)}</DateCell>,
     },
     {
       id: 'actions',

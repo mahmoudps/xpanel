@@ -1,4 +1,4 @@
-import { Bdi } from '../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../components/Bdi.tsx'
 import { DataTable, type DataTableColumn } from '../../components/DataTable.tsx'
 import { StatusBadge } from '../../components/StatusBadge.tsx'
 import { formatDateTime, formatNumber } from '../../lib/formatters.ts'
@@ -16,7 +16,7 @@ export function DeliveriesTab({ view }: { readonly view: DeliveriesView }) {
       header: t('alerting.deliveries.colAt'),
       mobileRole: 'secondary',
       sortValue: e => e.at,
-      cell: e => <Bdi>{formatDateTime(e.at, locale)}</Bdi>,
+      cell: e => <DateCell>{formatDateTime(e.at, locale)}</DateCell>,
     },
     {
       id: 'notice',

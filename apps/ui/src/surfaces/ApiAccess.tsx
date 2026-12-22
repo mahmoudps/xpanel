@@ -9,6 +9,7 @@ import {
   CodeBlock,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Dialog,
   Drawer,
   ErrorState,
@@ -197,7 +198,7 @@ export function ApiAccessPanel({
         mobileRole: 'secondary',
         cell: (row) => (
           <div className="text-[13px]">
-            <Bdi>{row.lastUsedAt ? formatDateTime(row.lastUsedAt, locale) : '—'}</Bdi>
+            <DateCell>{row.lastUsedAt ? formatDateTime(row.lastUsedAt, locale) : '—'}</DateCell>
             {row.lastUsedIp ? <div className="font-mono text-[12px] text-text-2"><Bdi>{row.lastUsedIp}</Bdi></div> : null}
           </div>
         ),
@@ -205,7 +206,7 @@ export function ApiAccessPanel({
       {
         id: 'expiresAt',
         header: t('apiAccess.column.expires'),
-        cell: (row) => <Bdi>{row.expiresAt ? formatDateTime(row.expiresAt, locale) : '—'}</Bdi>,
+        cell: (row) => <DateCell>{row.expiresAt ? formatDateTime(row.expiresAt, locale) : '—'}</DateCell>,
       },
       {
         id: 'actions',

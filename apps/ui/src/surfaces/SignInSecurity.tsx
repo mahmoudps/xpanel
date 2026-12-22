@@ -10,6 +10,7 @@ import {
   CodeBlock,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Dialog,
   EmptyState,
   ErrorState,
@@ -279,7 +280,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
         header: t('signInSecurity.addedHeader'),
         sortValue: row => row.createdAt,
         mobileRole: 'metric',
-        cell: row => <Bdi>{formatDateTime(row.createdAt, locale)}</Bdi>,
+        cell: row => <DateCell>{formatDateTime(row.createdAt, locale)}</DateCell>,
       },
       {
         id: 'actions',

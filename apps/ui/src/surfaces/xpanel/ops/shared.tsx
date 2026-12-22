@@ -5,7 +5,7 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { PhpVersionChoice } from '../../../lib/php-versions.ts'
 import type { CapabilityState, LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -182,11 +182,7 @@ export function FormattedTime({
   readonly locale: LocaleCode
 }) {
   if (!value) return <span>—</span>
-  return (
-    <span data-ds-ts="true" className="sm:whitespace-nowrap">
-      <Bdi>{formatDateTime(value, locale)}</Bdi>
-    </span>
-  )
+  return <DateCell>{formatDateTime(value, locale)}</DateCell>
 }
 
 export function TechnicalCode({ children, className = '' }: { readonly children: ReactNode; readonly className?: string }) {

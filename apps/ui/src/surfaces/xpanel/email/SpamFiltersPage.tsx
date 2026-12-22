@@ -412,6 +412,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
         <div className="inline-flex justify-end">
           <Switch
             label={row.domain}
+            labelHidden
             checked={row.enabled}
             onCheckedChange={(next) => {
               setGreylistDomains(prev =>

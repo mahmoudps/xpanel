@@ -1,7 +1,7 @@
 import { Ban, Check, Eye, MailX, Trash2, UserCheck } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { ActionMenu } from '../components/ActionMenu.tsx'
-import { Bdi } from '../components/Bdi.tsx'
+import { Bdi, DateCell } from '../components/Bdi.tsx'
 import { Button } from '../components/Button.tsx'
 import { Form } from '../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../components/Card.tsx'
@@ -290,7 +290,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
         </div>
       ),
     },
-    { id: 'at', header: t('boxTrapper.received'), mobileRole: 'secondary', sortValue: row => row.at, cell: row => <Bdi>{formatDateTime(row.at, locale)}</Bdi> },
+    { id: 'at', header: t('boxTrapper.received'), mobileRole: 'secondary', sortValue: row => row.at, cell: row => <DateCell>{formatDateTime(row.at, locale)}</DateCell> },
     { id: 'size', header: t('boxTrapper.size'), align: 'end', numeric: true, mobileRole: 'metric', sortValue: row => row.size, cell: row => <Bdi>{formatBytes(row.size, locale)}</Bdi> },
     {
       id: 'actions',

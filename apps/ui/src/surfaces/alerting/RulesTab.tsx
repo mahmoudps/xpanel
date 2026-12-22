@@ -185,8 +185,8 @@ export function RulesTab({ base, view, onChanged }: {
           return <StatusBadge tone={on ? 'ok' : 'neutral'} label={t(on ? 'alerting.rules.on' : 'alerting.rules.off')} />
         }
         return (
-          <Switch checked={rule.enabled} onCheckedChange={v => change(spec.id, { enabled: v })}
-            label={t('alerting.rules.enabledFor', { rule: ruleTitle(t, spec.id) })} />
+          <Switch checked={rule.enabled} onCheckedChange={v => change(spec.id, { enabled: v })} labelHidden
+            label={t('alerting.rules.enabledFor', { rule: ruleTitle(t, spec.id) })} className="justify-end" />
         )
       },
     },
