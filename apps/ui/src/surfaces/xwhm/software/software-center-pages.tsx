@@ -463,7 +463,6 @@ function PreviewChangeDialog({
 
 export function SoftwareCatalogPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
-  const { pushToast } = useToast()
   const sc = useSoftwareCenter('catalog', locale)
   const [categoryFilter, setCategoryFilter] = useState('')
 

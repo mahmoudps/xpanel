@@ -652,7 +652,7 @@ export function AccountSecurityPage(props: WorkspacePageProps) {
 
 function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
   const [searchParams] = useSearchParams()
-  const { me, logout, refreshSession } = useAuth()
+  const { me, logout } = useAuth()
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
