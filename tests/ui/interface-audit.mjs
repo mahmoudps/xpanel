@@ -462,22 +462,14 @@ const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
 // fail the run. A page leaves the list when it passes with every data mode; nothing is added, and the audit is
 // complete when the list is empty.
 const UNCONVERTED = {
-  'xpanel/general': `/home?view=overview /resources /health /server-information /preferences /preferences/language /preferences/users /preferences/team
-    /alerts`,
+  'xpanel/general': `/home?view=overview /resources /health /server-information /preferences /preferences/language /preferences/users /preferences/team`,
   'xpanel/domains': `/domains /domains/site-settings /domains/staging /domains/redirects /domains/reverse-proxy /domains/zone-editor
     /domains/dynamic-dns /domains/cloudflare /domains/site-publisher`,
   'xpanel/files': `/files/manager /files/trash /files/directory-privacy /files/web-disk /files/ftp /files/backup
     /files/git`,
   'xpanel/databases': `/databases/phpmyadmin /databases/mariadb /databases/insights /databases/remote-access /databases/postgresql
     /databases/phppgadmin`,
-  'xpanel/email': `/email/accounts /email/forwarders /email/mailing-lists /email/filters /email/deliverability /email/spam-filters
-    /email/spam-quarantine /email/archive /email/encryption /email/calendars-contacts`,
-  'xpanel/ops': `/metrics/traffic /metrics/logs /metrics/web-stats /security/ssl /security/ssl/issue /security/ssl/files
-    /security/account /security/waf /security/ip-blocker /security/hotlink /security/ssh /security/virus-scanner
-    /software/php /software/installer /software/apps /software/containers /software/cache /software/htaccess
-    /software/optimize /software/packages /advanced/terminal /advanced/cron /advanced/network-tools
-    /advanced/indexes /advanced/error-pages /advanced/handlers /advanced/mime-types /advanced/api-shell`,
-  'xwhm/monitoring': `/whm/jobs /whm/audit /whm/support /whm/monitoring/health /whm/monitoring/alerts /whm/monitoring/repair
+  'xwhm/monitoring': `/whm/jobs /whm/audit /whm/support /whm/monitoring/health /whm/monitoring/repair
     /whm/monitoring/performance /whm/monitoring/traffic /whm/monitoring/io /whm/monitoring/limits
     /whm/monitoring/processes /whm/monitoring/disk /whm/monitoring/logs /whm/services/web-status
     /whm/monitoring/server-info /whm/monitoring/benchmark /whm/monitoring/health/ops-assistant`,
