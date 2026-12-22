@@ -32,14 +32,13 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   formatMailBytes,
   formatMailCount,
   formatMailTimestamp,
   mailFolderLabel,
-  mailText,
   STANDARD_MAIL_FOLDERS,
 } from './i18n-mail.ts'
 import {
@@ -60,6 +59,7 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
@@ -216,7 +216,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     try {
       await rebuildSearchIndex()
       await loadUtilities()
-      pushToast({ title: mailText(locale, 'searchIndexQueued'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailMail.searchIndexQueued'), tone: 'ok' })
     } catch (err) {
       pushToast({
         title: t('states.errorDefaultTitle'),
@@ -231,7 +231,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
   const storageColumns = useMemo<DataTableColumn<MailUsageFolder>[]>(() => [
     {
       id: 'folder',
-      header: mailText(locale, 'storageFolderCol'),
+      header: translate(locale, 'xmailMail.storageFolderCol'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: (row) => (
@@ -242,7 +242,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'messages',
-      header: mailText(locale, 'storageMessagesCol'),
+      header: translate(locale, 'xmailMail.storageMessagesCol'),
       sortValue: row => row.messages ?? -1,
       numeric: true,
       mobileRole: 'metric',
@@ -252,7 +252,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'unread',
-      header: mailText(locale, 'storageUnreadCol'),
+      header: translate(locale, 'xmailMail.storageUnreadCol'),
       sortValue: row => row.unseen ?? -1,
       numeric: true,
       cell: (row) => (
@@ -261,7 +261,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'size',
-      header: mailText(locale, 'storageSizeCol'),
+      header: translate(locale, 'xmailMail.storageSizeCol'),
       sortValue: row => (row.size.state === 'measured' ? row.size.bytes : -1),
       numeric: true,
       cell: (row) =>
@@ -273,12 +273,12 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'method',
-      header: mailText(locale, 'storageMethodCol'),
+      header: translate(locale, 'xmailMail.storageMethodCol'),
       mobileRole: 'secondary',
       cell: (row) => (
         <StatusBadge
           tone={row.size.state === 'measured' ? 'ok' : 'neutral'}
-          label={row.size.state === 'measured' ? mailText(locale, 'storageMeasuredStatus') : t('common.unavailable')}
+          label={row.size.state === 'measured' ? translate(locale, 'xmailMail.storageMeasuredStatus') : t('common.unavailable')}
         />
       ),
     },
@@ -288,7 +288,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     const quotaText =
       usageView?.quota.state === 'read'
         ? usageView.quota.limitBytes !== null
-          ? mailText(locale, 'quotaUsedOf', {
+          ? translate(locale, 'xmailMail.quotaUsedOf', {
               used: formatMailBytes(usageView.quota.usedBytes, locale),
               limit: formatMailBytes(usageView.quota.limitBytes, locale),
             })
@@ -300,12 +300,12 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     return [
       {
         id: 'quota',
-        label: mailText(locale, 'quota'),
+        label: translate(locale, 'xmailMail.quota'),
         value: <Bdi>{quotaText}</Bdi>,
       },
       {
         id: 'folders',
-        label: mailText(locale, 'folderTotalCount'),
+        label: translate(locale, 'xmailMail.folderTotalCount'),
         value: (
           <Bdi>
             {usageView
@@ -318,7 +318,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
       },
       {
         id: 'autoresponder',
-        label: mailText(locale, 'autoresponderLabel'),
+        label: translate(locale, 'xmailMail.autoresponderLabel'),
         value:
           contextData?.vacationEnabled === true
             ? t('common.enabled')
@@ -332,7 +332,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
       },
       {
         id: 'filters',
-        label: mailText(locale, 'sieveRulesLabel'),
+        label: translate(locale, 'xmailMail.sieveRulesLabel'),
         value: (
           <Bdi>
             {contextData?.sieveRules
@@ -351,7 +351,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
         statusPill={activeMailbox ? <StatusBadge tone="neutral" label={activeMailbox} /> : undefined}
         primaryAction={{
-          label: mailText(locale, 'refresh'),
+          label: translate(locale, 'xmailMail.refresh'),
           icon: <RotateCw className="size-4" />,
           disabled: metaLoading,
           onClick: () => void loadUtilities(),
@@ -366,13 +366,13 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
         items={[
           {
             value: 'search',
-            label: mailText(locale, 'tabSearch'),
+            label: translate(locale, 'xmailMail.tabSearch'),
             content: (
               <div className="space-y-6">
                 <Card>
                   <CardHeader
-                    title={mailText(locale, 'searchCardTitle')}
-                    subtitle={mailText(locale, 'searchCardDesc')}
+                    title={translate(locale, 'xmailMail.searchCardTitle')}
+                    subtitle={translate(locale, 'xmailMail.searchCardDesc')}
                   />
                   <CardBody>
                     <form
@@ -383,7 +383,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                       }}
                       className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,13rem)_auto] gap-4 items-end"
                     >
-                      <Field label={mailText(locale, 'searchQueryLabel')} required>
+                      <Field label={translate(locale, 'xmailMail.searchQueryLabel')} required>
                         {({ id, describedBy }) => (
                           <Input
                             id={id}
@@ -396,12 +396,12 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                               clearResults()
                               setSearchQuery(event.target.value)
                             }}
-                            placeholder={mailText(locale, 'searchPlaceholder')}
+                            placeholder={translate(locale, 'xmailMail.searchPlaceholder')}
                             maxLength={256}
                           />
                         )}
                       </Field>
-                      <Field label={mailText(locale, 'searchFolderLabel')}>
+                      <Field label={translate(locale, 'xmailMail.searchFolderLabel')}>
                         {({ id, describedBy }) => (
                           <Select
                             id={id}
@@ -424,7 +424,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                           disabled={searching || loadingMore || !searchQuery.trim()}
                           leadingIcon={<Search className="size-4" />}
                         >
-                          {mailText(locale, 'searchRun')}
+                          {translate(locale, 'xmailMail.searchRun')}
                         </Button>
                         {searchContext && (
                           <Button
@@ -435,7 +435,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                               clearResults()
                             }}
                           >
-                            {mailText(locale, 'clearSearch')}
+                            {translate(locale, 'xmailMail.clearSearch')}
                           </Button>
                         )}
                       </div>
@@ -450,7 +450,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                     <Card className={searchResults.length ? 'lg:col-span-5' : 'lg:col-span-12'} flush>
                       <div className="p-4 border-b border-line flex items-center justify-between gap-2">
                         <h2 className="text-[16px] leading-[24px] font-semibold text-text">
-                          {mailText(locale, 'searchMatchCount', {
+                          {translate(locale, 'xmailMail.searchMatchCount', {
                             shown: formatMailCount(searchResults.length, locale),
                             total: formatMailCount(searchContext.totalMatches, locale),
                           })}
@@ -458,8 +458,8 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                       </div>
                       {searchResults.length === 0 ? (
                         <EmptyState
-                          title={mailText(locale, 'emptyFilterTitle')}
-                          description={mailText(locale, 'searchNoMatches')}
+                          title={translate(locale, 'xmailMail.emptyFilterTitle')}
+                          description={translate(locale, 'xmailMail.searchNoMatches')}
                         />
                       ) : (
                         <ul className="p-0 list-none divide-y divide-line max-h-[48dvh] lg:max-h-[65dvh] overflow-y-auto">
@@ -484,7 +484,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                                   </span>
                                 </div>
                                 <div dir="auto" className="text-[13px] font-medium text-text-2 truncate">
-                                  {item.subject || mailText(locale, 'noSubject')}
+                                  {item.subject || translate(locale, 'xmailMail.noSubject')}
                                 </div>
                                 {item.preview && (
                                   <div dir="auto" className="text-[12px] text-muted truncate">
@@ -504,7 +504,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                             loading={loadingMore}
                             onClick={() => void runSearch(searchContext.nextCursor)}
                           >
-                            {mailText(locale, 'searchMoreResults')}
+                            {translate(locale, 'xmailMail.searchMoreResults')}
                           </Button>
                         </div>
                       )}
@@ -518,14 +518,14 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                         </div>
                       ) : !messageDetail ? (
                         <EmptyState
-                          title={mailText(locale, 'noSelectionTitle')}
-                          description={mailText(locale, 'noSelectionBody')}
+                          title={translate(locale, 'xmailMail.noSelectionTitle')}
+                          description={translate(locale, 'xmailMail.noSelectionBody')}
                         />
                       ) : (
                         <div className="space-y-4">
                           <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-line">
                             <h2 dir="auto" className="text-[20px] leading-[26px] font-semibold text-text">
-                              {messageDetail.subject || mailText(locale, 'noSubject')}
+                              {messageDetail.subject || translate(locale, 'xmailMail.noSubject')}
                             </h2>
                             <div className="flex flex-wrap gap-2">
                               <Button
@@ -538,7 +538,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                                   )
                                 }}
                               >
-                                {mailText(locale, 'reply')}
+                                {translate(locale, 'xmailMail.reply')}
                               </Button>
                               <Button
                                 variant="ghost"
@@ -550,20 +550,20 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                                   )
                                 }}
                               >
-                                {mailText(locale, 'folderOpenInbox')}
+                                {translate(locale, 'xmailMail.folderOpenInbox')}
                               </Button>
                             </div>
                           </div>
 
                           <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] leading-(--ds-lh-13) [&>div]:space-y-2">
                             <div>
-                              <dt className="text-muted">{mailText(locale, 'from')}</dt>
+                              <dt className="text-muted">{translate(locale, 'xmailMail.from')}</dt>
                               <dd className="font-mono text-text-2 break-all">
                                 <Bdi>{messageDetail.from}</Bdi>
                               </dd>
                             </div>
                             <div>
-                              <dt className="text-muted">{mailText(locale, 'received')}</dt>
+                              <dt className="text-muted">{translate(locale, 'xmailMail.received')}</dt>
                               <dd className="text-text-2 tabular-nums">
                                 <span data-ds-ts="true">
                                   <Bdi>{formatMailTimestamp(messageDetail.receivedAt, locale, timeZone)}</Bdi>
@@ -574,7 +574,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
 
                           {bodyTruncated && (
                             <p className="text-[12px] text-warn" role="note">
-                              {mailText(locale, 'searchBodyTruncated')}
+                              {translate(locale, 'xmailMail.searchBodyTruncated')}
                             </p>
                           )}
 
@@ -588,7 +588,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                           {attachments && attachments.length > 0 && (
                             <div className="border-t border-line pt-4 space-y-2">
                               <h3 className="text-[14px] font-semibold text-text">
-                                {mailText(locale, 'attachmentsHeading')}
+                                {translate(locale, 'xmailMail.attachmentsHeading')}
                               </h3>
                               <ul className="p-0 list-none flex flex-wrap gap-2">
                                 {attachments.map(att => (
@@ -617,7 +617,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
           },
           {
             value: 'index-storage',
-            label: mailText(locale, 'tabIndexStorage'),
+            label: translate(locale, 'xmailMail.tabIndexStorage'),
             content: (
               <div className="space-y-6">
                 {usageView && (
@@ -632,7 +632,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
 
                 <Card>
                   <CardHeader
-                    title={mailText(locale, 'searchIndexCardTitle')}
+                    title={translate(locale, 'xmailMail.searchIndexCardTitle')}
                     actions={
                       <Button
                         variant="primary"
@@ -646,29 +646,29 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                         leadingIcon={<Database className="size-4" />}
                         onClick={() => void handleRebuildIndex()}
                       >
-                        {mailText(locale, 'searchIndexRebuild')}
+                        {translate(locale, 'xmailMail.searchIndexRebuild')}
                       </Button>
                     }
                   />
                   <CardBody>
                     <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] leading-[20px]">
                       <div className="space-y-1">
-                        <dt className="text-muted">{mailText(locale, 'searchIndexStatusLabel')}</dt>
+                        <dt className="text-muted">{translate(locale, 'xmailMail.searchIndexStatusLabel')}</dt>
                         <dd>
                           <StatusBadge
                             tone={searchIndex?.fts === 'configured' ? 'ok' : 'neutral'}
                             label={
                               searchIndex?.fts === 'configured'
-                                ? mailText(locale, 'searchIndexConfigured')
+                                ? translate(locale, 'xmailMail.searchIndexConfigured')
                                 : searchIndex?.fts === 'not_configured'
-                                  ? mailText(locale, 'searchIndexNotConfigured')
+                                  ? translate(locale, 'xmailMail.searchIndexNotConfigured')
                                   : t('common.unavailable')
                             }
                           />
                         </dd>
                       </div>
                       <div className="space-y-1">
-                        <dt className="text-muted">{mailText(locale, 'searchIndexJobLabel')}</dt>
+                        <dt className="text-muted">{translate(locale, 'xmailMail.searchIndexJobLabel')}</dt>
                         <dd className="text-text-2">
                           {searchIndex?.job ? (
                             <span className="inline-flex items-center gap-2">
@@ -680,7 +680,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                               )}
                             </span>
                           ) : (
-                            mailText(locale, 'searchIndexNever')
+                            translate(locale, 'xmailMail.searchIndexNever')
                           )}
                         </dd>
                       </div>
@@ -692,24 +692,24 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
           },
           {
             value: 'schedule',
-            label: mailText(locale, 'tabScheduleQueue'),
+            label: translate(locale, 'xmailMail.tabScheduleQueue'),
             content: (
               <div className="space-y-6">
                 <StatStrip items={stats} />
                 <Card>
                   <CardHeader
-                    title={mailText(locale, 'snoozeCardTitle')}
+                    title={translate(locale, 'xmailMail.snoozeCardTitle')}
                     actions={
                       <StatusBadge
                         tone="neutral"
                         icon={<Clock className="size-3.5" aria-hidden="true" />}
-                        label={mailText(locale, 'snoozeStatusLabel')}
+                        label={translate(locale, 'xmailMail.snoozeStatusLabel')}
                       />
                     }
                   />
                   <CardBody>
                     <p className="mb-4 text-[14px] leading-[22px] text-text-2">
-                      {mailText(locale, 'snoozeBody')}
+                      {translate(locale, 'xmailMail.snoozeBody')}
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -717,35 +717,35 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                         size="sm"
                         onClick={() => void navigate('/mail/inbox?folder=Drafts')}
                       >
-                        {mailText(locale, 'openDrafts')}
+                        {translate(locale, 'xmailMail.openDrafts')}
                       </Button>
                       <Button
                         variant="secondary"
                         size="sm"
                         onClick={() => void navigate('/mail/settings/autoresponder')}
                       >
-                        {mailText(locale, 'openAutoresponder')}
+                        {translate(locale, 'xmailMail.openAutoresponder')}
                       </Button>
                       <Button
                         variant="secondary"
                         size="sm"
                         onClick={() => void navigate('/mail/tools/disk-usage')}
                       >
-                        {mailText(locale, 'openDiskUsage')}
+                        {translate(locale, 'xmailMail.openDiskUsage')}
                       </Button>
                       <Button
                         variant="secondary"
                         size="sm"
                         onClick={() => void navigate('/mail/settings/forwarders')}
                       >
-                        {mailText(locale, 'openForwarders')}
+                        {translate(locale, 'xmailMail.openForwarders')}
                       </Button>
                       <Button
                         variant="secondary"
                         size="sm"
                         onClick={() => void navigate('/mail/settings/spam')}
                       >
-                        {mailText(locale, 'openSpamSettings')}
+                        {translate(locale, 'xmailMail.openSpamSettings')}
                       </Button>
                     </div>
                   </CardBody>
