@@ -108,7 +108,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       {
         id: 'rss',
         label: translate(locale, 'xwhmMonitoring.processes.hostedAccountRss'),
-        value: data ? formatBytes(totalAccountRss, locale) : '—',
+        value: data ? <Bdi>{formatBytes(totalAccountRss, locale)}</Bdi> : '—',
       },
     ]
   }, [data, locale])
@@ -149,7 +149,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       id: 'memory',
       header: translate(locale, 'xwhmMonitoring.common.memory'),
       numeric: true,
-      cell: (row) => <span className="tabular-nums text-[13px]">{formatBytes(row.rssBytes, locale)}</span>,
+      cell: (row) => <span className="tabular-nums text-[13px]"><Bdi>{formatBytes(row.rssBytes, locale)}</Bdi></span>,
       sortValue: (row) => row.rssBytes,
     },
   ], [locale])
@@ -208,7 +208,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       id: 'rss',
       header: 'RSS',
       numeric: true,
-      cell: (row) => <span className="tabular-nums">{formatBytes(row.rssBytes, locale)}</span>,
+      cell: (row) => <span className="tabular-nums"><Bdi>{formatBytes(row.rssBytes, locale)}</Bdi></span>,
       sortValue: (row) => row.rssBytes,
     },
   ], [locale])

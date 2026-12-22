@@ -60,7 +60,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     {
       id: 'cpu',
       label: translate(locale, 'xwhmMonitoring.performanceBenchmark.cpuSha256'),
-      value: latest?.cpuBytesPerSecond ? formatRate(latest.cpuBytesPerSecond, locale) : '—',
+      value: latest?.cpuBytesPerSecond ? <Bdi>{formatRate(latest.cpuBytesPerSecond, locale)}</Bdi> : '—',
       helper: latest ? (
         <span data-ds-ts="true">
           <Bdi>{formatDateTime(latest.finishedAt, locale)}</Bdi>
@@ -70,12 +70,12 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
     {
       id: 'disk-write',
       label: translate(locale, 'xwhmMonitoring.performanceBenchmark.diskWrite64Mib'),
-      value: latest?.diskWriteBytesPerSecond ? formatRate(latest.diskWriteBytesPerSecond, locale) : '—',
+      value: latest?.diskWriteBytesPerSecond ? <Bdi>{formatRate(latest.diskWriteBytesPerSecond, locale)}</Bdi> : '—',
     },
     {
       id: 'disk-read',
       label: translate(locale, 'xwhmMonitoring.performanceBenchmark.diskRead64Mib'),
-      value: latest?.diskReadBytesPerSecond ? formatRate(latest.diskReadBytesPerSecond, locale) : '—',
+      value: latest?.diskReadBytesPerSecond ? <Bdi>{formatRate(latest.diskReadBytesPerSecond, locale)}</Bdi> : '—',
     },
     {
       id: 'network',
@@ -114,7 +114,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {row.cpuBytesPerSecond ? formatRate(row.cpuBytesPerSecond, locale) : '—'}
+          {row.cpuBytesPerSecond ? <Bdi>{formatRate(row.cpuBytesPerSecond, locale)}</Bdi> : '—'}
         </span>
       ),
       sortValue: (row) => row.cpuBytesPerSecond ?? -1,
@@ -126,7 +126,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {row.diskWriteBytesPerSecond ? formatRate(row.diskWriteBytesPerSecond, locale) : '—'}
+          {row.diskWriteBytesPerSecond ? <Bdi>{formatRate(row.diskWriteBytesPerSecond, locale)}</Bdi> : '—'}
         </span>
       ),
       sortValue: (row) => row.diskWriteBytesPerSecond ?? -1,
@@ -137,7 +137,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {row.diskReadBytesPerSecond ? formatRate(row.diskReadBytesPerSecond, locale) : '—'}
+          {row.diskReadBytesPerSecond ? <Bdi>{formatRate(row.diskReadBytesPerSecond, locale)}</Bdi> : '—'}
         </span>
       ),
       sortValue: (row) => row.diskReadBytesPerSecond ?? -1,

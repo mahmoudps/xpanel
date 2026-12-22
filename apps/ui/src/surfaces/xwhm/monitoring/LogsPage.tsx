@@ -397,7 +397,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                         />
                         {dbLogResource.data?.sizeBytes !== null && dbLogResource.data?.sizeBytes !== undefined && (
                           <span className="text-[12px] text-muted tabular-nums">
-                            {formatBytes(dbLogResource.data.sizeBytes, locale)}
+                            <Bdi>{formatBytes(dbLogResource.data.sizeBytes, locale)}</Bdi>
                           </span>
                         )}
                         {dbLogResource.data?.truncated && <CutNotice />}
@@ -424,7 +424,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                         <>
                           <span>{translate(locale, 'xwhmMonitoring.logs.requestsScanned')}: {formatNumber(securityAnalysisResource.data.scan.requests, locale)}</span>
                           <span>{translate(locale, 'xwhmMonitoring.logs.flagged')}: {formatNumber(securityAnalysisResource.data.scan.flagged, locale)}</span>
-                          <span>{translate(locale, 'xwhmMonitoring.common.size')}: {formatBytes(securityAnalysisResource.data.scan.scannedBytes, locale)}</span>
+                          <span>{translate(locale, 'xwhmMonitoring.common.size')}: <Bdi>{formatBytes(securityAnalysisResource.data.scan.scannedBytes, locale)}</Bdi></span>
                         </>
                       )}
                     </div>

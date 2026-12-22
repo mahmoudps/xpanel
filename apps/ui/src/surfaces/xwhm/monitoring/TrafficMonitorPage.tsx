@@ -67,14 +67,14 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
       {
         id: 'rx',
         label: translate(locale, 'xwhmMonitoring.trafficMonitor.inboundThroughput'),
-        value: totalRx !== null ? formatRate(totalRx, locale) : '—',
+        value: totalRx !== null ? <Bdi>{formatRate(totalRx, locale)}</Bdi> : '—',
         helper: report ? translate(locale, 'xwhmMonitoring.trafficMonitor.nInterfaces').replace('{n}', formatNumber(report.interfaces.items.length, locale)) : undefined,
         sparkline: rxSeries,
       },
       {
         id: 'tx',
         label: translate(locale, 'xwhmMonitoring.trafficMonitor.outboundThroughput'),
-        value: totalTx !== null ? formatRate(totalTx, locale) : '—',
+        value: totalTx !== null ? <Bdi>{formatRate(totalTx, locale)}</Bdi> : '—',
         sparkline: txSeries,
       },
       {
@@ -124,7 +124,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums text-text">
-          {row.receivedBps !== null ? formatRate(row.receivedBps, locale) : '—'}
+          {row.receivedBps !== null ? <Bdi>{formatRate(row.receivedBps, locale)}</Bdi> : '—'}
         </span>
       ),
       sortValue: (row) => row.receivedBps ?? -1,
@@ -136,7 +136,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums text-text">
-          {row.sentBps !== null ? formatRate(row.sentBps, locale) : '—'}
+          {row.sentBps !== null ? <Bdi>{formatRate(row.sentBps, locale)}</Bdi> : '—'}
         </span>
       ),
       sortValue: (row) => row.sentBps ?? -1,
@@ -168,7 +168,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
       id: 'sent',
       header: translate(locale, 'xwhmMonitoring.trafficMonitor.sent'),
       numeric: true,
-      cell: (row) => <span className="tabular-nums">{formatBytes(row.sentBytes, locale)}</span>,
+      cell: (row) => <span className="tabular-nums"><Bdi>{formatBytes(row.sentBytes, locale)}</Bdi></span>,
       sortValue: (row) => row.sentBytes,
       mobileRole: 'metric',
     },
@@ -176,7 +176,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
       id: 'received',
       header: translate(locale, 'xwhmMonitoring.trafficMonitor.received'),
       numeric: true,
-      cell: (row) => <span className="tabular-nums">{formatBytes(row.receivedBytes, locale)}</span>,
+      cell: (row) => <span className="tabular-nums"><Bdi>{formatBytes(row.receivedBytes, locale)}</Bdi></span>,
       sortValue: (row) => row.receivedBytes,
     },
     {
@@ -210,7 +210,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
       id: 'sent',
       header: translate(locale, 'xwhmMonitoring.trafficMonitor.sent'),
       numeric: true,
-      cell: (row) => <span className="tabular-nums">{formatBytes(row.sentBytes, locale)}</span>,
+      cell: (row) => <span className="tabular-nums"><Bdi>{formatBytes(row.sentBytes, locale)}</Bdi></span>,
       sortValue: (row) => row.sentBytes,
       mobileRole: 'metric',
     },
