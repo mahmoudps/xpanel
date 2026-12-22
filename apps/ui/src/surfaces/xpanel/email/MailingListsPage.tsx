@@ -778,13 +778,14 @@ export function MailingListsPage(props: WorkspacePageProps) {
 
       {/* Delete List Confirmation */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={tx('Delete mailing list', 'حذف القائمة البريدية')}
-        description={tx('The list, its subscribers and its moderation settings are deleted, and its address stops working. This cannot be undone.', 'تُحذف القائمة ومشتركوها وإعدادات الإشراف، ويتوقف عنوانها عن العمل. لا يمكن التراجع.')}
-        targetLabel={deleteTarget?.address}
+        description={tx('The list, its subscribers and its moderation settings are deleted, and its address stops working.', 'تُحذف القائمة ومشتركوها وإعدادات الإشراف، ويتوقف عنوانها عن العمل.')}
+        targetLabel={deleteTarget?.address ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

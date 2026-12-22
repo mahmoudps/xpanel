@@ -689,6 +689,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={confirmStartOpen}
         onOpenChange={setConfirmStartOpen}
         title={bi(locale, 'Upgrade xPanel?', 'ترقية xPanel؟')}
@@ -704,6 +705,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible
         open={rollbackTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRollbackTarget(null)
@@ -714,7 +716,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
           'The server settings return to this generation and replace the current ones. Services may restart. You can return to the current generation the same way.',
           'تعود إعدادات الخادم إلى هذا الجيل وتحل محل الإعدادات الحالية. قد تُعاد تشغيل الخدمات. يمكنك العودة إلى الجيل الحالي بالطريقة نفسها.',
         )}
-        targetLabel={rollbackTarget ? `#${rollbackTarget.id}` : undefined}
+        targetLabel={rollbackTarget ? `#${rollbackTarget.id}` : ''}
         confirmLabel={bi(locale, 'Rollback', 'تراجع')}
         destructive
         onConfirm={handleRollback}

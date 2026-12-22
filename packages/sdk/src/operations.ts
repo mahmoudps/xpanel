@@ -330,7 +330,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (849). */
+/** Operations of the xWHM server API (850). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -735,6 +735,7 @@ export const serverOperations = {
   "server.host_ddns_records_update": {"method":"PUT","path":"/api/server/host-tools/ddns/{id}","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: host ddns records update"},
   "server.host_ddns_settings_get": {"method":"GET","path":"/api/server/host-tools/ddns-settings","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: host ddns settings get"},
   "server.host_ddns_settings_update": {"method":"PUT","path":"/api/server/host-tools/ddns-settings","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: host ddns settings update"},
+  "server.host_directories_list": {"method":"GET","path":"/api/server/host-tools/directories","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: host directories list"},
   "server.host_frp_client_get": {"method":"GET","path":"/api/server/host-tools/frp-client","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: host frp client get"},
   "server.host_frp_client_log": {"method":"GET","path":"/api/server/host-tools/frp-client/log","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: host frp client log"},
   "server.host_frp_client_update": {"method":"PUT","path":"/api/server/host-tools/frp-client","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: host frp client update"},

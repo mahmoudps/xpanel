@@ -920,11 +920,12 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       )}
 
       <ConfirmDialog
+        reversible
         open={canTrash && change !== null}
         onOpenChange={open => { if (!open) setChange(null) }}
         title={bi(locale, 'Move account to trash', 'نقل الحساب إلى السلة')}
         description={bi(locale, 'Its websites, mail and panel access stop. The data stays in place and you can restore the account from the trash.', 'تتوقف مواقعه وبريده ودخوله إلى اللوحة. تبقى البيانات في مكانها ويمكنك استعادة الحساب من السلة.')}
-        targetLabel={change?.account.username}
+        targetLabel={change?.account.username ?? ''}
         destructive
         confirmLabel={bi(locale, 'Move to trash', 'نقل إلى السلة')}
         onConfirm={async () => {
@@ -940,11 +941,12 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       />
 
       <ConfirmDialog
+        reversible={false}
         open={terminateTarget !== null}
         onOpenChange={(open) => { if (!open) setTerminateTarget(null) }}
         title={bi(locale, 'Terminate account', 'إنهاء الحساب نهائيًا')}
-        description={bi(locale, 'The account, its websites, mailboxes and databases are deleted. This cannot be undone.', 'يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته، ولا يمكن التراجع.')}
-        targetLabel={terminateTarget?.username}
+        description={bi(locale, 'The account, its websites, mailboxes and databases are deleted.', 'يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته.')}
+        targetLabel={terminateTarget?.username ?? ''}
         destructive
         confirmLabel={bi(locale, 'Terminate', 'إنهاء الحساب')}
         onConfirm={async () => {

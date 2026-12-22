@@ -1130,6 +1130,8 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        targetLabel={subject.trim() || mailText(locale, 'noSubject')}
+        reversible={false}
         open={discardOpen}
         onOpenChange={setDiscardOpen}
         title={mailText(locale, 'discardTitle')}

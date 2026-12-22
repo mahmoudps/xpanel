@@ -268,6 +268,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
         )}
       </CardBody>
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(open) => {
           if (!open) setRemoving(null)
@@ -278,7 +279,7 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
           'People who chose it return to the built-in theme. This cannot be undone, but you can install it again.',
           'يعود من اختارها إلى السمة المدمجة. لا يمكن التراجع، لكن يمكنك تثبيتها من جديد.',
         )}
-        targetLabel={removing ? removing.name ?? removing.id : undefined}
+        targetLabel={removing ? removing.name ?? removing.id : ''}
         confirmLabel={bi(locale, 'Remove', 'إزالة')}
         destructive
         onConfirm={remove}

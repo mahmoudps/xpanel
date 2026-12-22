@@ -94,6 +94,8 @@ export function StagedRulesCard({ staged, revision, locked, onChanged }: {
         )}
       </CardBody>
       <ConfirmDialog
+        targetLabel={listed.map(ruleText).join('\n')}
+        reversible
         open={applying}
         onOpenChange={setApplying}
         title={text('Apply the reviewed rules', 'تطبيق القواعد المراجَعة')}

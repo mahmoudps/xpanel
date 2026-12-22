@@ -719,6 +719,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null)
@@ -729,7 +730,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           'Anyone can open this folder without a password, and its users are deleted. This cannot be undone, but you can protect the folder again.',
           'يصبح هذا المجلد متاحًا للجميع دون كلمة مرور، ويُحذف مستخدموه. لا يمكن التراجع، لكن يمكنك حماية المجلد من جديد.',
         )}
-        targetLabel={removeTarget?.path}
+        targetLabel={removeTarget?.path ?? ''}
         confirmLabel={bi(locale, 'Remove protection', 'إزالة الحماية')}
         destructive
         onConfirm={handleConfirmRemove}

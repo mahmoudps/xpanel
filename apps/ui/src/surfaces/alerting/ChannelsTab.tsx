@@ -201,11 +201,12 @@ export function ChannelsTab({ base, scope, view, onChanged }: {
         }}
       />
       <ConfirmDialog
+        reversible={false}
         open={deleting !== null}
         onOpenChange={open => { if (!open) setDeleting(null) }}
         title={t('alerting.channels.deleteTitle')}
         description={t('alerting.channels.deleteBody')}
-        targetLabel={deleting?.name}
+        targetLabel={deleting?.name ?? ''}
         confirmLabel={t('alerting.channels.delete')}
         destructive
         onConfirm={async () => { if (deleting) await remove(deleting); setDeleting(null) }}

@@ -805,13 +805,14 @@ export function DomainsPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={copy.domains.deleteTitle}
         description={copy.domains.deleteDesc}
-        targetLabel={deleteTarget?.name}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteDomain}

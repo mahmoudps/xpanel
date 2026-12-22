@@ -938,6 +938,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
       {/* Delete Calendar Confirm */}
       {deleteCalTarget && (
         <ConfirmDialog
+          reversible={false}
           open={Boolean(deleteCalTarget)}
           onOpenChange={(next) => {
             if (!next) setDeleteCalTarget(null)
@@ -1010,6 +1011,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
       {/* Delete Contact Group Confirm */}
       {deleteGroupTarget && (
         <ConfirmDialog
+          reversible={false}
           open={Boolean(deleteGroupTarget)}
           onOpenChange={(next) => {
             if (!next) setDeleteGroupTarget(null)

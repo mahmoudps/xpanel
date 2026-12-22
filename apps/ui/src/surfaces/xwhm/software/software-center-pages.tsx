@@ -817,13 +817,14 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={confirmRemoveEnv !== null}
         onOpenChange={open => {
           if (!open) setConfirmRemoveEnv(null)
         }}
         title={bi(locale, 'Remove Python environment?', 'إزالة بيئة Python؟')}
-        description={bi(locale, 'The environment folder and its installed packages are deleted from the account. This cannot be undone.', 'يُحذف مجلد البيئة والحزم المثبتة فيه من الحساب. لا يمكن التراجع.')}
-        targetLabel={confirmRemoveEnv ? `${confirmRemoveEnv.account}/${confirmRemoveEnv.name}` : undefined}
+        description={bi(locale, 'The environment folder and its installed packages are deleted from the account.', 'يُحذف مجلد البيئة والحزم المثبتة فيه من الحساب.')}
+        targetLabel={confirmRemoveEnv ? `${confirmRemoveEnv.account}/${confirmRemoveEnv.name}` : ''}
         destructive
         onConfirm={async () => {
           if (!confirmRemoveEnv) return
@@ -1498,6 +1499,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={confirmInstance !== null}
         onOpenChange={open => {
           if (!open) setConfirmInstance(null)
@@ -1510,9 +1512,9 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         description={
           confirmInstance?.action === 'update'
             ? bi(locale, 'The application files are replaced with the new version, and the site may be unavailable meanwhile. A recovery copy is made first. This page has no undo.', 'تُستبدل ملفات التطبيق بالإصدار الجديد، وقد لا يعمل الموقع خلال ذلك. تُنشأ نسخة استرداد أولًا. لا يوجد تراجع من هذه الصفحة.')
-            : bi(locale, 'The application files are deleted and this cannot be undone. Its database moves to the trash, where you can restore it.', 'تُحذف ملفات التطبيق ولا يمكن التراجع. تنتقل قاعدة بياناته إلى السلة ويمكنك استعادتها منها.')
+            : bi(locale, 'The application files are deleted. Its database moves to the trash, where you can restore it.', 'تُحذف ملفات التطبيق. تنتقل قاعدة بياناته إلى السلة ويمكنك استعادتها منها.')
         }
-        targetLabel={confirmInstance ? `${confirmInstance.row.domain} (${confirmInstance.row.appId})` : undefined}
+        targetLabel={confirmInstance ? `${confirmInstance.row.domain} (${confirmInstance.row.appId})` : ''}
         destructive={confirmInstance?.action === 'remove'}
         onConfirm={async () => {
           if (!confirmInstance) return

@@ -979,6 +979,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -988,22 +989,24 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           deleteTarget && (deleteTarget.services.email || deleteTarget.services.webdisk)
             ? bi(
                 locale,
-                'This login can no longer use FTP. Its email and Web Disk keep working and the files stay in place. This cannot be undone.',
-                'لن يتمكن هذا الحساب من استخدام FTP، ويستمر بريده وWeb Disk وتبقى الملفات في مكانها. لا يمكن التراجع.',
+                'This login can no longer use FTP. Its email and Web Disk keep working and the files stay in place.',
+                'لن يتمكن هذا الحساب من استخدام FTP، ويستمر بريده وWeb Disk وتبقى الملفات في مكانها.',
               )
             : bi(
                 locale,
-                'The FTP account is deleted and its login stops working. The files stay in place. This cannot be undone.',
-                'يُحذف حساب FTP ويتوقف الدخول به، وتبقى الملفات في مكانها. لا يمكن التراجع.',
+                'The FTP account is deleted and its login stops working. The files stay in place.',
+                'يُحذف حساب FTP ويتوقف الدخول به، وتبقى الملفات في مكانها.',
               )
         }
-        targetLabel={deleteTarget?.login}
+        targetLabel={deleteTarget?.login ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleConfirmDelete}
       />
 
       <ConfirmDialog
+        targetLabel={disconnectTarget === 'all' ? t('ftpSessions.all') : `PID ${disconnectTarget ?? ''}`}
+        reversible={false}
         open={disconnectTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDisconnectTarget(null)

@@ -521,6 +521,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
         )}
       </Drawer>
       <ConfirmDialog
+        reversible={false}
         open={pending.length > 0}
         onOpenChange={open => { if (!open) setPending([]) }}
         title={reviewLabel + ' (' + pending.length + ')'}

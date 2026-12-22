@@ -660,6 +660,7 @@ export function SshPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(removeKeyTarget)}
         onOpenChange={(open) => {
           if (!open) setRemoveKeyTarget(null)
@@ -669,7 +670,7 @@ export function SshPage(props: WorkspacePageProps) {
           'Whoever uses this key can no longer sign in as root. Keep another working key. This cannot be undone, but you can add the key again.',
           'لن يتمكن من يستخدم هذا المفتاح من الدخول بحساب root. أبقِ مفتاحًا آخر يعمل. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.',
         )}
-        targetLabel={removeKeyTarget?.fingerprint}
+        targetLabel={removeKeyTarget?.fingerprint ?? ''}
         destructive
         confirmLabel={text('Remove', 'إزالة')}
         onConfirm={handleRemoveKey}

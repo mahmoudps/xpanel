@@ -217,7 +217,7 @@ export function TaskList() {
       addLabel={bi(locale, 'Add task', 'إضافة مهمة')}
       emptyTitle={bi(locale, 'No scheduled tasks', 'لا توجد مهام مجدولة')}
       emptyDescription={bi(locale, 'A task runs as root on a schedule, by hand, or after another task.', 'تعمل المهمة بالمستخدم root حسب جدول أو يدويًا أو بعد مهمة أخرى.')}
-      removeDescription={bi(locale, 'The task stops running. Backups it already made stay on the server. This cannot be undone.', 'تتوقف المهمة عن العمل، وتبقى النسخ التي أنشأتها على الخادم. لا يمكن التراجع.')}
+      removeDescription={bi(locale, 'The task stops running. Backups it already made stay on the server.', 'تتوقف المهمة عن العمل، وتبقى النسخ التي أنشأتها على الخادم.')}
     />
   )
 }
@@ -257,7 +257,7 @@ export function ScriptList() {
       addLabel={bi(locale, 'Add script', 'إضافة سكربت')}
       emptyTitle={bi(locale, 'The script library is empty', 'مكتبة السكربتات فارغة')}
       emptyDescription={bi(locale, 'Tasks and webhooks run scripts from this library as root.', 'تشغّل المهام وخطافات الويب سكربتات هذه المكتبة بالمستخدم root.')}
-      removeDescription={bi(locale, 'The script is deleted and this cannot be undone. A script that a task or webhook uses is refused.', 'يُحذف السكربت ولا يمكن التراجع. تُرفض إزالة سكربت تستخدمه مهمة أو خطاف ويب.')}
+      removeDescription={bi(locale, 'The script is deleted. A script that a task or webhook uses is refused.', 'يُحذف السكربت. تُرفض إزالة سكربت تستخدمه مهمة أو خطاف ويب.')}
     />
   )
 }
@@ -330,7 +330,7 @@ export function WebhookList() {
         addLabel={bi(locale, 'Add webhook', 'إضافة خطاف ويب')}
         emptyTitle={bi(locale, 'No webhooks', 'لا توجد خطافات ويب')}
         emptyDescription={bi(locale, 'Another system calls a webhook with its key to run one library script.', 'يستدعي نظام آخر خطاف الويب بمفتاحه ليشغّل سكربتًا واحدًا من المكتبة.')}
-        removeDescription={bi(locale, 'Its address and key stop working at once. This cannot be undone.', 'يتوقف عنوانه ومفتاحه عن العمل فورًا، ولا يمكن التراجع.')}
+        removeDescription={bi(locale, 'Its address and key stop working at once.', 'يتوقف عنوانه ومفتاحه عن العمل فورًا.')}
       />
       <Dialog
         open={issued !== null}

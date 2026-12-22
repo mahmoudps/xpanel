@@ -1125,6 +1125,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={websiteDeleteId !== null}
         onOpenChange={(open) => {
           if (!open) setWebsiteDeleteId(null)
@@ -1132,8 +1133,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete this website snapshot?', 'حذف لقطة الموقع هذه؟')}
         description={bi(
           locale,
-          'The snapshot files and database dumps are deleted from the server. The live site does not change. This cannot be undone.',
-          'تُحذف ملفات اللقطة ونسخ قواعد البيانات من الخادم، ولا يتغير الموقع الحالي. لا يمكن التراجع.',
+          'The snapshot files and database dumps are deleted from the server. The live site does not change.',
+          'تُحذف ملفات اللقطة ونسخ قواعد البيانات من الخادم، ولا يتغير الموقع الحالي.',
         )}
         targetLabel={websiteDeleteId ?? ''}
         confirmLabel={bi(locale, 'Delete snapshot', 'حذف اللقطة')}
@@ -1233,6 +1234,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible
         open={fullRestoreTarget !== null}
         onOpenChange={(open) => {
           if (!open) setFullRestoreTarget(null)

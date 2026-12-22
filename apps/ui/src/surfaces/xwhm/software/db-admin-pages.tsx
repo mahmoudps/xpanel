@@ -781,6 +781,8 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        targetLabel={view?.dropIn.path ?? ''}
+        reversible
         open={confirmMode !== null}
         onOpenChange={open => {
           if (!open) setConfirmMode(null)
@@ -925,7 +927,8 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
   const [confirmAction, setConfirmAction] = useState<{
     readonly title: string
     readonly description: string
-    readonly targetLabel?: string
+    readonly targetLabel: string
+    readonly reversible: boolean
     readonly destructive?: boolean
     readonly onConfirm: () => Promise<void>
   } | null>(null)
@@ -1111,8 +1114,9 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   onClick={() =>
                     setConfirmAction({
                       title: biTpl(locale, 'Delete profile {name}?', 'حذف الملف {name}؟', { name: row.name }),
-                      description: bi(locale, 'The saved address and password are deleted. Databases on that server stay. This cannot be undone.', 'يُحذف العنوان وكلمة المرور المحفوظان، وتبقى قواعد البيانات على ذلك الخادم. لا يمكن التراجع.'),
+                      description: bi(locale, 'The saved address and password are deleted. Databases on that server stay.', 'يُحذف العنوان وكلمة المرور المحفوظان، وتبقى قواعد البيانات على ذلك الخادم.'),
                       targetLabel: row.name,
+                      reversible: false,
                       destructive: true,
                       onConfirm: async () => {
                         await apiDelete<DbProfilesPayload>(
@@ -1299,6 +1303,8 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                           setConfirmAction({
                             title: bi(locale, 'Apply MariaDB settings?', 'تطبيق إعدادات MariaDB؟'),
                             description: bi(locale, 'If the configuration changed, MariaDB restarts and sites lose their database for a moment. You can change the settings back.', 'إذا تغيّرت الإعدادات يُعاد تشغيل MariaDB وتفقد المواقع قاعدة بياناتها للحظات. يمكنك إعادة الإعدادات السابقة.'),
+                            targetLabel: 'MariaDB',
+                            reversible: true,
                             onConfirm: async () => {
                               if (!dbSettings) return
                               await apiPut<DbSettingsPayload>('/api/server/databases/settings', {
@@ -1513,7 +1519,8 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
         }}
         title={confirmAction?.title ?? ''}
         description={confirmAction?.description ?? ''}
-        targetLabel={confirmAction?.targetLabel}
+        targetLabel={confirmAction?.targetLabel ?? ''}
+        reversible={confirmAction?.reversible ?? false}
         destructive={confirmAction?.destructive}
         onConfirm={async () => {
           if (confirmAction) await runChange(confirmAction.onConfirm)

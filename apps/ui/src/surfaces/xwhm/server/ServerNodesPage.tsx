@@ -650,6 +650,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={unlinkTarget !== null}
         onOpenChange={(open) => {
           if (!open) setUnlinkTarget(null)
@@ -660,7 +661,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
           'The two servers stop working together and the token is revoked. The peer is told to remove this server too. This cannot be undone, but you can link them again.',
           'يتوقف عمل الخادمين معًا ويُلغى الرمز، ويُطلب من الخادم الآخر إزالة هذا الخادم أيضًا. لا يمكن التراجع، لكن يمكنك ربطهما من جديد.',
         )}
-        targetLabel={unlinkTarget?.label}
+        targetLabel={unlinkTarget?.label ?? ''}
         confirmLabel={bi(locale, 'Unlink node', 'إلغاء الربط')}
         destructive
         onConfirm={async () => {
@@ -668,6 +669,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         }}
       />
       <ConfirmDialog
+        reversible={false}
         open={forceTarget !== null}
         onOpenChange={(open) => {
           if (!open) setForceTarget(null)
@@ -678,7 +680,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
           'The peer did not answer. It is unlinked here only and its token is revoked, so remove this server on the peer too. This cannot be undone, but you can link them again.',
           'لم يُجب الخادم الآخر. يُلغى ربطه هنا فقط ويُلغى رمزه، لذا أزل هذا الخادم منه أيضًا. لا يمكن التراجع، لكن يمكنك ربطهما من جديد.',
         )}
-        targetLabel={forceTarget?.label}
+        targetLabel={forceTarget?.label ?? ''}
         confirmLabel={bi(locale, 'Unlink here only', 'إلغاء الربط هنا فقط')}
         destructive
         onConfirm={async () => {

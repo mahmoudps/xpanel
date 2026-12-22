@@ -1219,6 +1219,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={confirmDelete !== null}
         onOpenChange={(open) => {
           if (!open) setConfirmDelete(null);
@@ -1237,13 +1238,13 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         description={
           confirmDelete
             ? confirmDelete.op === 'campaigns/remove'
-              ? bi(locale, 'The campaign is deleted. This cannot be undone.', 'تُحذف الحملة، ولا يمكن التراجع.')
+              ? bi(locale, 'The campaign is deleted.', 'تُحذف الحملة.')
               : confirmDelete.op === 'templates/remove'
-                ? bi(locale, 'The template is deleted. This cannot be undone.', 'يُحذف القالب، ولا يمكن التراجع.')
-                : bi(locale, 'The flow stops and is deleted. This cannot be undone.', 'يتوقف المسار ويُحذف، ولا يمكن التراجع.')
+                ? bi(locale, 'The template is deleted.', 'يُحذف القالب.')
+                : bi(locale, 'The flow stops and is deleted.', 'يتوقف المسار ويُحذف.')
             : ''
         }
-        targetLabel={confirmDelete?.label}
+        targetLabel={confirmDelete?.label ?? ''}
         confirmLabel={t('common.delete')}
       />
     </div>

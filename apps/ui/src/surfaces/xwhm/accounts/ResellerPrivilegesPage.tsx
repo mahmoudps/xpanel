@@ -445,11 +445,12 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteListTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteListTarget(null) }}
         title={bi(locale, 'Delete privilege list', 'حذف قائمة الصلاحيات')}
-        description={bi(locale, 'The list is deleted and this cannot be undone. Resellers keep their current privileges.', 'تُحذف القائمة ولا يمكن التراجع. يحتفظ الموزعون بصلاحياتهم الحالية.')}
-        targetLabel={deleteListTarget?.name}
+        description={bi(locale, 'The list is deleted. Resellers keep their current privileges.', 'تُحذف القائمة. يحتفظ الموزعون بصلاحياتهم الحالية.')}
+        targetLabel={deleteListTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

@@ -649,6 +649,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={confirmDelete !== null}
         onOpenChange={open => {
           if (!open) setConfirmDelete(null)
@@ -659,7 +660,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
             ? `${tr(locale, 'Schedule', 'الجدول')}: ${confirmDelete.schedule}. ${tr(locale, 'The job no longer runs. This cannot be undone, but you can add it again.', 'لن تعمل المهمة بعد الآن. لا يمكن التراجع، لكن يمكنك إضافتها من جديد.')}`
             : ''
         }
-        targetLabel={confirmDelete?.command}
+        targetLabel={confirmDelete?.command ?? ''}
         confirmLabel={tr(locale, 'Delete', 'حذف')}
         destructive
         onConfirm={() => handleDelete()}

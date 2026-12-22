@@ -873,6 +873,7 @@ export function FiltersPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -880,10 +881,10 @@ export function FiltersPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete email filter', 'حذف عامل التصفية')}
         description={bi(
           locale,
-          'The filter no longer acts on new mail. Messages it already sorted stay where they are. This cannot be undone.',
-          'لن يعمل عامل التصفية على البريد الجديد، وتبقى الرسائل التي رتّبها في مكانها. لا يمكن التراجع.',
+          'The filter no longer acts on new mail. Messages it already sorted stay where they are.',
+          'لن يعمل عامل التصفية على البريد الجديد، وتبقى الرسائل التي رتّبها في مكانها.',
         )}
-        targetLabel={deleteTarget?.name ?? deleteTarget?.id}
+        targetLabel={deleteTarget?.name ?? deleteTarget?.id ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

@@ -99,7 +99,7 @@ const KILLER = '/api/server/sec/process-killer'
 export function ProcessKiller() {
   const { locale } = useI18n()
   const { pushToast } = useToast()
-  const [reloadView, setReloadView] = useState<(() => Promise<void>) | null>(null)
+  const [pending, setPending] = useState<{ readonly reload: () => Promise<void>; readonly names: readonly string[] } | null>(null)
 
   const run = async () => {
     const result = await apiPost<{ state: string; killed: readonly unknown[] }>(`${KILLER}/run`, {})
@@ -110,7 +110,7 @@ export function ProcessKiller() {
         ? pick(locale, `Stopped ${result.killed.length} processes`, `أُوقفت ${result.killed.length} عمليات`)
         : pick(locale, 'The process list could not be read, so nothing was stopped', 'تعذّرت قراءة قائمة العمليات، فلم يُوقف شيء'),
     })
-    await reloadView?.()
+    await pending?.reload()
   }
 
   return (
@@ -119,8 +119,8 @@ export function ProcessKiller() {
         endpoint={KILLER}
         title={pick(locale, 'Background process killer', 'إيقاف العمليات الخلفية')}
         subtitle={pick(locale, 'Every night the server stops these programs when an account runs them.', 'يوقف الخادم هذه البرامج كل ليلة إذا شغّلها حساب.')}
-        actions={(_view, reload) => (
-          <Button size="sm" variant="danger" leadingIcon={<Skull className="size-4" />} onClick={() => setReloadView(() => reload)}>
+        actions={(view, reload) => (
+          <Button size="sm" variant="danger" leadingIcon={<Skull className="size-4" />} onClick={() => setPending({ reload, names: Array.isArray(view.policy.names) ? view.policy.names.map(String) : [] })}>
             {pick(locale, 'Run now', 'تشغيل الآن')}
           </Button>
         )}
@@ -152,10 +152,12 @@ export function ProcessKiller() {
         ]}
       />
       <ConfirmDialog
-        open={reloadView !== null}
-        onOpenChange={(open) => { if (!open) setReloadView(null) }}
+        targetLabel={pending?.names.join(', ') ?? ''}
+        reversible={false}
+        open={pending !== null}
+        onOpenChange={(open) => { if (!open) setPending(null) }}
         title={pick(locale, 'Stop the listed programs now?', 'إيقاف البرامج المذكورة الآن؟')}
-        description={pick(locale, 'Matching processes of hosting accounts end at once and may lose unsaved work. This cannot be undone.', 'تنتهي العمليات المطابقة لحسابات الاستضافة فورًا وقد تفقد عملًا غير محفوظ. لا يمكن التراجع.')}
+        description={pick(locale, 'Matching processes of hosting accounts end at once and may lose unsaved work.', 'تنتهي العمليات المطابقة لحسابات الاستضافة فورًا وقد تفقد عملًا غير محفوظ.')}
         confirmLabel={pick(locale, 'Stop them', 'إيقافها')}
         destructive
         onConfirm={run}

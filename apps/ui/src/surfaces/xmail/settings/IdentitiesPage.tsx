@@ -362,6 +362,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -369,10 +370,10 @@ export function IdentitiesPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete sender identity', 'حذف هوية الإرسال')}
         description={bi(
           locale,
-          'The sender profile and its signature are deleted. This cannot be undone.',
-          'يُحذف ملف المرسل وتوقيعه، ولا يمكن التراجع.',
+          'The sender profile and its signature are deleted.',
+          'يُحذف ملف المرسل وتوقيعه.',
         )}
-        targetLabel={deleteTarget ? `${deleteTarget.displayName} <${deleteTarget.email}>` : undefined}
+        targetLabel={deleteTarget ? `${deleteTarget.displayName} <${deleteTarget.email}>` : ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

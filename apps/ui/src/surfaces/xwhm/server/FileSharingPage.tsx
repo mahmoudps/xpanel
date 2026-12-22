@@ -449,13 +449,14 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(revokeTarget)}
         onOpenChange={(open) => {
           if (!open) setRevokeTarget(null)
         }}
         title={bi(locale, 'Revoke share link', 'إلغاء رابط المشاركة')}
-        description={bi(locale, 'The link stops working at once for everyone who has it. This cannot be undone.', 'يتوقف الرابط فورًا لكل من يملكه. لا يمكن التراجع.')}
-        targetLabel={revokeTarget?.file}
+        description={bi(locale, 'The link stops working at once for everyone who has it.', 'يتوقف الرابط فورًا لكل من يملكه.')}
+        targetLabel={revokeTarget?.file ?? ''}
         destructive
         confirmLabel={bi(locale, 'Revoke', 'إلغاء')}
         onConfirm={async () => {

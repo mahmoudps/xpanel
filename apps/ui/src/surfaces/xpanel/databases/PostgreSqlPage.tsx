@@ -871,11 +871,12 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Trash Confirm */}
       <ConfirmDialog
+        reversible
         open={trashTarget !== null}
         onOpenChange={(open) => { if (!open) setTrashTarget(null) }}
         title={td('pg.trashTitle')}
         description={trashTarget ? td('pg.trashDesc', { name: trashTarget.name }) : ''}
-        targetLabel={trashTarget?.name}
+        targetLabel={trashTarget?.name ?? ''}
         confirmLabel={td('mariadb.moveToTrash')}
         destructive
         onConfirm={async () => {
@@ -888,11 +889,12 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Purge Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={purgeTarget !== null}
         onOpenChange={(open) => { if (!open) setPurgeTarget(null) }}
         title={td('pg.purgeTitle')}
         description={purgeTarget ? td('pg.purgeDesc', { name: purgeTarget.name }) : ''}
-        targetLabel={purgeTarget?.name}
+        targetLabel={purgeTarget?.name ?? ''}
         confirmLabel={td('mariadb.purge')}
         destructive
         onConfirm={async () => {
@@ -905,11 +907,12 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Delete Role Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={deleteRoleTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteRoleTarget(null) }}
         title={td('pg.deleteRoleTitle')}
         description={deleteRoleTarget ? td('pg.deleteRoleDesc', { name: deleteRoleTarget.name }) : ''}
-        targetLabel={deleteRoleTarget?.name}
+        targetLabel={deleteRoleTarget?.name ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

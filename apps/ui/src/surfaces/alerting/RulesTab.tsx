@@ -222,11 +222,12 @@ export function RulesTab({ base, view, onChanged }: {
         emptyTitle={t('alerting.rules.emptyTitle')}
       />
       <ConfirmDialog
+        reversible
         open={confirmOff !== null}
         onOpenChange={open => { if (!open) setConfirmOff(null) }}
         title={t('alerting.rules.offTitle')}
         description={t('alerting.rules.offBody')}
-        targetLabel={confirmOff?.join(', ')}
+        targetLabel={confirmOff?.join(', ') ?? ''}
         confirmLabel={t('alerting.rules.offConfirm')}
         destructive
         onConfirm={async () => { setConfirmOff(null); await save() }}

@@ -531,11 +531,12 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={bi(locale, 'Delete reseller', 'حذف الموزع')}
-        description={bi(locale, 'The reseller is deleted and can no longer sign in. This cannot be undone. A reseller who owns accounts is refused until they move to another owner.', 'يُحذف الموزع ولن يتمكن من الدخول، ولا يمكن التراجع. يُرفض حذف موزع يملك حسابات حتى تُنقل إلى مالك آخر.')}
-        targetLabel={deleteTarget?.username}
+        description={bi(locale, 'The reseller is deleted and can no longer sign in. A reseller who owns accounts is refused until they move to another owner.', 'يُحذف الموزع ولن يتمكن من الدخول. يُرفض حذف موزع يملك حسابات حتى تُنقل إلى مالك آخر.')}
+        targetLabel={deleteTarget?.username ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

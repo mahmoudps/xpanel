@@ -613,6 +613,7 @@ export function InplaceConfirm({ locale, kind, run, onOpenChange, onConfirm }: {
       }
   return (
     <ConfirmDialog
+      reversible={false}
       open={kind !== null}
       onOpenChange={onOpenChange}
       title={text.title}

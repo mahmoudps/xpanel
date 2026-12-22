@@ -1,8 +1,7 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 import {
   Bdi,
   Button,
-  ConfirmDialog,
   DataTable,
   ErrorState,
   StatusBadge,
@@ -34,30 +33,43 @@ export function DemoModeSection() {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
   const { data, loading, error, reload } = useLiveResource(signal => apiGet<DemoModeView>('/api/server/demo-mode', { signal }))
-  const [turningOn, setTurningOn] = useState<readonly DemoAccount[] | null>(null)
   const demo = useMemo(() => new Set(data?.accountIds ?? []), [data])
 
-  const save = useCallback(async (on: boolean, accounts: readonly DemoAccount[]) => {
-    if (!data) return
-    const next = new Set(data.accountIds ?? [])
+  // Writes the list with these accounts on or off, checked against the revision it was read at.
+  const write = useCallback(async (view: DemoModeView, on: boolean, accounts: readonly DemoAccount[]) => {
+    const next = new Set(view.accountIds ?? [])
     for (const { id } of accounts) {
       if (on) next.add(id)
       else next.delete(id)
     }
-    const listed = new Set(data.accounts.map(account => account.id))
-    await apiPut('/api/server/demo-mode', { accountIds: [...next].filter(id => listed.has(id)), expectedRevision: data.revision })
-    pushToast({ title: bi(locale, 'Demo mode updated', 'تم تحديث الوضع التجريبي'), tone: 'ok' })
-    await reload()
-  }, [data, locale, pushToast, reload])
+    const listed = new Set(view.accounts.map(account => account.id))
+    return apiPut<DemoModeView>('/api/server/demo-mode', { accountIds: [...next].filter(id => listed.has(id)), expectedRevision: view.revision })
+  }, [])
 
-  const turnOff = useCallback(async (accounts: readonly DemoAccount[]) => {
+  // Both directions act at once; the toast's Undo puts the accounts back as they were.
+  const change = useCallback(async (on: boolean, accounts: readonly DemoAccount[]) => {
+    if (!data) return
     try {
-      await save(false, accounts)
+      const saved = await write(data, on, accounts)
+      pushToast({
+        title: bi(locale, 'Demo mode updated', 'تم تحديث الوضع التجريبي'),
+        description: accounts.map(account => account.username).join(', '),
+        tone: 'ok',
+        onUndo: async () => {
+          try {
+            await write(saved, !on, accounts)
+          } finally {
+            await reload()
+          }
+        },
+      })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({ title: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      await reload()
     }
-  }, [locale, pushToast, save])
+  }, [data, locale, pushToast, reload, write])
 
   const columns = useMemo<DataTableColumn<DemoAccount>[]>(() => [
     {
@@ -93,13 +105,13 @@ export function DemoModeSection() {
         const on = !demo.has(row.id)
         const label = on ? bi(locale, 'Turn on', 'تفعيل') : bi(locale, 'Turn off', 'إيقاف')
         return (
-          <Button size="sm" variant="secondary" aria-label={`${label}: ${row.username}`} onClick={() => { if (on) setTurningOn([row]); else void turnOff([row]) }}>
+          <Button size="sm" variant="secondary" aria-label={`${label}: ${row.username}`} onClick={() => void change(on, [row])}>
             {label}
           </Button>
         )
       },
     },
-  ], [locale, t, demo, turnOff])
+  ], [locale, t, demo, change])
 
   if (error && !data) {
     const info = extractErrorMessage(error, locale)
@@ -116,30 +128,19 @@ export function DemoModeSection() {
   }
 
   return (
-    <>
-      <DataTable
-        rows={data?.accounts ?? []}
-        columns={columns}
-        getRowId={row => row.id}
-        getRowLabel={row => row.username}
-        searchMatcher={(row, q) => row.username.toLowerCase().includes(q) || row.primaryDomain.toLowerCase().includes(q)}
-        selectable
-        bulkActions={[
-          { id: 'demo-on', label: bi(locale, 'Turn on demo mode', 'تفعيل الوضع التجريبي'), onAction: accounts => setTurningOn(accounts) },
-          { id: 'demo-off', label: bi(locale, 'Turn off demo mode', 'إيقاف الوضع التجريبي'), onAction: (accounts) => { void turnOff(accounts) } },
-        ]}
-        emptyTitle={bi(locale, 'No accounts', 'لا توجد حسابات')}
-        emptyDescription={bi(locale, 'Create a hosting account first.', 'أنشئ حساب استضافة أولًا.')}
-      />
-      <ConfirmDialog
-        open={turningOn !== null}
-        onOpenChange={(open) => { if (!open) setTurningOn(null) }}
-        title={bi(locale, 'Turn on demo mode', 'تفعيل الوضع التجريبي')}
-        description={bi(locale, 'Users of these accounts can open every page but cannot change anything. Their sites and mail keep working. You can turn it off at any time.', 'يستطيع مستخدمو هذه الحسابات فتح كل الصفحات دون تغيير أي شيء، وتستمر مواقعهم وبريدهم في العمل. يمكنك إيقافه في أي وقت.')}
-        targetLabel={turningOn?.map(account => account.username).join(', ')}
-        confirmLabel={bi(locale, 'Turn on', 'تفعيل')}
-        onConfirm={() => turningOn ? save(true, turningOn) : undefined}
-      />
-    </>
+    <DataTable
+      rows={data?.accounts ?? []}
+      columns={columns}
+      getRowId={row => row.id}
+      getRowLabel={row => row.username}
+      searchMatcher={(row, q) => row.username.toLowerCase().includes(q) || row.primaryDomain.toLowerCase().includes(q)}
+      selectable
+      bulkActions={[
+        { id: 'demo-on', label: bi(locale, 'Turn on demo mode', 'تفعيل الوضع التجريبي'), onAction: accounts => { void change(true, accounts) } },
+        { id: 'demo-off', label: bi(locale, 'Turn off demo mode', 'إيقاف الوضع التجريبي'), onAction: accounts => { void change(false, accounts) } },
+      ]}
+      emptyTitle={bi(locale, 'No accounts', 'لا توجد حسابات')}
+      emptyDescription={bi(locale, 'Create a hosting account first.', 'أنشئ حساب استضافة أولًا.')}
+    />
   )
 }

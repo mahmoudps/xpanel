@@ -220,6 +220,8 @@ export function ConfigCluster() {
       />
 
       <ConfirmDialog
+        targetLabel={pushing ? bi(locale, `Version ${formatNumber(pushing.number, locale)}`, `الإصدار ${formatNumber(pushing.number, locale)}`) : ''}
+        reversible
         open={pushing !== null}
         onOpenChange={(open) => { if (!open) setPushing(null) }}
         title={bi(locale, 'Send settings to members', 'إرسال الإعدادات إلى الأعضاء')}
@@ -238,13 +240,14 @@ export function ConfigCluster() {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={undo !== null}
         onOpenChange={(open) => { if (!open) setUndo(null) }}
         title={bi(locale, 'Undo on this server', 'التراجع على هذا الخادم')}
         description={undo?.overwrite
           ? bi(locale, 'The server goes back to the settings it had before this version. Changes made there since are lost.', 'يعود الخادم إلى الإعدادات التي كانت لديه قبل هذا الإصدار، وتُفقد التغييرات التي جرت هناك بعده.')
           : bi(locale, 'The server goes back to the settings it had before this version. It refuses if they were changed there since.', 'يعود الخادم إلى الإعدادات التي كانت لديه قبل هذا الإصدار، ويرفض ذلك إذا تغيّرت هناك بعده.')}
-        targetLabel={undo ? nodeName(undo.member) : undefined}
+        targetLabel={undo ? nodeName(undo.member) : ''}
         destructive
         confirmLabel={bi(locale, 'Undo', 'تراجع')}
         onConfirm={async () => {

@@ -568,6 +568,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
       {/* Delete Folder ConfirmDialog */}
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -580,7 +581,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
               })
             : mailText(locale, 'deleteFolderConfirmBody')
         }
-        targetLabel={deleteTarget?.folder}
+        targetLabel={deleteTarget?.folder ?? ''}
         confirmLabel={mailText(locale, 'folderDeleteAction')}
         destructive
         onConfirm={handleConfirmDelete}
@@ -588,6 +589,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
       {/* Empty Trash / Junk ConfirmDialog */}
       <ConfirmDialog
+        reversible={false}
         open={emptyTarget !== null}
         onOpenChange={(open) => {
           if (!open) setEmptyTarget(null)
@@ -598,7 +600,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         description={mailText(locale, 'emptyFolderConfirmBody', {
           folder: emptyTarget ? mailFolderLabel(emptyTarget, locale) : '',
         })}
-        targetLabel={emptyTarget ?? undefined}
+        targetLabel={emptyTarget ?? ''}
         confirmLabel={emptyTarget === 'Trash' ? mailText(locale, 'emptyTrash') : mailText(locale, 'emptyJunk')}
         destructive
         onConfirm={handleConfirmEmpty}

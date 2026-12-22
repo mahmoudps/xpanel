@@ -563,6 +563,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={pendingAction !== null}
         onOpenChange={(open) => {
           if (!open) setPendingAction(null);
@@ -580,15 +581,15 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
             ? bi(
                 locale,
                 pendingAction.action === 'delete'
-                  ? 'These messages are deleted and never delivered. This cannot be undone.'
+                  ? 'These messages are deleted and never delivered.'
                   : 'Held messages go out at once and cannot be called back.',
                 pendingAction.action === 'delete'
-                  ? 'تُحذف هذه الرسائل ولن تُسلَّم أبدًا. لا يمكن التراجع.'
+                  ? 'تُحذف هذه الرسائل ولن تُسلَّم أبدًا.'
                   : 'تُرسل الرسائل المعلقة فورًا ولا يمكن استرجاعها.',
               )
             : ''
         }
-        targetLabel={pendingAction?.rows.map((r) => r.queueId).join(', ')}
+        targetLabel={pendingAction?.rows.map((r) => r.queueId).join(', ') ?? ''}
         confirmLabel={pendingAction ? actionLabel(pendingAction.action) : undefined}
       />
     </div>

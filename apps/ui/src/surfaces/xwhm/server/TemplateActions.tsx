@@ -93,6 +93,7 @@ export function TemplateActions({ event, revision, dirty, onReset }: TemplateAct
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={resetting}
         onOpenChange={setResetting}
         title={bi(locale, 'Restore original text', 'استعادة النص الأصلي')}

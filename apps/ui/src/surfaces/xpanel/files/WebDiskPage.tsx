@@ -704,6 +704,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -713,16 +714,16 @@ export function WebDiskPage(props: WorkspacePageProps) {
           deleteTarget?.otherServices.length
             ? bi(
                 locale,
-                'This login can no longer use Web Disk. Its email and FTP keep working and the files stay in place. This cannot be undone.',
-                'لن يتمكن هذا الحساب من استخدام Web Disk، ويستمر بريده وFTP وتبقى الملفات في مكانها. لا يمكن التراجع.',
+                'This login can no longer use Web Disk. Its email and FTP keep working and the files stay in place.',
+                'لن يتمكن هذا الحساب من استخدام Web Disk، ويستمر بريده وFTP وتبقى الملفات في مكانها.',
               )
             : bi(
                 locale,
-                'The Web Disk account is deleted and its login stops working. The files stay in place. This cannot be undone.',
-                'يُحذف حساب Web Disk ويتوقف الدخول به، وتبقى الملفات في مكانها. لا يمكن التراجع.',
+                'The Web Disk account is deleted and its login stops working. The files stay in place.',
+                'يُحذف حساب Web Disk ويتوقف الدخول به، وتبقى الملفات في مكانها.',
               )
         }
-        targetLabel={deleteTarget?.login}
+        targetLabel={deleteTarget?.login ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleConfirmDelete}

@@ -134,6 +134,7 @@ export function AdminGroup() {
         ]}
       />
       <ConfirmDialog
+        reversible
         open={pending !== null}
         onOpenChange={(next) => { if (!next) setPending(null) }}
         title={pending?.action === 'add' ? bi(locale, 'Give this account root access?', 'منح هذا الحساب صلاحيات root؟') : bi(locale, 'Remove root access?', 'إزالة صلاحيات root؟')}

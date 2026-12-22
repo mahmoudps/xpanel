@@ -99,7 +99,8 @@ export function AddonServicesPage(props: WorkspacePageProps) {
   const [confirmAction, setConfirmAction] = useState<{
     readonly title: string
     readonly description: string
-    readonly targetLabel?: string
+    readonly targetLabel: string
+    readonly reversible: boolean
     readonly destructive?: boolean
     readonly onConfirm: () => Promise<void>
   } | null>(null)
@@ -185,6 +186,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
         title: biTpl(locale, '{action} {unit}?', '{action} {unit}؟', { action, unit: row.unit }),
         description: bi(locale, 'Clients of this service lose their connection. You can start it again.', 'يفقد عملاء هذه الخدمة اتصالهم. يمكنك تشغيلها من جديد.'),
         targetLabel: row.unit,
+        reversible: action === 'stop',
         destructive: action === 'stop',
         onConfirm: run,
       })
@@ -417,7 +419,8 @@ export function AddonServicesPage(props: WorkspacePageProps) {
         }}
         title={confirmAction?.title ?? ''}
         description={confirmAction?.description ?? ''}
-        targetLabel={confirmAction?.targetLabel}
+        targetLabel={confirmAction?.targetLabel ?? ''}
+        reversible={confirmAction?.reversible ?? false}
         destructive={confirmAction?.destructive}
         onConfirm={async () => {
           if (!confirmAction) return
@@ -733,6 +736,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={confirmApply !== null}
         onOpenChange={open => {
           if (!open) setConfirmApply(null)
@@ -740,15 +744,15 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
         title={bi(locale, 'Apply system updates?', 'تطبيق تحديثات النظام؟')}
         description={bi(
           locale,
-          'The packages are upgraded and a package may restart its own service. Kernel updates need a server reboot. This cannot be undone.',
-          'تُرقّى الحزم وقد تعيد حزمة تشغيل خدمتها. تحتاج تحديثات النواة إلى إعادة تشغيل الخادم. لا يمكن التراجع.',
+          'The packages are upgraded and a package may restart its own service. Kernel updates need a server reboot.',
+          'تُرقّى الحزم وقد تعيد حزمة تشغيل خدمتها. تحتاج تحديثات النواة إلى إعادة تشغيل الخادم.',
         )}
         targetLabel={
           confirmApply?.mode === 'security'
             ? bi(locale, 'Security updates', 'تحديثات الأمان')
             : confirmApply?.mode === 'all'
               ? bi(locale, 'All updates', 'كل التحديثات')
-              : confirmApply?.packages?.join(', ')
+              : confirmApply?.packages?.join(', ') ?? ''
         }
         confirmLabel={bi(locale, 'Apply updates', 'تطبيق التحديثات')}
         onConfirm={executeUpdateJob}

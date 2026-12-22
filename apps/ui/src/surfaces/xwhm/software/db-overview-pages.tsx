@@ -683,6 +683,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={confirmRepair}
         onOpenChange={setConfirmRepair}
         title={bi(locale, 'Run REPAIR TABLE?', 'تنفيذ REPAIR TABLE؟')}
@@ -963,6 +964,8 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        targetLabel={hostsText.split('\n').map(line => line.trim()).filter(Boolean).join('\n')}
+        reversible={false}
         open={confirmPush}
         onOpenChange={setConfirmPush}
         title={bi(locale, 'Push access hosts to every account?', 'تطبيق مضيفي الوصول على جميع الحسابات؟')}
@@ -1193,6 +1196,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={killTarget !== null}
         onOpenChange={open => {
           if (!open) setKillTarget(null)
@@ -1204,10 +1208,10 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
         }
         description={bi(
           locale,
-          'The program using it gets an error and its unfinished work is lost. This cannot be undone.',
-          'يتلقى البرنامج الذي يستخدمها خطأً ويُفقد عمله غير المكتمل. لا يمكن التراجع.',
+          'The program using it gets an error and its unfinished work is lost.',
+          'يتلقى البرنامج الذي يستخدمها خطأً ويُفقد عمله غير المكتمل.',
         )}
-        targetLabel={killTarget ? `${killTarget.row.id} (${killTarget.row.user})` : undefined}
+        targetLabel={killTarget ? `${killTarget.row.id} (${killTarget.row.user})` : ''}
         destructive
         confirmLabel={
           killTarget?.mode === 'query'

@@ -459,6 +459,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={rotateConfirmOpen}
         onOpenChange={setRotateConfirmOpen}
         title={bi(locale, 'Rotate WHMCS provisioning token', 'تدوير رمز تزويد WHMCS')}
@@ -467,7 +468,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
           'WHMCS cannot reach this server until you enter the new token there. The old token cannot be brought back.',
           'لن يتصل WHMCS بهذا الخادم حتى تُدخل الرمز الجديد فيه. لا يمكن إعادة الرمز القديم.',
         )}
-        targetLabel={data?.token?.hint}
+        targetLabel={data?.token?.hint ?? ''}
         confirmLabel={bi(locale, 'Generate token', 'إنشاء الرمز')}
         destructive
         onConfirm={handleRotateToken}

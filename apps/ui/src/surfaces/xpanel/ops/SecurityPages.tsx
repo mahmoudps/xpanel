@@ -417,11 +417,12 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove certificate', 'إزالة الشهادة')}
-        description={tr(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it. This cannot be undone.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها. لا يمكن التراجع.')}
-        targetLabel={removeTarget?.names.join(', ')}
+        description={tr(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها.')}
+        targetLabel={removeTarget?.names.join(', ') ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {
@@ -1163,11 +1164,12 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Unblock address', 'رفع الحظر')}
         description={tr(locale, 'This address can open your sites again. You can block it again at any time.', 'يمكن لهذا العنوان فتح مواقعك من جديد. يمكنك حظره مرة أخرى في أي وقت.')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={tr(locale, 'Unblock', 'رفع الحظر')}
         destructive
         onConfirm={async () => {
@@ -1629,11 +1631,12 @@ export function LeechProtectionSection() {
       </Dialog>
 
       <ConfirmDialog
+        reversible
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove leech protection', 'إزالة الحماية من مشاركة الحسابات')}
         description={tr(locale, 'Users of this folder are no longer redirected for signing in from many addresses. The folder keeps its password. You can turn the protection on again.', 'لن يُحوَّل مستخدمو هذا المجلد عند الدخول من عناوين كثيرة. يبقى المجلد محميًا بكلمة المرور، ويمكنك تشغيل الحماية من جديد.')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={tr(locale, 'Remove', 'إزالة')}
         destructive
         onConfirm={async () => {
@@ -1838,11 +1841,12 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove SSH key', 'حذف مفتاح SSH')}
         description={tr(locale, 'Whoever uses this key can no longer sign in. This cannot be undone, but you can add the key again.', 'لن يتمكن من يستخدم هذا المفتاح من الدخول. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

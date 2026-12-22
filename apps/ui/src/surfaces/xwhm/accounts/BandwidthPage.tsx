@@ -502,11 +502,12 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={resetTargets !== null}
         onOpenChange={(open) => { if (!open) setResetTargets(null) }}
         title={bi(locale, 'Reset custom bandwidth limits', 'إعادة ضبط حدود النطاق الترددي المخصصة')}
         description={bi(locale, 'The custom limits are deleted and these accounts use the limit of their plan. Sites over that limit stop. The old limits cannot be brought back.', 'تُحذف الحدود المخصصة وتعمل هذه الحسابات بحد خطتها. تتوقف المواقع التي تجاوزت هذا الحد، ولا يمكن إعادة الحدود القديمة.')}
-        targetLabel={resetTargets?.map(r => r.username).join(', ')}
+        targetLabel={resetTargets?.map(r => r.username).join(', ') ?? ''}
         confirmLabel={bi(locale, 'Reset', 'إعادة الضبط')}
         onConfirm={async () => {
           if (!resetTargets) return

@@ -276,6 +276,8 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        targetLabel={data?.packages.map(row => `${row.name} ${row.candidate}`).join('\n') ?? ''}
+        reversible={false}
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={bi(locale, 'Start MariaDB upgrade?', 'بدء ترقية MariaDB؟')}

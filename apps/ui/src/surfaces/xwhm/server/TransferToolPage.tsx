@@ -1470,6 +1470,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     emptyTitle={bi(locale, 'No cPanel imports yet', 'لا توجد عمليات استيراد بعد')}
                   />
                   <ConfirmDialog
+                    reversible={false}
                     open={Boolean(syncReview)}
                     onOpenChange={open => { if (!open) setReviewRevision(null) }}
                     title={bi(locale, 'Review the interrupted sync', 'مراجعة المزامنة المتوقفة')}
@@ -1477,7 +1478,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                       'Retrying from the last successful copy can duplicate messages or overwrite files and databases. Continue only after verifying the sync has stopped and reversing any partial changes, including imported mail. A retry cannot be undone.',
                       'قد تتكرر الرسائل أو تُستبدل الملفات وقواعد البيانات عند إعادة المزامنة من آخر نسخة ناجحة. تأكد من توقف المزامنة وتراجع عن أي تغييرات جزئية، بما فيها الرسائل المستوردة، قبل المتابعة. لا يمكن التراجع عن إعادة المزامنة.',
                     )}
-                    targetLabel={syncReview?.targetUsername || syncReview?.filename}
+                    targetLabel={syncReview?.targetUsername || (syncReview?.filename ?? '')}
                     confirmLabel={bi(locale, 'Retry sync', 'إعادة المزامنة')}
                     destructive
                     onConfirm={() => syncReview && (syncReview.origin === 'account'
@@ -1608,11 +1609,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   )}
 
                   <ConfirmDialog
+                    reversible={false}
                     open={removeSession !== null}
                     onOpenChange={(open) => { if (!open) setRemoveSession(null) }}
                     title={bi(locale, 'Remove transfer session', 'حذف جلسة النقل')}
-                    description={bi(locale, 'The session and its results are deleted. Copied accounts stay on this server. This cannot be undone.', 'تُحذف الجلسة ونتائجها. تبقى الحسابات المنسوخة على هذا الخادم. لا يمكن التراجع.')}
-                    targetLabel={removeSession?.summary.source || removeSession?.session.id}
+                    description={bi(locale, 'The session and its results are deleted. Copied accounts stay on this server.', 'تُحذف الجلسة ونتائجها. تبقى الحسابات المنسوخة على هذا الخادم.')}
+                    targetLabel={removeSession?.summary.source || (removeSession?.session.id ?? '')}
                     confirmLabel={t('common.delete')}
                     destructive
                     onConfirm={async () => {

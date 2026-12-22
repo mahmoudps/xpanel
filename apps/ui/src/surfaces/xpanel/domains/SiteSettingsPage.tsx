@@ -1102,11 +1102,12 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={resetCustomOpen}
         onOpenChange={setResetCustomOpen}
         title={copy.siteSettings.resetDirectives}
         description={copy.siteSettings.resetDirectivesDesc}
-        targetLabel={selectedDomain?.name}
+        targetLabel={selectedDomain?.name ?? ''}
         destructive
         onConfirm={handleResetDirectives}
       />

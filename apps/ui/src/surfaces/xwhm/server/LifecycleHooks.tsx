@@ -288,6 +288,7 @@ export function LifecycleHooks() {
       </Drawer>
 
       <ConfirmDialog
+        reversible
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={bi(locale, 'Remove this hook?', 'إزالة هذا الخطاف؟')}
@@ -302,10 +303,11 @@ export function LifecycleHooks() {
         }}
       />
       <ConfirmDialog
+        reversible={false}
         open={clearing}
         onOpenChange={setClearing}
         title={bi(locale, 'Delete the saved hooks?', 'حذف الخطافات المحفوظة؟')}
-        description={bi(locale, 'The unreadable list is replaced by an empty one. The program files stay on the server. This cannot be undone.', 'تحل قائمة فارغة محل القائمة غير المقروءة. تبقى ملفات البرامج على الخادم. لا يمكن التراجع.')}
+        description={bi(locale, 'The unreadable list is replaced by an empty one. The program files stay on the server.', 'تحل قائمة فارغة محل القائمة غير المقروءة. تبقى ملفات البرامج على الخادم.')}
         targetLabel="hooks.json"
         confirmLabel={t('common.delete')}
         destructive

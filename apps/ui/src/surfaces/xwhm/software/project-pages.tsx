@@ -826,6 +826,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(pendingAppOp)}
         onOpenChange={open => {
           if (!open) setPendingAppOp(null)
@@ -839,7 +840,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
         }
         description={
           pendingAppOp?.op === 'app.remove'
-            ? bi(locale, 'The application stops and its settings are deleted. Its files stay in the account. This cannot be undone.', 'يتوقف التطبيق وتُحذف إعداداته، وتبقى ملفاته في الحساب. لا يمكن التراجع.')
+            ? bi(locale, 'The application stops and its settings are deleted. Its files stay in the account.', 'يتوقف التطبيق وتُحذف إعداداته، وتبقى ملفاته في الحساب.')
             : pendingAppOp?.op === 'app.stop'
               ? bi(locale, 'Its visitors cannot reach it until you start it again.', 'لا يصل إليه الزوار حتى تشغّله من جديد.')
               : bi(locale, 'It is offline for a moment while it restarts.', 'يتوقف للحظات أثناء إعادة التشغيل.')
@@ -851,7 +852,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
               ? bi(locale, 'Stop', 'إيقاف')
               : bi(locale, 'Restart', 'إعادة تشغيل')
         }
-        targetLabel={pendingAppOp?.name}
+        targetLabel={pendingAppOp?.name ?? ''}
         destructive={pendingAppOp?.op === 'app.remove' || pendingAppOp?.op === 'app.stop'}
         onConfirm={async () => {
           if (!pendingAppOp || !activeAccount) return

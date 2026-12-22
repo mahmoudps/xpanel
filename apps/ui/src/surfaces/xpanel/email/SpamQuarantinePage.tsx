@@ -455,13 +455,14 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
 
       {/* Confirm Delete */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={tx('Delete quarantined message', 'حذف الرسالة المحجوزة')}
-        description={tx('The held message is deleted and is never delivered. This cannot be undone.', 'تُحذف الرسالة المحجوزة ولن تُسلَّم أبدًا. لا يمكن التراجع.')}
-        targetLabel={deleteTarget ? `${deleteTarget.from} — ${deleteTarget.subject || '(no subject)'}` : undefined}
+        description={tx('The held message is deleted and is never delivered.', 'تُحذف الرسالة المحجوزة ولن تُسلَّم أبدًا.')}
+        targetLabel={deleteTarget ? `${deleteTarget.from} — ${deleteTarget.subject || '(no subject)'}` : ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

@@ -911,6 +911,7 @@ export function ContainersPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible
         open={Boolean(pendingHostOp)}
         onOpenChange={open => {
           if (!open) setPendingHostOp(null)
@@ -926,7 +927,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             : bi(locale, 'What it serves is offline for a moment while it restarts.', 'يتوقف ما تقدمه للحظات أثناء إعادة التشغيل.')
         }
         confirmLabel={pendingHostOp?.action === 'stop' ? bi(locale, 'Stop', 'إيقاف') : bi(locale, 'Restart', 'إعادة تشغيل')}
-        targetLabel={pendingHostOp?.row.name}
+        targetLabel={pendingHostOp?.row.name ?? ''}
         destructive={pendingHostOp?.action === 'stop'}
         onConfirm={async () => {
           if (pendingHostOp) await runHostAction(pendingHostOp.row, pendingHostOp.action)
@@ -934,6 +935,7 @@ export function ContainersPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(pendingStackOp)}
         onOpenChange={open => {
           if (!open) setPendingStackOp(null)
@@ -947,9 +949,9 @@ export function ContainersPage(props: WorkspacePageProps) {
         }
         description={
           pendingStackOp?.op === 'stack.remove'
-            ? bi(locale, 'Its containers stop and its definition is deleted. This cannot be undone.', 'تتوقف حاوياته ويُحذف تعريفه. لا يمكن التراجع.')
+            ? bi(locale, 'Its containers stop and its definition is deleted.', 'تتوقف حاوياته ويُحذف تعريفه.')
             : pendingStackOp?.op === 'stack.update'
-              ? bi(locale, 'The newest images are downloaded and the stack restarts, so what it serves is offline for a moment. This cannot be undone.', 'تُنزَّل أحدث الصور ويُعاد تشغيل المكدس، فيتوقف ما يقدمه للحظات. لا يمكن التراجع.')
+              ? bi(locale, 'The newest images are downloaded and the stack restarts, so what it serves is offline for a moment.', 'تُنزَّل أحدث الصور ويُعاد تشغيل المكدس، فيتوقف ما يقدمه للحظات.')
               : bi(locale, 'What it serves is offline for a moment while it restarts.', 'يتوقف ما يقدمه للحظات أثناء إعادة التشغيل.')
         }
         confirmLabel={
@@ -959,7 +961,7 @@ export function ContainersPage(props: WorkspacePageProps) {
               ? bi(locale, 'Update', 'تحديث')
               : bi(locale, 'Restart', 'إعادة تشغيل')
         }
-        targetLabel={pendingStackOp?.name}
+        targetLabel={pendingStackOp?.name ?? ''}
         destructive={pendingStackOp?.op === 'stack.remove'}
         onConfirm={handleConfirmStackOp}
       />

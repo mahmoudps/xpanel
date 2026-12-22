@@ -530,16 +530,17 @@ export function EncryptionPage(props: WorkspacePageProps) {
 
       {/* Delete Key Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={tx('Delete OpenPGP key', 'حذف مفتاح OpenPGP')}
         description={tx(
-          'The key is deleted, with its private part if it has one. Without another copy, messages encrypted to it can no longer be read. This cannot be undone.',
-          'يُحذف المفتاح مع جزئه الخاص إن وُجد. إن لم تكن لديك نسخة أخرى فلن يمكن قراءة الرسائل المشفّرة به. لا يمكن التراجع.',
+          'The key is deleted, with its private part if it has one. Without another copy, messages encrypted to it can no longer be read.',
+          'يُحذف المفتاح مع جزئه الخاص إن وُجد. إن لم تكن لديك نسخة أخرى فلن يمكن قراءة الرسائل المشفّرة به.',
         )}
-        targetLabel={deleteTarget?.fingerprint}
+        targetLabel={deleteTarget?.fingerprint ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
