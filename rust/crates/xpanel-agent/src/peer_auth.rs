@@ -102,6 +102,25 @@ pub fn assert_root_owned_agent_path(path: &Path) -> Result<()> {
     }
 }
 
+/// A regular file of root that no one else can change, in folders no one else can change.
+pub fn assert_root_owned_agent_file(path: &Path) -> Result<()> {
+    let refused = || {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!(
+                "{} must be a regular file of root that no one else can change",
+                path.display()
+            ),
+        )
+    };
+    assert_root_owned_agent_path(path.parent().ok_or_else(refused)?)?;
+    let meta = fs::symlink_metadata(path).map_err(|_| refused())?;
+    if !meta.is_file() || meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
+        return Err(refused());
+    }
+    Ok(())
+}
+
 pub fn open_nofollow_readonly(path: &Path) -> Result<File> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true).custom_flags(libc::O_NOFOLLOW);
@@ -481,4 +500,25 @@ pub fn verify_socket_metadata(path: &Path, expected_gid: u32, expected_mode: u32
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_file_is_a_regular_file_only_root_changes() {
+        assert!(assert_root_owned_agent_file(Path::new("/etc/passwd")).is_ok());
+        assert!(assert_root_owned_agent_file(Path::new("/etc")).is_err());
+        assert!(assert_root_owned_agent_file(Path::new("/etc/xpanel-missing.pub")).is_err());
+        let own = tempfile_in_tmp();
+        assert!(assert_root_owned_agent_file(&own).is_err());
+        let _ = fs::remove_file(own);
+    }
+
+    fn tempfile_in_tmp() -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("xpanel-key-{}", uuid::Uuid::new_v4()));
+        fs::write(&path, "key").unwrap();
+        path
+    }
 }

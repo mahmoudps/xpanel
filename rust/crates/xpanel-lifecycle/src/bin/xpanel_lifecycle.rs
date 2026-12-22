@@ -24,7 +24,6 @@ use ed25519_dalek::{Signer, SigningKey};
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{SigHandler, Signal, signal};
-use nix::unistd::{geteuid, getgid};
 use pkcs8::DecodePrivateKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,7 +54,6 @@ pub struct DaemonConfig {
     pub socket_dir: PathBuf,
     pub idle_grace: Duration,
     pub expected_uid: u32,
-    pub expected_gid: u32,
     pub enforce_root_key_trust: bool,
 }
 
@@ -75,7 +73,6 @@ impl Default for DaemonConfig {
             socket_dir,
             idle_grace: Duration::from_millis(idle_ms),
             expected_uid: 0,
-            expected_gid: 0,
             enforce_root_key_trust: true,
         }
     }
@@ -243,6 +240,8 @@ fn build_qualification_json(state: &DaemonState) -> serde_json::Value {
     })
 }
 
+/// Only root speaks to the coordinator. Its group says nothing more: the agent that asks for an
+/// upgrade runs as root with the group `xpanel-agent`.
 fn verify_peer_credentials(stream: &UnixStream, config: &DaemonConfig) -> Result<()> {
     let cred = xpanel_peer_identity::get_socket_peer_cred(stream.as_raw_fd()).map_err(|e| {
         LifecycleError::prerequisite(
@@ -250,7 +249,7 @@ fn verify_peer_credentials(stream: &UnixStream, config: &DaemonConfig) -> Result
             format!("SO_PEERCRED failed: {e}"),
         )
     })?;
-    if cred.uid != config.expected_uid || cred.gid != config.expected_gid || cred.pid <= 0 {
+    if cred.uid != config.expected_uid || cred.pid <= 0 {
         return Err(LifecycleError::prerequisite(
             "LIFECYCLE_PEER_REJECTED",
             format!(
@@ -887,7 +886,6 @@ fn parse_cli_config() -> Result<DaemonConfig> {
         }
         i += 1;
     }
-    let _ = (geteuid(), getgid());
     Ok(cfg)
 }
 
@@ -913,6 +911,7 @@ mod test_dir;
 mod tests {
     use super::*;
     use ed25519_dalek::{Signature, Verifier};
+    use nix::unistd::geteuid;
     use pkcs8::DecodePublicKey;
 
     #[test]
@@ -936,7 +935,6 @@ mod tests {
             socket_dir: socket_dir.clone(),
             idle_grace: Duration::from_millis(250),
             expected_uid: geteuid().as_raw(),
-            expected_gid: getgid().as_raw(),
             enforce_root_key_trust: false,
         };
 
