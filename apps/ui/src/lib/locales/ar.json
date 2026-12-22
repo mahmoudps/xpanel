@@ -179,10 +179,6 @@
     "renderFailedTitle": "تعذّر عرض هذا القسم",
     "renderFailedBody": "توقف بسبب خطأ غير متوقع. بقية اللوحة تعمل كالمعتاد."
   },
-  "statusSummary": {
-    "attention": "يحتاج إلى انتباه",
-    "healthy": "سليم"
-  },
   "table": {
     "jumpToPage": "الانتقال إلى الصفحة",
     "sortColumn": "ترتيب حسب",

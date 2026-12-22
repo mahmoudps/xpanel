@@ -767,24 +767,17 @@ body {
   padding-inline: 0;
 }
 
-/* A number card holds two lines: its badge is no higher than the label's line. */
-.ds-stat {
-  padding: var(--ds-space-16);
+/* One line: the title, what it holds, its action. */
+.ds-card--row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ds-space-8) var(--ds-space-24);
+  padding-block: var(--ds-space-8);
 }
 
-.ds-stat .ds-badge {
-  padding-block: 2px;
-}
-
-/* A page is a stack of bands, and a band is one card or a row of columns. Every card is as tall as its content. In the
-   components layer so a utility still wins. */
+/* Cards side by side, each as tall as its content. In the components layer so a utility still wins. */
 @layer components {
-  .ds-bands {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--ds-space-32);
-  }
-
   .ds-columns {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -795,21 +788,20 @@ body {
   .ds-column {
     display: flex;
     flex-direction: column;
-    gap: var(--ds-space-16);
+    gap: var(--ds-space-24);
   }
 
-  .ds-bands > *,
   .ds-columns > *,
   .ds-column > * {
     min-inline-size: 0;
   }
 
-  .ds-scroll {
-    max-block-size: 640px;
-    overflow-y: auto;
-  }
-
   @container page (min-width: 800px) {
+    .ds-scroll {
+      max-block-size: 640px;
+      overflow-y: auto;
+    }
+
     .ds-columns {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -832,6 +824,24 @@ body {
 
     .ds-columns > :last-child:nth-child(odd) {
       grid-column: 1 / -1;
+    }
+
+    /* Peers: as many equal columns as there are cards, and one line each for their headers, contents and footers. */
+    .ds-columns[data-peers] {
+      grid-template-columns: none;
+      grid-template-rows: repeat(3, auto);
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
+      align-items: stretch;
+      row-gap: 0;
+    }
+
+    .ds-columns[data-peers] > .ds-card {
+      display: grid;
+      grid-column: auto;
+      grid-row: 1 / span 3;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: subgrid;
     }
 
     /* A held card adds only its floor to the band, so its neighbour sets the height; the card inside takes what its
