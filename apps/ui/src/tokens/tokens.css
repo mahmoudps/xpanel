@@ -792,10 +792,26 @@ body {
     min-inline-size: 0;
   }
 
+  /* A list with its search field: the field stays above the part that scrolls. */
+  .ds-scroll-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-12);
+  }
+
   @container page (min-width: 800px) {
     .ds-scroll {
       max-block-size: 640px;
       overflow-y: auto;
+    }
+
+    .ds-columns > :not(:only-child) .ds-scroll {
+      max-block-size: 280px;
+    }
+
+    /* The field and 280px of list, however few items a search leaves: what stands below it does not move. */
+    .ds-scroll-list {
+      min-block-size: 332px;
     }
 
     .ds-columns {
@@ -865,6 +881,15 @@ body {
     .ds-held:not(:only-child) .ds-card__body {
       display: flex;
       flex-direction: column;
+      min-block-size: 0;
+    }
+
+    /* Under its header and its search field the list keeps 280px. */
+    .ds-held:not(:only-child):has(.ds-scroll-list) {
+      min-block-size: 480px;
+    }
+
+    .ds-held:not(:only-child) .ds-scroll-list {
       min-block-size: 0;
     }
 
@@ -938,6 +963,11 @@ body {
   padding-inline: calc(var(--ds-space-32) + var(--ds-space-4));
 }
 
+/* The search field already has a localized, keyboard-accessible clear button. */
+.ds-input--search::-webkit-search-cancel-button {
+  appearance: none;
+}
+
 @media (max-width: 500px) {
   .ds-input:not(.ds-input--auth) {
     min-block-size: var(--ds-touch-min);
@@ -988,11 +1018,6 @@ body {
 
 .ds-table-filters {
   justify-content: flex-start;
-}
-
-/* The search field already has a localized, keyboard-accessible clear button. */
-.ds-table-filters .ds-input--search::-webkit-search-cancel-button {
-  appearance: none;
 }
 
 .ds-table-filters > div > :is(div, select, button),
@@ -1083,6 +1108,48 @@ body {
 @media (min-width: 40.0625rem) {
   .ds-table tbody :is(.ds-btn, .ds-badge, .ds-badge bdi) {
     white-space: nowrap;
+  }
+}
+
+/* The actions of a row. Beside its neighbours each place is a table cell of its own, as narrow as its widest button in
+   any row, so the same action stands under itself and an action a row lacks leaves its place empty. */
+@media (min-width: 40.0625rem) {
+  .ds-row-actions {
+    display: contents;
+  }
+
+  .ds-row-actions > * {
+    display: table-cell;
+    inline-size: 1px;
+    padding-block: var(--ds-row-py);
+    padding-inline-end: var(--ds-space-8);
+    border-block-end: 1px solid var(--line);
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+
+  .ds-row-actions > :empty {
+    padding-inline-end: 0;
+  }
+
+  .ds-row-actions > :first-child {
+    padding-inline-start: var(--ds-space-16);
+  }
+
+  .ds-row-actions > :last-child {
+    padding-inline-end: var(--ds-space-16);
+  }
+
+  tr:last-child > .ds-row-actions > * {
+    border-block-end: none;
+  }
+
+  tr:hover > .ds-row-actions > * {
+    background-color: var(--subtle);
+  }
+
+  tr[data-selected]:hover > .ds-row-actions > * {
+    background-color: transparent;
   }
 }
 
@@ -1179,6 +1246,17 @@ body {
 
   .ds-table tbody td[data-cell="actions"] {
     padding-block-start: var(--ds-space-8);
+  }
+
+  .ds-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ds-space-8);
+  }
+
+  .ds-row-actions > :empty {
+    display: none;
   }
 
   .ds-table-phone {
