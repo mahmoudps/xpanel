@@ -76,22 +76,24 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
       <Columns>
         <Card>
           <CardHeader title={t('alerting.quiet.title')} subtitle={t('alerting.quiet.subtitle')} />
-          {/* A switch brings 12px of its own above and below its words. */}
-          <CardBody className="flex flex-col gap-2">
-            <Switch checked={quietOn} onCheckedChange={setQuietOn} label={t('alerting.quiet.enabled')} />
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label={t('alerting.quiet.start')} hint={t('alerting.quiet.utc')} error={timeError}>
-                {({ id, describedBy, invalid }) => (
-                  <Input id={id} aria-describedby={describedBy} aria-invalid={invalid} technicalLtr inputMode="numeric"
-                    placeholder="22:00" disabled={!quietOn} value={start} onChange={e => setStart(e.target.value)} />
-                )}
-              </Field>
-              <Field label={t('alerting.quiet.end')} hint={t('alerting.quiet.utc')}>
-                {({ id, describedBy }) => (
-                  <Input id={id} aria-describedby={describedBy} technicalLtr inputMode="numeric"
-                    placeholder="07:00" disabled={!quietOn} value={end} onChange={e => setEnd(e.target.value)} />
-                )}
-              </Field>
+          <CardBody className="flex flex-col gap-4">
+            {/* The switch brings 12px of its own above and below its words. */}
+            <div className="flex flex-col gap-2">
+              <Switch checked={quietOn} onCheckedChange={setQuietOn} label={t('alerting.quiet.enabled')} />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field label={t('alerting.quiet.start')} hint={t('alerting.quiet.utc')} error={timeError}>
+                  {({ id, describedBy, invalid }) => (
+                    <Input id={id} aria-describedby={describedBy} aria-invalid={invalid} technicalLtr inputMode="numeric"
+                      placeholder="22:00" disabled={!quietOn} value={start} onChange={e => setStart(e.target.value)} />
+                  )}
+                </Field>
+                <Field label={t('alerting.quiet.end')} hint={t('alerting.quiet.utc')}>
+                  {({ id, describedBy }) => (
+                    <Input id={id} aria-describedby={describedBy} technicalLtr inputMode="numeric"
+                      placeholder="07:00" disabled={!quietOn} value={end} onChange={e => setEnd(e.target.value)} />
+                  )}
+                </Field>
+              </div>
             </div>
             <Switch checked={allowCritical} disabled={!quietOn} onCheckedChange={setAllowCritical}
               label={t('alerting.quiet.allowCritical')} description={t('alerting.quiet.allowCriticalHelp')} />
