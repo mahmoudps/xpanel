@@ -321,7 +321,6 @@
     "spamBox": "Spam Box",
     "autodelete": "Auto-delete",
     "inheritsAccountPolicy": "Inherits account policy",
-    "trainFilter": "Train filter",
     "trainHam": "Train Ham",
     "trainSpam": "Train Spam",
     "greylisting": "Greylisting",

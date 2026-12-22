@@ -308,7 +308,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: r => (
         <span className="tabular-nums whitespace-nowrap text-[13px] text-text-2">
-          <Bdi>{`${formatNumber(r.ttl, locale)} (${formatDuration(r.ttl, locale)})`}</Bdi>
+          {`${formatNumber(r.ttl, locale)} (${formatDuration(r.ttl, locale)})`}
         </span>
       ),
     },

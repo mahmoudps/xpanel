@@ -321,7 +321,6 @@
     "spamBox": "صندوق الرسائل المزعجة",
     "autodelete": "حذف تلقائي",
     "inheritsAccountPolicy": "يرث سياسة الحساب",
-    "trainFilter": "تدريب الفلتر",
     "trainHam": "تدريب (سليم)",
     "trainSpam": "تدريب (مزعج)",
     "greylisting": "القائمة الرمادية",

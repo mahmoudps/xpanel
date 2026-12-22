@@ -481,10 +481,6 @@ function measureSpace() {
 }
 
 const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
-// Pages whose bands are not laid out yet, by the folder of their source. Their dead space is recorded and does not
-// fail the run. A page leaves the list when it passes with every data mode; nothing is added, and the audit is
-// complete when the list is empty.
-const UNCONVERTED = {}
 // Gaps that a page keeps on purpose, each with the largest size it was measured at: a larger one, or another signal on
 // the same page, still fails. The run names every one it meets.
 const KEPT = [
@@ -497,6 +493,7 @@ const KEPT = [
   { route: '/whm/software/composer', signal: 'first-screen', size: 614, reason: 'the site is chosen above the packages it holds' },
   { route: '/whm/software/php', signal: 'outer-gap', size: 216, reason: 'the preview of php.ini holds only the values that were changed' },
   { route: '/mail/folders', signal: 'header-edge', size: 16, reason: 'a folder inside another one stands one step further in' },
+  { route: '/whm?view=overview', signal: 'outer-gap', size: 273, reason: 'the audit log of a new server has only a few records' },
   { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
   { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
   { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
@@ -510,13 +507,7 @@ const sizeOf = {
   'header-edge': ({ edges }) => Math.max(0, ...edges.map(({ start, end }) => Math.min(start, end))),
   'first-screen': (_space, { tableTop }) => tableTop,
 }
-const PAGE_SPACE = ['inner-gap', 'outer-gap', 'orphan-card', 'uneven-peers', 'crowding', 'broken-word', 'nested-scroll']
-const waiting = new Set(Object.values(UNCONVERTED).flatMap(routes => routes.split(/\s+/)))
 const keptGap = (result, failure) => KEPT.find(({ route, signal, size }) => route === result.route && signal === failure && sizeOf[signal](result.space, result) <= size)
-// The standard theme shows the account overview at the address of the home.
-// Until every table declares its `rowActions`, a page whose actions jump from row to row is listed and does not fail.
-const accepted = (result, failure) => failure === 'action-edge' || Boolean(keptGap(result, failure))
-  || PAGE_SPACE.includes(failure) && waiting.has(result.ui === 'standard' && result.route === '/home' ? '/home?view=overview' : result.route)
 function spaceFailures({ inner, outer, orphans, uneven, crowded, edges, jumping, scrolls, broken, content, navigationShort }) {
   return [
     // Peers and tiles take the height of their row: only one that is half empty is a finding.
@@ -751,12 +742,9 @@ try {
     .localeCompare([b.surface, b.ui, b.data, b.lang, b.theme, b.route, b.tab, b.offline, b.width].join('|')))
   writeFileSync(resolve(out, 'measurements.json'), JSON.stringify(results), { mode: 0o600 })
 }
-const failed = results.filter(r => r.failures.some(failure => !accepted(r, failure)))
+const failed = results.filter(r => r.failures.some(failure => !keptGap(r, failure)))
 const kept = new Set(results.flatMap(r => r.failures.map(failure => keptGap(r, failure)).filter(Boolean)))
 for (const { route, signal, size, reason } of kept) console.log('kept:', route, signal, `up to ${size} pixels,`, reason)
-const later = new Set(results.filter(r => r.failures.some(failure => failure !== 'action-edge' && !keptGap(r, failure) && accepted(r, failure))).map(r => r.route))
-const jump = new Set(results.filter(r => r.failures.includes('action-edge')).map(r => `${r.surface} ${r.route}`))
-if (jump.size) console.log('action-edge:', [...jump].join(', '))
-console.log(results.length, 'measurements', failed.length, 'failed', later.size, 'routes with dead space not yet converted')
+console.log(results.length, 'measurements', failed.length, 'failed')
 if (revealing.size) console.log('These replies name this machine; give them neutral data in reply-records.mjs:', [...revealing].join(', '))
 if (!results.length || failed.length || revealing.size) process.exitCode = 1
