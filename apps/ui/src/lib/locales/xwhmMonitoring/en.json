@@ -766,7 +766,6 @@
     "persistentMounts": "Persistent mounts",
     "nTotalMounts": "{n} total mounts",
     "totalCapacity": "Total capacity",
-    "free": "free",
     "totalUsed": "Total used",
     "accountQuotas": "Account quotas",
     "mountPoint": "Mount point",
@@ -777,7 +776,8 @@
     "filesystems": "Filesystems",
     "accountDiskQuotas": "Account disk quotas",
     "accountQuotaReportUnavailable": "Account quota report unavailable",
-    "noQuotaRecordsReportedHome": "No quota records reported on the home filesystem."
+    "noQuotaRecordsReportedHome": "No quota records reported on the home filesystem.",
+    "usedOfUsable": "{used} of {usable} that programs may use"
   },
   "support": {
     "diagnosticsBundleDownloaded": "Diagnostics bundle downloaded",

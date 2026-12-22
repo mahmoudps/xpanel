@@ -766,7 +766,6 @@
     "persistentMounts": "نقاط التحميل الدائمة",
     "nTotalMounts": "{n} نقطة تحميل إجمالًا",
     "totalCapacity": "السعة الإجمالية",
-    "free": "متاح",
     "totalUsed": "المستخدم إجمالًا",
     "accountQuotas": "حصص الحسابات",
     "mountPoint": "نقطة التحميل",
@@ -777,7 +776,8 @@
     "filesystems": "أنظمة الملفات",
     "accountDiskQuotas": "حصص أقراص الحسابات",
     "accountQuotaReportUnavailable": "تقرير حصص الحسابات غير متاح",
-    "noQuotaRecordsReportedHome": "لا توجد سجلات حصص على نظام ملفات المنزل."
+    "noQuotaRecordsReportedHome": "لا توجد سجلات حصص على نظام ملفات المنزل.",
+    "usedOfUsable": "{used} من {usable} متاحة للبرامج"
   },
   "support": {
     "diagnosticsBundleDownloaded": "تم تنزيل حزمة التشخيص",

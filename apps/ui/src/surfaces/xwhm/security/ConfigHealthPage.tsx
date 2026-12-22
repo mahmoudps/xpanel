@@ -252,13 +252,13 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
                       {
                         id: 'generation',
                         label: t('xwhmSecurity.configHealth.activeGeneration'),
-                        value: health.generation ? `#${formatNum(health.generation.id)}` : '—',
+                        value: health.generation ? `#${String(health.generation.id)}` : '—',
                         technical: true,
                       },
                       {
                         id: 'desired',
                         label: t('xwhmSecurity.configHealth.desiredRevision'),
-                        value: health.desired ? `#${formatNum(health.desired.revision)}` : '—',
+                        value: health.desired ? `#${String(health.desired.revision)}` : '—',
                         technical: true,
                       },
                       {

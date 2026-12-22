@@ -507,7 +507,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
       sortValue: row => row.pid,
       align: 'end',
       numeric: true,
-      cell: row => <Bdi className="font-mono text-[12px] text-muted tabular-nums">{formatNumber(row.pid, locale)}</Bdi>,
+      cell: row => <Bdi className="font-mono text-[12px] text-muted tabular-nums">{String(row.pid)}</Bdi>,
     },
     {
       id: 'actions',

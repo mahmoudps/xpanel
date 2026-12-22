@@ -188,7 +188,9 @@
     "previousPage": "Previous page",
     "nextPage": "Next page",
     "sortBy": "Sort by {column}",
-    "scrollRegionLabel": "Data table"
+    "scrollRegionLabel": "Data table",
+    "page": "Page",
+    "ofPages": "of {totalPages}"
   },
   "cron": {
     "fieldCount": "Enter the five schedule fields in order.",

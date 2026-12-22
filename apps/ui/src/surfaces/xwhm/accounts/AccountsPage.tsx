@@ -391,7 +391,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             <Bdi>{row.username}</Bdi>
           </button>
           <div className="text-[12px] leading-[18px] text-muted font-mono">
-            <Bdi>UID {formatNumber(row.uid, locale)}</Bdi>
+            <Bdi>UID {String(row.uid)}</Bdi>
           </div>
         </div>
       ),
