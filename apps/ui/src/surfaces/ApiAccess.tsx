@@ -411,6 +411,8 @@ export function ApiAccessPanel({
       </Dialog>
 
       <ConfirmDialog
+        targetLabel={revoking?.name ?? ''}
+        reversible={false}
         open={revoking !== null}
         onOpenChange={(next) => {
           if (!next) setRevoking(null)

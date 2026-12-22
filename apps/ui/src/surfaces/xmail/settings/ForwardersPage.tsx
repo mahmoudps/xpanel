@@ -302,6 +302,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible
         open={Boolean(removeTarget)}
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null)
@@ -312,7 +313,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
           'New mail is no longer forwarded to this address. You can add the address again.',
           'لن يُعاد توجيه البريد الجديد إلى هذا العنوان. يمكنك إضافة العنوان من جديد.',
         )}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

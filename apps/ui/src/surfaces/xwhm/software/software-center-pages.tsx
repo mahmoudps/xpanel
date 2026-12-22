@@ -8,6 +8,7 @@ import { DataTable, type DataTableColumn } from '../../../components/DataTable.t
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -825,13 +826,14 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={confirmRemoveEnv !== null}
         onOpenChange={open => {
           if (!open) setConfirmRemoveEnv(null)
         }}
         title={bi(locale, 'Remove Python environment?', 'إزالة بيئة Python؟')}
-        description={bi(locale, 'The environment folder and its installed packages are deleted from the account. This cannot be undone.', 'يُحذف مجلد البيئة والحزم المثبتة فيه من الحساب. لا يمكن التراجع.')}
-        targetLabel={confirmRemoveEnv ? `${confirmRemoveEnv.account}/${confirmRemoveEnv.name}` : undefined}
+        description={bi(locale, 'The environment folder and its installed packages are deleted from the account.', 'يُحذف مجلد البيئة والحزم المثبتة فيه من الحساب.')}
+        targetLabel={confirmRemoveEnv ? `${confirmRemoveEnv.account}/${confirmRemoveEnv.name}` : ''}
         destructive
         onConfirm={async () => {
           if (!confirmRemoveEnv) return
@@ -1034,6 +1036,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
 
   const apps = siteView?.host?.catalog.applications ?? []
   const deployDomainId = chosenDomainId || oneClick?.targets[0]?.domainId || ''
+  const deployTarget = oneClick?.targets.find(target => target.domainId === deployDomainId)
   const deployAppId = chosenAppId || apps[0]?.id || ''
   const deployVersion = chosenVersion || (chosenAppId ? '' : (apps[0]?.versions[0] ?? ''))
   const offeredSet = new Set(siteView?.offer.offered ?? [])
@@ -1479,18 +1482,16 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Subdirectory (optional)', 'المجلد الفرعي (اختياري)')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            technicalLtr
-                            placeholder="blog"
-                            value={deployPath}
-                            onChange={e => setDeployPath(e.target.value)}
-                            disabled={busy}
-                          />
-                        )}
-                      </Field>
+                      <FolderPathField
+                        label={bi(locale, 'Subdirectory (optional)', 'المجلد الفرعي (اختياري)')}
+                        value={deployPath}
+                        onChange={setDeployPath}
+                        expect="any"
+                        account={deployTarget?.username ?? ''}
+                        siteRoot={deployTarget?.docRoot}
+                        placeholder="blog"
+                        disabled={busy}
+                      />
                     </div>
                     {oneClick && !oneClick.actions.deploy && (
                       <p role="note" className="text-sm text-muted">
@@ -1519,6 +1520,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={confirmInstance !== null}
         onOpenChange={open => {
           if (!open) setConfirmInstance(null)
@@ -1531,9 +1533,9 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         description={
           confirmInstance?.action === 'update'
             ? bi(locale, 'The application files are replaced with the new version, and the site may be unavailable meanwhile. A recovery copy is made first. This page has no undo.', 'تُستبدل ملفات التطبيق بالإصدار الجديد، وقد لا يعمل الموقع خلال ذلك. تُنشأ نسخة استرداد أولًا. لا يوجد تراجع من هذه الصفحة.')
-            : bi(locale, 'The application files are deleted and this cannot be undone. Its database moves to the trash, where you can restore it.', 'تُحذف ملفات التطبيق ولا يمكن التراجع. تنتقل قاعدة بياناته إلى السلة ويمكنك استعادتها منها.')
+            : bi(locale, 'The application files are deleted. Its database moves to the trash, where you can restore it.', 'تُحذف ملفات التطبيق. تنتقل قاعدة بياناته إلى السلة ويمكنك استعادتها منها.')
         }
-        targetLabel={confirmInstance ? `${confirmInstance.row.domain} (${confirmInstance.row.appId})` : undefined}
+        targetLabel={confirmInstance ? `${confirmInstance.row.domain} (${confirmInstance.row.appId})` : ''}
         destructive={confirmInstance?.action === 'remove'}
         onConfirm={async () => {
           if (!confirmInstance) return

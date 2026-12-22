@@ -372,7 +372,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const handleRestoreFromTrash = async (account: RetainedAccount, revision: number) => {
     setRestoringId(account.id)
     try {
-      await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action: 'restore', expectedRevision: revision })
+      await apiPost(trashPath, { accountId: account.id, action: 'restore', expectedRevision: revision })
       pushToast({ title: bi(locale, 'Account restored', 'استُعيد الحساب'), description: account.username, tone: 'ok' })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -920,18 +920,19 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       )}
 
       <ConfirmDialog
+        reversible
         open={canTrash && change !== null}
         onOpenChange={open => { if (!open) setChange(null) }}
         title={bi(locale, 'Move account to trash', 'نقل الحساب إلى السلة')}
         description={bi(locale, 'Its websites, mail and panel access stop. The data stays in place and you can restore the account from the trash.', 'تتوقف مواقعه وبريده ودخوله إلى اللوحة. تبقى البيانات في مكانها ويمكنك استعادة الحساب من السلة.')}
-        targetLabel={change?.account.username}
+        targetLabel={change?.account.username ?? ''}
         destructive
         confirmLabel={bi(locale, 'Move to trash', 'نقل إلى السلة')}
         onConfirm={async () => {
           if (!change) return
           const { account, revision } = change
           try {
-            await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action: 'trash', expectedRevision: revision })
+            await apiPost(trashPath, { accountId: account.id, action: 'trash', expectedRevision: revision })
             pushToast({ title: bi(locale, 'Account moved to trash', 'نُقل الحساب إلى السلة'), description: account.username, tone: 'ok' })
           } finally {
             await Promise.all([load(), trash.reload()])
@@ -940,16 +941,17 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       />
 
       <ConfirmDialog
+        reversible={false}
         open={terminateTarget !== null}
         onOpenChange={(open) => { if (!open) setTerminateTarget(null) }}
         title={bi(locale, 'Terminate account', 'إنهاء الحساب نهائيًا')}
-        description={bi(locale, 'The account, its websites, mailboxes and databases are deleted. This cannot be undone.', 'يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته، ولا يمكن التراجع.')}
-        targetLabel={terminateTarget?.username}
+        description={bi(locale, 'The account, its websites, mailboxes and databases are deleted.', 'يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته.')}
+        targetLabel={terminateTarget?.username ?? ''}
         destructive
         confirmLabel={bi(locale, 'Terminate', 'إنهاء الحساب')}
         onConfirm={async () => {
           if (!terminateTarget) return
-          await apiDelete(`/api/accounts/${terminateTarget.id}`, { confirmUsername: terminateTarget.username })
+          await apiDelete(`/api/accounts/${terminateTarget.id}`)
           pushToast({
             title: bi(locale, 'Account terminated', 'تم إنهاء الحساب'),
             description: terminateTarget.username,

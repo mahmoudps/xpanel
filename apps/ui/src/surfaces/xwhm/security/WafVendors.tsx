@@ -236,6 +236,7 @@ export function WafVendors() {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={bi(locale, 'Remove this rule set?', 'إزالة مجموعة القواعد هذه؟')}

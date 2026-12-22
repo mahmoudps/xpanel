@@ -139,6 +139,8 @@ export function MailingListsSection() {
         </form>
       </Dialog>
       <ConfirmDialog
+        targetLabel={t('mailingLists.delivery')}
+        reversible={false}
         open={confirmRestart}
         onOpenChange={setConfirmRestart}
         title={bi(locale, 'Restart list delivery', 'إعادة تشغيل تسليم القوائم')}

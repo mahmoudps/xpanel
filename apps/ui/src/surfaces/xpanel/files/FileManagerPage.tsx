@@ -1995,11 +1995,12 @@ export function FileManagerPage(props: WorkspacePageProps) {
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
       <ConfirmDialog
+        reversible={false}
         open={discardChange !== null}
         onOpenChange={open => { if (!open) setDiscardChange(null) }}
         title={t('states.discardEdits')}
-        description={bi(locale, 'Your changes to this file are lost. This cannot be undone.', 'تضيع تعديلاتك على هذا الملف، ولا يمكن التراجع.')}
-        targetLabel={editorEntry?.path}
+        description={bi(locale, 'Your changes to this file are lost.', 'تضيع تعديلاتك على هذا الملف.')}
+        targetLabel={editorEntry?.path ?? ''}
         confirmLabel={t('common.discard')}
         destructive
         onConfirm={() => { if (discardChange) return changeEditor(discardChange, true) }}

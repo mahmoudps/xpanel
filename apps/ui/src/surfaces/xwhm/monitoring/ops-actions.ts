@@ -205,7 +205,7 @@ export function payload(ops: Operations, request: Request, now: number) {
     case 'acknowledge': {
       const { id, action } = request.entry
       return ops.history.some(e => e.id === id && e.action === action && unresolved(e))
-        ? { id, confirm: action } : null
+        ? { id } : null
     }
     case 'cycle':
       return ops.policies.some(p => (p.trigger === 'condition' || (p.trigger === 'scheduled' && p.mode === 'automatic')) &&

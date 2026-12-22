@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  ConfirmDialog,
   DataTable,
   Drawer,
   ErrorState,
@@ -94,6 +95,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
   const setRemoteNs = (value: string) => remoteForm.set('remoteNs', value)
 
   const [forwardDrawer, setForwardDrawer] = useState(false)
+  const [removingForward, setRemovingForward] = useState<DomainForwardRow | null>(null)
   const [fwdDomain, setFwdDomain] = useState('')
   const [fwdUrl, setFwdUrl] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -213,17 +215,14 @@ export default function NetworkingPage(props: WorkspacePageProps) {
           variant="ghost"
           size="sm"
           leadingIcon={<Trash2 className="size-4" />}
-          onClick={() => {
-            void apiDelete(`/api/server/domain-forwards/${encodeURIComponent(row.domain)}`, {
-              expectedRevision: forwards.revision,
-            }).then(() => loadAll())
-          }}
+          aria-label={`${t('common.delete')}: ${row.domain}`}
+          onClick={() => setRemovingForward(row)}
         >
           {t('common.delete')}
         </Button>
       ),
     },
-  ], [locale, t, forwards.revision, loadAll])
+  ], [locale, t])
 
   return (
     <div className="space-y-6">
@@ -381,6 +380,28 @@ export default function NetworkingPage(props: WorkspacePageProps) {
           </Field>
         </div>
       </Drawer>
+
+      <ConfirmDialog
+        open={removingForward !== null}
+        onOpenChange={open => { if (!open) setRemovingForward(null) }}
+        title={t('domainForwards.deleteTitle')}
+        description={t('domainForwards.deleteEffect', { url: removingForward?.url ?? '' })}
+        targetLabel={removingForward?.domain ?? ''}
+        reversible={false}
+        destructive
+        confirmLabel={t('common.delete')}
+        onConfirm={async () => {
+          if (!removingForward) return
+          try {
+            await apiDelete(`/api/server/domain-forwards/${encodeURIComponent(removingForward.domain)}`, {
+              expectedRevision: forwards.revision,
+            })
+            pushToast({ title: t('domainForwards.deleted'), description: removingForward.domain, tone: 'ok' })
+          } finally {
+            await loadAll()
+          }
+        }}
+      />
     </div>
   )
 }

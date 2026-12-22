@@ -739,7 +739,6 @@ pub(crate) async fn revert_cutover(
         serde_json::Map::from_iter([
             ("action".into(), json!("trash")),
             ("accountId".into(), json!(target.id)),
-            ("confirmUsername".into(), json!(target.username)),
             ("expectedRevision".into(), json!(revision)),
         ]),
     )

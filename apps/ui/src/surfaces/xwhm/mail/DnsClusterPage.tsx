@@ -746,11 +746,12 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(removeMember)}
         onOpenChange={(open) => { if (!open) setRemoveMember(null) }}
         title={bi(locale, 'Remove cluster member', 'إزالة عضو الكتلة')}
         description={bi(locale, 'This server no longer sends DNS changes to this member. This cannot be undone, but you can add the member again.', 'لن يرسل هذا الخادم تغييرات DNS إلى هذا العضو. لا يمكن التراجع، لكن يمكنك إضافة العضو من جديد.')}
-        targetLabel={removeMember?.name}
+        targetLabel={removeMember?.name ?? ''}
         destructive
         onConfirm={async () => {
           if (!removeMember || !cluster) return
@@ -763,11 +764,12 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       />
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(revokeInbound)}
         onOpenChange={(open) => { if (!open) setRevokeInbound(null) }}
         title={bi(locale, 'Revoke inbound token', 'إلغاء رمز الوارد')}
         description={bi(locale, 'This server stops accepting DNS changes from this peer. The token cannot be brought back, but you can issue a new one.', 'يتوقف هذا الخادم عن قبول تغييرات DNS من هذا النظير. لا يمكن إعادة الرمز، لكن يمكنك إصدار رمز جديد.')}
-        targetLabel={revokeInbound?.name}
+        targetLabel={revokeInbound?.name ?? ''}
         destructive
         onConfirm={async () => {
           if (!revokeInbound || !cluster) return

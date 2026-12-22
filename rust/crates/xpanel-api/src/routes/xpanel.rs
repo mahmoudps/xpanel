@@ -6444,22 +6444,15 @@ async fn pg_apply(
     Ok(res)
 }
 
-/// Drops a PostgreSQL database or role on the server after checking the typed name; the
-/// caller removes it from the desired state only when this succeeds.
-async fn pg_drop_confirmed(
+/// Drops a PostgreSQL database or role on the server; the caller removes it from the desired state
+/// only when this succeeds.
+async fn pg_drop(
     state: &AppState,
     caller: &CallerContext,
     account: &Account,
     name: &str,
-    body: &Map<String, Value>,
     key: &str,
 ) -> Result<(), ApiError> {
-    if body.get("confirmation").and_then(Value::as_str) != Some(name) {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "this request does not name the item it deletes",
-        ));
-    }
     state
         .forward_agent_json(
             Some(caller),
@@ -6597,7 +6590,7 @@ async fn pg_users_delete(
             "this user owns databases; delete them or give them another owner first",
         ));
     }
-    pg_drop_confirmed(&state, &caller, &account, &user.name, &parsed, "users").await?;
+    pg_drop(&state, &caller, &account, &user.name, "users").await?;
     let res = state
         .store_mutate(
             &caller,
@@ -6711,7 +6704,7 @@ async fn pg_databases_delete(
         .map_err(ApiError::from)?
         .filter(|d| d.account_id == account.id)
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "PostgreSQL database not found"))?;
-    pg_drop_confirmed(&state, &caller, &account, &db.name, &parsed, "databases").await?;
+    pg_drop(&state, &caller, &account, &db.name, "databases").await?;
     let res = state
         .store_mutate(
             &caller,

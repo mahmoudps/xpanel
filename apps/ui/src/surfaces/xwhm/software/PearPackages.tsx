@@ -150,6 +150,7 @@ export function PearPackages() {
       )}
       {log && <PackageLogs id={log} onClose={() => setLog(null)} />}
       <ConfirmDialog
+        reversible
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={bi(locale, 'Remove this PEAR package?', 'إزالة حزمة PEAR هذه؟')}

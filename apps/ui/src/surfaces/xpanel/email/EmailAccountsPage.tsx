@@ -1011,16 +1011,17 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
 
       {/* Delete Confirmation */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={tx('Delete email account', 'حذف حساب البريد')}
         description={tx(
-          'The mailbox and all its messages on this server are deleted, and its owner can no longer sign in. This cannot be undone.',
-          'يُحذف صندوق البريد وجميع رسائله على هذا الخادم، ولن يتمكن صاحبه من الدخول. لا يمكن التراجع.',
+          'The mailbox and all its messages on this server are deleted, and its owner can no longer sign in.',
+          'يُحذف صندوق البريد وجميع رسائله على هذا الخادم، ولن يتمكن صاحبه من الدخول.',
         )}
-        targetLabel={deleteTarget?.login}
+        targetLabel={deleteTarget?.login ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

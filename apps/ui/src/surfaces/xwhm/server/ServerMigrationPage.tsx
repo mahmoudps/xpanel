@@ -99,7 +99,6 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
   const [withdrawFor, setWithdrawFor] = useState<MigrationNode | null>(null)
   const [preview, setPreview] = useState<{ readonly nodeId: string; readonly value: SettingsPreview } | null>(null)
   const [picked, setPicked] = useState<readonly string[]>([])
-  const [rollbackOpen, setRollbackOpen] = useState(false)
 
   const fail = (title: string, err: unknown) => {
     const info = extractErrorInfo(err, locale)
@@ -180,10 +179,22 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
     }
   }
 
-  const rollbackSettings = async (node: MigrationNode, version: number) => {
+  const rollbackSettings = async (node: MigrationNode, last: NonNullable<SettingsPreview['lastApplied']>) => {
     try {
-      await apiDelete(`/api/transfers/server-settings/${node.id}`, { version, overwrite: false })
-      pushToast({ title: bi(locale, 'The previous settings are back', 'عادت الإعدادات السابقة'), tone: 'ok' })
+      await apiDelete(`/api/transfers/server-settings/${node.id}`, { version: last.version, overwrite: false })
+      pushToast({
+        title: bi(locale, 'The previous settings are back', 'عادت الإعدادات السابقة'),
+        tone: 'ok',
+        // Undo takes the same sections again, checked against what the node offers now.
+        onUndo: async () => {
+          try {
+            const fresh = await apiGet<SettingsPreview>(`/api/transfers/server-settings/${node.id}`)
+            await apiPost(`/api/transfers/server-settings/${node.id}`, { sections: last.sections, digest: fresh.digest })
+          } finally {
+            await compareSettings(node)
+          }
+        },
+      })
     } catch (err) {
       fail(bi(locale, 'The settings were not put back', 'لم تُستعد الإعدادات'), err)
     } finally {
@@ -410,7 +421,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
                           <span className="text-sm text-muted">
                             {bi(locale, 'Last taken', 'آخر أخذ')} <Bdi>{formatTimestamp(settings.lastApplied.appliedAt, locale)}</Bdi>
                           </span>
-                          <Button variant="ghost" leadingIcon={<RotateCcw className="size-4" />} disabled={busy} onClick={() => setRollbackOpen(true)}>
+                          <Button variant="ghost" leadingIcon={<RotateCcw className="size-4" />} disabled={busy} onClick={() => { if (settings.lastApplied) void rollbackSettings(chosen, settings.lastApplied) }}>
                             {bi(locale, 'Put the previous settings back', 'إعادة الإعدادات السابقة')}
                           </Button>
                         </>
@@ -419,21 +430,6 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
                   </CardBody>
                 )}
               </Card>
-
-              <ConfirmDialog
-                open={rollbackOpen}
-                onOpenChange={setRollbackOpen}
-                title={bi(locale, 'Put the previous settings back', 'إعادة الإعدادات السابقة')}
-                description={bi(
-                  locale,
-                  'The settings the last take replaced come back exactly, and the taken ones are removed. A file changed here since then is not overwritten. You can take the settings again.',
-                  'تعود الإعدادات التي استبدلها آخر أخذ كما كانت تمامًا، وتُزال الإعدادات المأخوذة. لا يُستبدل ملف تغيّر هنا بعد ذلك. يمكنك أخذ الإعدادات من جديد.',
-                )}
-                confirmLabel={bi(locale, 'Put back', 'إعادة')}
-                onConfirm={async () => {
-                  if (settings?.lastApplied) await rollbackSettings(chosen, settings.lastApplied.version)
-                }}
-              />
             </>
           )}
         </>
@@ -472,6 +468,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={withdrawFor !== null}
         onOpenChange={open => { if (!open) setWithdrawFor(null) }}
         title={bi(locale, 'Withdraw migration access', 'سحب صلاحية الترحيل')}
@@ -480,7 +477,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
           `${withdrawFor?.label ?? ''} can no longer read the accounts or settings here. A copy in progress can no longer read from here. This cannot be undone, but you can give access again.`,
           `لن يستطيع ${withdrawFor?.label ?? ''} قراءة الحسابات أو الإعدادات هنا. ولا يستطيع أي نسخ جارٍ القراءة من هنا. لا يمكن التراجع، لكن يمكنك منح الصلاحية من جديد.`,
         )}
-        targetLabel={withdrawFor?.label}
+        targetLabel={withdrawFor?.label ?? ''}
         confirmLabel={bi(locale, 'Withdraw', 'سحب')}
         destructive
         onConfirm={async () => { if (withdrawFor) await withdraw(withdrawFor) }}

@@ -618,11 +618,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTplTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTplTarget(null) }}
         title={bi(locale, 'Delete template', 'حذف القالب')}
-        description={bi(locale, 'The template is deleted and this cannot be undone. Existing accounts keep their DNS records.', 'يُحذف القالب ولا يمكن التراجع. تحتفظ الحسابات الحالية بسجلات DNS الخاصة بها.')}
-        targetLabel={deleteTplTarget?.name}
+        description={bi(locale, 'The template is deleted. Existing accounts keep their DNS records.', 'يُحذف القالب. تحتفظ الحسابات الحالية بسجلات DNS الخاصة بها.')}
+        targetLabel={deleteTplTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -636,11 +637,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       />
 
       <ConfirmDialog
+        reversible={false}
         open={deleteSkelTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteSkelTarget(null) }}
         title={bi(locale, 'Remove skeleton file', 'إزالة ملف القالب الأولي')}
-        description={bi(locale, 'New accounts no longer get this file. Existing accounts keep their copy. This cannot be undone.', 'لن تحصل الحسابات الجديدة على هذا الملف، وتحتفظ الحسابات الحالية بنسختها. لا يمكن التراجع.')}
-        targetLabel={deleteSkelTarget?.path}
+        description={bi(locale, 'New accounts no longer get this file. Existing accounts keep their copy.', 'لن تحصل الحسابات الجديدة على هذا الملف، وتحتفظ الحسابات الحالية بنسختها.')}
+        targetLabel={deleteSkelTarget?.path ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

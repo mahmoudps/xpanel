@@ -30,6 +30,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -666,6 +667,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={confirmDelete !== null}
         onOpenChange={open => {
           if (!open) setConfirmDelete(null)
@@ -676,7 +678,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
             ? `${tr(locale, 'Schedule', 'الجدول')}: ${confirmDelete.schedule}. ${tr(locale, 'The job no longer runs. This cannot be undone, but you can add it again.', 'لن تعمل المهمة بعد الآن. لا يمكن التراجع، لكن يمكنك إضافتها من جديد.')}`
             : ''
         }
-        targetLabel={confirmDelete?.command}
+        targetLabel={confirmDelete?.command ?? ''}
         confirmLabel={tr(locale, 'Delete', 'حذف')}
         destructive
         onConfirm={() => handleDelete()}
@@ -1355,19 +1357,16 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={tr(locale, 'Document path', 'مسار الصفحة')} required>
-                {fieldProps => (
-                  <Input
-                    id={fieldProps.id}
-                    aria-describedby={fieldProps.describedBy}
-                    technicalLtr
-                    required
-                    value={newPath}
-                    onChange={e => setNewPath(e.target.value)}
-                    placeholder="/404.html"
-                  />
-                )}
-              </Field>
+              <FolderPathField
+                label={tr(locale, 'Document path', 'مسار الصفحة')}
+                value={newPath}
+                onChange={setNewPath}
+                expect="file"
+                siteRoot={domains.find(d => d.id === selectedDomainId)?.docRoot}
+                rooted
+                placeholder="/404.html"
+                required
+              />
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
                 <Button type="submit" variant="primary" loading={saving} disabled={!data?.capabilities.canSave || !newPath.trim()}>

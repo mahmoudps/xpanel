@@ -892,13 +892,14 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
 
       {/* Delete Calendar Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteCal)}
         onOpenChange={(open) => {
           if (!open) setDeleteCal(null)
         }}
         title={tx('Delete calendar', 'حذف التقويم')}
-        description={tx('The calendar and its events are deleted from the server and from every synced device. This cannot be undone.', 'يُحذف التقويم وأحداثه من الخادم ومن كل جهاز متزامن، ولا يمكن التراجع.')}
-        targetLabel={deleteCal?.name}
+        description={tx('The calendar and its events are deleted from the server and from every synced device.', 'يُحذف التقويم وأحداثه من الخادم ومن كل جهاز متزامن.')}
+        targetLabel={deleteCal?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

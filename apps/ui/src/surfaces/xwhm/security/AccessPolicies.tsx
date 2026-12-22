@@ -134,6 +134,7 @@ export function AdminGroup() {
         ]}
       />
       <ConfirmDialog
+        reversible
         open={pending !== null}
         onOpenChange={(next) => { if (!next) setPending(null) }}
         title={pending?.action === 'add' ? bi(locale, 'Give this account root access?', 'منح هذا الحساب صلاحيات root؟') : bi(locale, 'Remove root access?', 'إزالة صلاحيات root؟')}
@@ -145,7 +146,7 @@ export function AdminGroup() {
         destructive
         onConfirm={async () => {
           if (!pending) return
-          await apiPost(GROUP, { ...pending, confirmUsername: pending.username })
+          await apiPost(GROUP, pending)
           setPicked('')
           pushToast({ tone: 'ok', title: bi(locale, 'The administrator group changed', 'تغيّرت مجموعة المديرين'), description: pending.username })
           await reload()

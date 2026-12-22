@@ -988,19 +988,21 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={bi(locale, 'Remove domain', 'حذف النطاق')}
-        description={bi(locale, 'The site stops working and the domain settings are deleted. The files stay on disk. This cannot be undone.', 'يتوقف الموقع وتُحذف إعدادات النطاق، وتبقى الملفات على القرص. لا يمكن التراجع.')}
-        targetLabel={deleteTarget?.name}
+        description={bi(locale, 'The site stops working and the domain settings are deleted. The files stay on disk.', 'يتوقف الموقع وتُحذف إعدادات النطاق، وتبقى الملفات على القرص.')}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteDomain}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(bulkDeleteRows)}
         onOpenChange={(open) => {
           if (!open) setBulkDeleteRows(null)
@@ -1008,10 +1010,10 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         title={bi(locale, 'Delete selected domains', 'حذف النطاقات المحددة')}
         description={bi(
           locale,
-          `${formatNumber(bulkDeleteRows?.length ?? 0, locale)} domain(s) stop working and their settings are deleted. The files stay on disk. A domain that others depend on is refused. This cannot be undone.`,
-          `تتوقف النطاقات المحددة (${formatNumber(bulkDeleteRows?.length ?? 0, locale)}) وتُحذف إعداداتها، وتبقى الملفات على القرص. يُرفض حذف نطاق تعتمد عليه نطاقات أخرى. لا يمكن التراجع.`,
+          `${formatNumber(bulkDeleteRows?.length ?? 0, locale)} domain(s) stop working and their settings are deleted. The files stay on disk. A domain that others depend on is refused.`,
+          `تتوقف النطاقات المحددة (${formatNumber(bulkDeleteRows?.length ?? 0, locale)}) وتُحذف إعداداتها، وتبقى الملفات على القرص. يُرفض حذف نطاق تعتمد عليه نطاقات أخرى.`,
         )}
-        targetLabel={bulkDeleteRows?.map(r => r.name).join(', ')}
+        targetLabel={bulkDeleteRows?.map(r => r.name).join(', ') ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

@@ -224,6 +224,8 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
         emptyDescription={t('phpAssign.emptyBody')}
       />
       <ConfirmDialog
+        targetLabel={confirm?.names.join(', ') ?? ''}
+        reversible
         open={confirm !== null}
         onOpenChange={open => {
           if (!open) setConfirm(null)

@@ -1167,24 +1167,26 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={bi(locale, 'Delete DNS zone', 'حذف منطقة DNS')}
-        description={bi(locale, 'All DNS records of this zone are deleted, and its site and mail stop being found. This cannot be undone.', 'تُحذف جميع سجلات DNS لهذه المنطقة، ويتعذر الوصول إلى موقعها وبريدها. لا يمكن التراجع.')}
-        targetLabel={deleteTarget?.name}
+        description={bi(locale, 'All DNS records of this zone are deleted, and its site and mail stop being found.', 'تُحذف جميع سجلات DNS لهذه المنطقة، ويتعذر الوصول إلى موقعها وبريدها.')}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteZone}
       />
 
       <ConfirmDialog
+        reversible
         open={dnssecDisableOpen}
         onOpenChange={setDnssecDisableOpen}
         title={bi(locale, 'Disable DNSSEC', 'تعطيل DNSSEC')}
         description={bi(locale, 'The zone is no longer signed. If the registrar still has its DS record, the domain stops being found, so remove that record there first. You can turn DNSSEC on again.', 'لن تكون المنطقة موقّعة. إن بقي سجل DS لدى مسجّل النطاق فسيتعذر الوصول إلى النطاق، لذا احذفه هناك أولًا. يمكنك تفعيل DNSSEC من جديد.')}
-        targetLabel={selectedZone?.name}
+        targetLabel={selectedZone?.name ?? ''}
         destructive
         confirmLabel={bi(locale, 'Disable DNSSEC', 'تعطيل DNSSEC')}
         onConfirm={async () => {

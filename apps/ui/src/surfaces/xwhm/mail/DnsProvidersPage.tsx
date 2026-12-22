@@ -630,13 +630,14 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(removeAccount)}
         onOpenChange={(open) => {
           if (!open) setRemoveAccount(null)
         }}
         title={bi(locale, 'Remove provider account', 'إزالة حساب المزود')}
-        description={bi(locale, 'The account and its saved token are deleted and all its domains are unlinked. Records at the provider stay. This cannot be undone.', 'يُحذف الحساب ورمزه المحفوظ ويُفك ارتباط جميع نطاقاته، وتبقى السجلات لدى المزود. لا يمكن التراجع.')}
-        targetLabel={removeAccount?.label}
+        description={bi(locale, 'The account and its saved token are deleted and all its domains are unlinked. Records at the provider stay.', 'يُحذف الحساب ورمزه المحفوظ ويُفك ارتباط جميع نطاقاته، وتبقى السجلات لدى المزود.')}
+        targetLabel={removeAccount?.label ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -651,13 +652,14 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       />
 
       <ConfirmDialog
+        reversible
         open={Boolean(unlinkDomain)}
         onOpenChange={(open) => {
           if (!open) setUnlinkDomain(null)
         }}
         title={bi(locale, 'Unlink domain', 'فك ربط النطاق')}
         description={bi(locale, 'The panel no longer updates this domain at Cloudflare. Its records there stay, and you can link it again.', 'لن تُحدّث اللوحة هذا النطاق لدى Cloudflare. تبقى سجلاته هناك ويمكنك ربطه من جديد.')}
-        targetLabel={unlinkDomain?.domain}
+        targetLabel={unlinkDomain?.domain ?? ''}
         destructive
         confirmLabel={bi(locale, 'Unlink', 'فك الربط')}
         onConfirm={async () => {

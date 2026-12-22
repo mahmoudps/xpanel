@@ -88,7 +88,7 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
     try {
       const next = change === 'terminate'
         ? await apiDelete<BulkResult>('/api/accounts/bulk-actions', {
-            accounts: accounts.map(({ id, username }) => ({ id, confirmUsername: username })),
+            accounts: accounts.map(({ id }) => ({ id })),
           })
         : await apiPost<BulkResult>(`/api/accounts/bulk-actions/${change}`, bulkRequest(change, accounts, value))
       setResult(next)

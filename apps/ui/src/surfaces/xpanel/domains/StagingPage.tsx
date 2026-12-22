@@ -435,13 +435,14 @@ export function StagingPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(discardTarget)}
         onOpenChange={(open) => {
           if (!open) setDiscardTarget(null)
         }}
         title={copy.staging.discardTitle}
         description={copy.staging.discardDesc}
-        targetLabel={discardTarget?.domain}
+        targetLabel={discardTarget?.domain ?? ''}
         destructive
         confirmLabel={copy.staging.discard}
         onConfirm={handleDiscard}

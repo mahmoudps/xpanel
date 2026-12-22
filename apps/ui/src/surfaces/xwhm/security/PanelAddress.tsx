@@ -118,6 +118,7 @@ export function PanelAddress({ host, onChanged }: { readonly host: PanelBindingV
         </CardFooter>
       </Card>
       <ConfirmDialog
+        reversible
         open={confirming}
         onOpenChange={setConfirming}
         title={text('Move the panel address', 'نقل عنوان اللوحة')}

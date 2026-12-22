@@ -323,6 +323,7 @@ export function TrashPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={purgeTarget !== null}
         onOpenChange={(open) => {
           if (!open) setPurgeTarget(null)
@@ -331,15 +332,16 @@ export function TrashPage(props: WorkspacePageProps) {
         description={bi(
           locale,
           'This action permanently deletes the selected item(s) from Trash and cannot be undone.',
-          'يحذف هذا الإجراء العناصر المحددة نهائياً من السلة ولا يمكن التراجع عنه.',
+          'يحذف هذا الإجراء العناصر المحددة نهائياً من السلة.',
         )}
-        targetLabel={purgeTarget?.map(item => item.originalPath).join(', ')}
+        targetLabel={purgeTarget?.map(item => item.originalPath).join(', ') ?? ''}
         confirmLabel={bi(locale, 'Delete permanently', 'حذف نهائي')}
         destructive
         onConfirm={handleConfirmPurge}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={overwriteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setOverwriteTarget(null)
@@ -347,10 +349,10 @@ export function TrashPage(props: WorkspacePageProps) {
         title={bi(locale, 'Replace the current files?', 'استبدال الملفات الحالية؟')}
         description={bi(
           locale,
-          'A file that is now at the original place is replaced by the one from the trash. This cannot be undone.',
-          'يحل الملف المستعاد من السلة محل أي ملف موجود الآن في المكان الأصلي، ولا يمكن التراجع.',
+          'A file that is now at the original place is replaced by the one from the trash.',
+          'يحل الملف المستعاد من السلة محل أي ملف موجود الآن في المكان الأصلي.',
         )}
-        targetLabel={overwriteTarget?.map(item => item.originalPath).join(', ')}
+        targetLabel={overwriteTarget?.map(item => item.originalPath).join(', ') ?? ''}
         confirmLabel={bi(locale, 'Restore and replace', 'استعادة مع الاستبدال')}
         destructive
         onConfirm={() => handleRestore(overwriteTarget ?? [], true)}
@@ -364,8 +366,8 @@ export function TrashPage(props: WorkspacePageProps) {
         title={bi(locale, 'Empty Trash', 'إفراغ سلة المحذوفات')}
         description={bi(
           locale,
-          'Permanently remove trashed files. This action cannot be undone.',
-          'إزالة الملفات المحذوفة نهائياً. لا يمكن التراجع عن هذا الإجراء.',
+          'Permanently remove trashed files.',
+          'إزالة الملفات المحذوفة نهائياً.',
         )}
         footer={
           <>

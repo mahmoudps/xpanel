@@ -1466,6 +1466,9 @@
                     "domains": {
                       "items": {
                         "properties": {
+                          "docRoot": {
+                            "type": "string"
+                          },
                           "id": {
                             "type": "string"
                           },
@@ -4799,15 +4802,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  }
-                },
-                "type": "object",
-                "x-xpanel-always-sent": [
-                  "confirmation"
-                ]
+                "type": "object"
               }
             }
           },
@@ -4874,16 +4869,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedTrashedAt": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedTrashedAt"
                 ]
               }
@@ -4951,9 +4942,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedTrashedAt": {
                     "type": [
                       "string",
@@ -4963,7 +4951,6 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedTrashedAt"
                 ]
               }
@@ -5098,15 +5085,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  }
-                },
-                "type": "object",
-                "x-xpanel-always-sent": [
-                  "confirmation"
-                ]
+                "type": "object"
               }
             }
           },
@@ -21791,16 +21770,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmUsername": {
-                    "type": "string"
-                  },
                   "expectedRevision": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmUsername",
                   "expectedRevision"
                 ]
               }
@@ -28804,16 +28779,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedTrashedAt": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedTrashedAt"
                 ]
               }
@@ -28881,9 +28852,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedTrashedAt": {
                     "type": [
                       "string",
@@ -28893,7 +28861,6 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedTrashedAt"
                 ]
               }

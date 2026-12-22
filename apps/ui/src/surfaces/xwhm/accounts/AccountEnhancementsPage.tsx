@@ -787,11 +787,12 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteDefTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteDefTarget(null) }}
         title={bi(locale, 'Delete enhancement', 'حذف الترقية')}
-        description={bi(locale, 'The enhancement, its assignments and its reseller limits are deleted, and accounts lose what it gave them. This cannot be undone.', 'تُحذف الترقية وجميع تعييناتها وحدود الموزعين المرتبطة بها، وتفقد الحسابات ما كانت تمنحه. لا يمكن التراجع.')}
-        targetLabel={deleteDefTarget?.label}
+        description={bi(locale, 'The enhancement, its assignments and its reseller limits are deleted, and accounts lose what it gave them.', 'تُحذف الترقية وجميع تعييناتها وحدود الموزعين المرتبطة بها، وتفقد الحسابات ما كانت تمنحه.')}
+        targetLabel={deleteDefTarget?.label ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

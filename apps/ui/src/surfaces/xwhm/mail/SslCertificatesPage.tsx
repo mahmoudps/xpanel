@@ -765,13 +765,14 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteCert)}
         onOpenChange={(open) => {
           if (!open) setDeleteCert(null)
         }}
         title={bi(locale, 'Remove stored certificate', 'حذف الشهادة المحفوظة')}
-        description={bi(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it. This cannot be undone.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها. لا يمكن التراجع.')}
-        targetLabel={deleteCert?.names[0] ?? deleteCert?.id}
+        description={bi(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها.')}
+        targetLabel={deleteCert?.names[0] ?? deleteCert?.id ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteCert}

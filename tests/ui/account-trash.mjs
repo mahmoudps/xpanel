@@ -59,8 +59,7 @@ async function check(browser, language, theme, width) {
       }
       if (url.origin === origin && request.method() === 'POST' && path === trash) {
         assert.deepEqual(request.postDataJSON(), {
-          action: held ? 'restore' : 'trash', accountId: account.id, confirmUsername: account.username,
-          expectedRevision: revision,
+          action: held ? 'restore' : 'trash', accountId: account.id, expectedRevision: revision,
         })
         revision++
         held = !held

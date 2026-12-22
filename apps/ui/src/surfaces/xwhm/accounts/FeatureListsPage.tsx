@@ -400,11 +400,12 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={bi(locale, 'Delete feature list', 'حذف قائمة المزايا')}
-        description={bi(locale, 'The list is deleted and this cannot be undone. A list used by a plan is refused until the plan uses another one.', 'تُحذف القائمة ولا يمكن التراجع. يُرفض حذف قائمة تستخدمها خطة حتى تُسند إلى الخطة قائمة أخرى.')}
-        targetLabel={deleteTarget?.name}
+        description={bi(locale, 'The list is deleted. A list used by a plan is refused until the plan uses another one.', 'تُحذف القائمة. يُرفض حذف قائمة تستخدمها خطة حتى تُسند إلى الخطة قائمة أخرى.')}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

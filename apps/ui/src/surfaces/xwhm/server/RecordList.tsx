@@ -258,6 +258,7 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={bi(locale, 'Remove this entry?', 'إزالة هذا المدخل؟')}

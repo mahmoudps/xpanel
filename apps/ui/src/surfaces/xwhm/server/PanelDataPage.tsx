@@ -463,6 +463,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={restoreTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRestoreTarget(null)
@@ -471,19 +472,20 @@ export default function PanelDataPage(props: WorkspacePageProps) {
         description={bi(
           locale,
           overwriteRestore
-            ? 'The saved panel data replaces the current data. This cannot be undone.'
-            : 'Saved files that are missing now come back. Files that exist stay as they are. This cannot be undone.',
+            ? 'The saved panel data replaces the current data.'
+            : 'Saved files that are missing now come back. Files that exist stay as they are.',
           overwriteRestore
-            ? 'تحل بيانات اللوحة المحفوظة محل البيانات الحالية، ولا يمكن التراجع.'
-            : 'تعود الملفات المحفوظة غير الموجودة الآن، وتبقى الملفات الموجودة كما هي. لا يمكن التراجع.',
+            ? 'تحل بيانات اللوحة المحفوظة محل البيانات الحالية.'
+            : 'تعود الملفات المحفوظة غير الموجودة الآن، وتبقى الملفات الموجودة كما هي.',
         )}
-        targetLabel={restoreTarget?.file}
+        targetLabel={restoreTarget?.file ?? ''}
         confirmLabel={bi(locale, 'Restore snapshot', 'استعادة اللقطة')}
         destructive
         onConfirm={handleRestoreSnapshot}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -491,10 +493,10 @@ export default function PanelDataPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete control snapshot', 'حذف لقطة التحكم')}
         description={bi(
           locale,
-          'The snapshot is deleted and can no longer be restored. This cannot be undone.',
-          'تُحذف اللقطة ولا يمكن استعادتها بعد ذلك. لا يمكن التراجع.',
+          'The snapshot is deleted and can no longer be restored.',
+          'تُحذف اللقطة ولا يمكن استعادتها بعد ذلك.',
         )}
-        targetLabel={deleteTarget?.file}
+        targetLabel={deleteTarget?.file ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteSnapshot}

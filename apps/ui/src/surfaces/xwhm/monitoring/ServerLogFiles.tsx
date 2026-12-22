@@ -244,6 +244,7 @@ export function LogCleanup() {
         </Button>
       </CardFooter>
       <ConfirmDialog
+        reversible={false}
         open={confirming}
         onOpenChange={setConfirming}
         title={pick(locale, 'Clean these logs?', 'تنظيف هذه السجلات؟')}

@@ -308,7 +308,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     if (!db.trashedAt) return
     setRestoringId(db.id)
     try {
-      await restorePostgresDatabase(db.id, db.trashedAt, db.name)
+      await restorePostgresDatabase(db.id, db.trashedAt)
       pushToast({ title: td('pg.restored', { name: db.name }), tone: 'ok' })
       await loadWorkspace()
     } catch (err) {
@@ -875,16 +875,17 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Trash Confirm */}
       <ConfirmDialog
+        reversible
         open={trashTarget !== null}
         onOpenChange={(open) => { if (!open) setTrashTarget(null) }}
         title={td('pg.trashTitle')}
         description={trashTarget ? td('pg.trashDesc', { name: trashTarget.name }) : ''}
-        targetLabel={trashTarget?.name}
+        targetLabel={trashTarget?.name ?? ''}
         confirmLabel={td('mariadb.moveToTrash')}
         destructive
         onConfirm={async () => {
           if (!trashTarget) return
-          await trashPostgresDatabase(trashTarget.id, trashTarget.trashedAt, trashTarget.name)
+          await trashPostgresDatabase(trashTarget.id, trashTarget.trashedAt)
           pushToast({ title: td('pg.trashed', { name: trashTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
@@ -892,16 +893,17 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Purge Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={purgeTarget !== null}
         onOpenChange={(open) => { if (!open) setPurgeTarget(null) }}
         title={td('pg.purgeTitle')}
         description={purgeTarget ? td('pg.purgeDesc', { name: purgeTarget.name }) : ''}
-        targetLabel={purgeTarget?.name}
+        targetLabel={purgeTarget?.name ?? ''}
         confirmLabel={td('mariadb.purge')}
         destructive
         onConfirm={async () => {
           if (!purgeTarget) return
-          await purgePostgresDatabase(purgeTarget.id, purgeTarget.name)
+          await purgePostgresDatabase(purgeTarget.id)
           pushToast({ title: td('pg.purged', { name: purgeTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
@@ -909,16 +911,17 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Delete Role Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={deleteRoleTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteRoleTarget(null) }}
         title={td('pg.deleteRoleTitle')}
         description={deleteRoleTarget ? td('pg.deleteRoleDesc', { name: deleteRoleTarget.name }) : ''}
-        targetLabel={deleteRoleTarget?.name}
+        targetLabel={deleteRoleTarget?.name ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {
           if (!deleteRoleTarget) return
-          await deletePostgresUser(deleteRoleTarget.id, deleteRoleTarget.name)
+          await deletePostgresUser(deleteRoleTarget.id)
           pushToast({ title: td('pg.roleDeleted', { name: deleteRoleTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}

@@ -1193,6 +1193,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
 
       {/* Confirm Remove / Rollback / Rotate Webhook */}
       <ConfirmDialog
+        reversible
         open={confirmOp !== null}
         onOpenChange={(open) => {
           if (!open) setConfirmOp(null)
@@ -1209,7 +1210,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
               ? bi(locale, 'A new webhook URL is made and the old one stops working at once. The old URL cannot be brought back.', 'يُنشأ رابط Webhook جديد ويتوقف الرابط السابق فورًا، ولا يمكن إعادته.')
               : bi(locale, 'The repository leaves this list. Its files stay on disk, and you can add it again.', 'يخرج المستودع من هذه القائمة، وتبقى ملفاته على القرص ويمكنك إضافته من جديد.')
         }
-        targetLabel={confirmOp?.path}
+        targetLabel={confirmOp?.path ?? ''}
         confirmLabel={
           confirmOp?.op === 'rollback' ? bi(locale, 'Rollback', 'تراجع')
             : confirmOp?.op === 'webhook-rotate' ? bi(locale, 'Rotate token', 'تدوير الرمز')
@@ -1220,13 +1221,14 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={deleteKeyFp !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteKeyFp(null)
         }}
         title={bi(locale, 'Remove SSH deploy key?', 'إزالة مفتاح SSH؟')}
         description={bi(locale, 'Whoever uses this key can no longer connect. This cannot be undone, but you can add the key again.', 'لن يتمكن من يستخدم هذا المفتاح من الاتصال. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.')}
-        targetLabel={deleteKeyFp ?? undefined}
+        targetLabel={deleteKeyFp ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleRemoveSshKey}

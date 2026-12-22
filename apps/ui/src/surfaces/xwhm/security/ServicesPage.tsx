@@ -173,7 +173,6 @@ export function ServicesPage(props: WorkspacePageProps) {
       }
       await apiPost('/api/server/service-manager/action', {
         action: 'reboot',
-        confirmation: 'REBOOT SERVER',
         expectedRevision: manager.revision,
       })
       pushToast({
@@ -354,6 +353,7 @@ export function ServicesPage(props: WorkspacePageProps) {
           'ينقطع من يستخدم الخدمة ثواني قليلة. تُفحص إعداداتها أولًا، ولا يُعاد تشغيل خدمة إعداداتها خاطئة.',
         ),
         target: pendingAction.label,
+        reversible: false,
         destructive: false,
         confirmLabel: text('Restart', 'إعادة تشغيل'),
       }
@@ -365,7 +365,9 @@ export function ServicesPage(props: WorkspacePageProps) {
           'Every site, mailbox and connection stops until the server is back. A reboot that has started cannot be stopped.',
           'تتوقف كل المواقع والبريد والاتصالات حتى يعود الخادم. لا يمكن إيقاف إعادة التشغيل بعد بدئها.',
         ),
-        target: undefined,
+        // The server this panel runs on.
+        target: window.location.hostname,
+        reversible: false,
         destructive: true,
         confirmLabel: text('Reboot server', 'إعادة تشغيل الخادم'),
       }
@@ -382,6 +384,7 @@ export function ServicesPage(props: WorkspacePageProps) {
             'تستمر الخدمة في العمل الآن لكنها لا تبدأ بعد إعادة التشغيل القادمة. يمكنك تفعيلها من جديد.',
           ),
       target: pendingAction.unit,
+      reversible: pendingAction.action === 'disable',
       destructive: pendingAction.action === 'disable',
       confirmLabel: actionName,
     }
@@ -507,6 +510,7 @@ export function ServicesPage(props: WorkspacePageProps) {
           title={confirmCopy.title}
           description={confirmCopy.description}
           targetLabel={confirmCopy.target}
+          reversible={confirmCopy.reversible}
           destructive={confirmCopy.destructive}
           confirmLabel={confirmCopy.confirmLabel}
           onConfirm={executePending}

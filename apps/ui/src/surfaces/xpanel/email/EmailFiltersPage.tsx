@@ -857,13 +857,14 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
 
       {/* Delete Rule Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={tx('Delete filter rule', 'حذف قاعدة التصفية')}
-        description={tx('New mail is no longer sorted by this rule. Delivered messages stay where they are. This cannot be undone.', 'لن يُفرز البريد الجديد بهذه القاعدة، وتبقى الرسائل المستلمة في مكانها. لا يمكن التراجع.')}
-        targetLabel={deleteTarget?.name}
+        description={tx('New mail is no longer sorted by this rule. Delivered messages stay where they are.', 'لن يُفرز البريد الجديد بهذه القاعدة، وتبقى الرسائل المستلمة في مكانها.')}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

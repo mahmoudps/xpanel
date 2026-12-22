@@ -18,7 +18,6 @@ use crate::routes::AgentAppState;
 
 pub const BACKUP_DIR: &str = "/var/backups/xpanel/mariadb-upgrade";
 const ADMIN_DEFAULTS: &str = "/etc/xpanel/mariadb-admin.cnf";
-const WARNINGS: [&str; 2] = ["service-restart", "no-downgrade"];
 const UNITS: [&str; 2] = ["mariadb.service", "mysql.service"];
 
 /// Distribution and MariaDB-repository package families (a Debian `:arch` is dropped first).
@@ -332,7 +331,7 @@ pub fn plan(
     }
 }
 
-/// `POST /host/databases/upgrade/apply` with `{expectedRevision, acknowledgedWarnings}`.
+/// `POST /host/databases/upgrade/apply` with `{expectedRevision}`.
 pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<Value> {
     let expected = body
         .get("expectedRevision")
@@ -343,21 +342,6 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
                 "the reviewed upgrade revision is required",
             )
         })?;
-    let acknowledged: Vec<&str> = body
-        .get("acknowledgedWarnings")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    if !WARNINGS.iter().all(|w| acknowledged.contains(w)) {
-        return Err(xpanel_err_detail(
-            ErrorCode::PreconditionFailed,
-            "every upgrade warning must be acknowledged",
-            &[
-                ("reason", json!("warnings_not_acknowledged")),
-                ("warnings", json!(WARNINGS)),
-            ],
-        ));
-    }
     let observed = observe(state).await?;
     let revision = observed.view["revision"].as_str().unwrap_or("");
     if revision != expected {

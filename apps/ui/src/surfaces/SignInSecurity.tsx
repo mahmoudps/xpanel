@@ -625,11 +625,12 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
         </div>
       </Dialog>
       <ConfirmDialog
+        reversible
         open={unlink !== null}
         onOpenChange={(open) => { if (!open) setUnlink(null) }}
         title={text('Unlink identity', 'فك ارتباط الهوية')}
         description={text('This identity can no longer sign you in. Your password keeps working, and you can link the identity again.', 'لن تتمكن من الدخول بهذه الهوية. تبقى كلمة مرورك صالحة ويمكنك ربط الهوية من جديد.')}
-        targetLabel={unlink ? name(unlink) : undefined}
+        targetLabel={unlink ? name(unlink) : ''}
         destructive
         confirmLabel={text('Unlink', 'فك الارتباط')}
         onConfirm={async () => {

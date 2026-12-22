@@ -549,24 +549,26 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteRecordTargets)}
         onOpenChange={(open) => {
           if (!open) setDeleteRecordTargets(null)
         }}
         title={copy.zoneEditor.deleteRecordTitle}
         description={copy.zoneEditor.deleteRecordDesc}
-        targetLabel={deleteRecordTargets?.map(r => `${r.name} (${r.type})`).join(', ')}
+        targetLabel={deleteRecordTargets?.map(r => `${r.name} (${r.type})`).join(', ') ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteRecord}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={deleteZoneOpen}
         onOpenChange={setDeleteZoneOpen}
         title={copy.zoneEditor.deleteZoneTitle}
         description={copy.zoneEditor.deleteZoneDesc}
-        targetLabel={activeZone?.name}
+        targetLabel={activeZone?.name ?? ''}
         destructive
         confirmLabel={copy.zoneEditor.deleteZone}
         onConfirm={handleDeleteZone}

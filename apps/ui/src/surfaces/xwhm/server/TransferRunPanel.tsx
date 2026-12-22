@@ -368,11 +368,12 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
         />
       </CardBody>
       <ConfirmDialog
+        reversible={false}
         open={revertPreview !== null}
         onOpenChange={(open) => { if (!open) setRevertPreview(null) }}
         title={bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
         description={revertPreview ? describeImpact(revertPreview) : ''}
-        targetLabel={revertPreview?.destination}
+        targetLabel={revertPreview?.destination ?? ''}
         confirmLabel={bi(locale, 'Revert', 'تراجع')}
         destructive
         onConfirm={async () => {

@@ -799,6 +799,8 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        targetLabel={confirmAction?.kind === 'restore' ? formatTimestamp(confirmAction.backup.createdAt, locale) : confirmAction?.kind === 'reset' ? t(`mailReset.${confirmAction.resetType}`) : ''}
+        reversible
         open={confirmAction !== null}
         onOpenChange={(open) => {
           if (!open) setConfirmAction(null);

@@ -700,6 +700,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTargetIndex !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTargetIndex(null)
@@ -710,7 +711,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
           'Events are no longer sent to this address. This cannot be undone, but you can add it again.',
           'لن تُرسل الأحداث إلى هذا العنوان. لا يمكن التراجع، لكن يمكنك إضافته من جديد.',
         )}
-        targetLabel={deleteTargetIndex === null ? undefined : intData?.endpoints[deleteTargetIndex]?.url}
+        targetLabel={deleteTargetIndex === null ? '' : intData?.endpoints[deleteTargetIndex]?.url ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteEndpoint}

@@ -10,6 +10,7 @@ import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -759,12 +760,24 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Application Root', 'المجلد الجذري للتطبيق')} required>
-              {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projRoot} onChange={e => setProjRoot(e.target.value)} placeholder="apps/api" />}
-            </Field>
-            <Field label={bi(locale, 'Startup Binary / JAR', 'ملف البدء')} required>
-              {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projStartup} onChange={e => setProjStartup(e.target.value)} placeholder="server" />}
-            </Field>
+            <FolderPathField
+              label={bi(locale, 'Application Root', 'المجلد الجذري للتطبيق')}
+              value={projRoot}
+              onChange={setProjRoot}
+              account={activeAccount?.account ?? ''}
+              placeholder="apps/api"
+              required
+            />
+            <FolderPathField
+              label={bi(locale, 'Startup Binary / JAR', 'ملف البدء')}
+              value={projStartup}
+              onChange={setProjStartup}
+              expect="file"
+              account={activeAccount?.account ?? ''}
+              siteRoot={projRoot.trim()}
+              placeholder="server"
+              required
+            />
             <Field label={bi(locale, 'Domain Binding', 'ربط النطاق')}>
               {({ id, describedBy }) => (
                 <Select
@@ -827,6 +840,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(pendingAppOp)}
         onOpenChange={open => {
           if (!open) setPendingAppOp(null)
@@ -840,7 +854,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
         }
         description={
           pendingAppOp?.op === 'app.remove'
-            ? bi(locale, 'The application stops and its settings are deleted. Its files stay in the account. This cannot be undone.', 'يتوقف التطبيق وتُحذف إعداداته، وتبقى ملفاته في الحساب. لا يمكن التراجع.')
+            ? bi(locale, 'The application stops and its settings are deleted. Its files stay in the account.', 'يتوقف التطبيق وتُحذف إعداداته، وتبقى ملفاته في الحساب.')
             : pendingAppOp?.op === 'app.stop'
               ? bi(locale, 'Its visitors cannot reach it until you start it again.', 'لا يصل إليه الزوار حتى تشغّله من جديد.')
               : bi(locale, 'It is offline for a moment while it restarts.', 'يتوقف للحظات أثناء إعادة التشغيل.')
@@ -852,7 +866,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
               ? bi(locale, 'Stop', 'إيقاف')
               : bi(locale, 'Restart', 'إعادة تشغيل')
         }
-        targetLabel={pendingAppOp?.name}
+        targetLabel={pendingAppOp?.name ?? ''}
         destructive={pendingAppOp?.op === 'app.remove' || pendingAppOp?.op === 'app.stop'}
         onConfirm={async () => {
           if (!pendingAppOp || !activeAccount) return

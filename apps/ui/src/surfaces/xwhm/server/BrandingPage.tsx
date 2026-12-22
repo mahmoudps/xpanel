@@ -522,13 +522,15 @@ export default function BrandingPage(props: WorkspacePageProps) {
       </div>
 
       <ConfirmDialog
+        targetLabel={data?.branding.productName || data?.branding.companyName || ''}
+        reversible={false}
         open={resetOpen}
         onOpenChange={setResetOpen}
         title={bi(locale, 'Reset panel branding', 'إعادة ضبط العلامة التجارية')}
         description={bi(
           locale,
-          'Your branding text, colors and images are deleted and the panel uses its defaults. This cannot be undone.',
-          'تُحذف نصوص علامتك وألوانها وصورها وتعود اللوحة إلى القيم الافتراضية. لا يمكن التراجع.',
+          'Your branding text, colors and images are deleted and the panel uses its defaults.',
+          'تُحذف نصوص علامتك وألوانها وصورها وتعود اللوحة إلى القيم الافتراضية.',
         )}
         confirmLabel={bi(locale, 'Reset', 'إعادة ضبط')}
         destructive

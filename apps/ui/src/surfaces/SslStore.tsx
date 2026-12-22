@@ -395,11 +395,12 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={t('common.delete')}
-        description={tr(locale, 'This SSL file is deleted from the store. This cannot be undone.', 'يُحذف ملف SSL هذا من المخزن، ولا يمكن التراجع.')}
-        targetLabel={deleteTarget?.id}
+        description={tr(locale, 'This SSL file is deleted from the store.', 'يُحذف ملف SSL هذا من المخزن.')}
+        targetLabel={deleteTarget?.id ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

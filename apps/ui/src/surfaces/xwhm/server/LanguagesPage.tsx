@@ -463,6 +463,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteCopyTag !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteCopyTag(null)
@@ -470,10 +471,10 @@ export default function LanguagesPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete locale copy', 'حذف نسخة اللغة')}
         description={bi(
           locale,
-          'This language and all its translations are deleted. This cannot be undone.',
-          'تُحذف هذه اللغة وجميع ترجماتها، ولا يمكن التراجع.',
+          'This language and all its translations are deleted.',
+          'تُحذف هذه اللغة وجميع ترجماتها.',
         )}
-        targetLabel={deleteCopyTag ?? undefined}
+        targetLabel={deleteCopyTag ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteCopy}

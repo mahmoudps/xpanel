@@ -114,13 +114,18 @@ describe('form controls', () => {
 })
 
 describe('confirmation safety', () => {
-  it('names the item, asks for nothing typed and confirms with one click', () => {
+  it('names the item and the effect, states whether it can be undone, asks for nothing typed and confirms with one click', () => {
     const dialog = render(
-      <ConfirmDialog open onOpenChange={vi.fn()} title="Review" description="This cannot be undone."
-        targetLabel="account" onConfirm={vi.fn()} />,
+      <ConfirmDialog open onOpenChange={vi.fn()} title="Review" description="The account is deleted."
+        targetLabel="account" reversible={false} onConfirm={vi.fn()} />,
     )
     expect(dialog).toMatch(/<bdi dir="ltr"[^>]*>account</)
-    expect(dialog).toContain('This cannot be undone.')
+    expect(dialog).toContain('The account is deleted.')
+    expect(dialog).toContain('Cannot be undone')
+    expect(render(
+      <ConfirmDialog open onOpenChange={vi.fn()} title="Review" description="Demo mode turns on."
+        targetLabel="account" reversible onConfirm={vi.fn()} />,
+    )).toContain('Can be undone')
     expect(dialog).not.toMatch(/<(input|textarea|select)\b/)
     expect(dialog).toMatch(/<button[^>]*data-dialog-initial=[^>]*>Cancel</)
     expect(dialog).toMatch(/<button[^>]*>Confirm</)

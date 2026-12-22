@@ -569,6 +569,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
 
       {deleteTarget && (
         <ConfirmDialog
+          reversible={false}
           open={Boolean(deleteTarget)}
           onOpenChange={(next) => {
             if (!next) setDeleteTarget(null)
@@ -593,6 +594,8 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
 
       {bulkDeleteRows && (
         <ConfirmDialog
+          targetLabel={bulkDeleteRows.map(contact => contact.fullName).join(', ')}
+          reversible={false}
           open={Boolean(bulkDeleteRows)}
           onOpenChange={(next) => {
             if (!next) setBulkDeleteRows(null)

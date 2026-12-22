@@ -883,7 +883,7 @@
     "revoke": "Revoke",
     "revoked": "API token revoked",
     "revokeTitle": "Revoke API token",
-    "revokeBody": "Revoke the token \"{name}\" now? Anything that uses it stops working. This cannot be undone.",
+    "revokeBody": "Revoke the token \"{name}\" now? Anything that uses it stops working.",
     "emptyTitle": "No API tokens yet",
     "emptyBody": "Create a token for a script, a billing system or an AI agent. It never reaches more than you do.",
     "secretTitle": "Your new API token",
@@ -1110,7 +1110,6 @@
     "noPending": "No changes await approval",
     "enableApproval": "Enable the assistant before approving a change. You can still reject proposals.",
     "confirmApply": "This runs the proposed operation on the server now. Check the target and arguments before confirming.",
-    "confirmReject": "Reject this proposal without running the operation?",
     "proposal": {
       "pending": "Awaiting approval",
       "rejected": "Rejected",
@@ -1157,7 +1156,9 @@
     },
     "noHistory": "No tasks yet",
     "firstTask": "Start a task to see its replies, evidence and proposed changes here.",
-    "pickRun": "Task history"
+    "pickRun": "Task history",
+    "allowRetry": "Allow another attempt",
+    "allModules": "All modules"
   },
   "progress": {
     "label": "Progress",
@@ -1466,7 +1467,7 @@
       "rotateFailed": "A new signing key could not be made",
       "delete": "Delete channel",
       "deleteTitle": "Delete this channel?",
-      "deleteBody": "Alerts stop going to it and its saved token is removed. This cannot be undone.",
+      "deleteBody": "Alerts stop going to it and its saved token is removed.",
       "deleted": "{name} deleted",
       "deleteFailed": "The channel could not be deleted",
       "keyTitle": "Signing key for {name}",
@@ -1585,5 +1586,38 @@
     "favouritesHint": "Pin the pages you open most.",
     "favouritePages": "Favourite pages",
     "applications": "Registered applications"
+  },
+  "pathField": {
+    "checkingFile": "Checking the file",
+    "fileExists": "This file exists",
+    "fileMissing": "This file does not exist",
+    "folderNotFile": "This is a folder; choose a file in it",
+    "linkToFile": "This is a link; choose the file it points to",
+    "serverInvalid": "Enter a full path that starts with /, without . or ..",
+    "serverRoot": "The top folder of the server",
+    "siteRoot": "The site's root folder",
+    "browseFiles": "Browse files",
+    "filesAndFolders": "Files and folders",
+    "nothingHere": "No files or folders here",
+    "moreItems": "{count} more; type to narrow the list"
+  },
+  "confirmDialog": {
+    "reversible": "Can be undone",
+    "permanent": "Cannot be undone"
+  },
+  "domainForwards": {
+    "deleteTitle": "Delete domain forward",
+    "deleteEffect": "Visitors to this domain are no longer sent to {url}.",
+    "deleted": "Domain forward deleted"
+  },
+  "ftpSessions": {
+    "all": "Every open FTP session"
+  },
+  "mailReset": {
+    "full": "All mail settings",
+    "advanced": "Advanced mail settings"
+  },
+  "mailingLists": {
+    "delivery": "Mailing list delivery"
   }
 }

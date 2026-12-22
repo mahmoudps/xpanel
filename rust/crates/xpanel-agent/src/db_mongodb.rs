@@ -717,9 +717,9 @@ pub async fn drop_databases_on(c: &mut Client, names: &[&str]) -> Result<Value> 
     Ok(json!({ "removed": names }))
 }
 
-/// `POST services/mongodb/database-delete` `{ names, confirmation }`.
+/// `POST services/mongodb/database-delete` `{ names }`.
 pub async fn delete_databases(state: &AgentAppState, body: &Value) -> Result<Value> {
-    let o = exact(body, &["names", "confirmation"])?;
+    let o = exact(body, &["names"])?;
     let list = o["names"].as_array().map(Vec::as_slice).unwrap_or_default();
     let names: Vec<&str> = list.iter().map(database_name).collect::<Result<_>>()?;
     let unique: std::collections::BTreeSet<&&str> = names.iter().collect();
@@ -727,16 +727,6 @@ pub async fn delete_databases(state: &AgentAppState, body: &Value) -> Result<Val
         return Err(xpanel_err(
             ErrorCode::Validation,
             "between 1 and 50 databases are required",
-        ));
-    }
-    if o["confirmation"] != names.join(",").as_str() {
-        return Err(xpanel_err_detail(
-            ErrorCode::Validation,
-            "the confirmation does not match",
-            &[
-                ("stateChanged", json!(false)),
-                ("reason", json!("confirmation_required")),
-            ],
         ));
     }
     drop_databases_on(&mut local(state).await?, &names).await

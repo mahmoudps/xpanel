@@ -599,11 +599,12 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={archiveTarget !== null}
         onOpenChange={(open) => { if (!open) setArchiveTarget(null) }}
         title={bi(locale, 'Archive announcement', 'أرشفة الإعلان')}
-        description={bi(locale, 'Account owners no longer see this announcement. This cannot be undone.', 'لن يرى أصحاب الحسابات هذا الإعلان بعد الآن، ولا يمكن التراجع.')}
-        targetLabel={archiveTarget ? (locale === 'ar' ? archiveTarget.title.ar : archiveTarget.title.en) : undefined}
+        description={bi(locale, 'Account owners no longer see this announcement.', 'لن يرى أصحاب الحسابات هذا الإعلان بعد الآن.')}
+        targetLabel={archiveTarget ? (locale === 'ar' ? archiveTarget.title.ar : archiveTarget.title.en) : ''}
         destructive
         confirmLabel={bi(locale, 'Archive', 'أرشفة')}
         onConfirm={async () => {

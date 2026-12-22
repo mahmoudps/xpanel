@@ -158,10 +158,11 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={bi(locale, 'Delete this record at Cloudflare?', 'حذف هذا السجل لدى Cloudflare؟')}
-        description={bi(locale, 'Whatever depends on this record stops being found as soon as Cloudflare applies the change. This cannot be undone.', 'يتعذر الوصول إلى ما يعتمد على هذا السجل فور تطبيق Cloudflare للتغيير. لا يمكن التراجع.')}
+        description={bi(locale, 'Whatever depends on this record stops being found as soon as Cloudflare applies the change.', 'يتعذر الوصول إلى ما يعتمد على هذا السجل فور تطبيق Cloudflare للتغيير.')}
         targetLabel={removing ? name(removing) : ''}
         confirmLabel={t('common.delete')}
         destructive

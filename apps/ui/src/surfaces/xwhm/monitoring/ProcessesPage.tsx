@@ -330,6 +330,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={signalRequest !== null}
         onOpenChange={(open) => {
           if (!open) setSignalRequest(null)
@@ -343,16 +344,17 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         }
         description={pick(
           locale,
-          'The program can stop and lose unsaved work, and whoever uses it is disconnected. This cannot be undone.',
-          'قد يتوقف البرنامج ويفقد عملًا غير محفوظ وينقطع من يستخدمه. لا يمكن التراجع.',
+          'The program can stop and lose unsaved work, and whoever uses it is disconnected.',
+          'قد يتوقف البرنامج ويفقد عملًا غير محفوظ وينقطع من يستخدمه.',
         )}
-        targetLabel={signalRequest ? `${signalRequest.proc.comm} (${signalRequest.proc.pid})` : undefined}
+        targetLabel={signalRequest ? `${signalRequest.proc.comm} (${signalRequest.proc.pid})` : ''}
         confirmLabel={signalRequest ? `SIG${signalRequest.signal}` : t('common.confirm')}
         destructive={signalRequest?.signal === 'KILL'}
         onConfirm={handleSendSignal}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={killUserTarget !== null}
         onOpenChange={(open) => {
           if (!open) setKillUserTarget(null)
@@ -360,10 +362,10 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         title={pick(locale, 'Kill all account processes', 'إنهاء جميع عمليات الحساب')}
         description={pick(
           locale,
-          'Every program of this account stops at once and may lose unsaved work. Programs of the panel keep running. This cannot be undone.',
-          'تتوقف كل برامج هذا الحساب فورًا وقد تفقد عملًا غير محفوظ، وتستمر برامج اللوحة. لا يمكن التراجع.',
+          'Every program of this account stops at once and may lose unsaved work. Programs of the panel keep running.',
+          'تتوقف كل برامج هذا الحساب فورًا وقد تفقد عملًا غير محفوظ، وتستمر برامج اللوحة.',
         )}
-        targetLabel={killUserTarget ?? undefined}
+        targetLabel={killUserTarget ?? ''}
         confirmLabel={pick(locale, 'Kill account processes', 'إنهاء عمليات الحساب')}
         destructive
         onConfirm={handleKillUser}

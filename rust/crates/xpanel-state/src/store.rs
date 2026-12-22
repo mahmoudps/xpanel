@@ -2127,7 +2127,6 @@ impl StateStore {
     pub fn set_account_trash(
         &self,
         id: &str,
-        confirm_username: &str,
         restore: bool,
         opts: &MutationOptions,
     ) -> Result<StoredAccount> {
@@ -2143,9 +2142,6 @@ impl StateStore {
             let mut account = self
                 .get_account_by_id(id)?
                 .ok_or_else(|| not_found("account not found"))?;
-            if account.username != confirm_username {
-                return Err(validation("confirmation must match the account username"));
-            }
             if account.home_move.is_some() || account.status == AccountStatus::Terminating {
                 return Err(conflict("another account operation is in progress"));
             }

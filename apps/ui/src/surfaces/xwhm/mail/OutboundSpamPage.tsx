@@ -716,6 +716,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={holdAction !== null}
         onOpenChange={(open) => {
           if (!open) setHoldAction(null);
@@ -733,14 +734,14 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                 locale,
                 holdAction.action === 'release'
                   ? 'The held messages go out at once and cannot be called back.'
-                  : 'The held messages are deleted and never delivered. This cannot be undone.',
+                  : 'The held messages are deleted and never delivered.',
                 holdAction.action === 'release'
                   ? 'تُرسل الرسائل المعلقة فورًا ولا يمكن استرجاعها.'
-                  : 'تُحذف الرسائل المعلقة ولن تُسلَّم أبدًا. لا يمكن التراجع.',
+                  : 'تُحذف الرسائل المعلقة ولن تُسلَّم أبدًا.',
               )
             : ''
         }
-        targetLabel={holdAction?.hold.key}
+        targetLabel={holdAction?.hold.key ?? ''}
         confirmLabel={holdAction?.action === 'release' ? bi(locale, 'Release', 'فك التعليق') : t('common.delete')}
       />
     </div>

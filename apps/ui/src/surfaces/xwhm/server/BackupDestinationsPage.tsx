@@ -22,6 +22,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
@@ -522,15 +523,20 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             </Field>
           )}
 
-          <Field
-            label={kind === 'local' ? bi(locale, 'Folder on a separate disk', 'مجلد على قرص منفصل') : bi(locale, 'Path prefix', 'بادئة المسار')}
-            hint={kind === 'local'
-              ? bi(locale, 'An existing absolute folder owned by root, writable by root only, on another disk than the local archives.', 'مجلد موجود بمسار مطلق يملكه root ولا يكتب فيه غيره، على قرص غير قرص الأرشيفات المحلية.')
-              : undefined}
-            required
-          >
-            {({ id, describedBy }) => <Input id={id} technicalLtr value={pathPrefix} aria-describedby={describedBy} onChange={(e) => setPathPrefix(e.target.value)} />}
-          </Field>
+          {kind === 'local' ? (
+            <FolderPathField
+              label={bi(locale, 'Folder on a separate disk', 'مجلد على قرص منفصل')}
+              hint={bi(locale, 'An existing absolute folder owned by root, writable by root only, on another disk than the local archives.', 'مجلد موجود بمسار مطلق يملكه root ولا يكتب فيه غيره، على قرص غير قرص الأرشيفات المحلية.')}
+              value={pathPrefix}
+              onChange={setPathPrefix}
+              server
+              required
+            />
+          ) : (
+            <Field label={bi(locale, 'Path prefix', 'بادئة المسار')} required>
+              {({ id, describedBy }) => <Input id={id} technicalLtr value={pathPrefix} aria-describedby={describedBy} onChange={(e) => setPathPrefix(e.target.value)} />}
+            </Field>
+          )}
 
           {(kind === 's3' || kind === 'backblaze') && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -722,13 +728,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={bi(locale, 'Delete backup destination', 'حذف وجهة النسخ الاحتياطي')}
         description={bi(locale, 'New backups are no longer sent there. Copies already stored there stay. This cannot be undone, but you can add the destination again.', 'لن تُرسل النسخ الجديدة إليها، وتبقى النسخ المخزنة فيها. لا يمكن التراجع، لكن يمكنك إضافة الوجهة من جديد.')}
-        targetLabel={deleteTarget?.name}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -742,13 +749,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(profileDeleteTarget)}
         onOpenChange={(open) => {
           if (!open) setProfileDeleteTarget(null)
         }}
         title={bi(locale, 'Delete credential profile', 'حذف ملف الاعتماد')}
-        description={bi(locale, 'The profile and its secret are removed from this server; an SSH key pair is deleted. A profile a destination still uses is refused. This cannot be undone.', 'يُحذف الملف وسرّه من هذا الخادم، ويُحذف زوج مفاتيح SSH معه. يُرفض حذف ملف ما زالت وجهة تستخدمه. لا يمكن التراجع.')}
-        targetLabel={profileDeleteTarget?.ref}
+        description={bi(locale, 'The profile and its secret are removed from this server; an SSH key pair is deleted. A profile a destination still uses is refused.', 'يُحذف الملف وسرّه من هذا الخادم، ويُحذف زوج مفاتيح SSH معه. يُرفض حذف ملف ما زالت وجهة تستخدمه.')}
+        targetLabel={profileDeleteTarget?.ref ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

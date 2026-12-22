@@ -269,11 +269,12 @@ export function DynamicDnsSection() {
         )}
       </Dialog>
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={bi(locale, 'Stop updating this host name', 'إيقاف تحديث اسم المضيف')}
         description={bi(locale, 'The address of this host name is no longer updated. Its current DNS record stays as it is. This cannot be undone, but you can add the name again.', 'لن يُحدَّث عنوان اسم المضيف هذا، ويبقى سجل DNS الحالي كما هو. لا يمكن التراجع، لكن يمكنك إضافة الاسم من جديد.')}
-        targetLabel={removing?.hostname}
+        targetLabel={removing?.hostname ?? ''}
         destructive
         onConfirm={async () => {
           if (!removing) return

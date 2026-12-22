@@ -452,7 +452,6 @@ pub async fn execute_service_manager_action(
     actor: &str,
     action: &str,
     unit: Option<&str>,
-    confirmation: Option<&str>,
     expected_revision: &str,
 ) -> Result<serde_json::Value> {
     let observed = read_service_manager(executor).await;
@@ -472,13 +471,6 @@ pub async fn execute_service_manager_action(
     }
 
     if action == "reboot" {
-        if confirmation != Some("REBOOT SERVER") {
-            return Err(xpanel_err_detail(
-                ErrorCode::Validation,
-                "exact confirmation is required for reboot",
-                &[("stateChanged", serde_json::json!(false))],
-            ));
-        }
         if observed.boot_time.is_none() {
             return Err(xpanel_err_detail(
                 ErrorCode::PreconditionFailed,

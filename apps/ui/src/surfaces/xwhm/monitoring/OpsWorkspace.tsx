@@ -24,7 +24,8 @@ interface Prompt {
   request: Request
   title: string
   description: string
-  target?: string
+  target: string
+  reversible: boolean
   destructive?: boolean
 }
 
@@ -39,7 +40,7 @@ function identifier(id: string) {
 }
 
 export function OpsWorkspace({ report, reload, children }: Props) {
-  const { locale } = useI18n()
+  const { locale, t } = useI18n()
   const { text, modules, modes, profiles, profileNotes, triggers, decisions, engines, problems, effect, metrics, statuses, networkChange, firewallStep } = operationLabels(locale)
   const goTo = useNavigate()
   const workspace = useRef<HTMLDivElement>(null)
@@ -148,11 +149,11 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       ? text('Run if eligible', 'تشغيل عند تحقق الشرط') : text('Run now', 'تشغيل الآن'))
     // A check only reads, so the click runs it. A change shows its effect once before it runs.
     return <Button disabled={inactive(request)} onClick={() => review || p.trigger === 'scheduled' ? void submit(request)
-      : setPrompt({ request, title: label, description: effect(p.action) ?? '', target: p.action })}>{label}</Button>
+      : setPrompt({ request, title: label, description: effect(p.action) ?? '', target: p.action, reversible: false })}>{label}</Button>
   }
   function executePrompt(review: Review, title: string): Prompt {
     return {
-      request: { kind: 'execute', review }, title, target: review.action, destructive: true,
+      request: { kind: 'execute', review }, title, target: review.action, reversible: false, destructive: true,
       description: [impactText(review), ...facts(review.impact).map(f => f.label + ' ' + f.value),
         text('Expires', 'تنتهي المهلة'), deadline(review.expiresAt)].join(' '),
     }
@@ -232,6 +233,9 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         text(`This replaces individual exceptions across all granted actions (${grants.length}), including actions outside the current filter. It cancels affected approvals and pending Hermes reviews.`,
           `سيُطبّق التغيير على كل الإجراءات الممنوحة (${grants.length}) حتى لو لم تظهر في نتائج البحث. سيستبدل الاستثناءات الفردية ويُلغي طلبات الموافقة المتأثرة ومراجعات Hermes المعلّقة.`),
       ].join(' '),
+      target: profiles[mode],
+      // Changing the policy cancels approvals and pending reviews, which do not come back.
+      reversible: false,
       destructive: mode === 'automatic',
     })
   }
@@ -258,6 +262,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           'يُلغي تغيير السياسة طلبات الموافقة المرتبطة بها وكل مراجعات Hermes المعلّقة.'),
       ].filter(Boolean).join(' '),
       target: policy.action,
+      reversible: false,
     })
   }
   async function submit(request: Request) {
@@ -364,6 +369,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           title: evaluate, request: { kind: 'cycle' }, description: text(
             'Evaluate rules across all modules. Eligible automatic actions can run immediately. Other matches can enter the approval queue.',
             'يقيّم القواعد في جميع الوحدات. قد تُنفّذ الإجراءات التلقائية المستوفية للشروط فورًا، وقد تنتظر إجراءات أخرى موافقتك.'),
+          target: t('serverAssistant.allModules'), reversible: false,
         })}>{evaluate}</Button>
         <Button aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(open => !open)}
           trailingIcon={expanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}>
@@ -453,10 +459,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         return <div className="flex flex-wrap gap-2">
           <Button variant="primary" disabled={!effect(review.action) || inactive({ kind: 'execute', review })}
             onClick={() => setPrompt(executePrompt(review, approve))}>{approve}</Button>
-          <Button disabled={inactive({ kind: 'reject', review })} onClick={() => setPrompt({
-            request: { kind: 'reject', review }, title: reject, target: review.action,
-            description: text('Reject this request without running it?', 'هل تريد رفض هذا الطلب دون تنفيذه؟'),
-          })}>{reject}</Button>
+          <Button disabled={inactive({ kind: 'reject', review })} onClick={() => void submit({ kind: 'reject', review })}>{reject}</Button>
         </div>
       } },
     ]} />
@@ -492,23 +495,14 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       } },
       { id: 'review', header: text('Review', 'المراجعة'), mobileRole: 'actions', cell: entry => {
         if (unresolved(entry)) {
+          // Clearing an unconfirmed outcome runs nothing; the click is kept in the audit log.
           const request: Request = { kind: 'acknowledge', entry }
-          const title = text('Acknowledge outcome', 'الإقرار بمراجعة النتيجة')
           return <div className="space-y-2">
             {networkChange(entry.action) && !report.simulation &&
               <Link to="/whm/security/flood" className="inline-flex min-h-11 items-center font-medium text-accent underline underline-offset-2">
                 {text('Review in Flood Protection', 'المراجعة في صفحة الحماية من الإغراق')}
               </Link>}
-            <Button disabled={inactive(request)} onClick={() => setPrompt({
-              request, title, target: entry.action,
-              description: [
-                text('I checked the outcome externally. Allow another attempt. This does not run the action or mark it successful.',
-                  'تحقّقت من النتيجة خارج المساعد وأسمح بمحاولة أخرى. لا ينفّذ الإقرار الإجراء ولا يسجّل نجاحه.'),
-                networkChange(entry.action) ? text(
-                  'Acknowledge only after confirmation or expiry. Check the current limits in Flood Protection. Acknowledgement does not confirm the change.',
-                  'أقرّ بالمراجعة بعد التأكيد أو انتهاء المهلة فقط. تحقّق من الحدود الحالية في صفحة الحماية من الإغراق. الإقرار لا يؤكّد التغيير.') : '',
-              ].join(' '),
-            })}>{title}</Button>
+            <Button disabled={inactive(request)} onClick={() => void submit(request)}>{t('serverAssistant.allowRetry')}</Button>
           </div>
         }
         const previous = previousPolicy(report, entry)
@@ -532,7 +526,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       { value: 'history', label: historyTitle, content: history },
     ]} />
     {shown && <ConfirmDialog open onOpenChange={open => { if (!open) { setPrompt(null); setPrepared(null) } }}
-      title={shown.title} description={shown.description} targetLabel={shown.target}
+      title={shown.title} description={shown.description} targetLabel={shown.target} reversible={shown.reversible}
       confirmLabel={shown.title} destructive={shown.destructive} onConfirm={() => submit(shown.request)} />}
   </div>
 }

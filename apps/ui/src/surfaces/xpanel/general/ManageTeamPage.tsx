@@ -357,10 +357,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     if (!team || !deletingMember) return
     await apiDelete<TeamViewResponse>(
       `/api/account/team/${encodeURIComponent(deletingMember.id)}`,
-      {
-        expectedRevision: team.revision,
-        confirmUsername: deletingMember.username,
-      },
+      { expectedRevision: team.revision },
     )
     await loadTeam()
     pushToast({
@@ -824,6 +821,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deletingMember !== null}
         onOpenChange={(open) => {
           if (!open) setDeletingMember(null)
@@ -831,10 +829,10 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         title={bi(locale, 'Remove team member', 'إزالة عضو الفريق')}
         description={bi(
           locale,
-          'The team member is removed, their sessions end and they can no longer sign in. This cannot be undone.',
-          'يُزال عضو الفريق وتنتهي جلساته ولن يتمكن من الدخول. لا يمكن التراجع.',
+          'The team member is removed, their sessions end and they can no longer sign in.',
+          'يُزال عضو الفريق وتنتهي جلساته ولن يتمكن من الدخول.',
         )}
-        targetLabel={deletingMember?.username}
+        targetLabel={deletingMember?.username ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteMember}

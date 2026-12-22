@@ -76,18 +76,22 @@ export function PendingChanges({ snapshot, decide }: { snapshot: AssistantSnapsh
           <CardHeader title={t(`serverAssistant.mode.${item.run.mode}`)}
             subtitle={<><Bdi>{item.actor}</Bdi> · <Bdi>{formatTimestamp(item.at, locale)}</Bdi> · <Bdi>{item.id}</Bdi></>} />
           <CardBody>
-            <ProposalView proposal={proposal} canApprove={snapshot.settings.enabled} onDecision={running ? undefined : approve => setChoice({
-              proposal, decision: { runId: item.id, proposalId: proposal.id, approve, expectedRevision: snapshot.revision },
-            })} />
+            <ProposalView proposal={proposal} canApprove={snapshot.settings.enabled} onDecision={running ? undefined : approve => {
+              const decision = { runId: item.id, proposalId: proposal.id, approve, expectedRevision: snapshot.revision }
+              // Only a destructive or security-sensitive change asks first; the rest act on the click.
+              if (approve && (proposal.risk === 'destructive' || proposal.risk === 'sensitive')) setChoice({ proposal, decision })
+              else void decide(decision)
+            }} />
           </CardBody>
         </Card>
       ))}
       {choice && (
         <ConfirmDialog open onOpenChange={open => { if (!open) setChoice(null) }}
-          title={choice.decision.approve ? t('serverAssistant.approve') : t('serverAssistant.reject')}
-          description={choice.decision.approve ? t('serverAssistant.confirmApply') : t('serverAssistant.confirmReject')}
+          title={t('serverAssistant.approve')}
+          description={t('serverAssistant.confirmApply')}
           targetLabel={choice.proposal.operation}
-          destructive={choice.decision.approve && choice.proposal.risk === 'destructive'}
+          reversible={false}
+          destructive={choice.proposal.risk === 'destructive'}
           onConfirm={() => decide(choice.decision)}
         />
       )}

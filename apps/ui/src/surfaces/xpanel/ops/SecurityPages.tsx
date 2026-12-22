@@ -23,6 +23,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
@@ -416,11 +417,12 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove certificate', 'إزالة الشهادة')}
-        description={tr(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it. This cannot be undone.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها. لا يمكن التراجع.')}
-        targetLabel={removeTarget?.names.join(', ')}
+        description={tr(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها.')}
+        targetLabel={removeTarget?.names.join(', ') ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {
@@ -1162,11 +1164,12 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Unblock address', 'رفع الحظر')}
         description={tr(locale, 'This address can open your sites again. You can block it again at any time.', 'يمكن لهذا العنوان فتح مواقعك من جديد. يمكنك حظره مرة أخرى في أي وقت.')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={tr(locale, 'Unblock', 'رفع الحظر')}
         destructive
         onConfirm={async () => {
@@ -1562,22 +1565,15 @@ export function LeechProtectionSection() {
       >
         {editing && (
           <form className="ds-form" onSubmit={(e) => { void save(e) }}>
-            <Field
+            <FolderPathField
               label={tr(locale, 'Folder', 'المجلد')}
               hint={tr(locale, 'Relative to your home folder, for example public_html/members', 'نسبةً إلى مجلدك الرئيسي، مثل public_html/members')}
+              value={editing.folder.path}
+              onChange={path => setEditing({ ...editing, folder: { ...editing.folder, path } })}
+              disabled={!editing.isNew}
+              placeholder="public_html/members"
               required
-            >
-              {({ id }) => (
-                <Input
-                  id={id}
-                  value={editing.folder.path}
-                  onChange={(e) => setEditing({ ...editing, folder: { ...editing.folder, path: e.target.value } })}
-                  readOnly={!editing.isNew}
-                  technicalLtr
-                  required
-                />
-              )}
-            </Field>
+            />
             <Field
               label={tr(locale, 'Sign-in addresses allowed in 2 hours', 'عدد عناوين الدخول المسموح بها خلال ساعتين')}
               hint={tr(locale, 'From 1 to 1000 different IP addresses per user', 'من 1 إلى 1000 عنوان IP مختلف لكل مستخدم')}
@@ -1635,11 +1631,12 @@ export function LeechProtectionSection() {
       </Dialog>
 
       <ConfirmDialog
+        reversible
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove leech protection', 'إزالة الحماية من مشاركة الحسابات')}
         description={tr(locale, 'Users of this folder are no longer redirected for signing in from many addresses. The folder keeps its password. You can turn the protection on again.', 'لن يُحوَّل مستخدمو هذا المجلد عند الدخول من عناوين كثيرة. يبقى المجلد محميًا بكلمة المرور، ويمكنك تشغيل الحماية من جديد.')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={tr(locale, 'Remove', 'إزالة')}
         destructive
         onConfirm={async () => {
@@ -1844,11 +1841,12 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove SSH key', 'حذف مفتاح SSH')}
         description={tr(locale, 'Whoever uses this key can no longer sign in. This cannot be undone, but you can add the key again.', 'لن يتمكن من يستخدم هذا المفتاح من الدخول. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

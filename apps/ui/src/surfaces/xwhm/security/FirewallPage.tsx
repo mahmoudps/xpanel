@@ -806,6 +806,7 @@ export function FirewallPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible
         open={!rulesLocked && Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -815,7 +816,7 @@ export function FirewallPage(props: WorkspacePageProps) {
           'The firewall changes at once. The rule comes back by itself unless you confirm the connection in time.',
           'يتغير جدار الحماية فورًا. تعود القاعدة تلقائيًا ما لم تؤكّد الاتصال في الوقت المحدد.',
         )}
-        targetLabel={deleteTarget ? `${deleteTarget.action} ${deleteTarget.port ?? deleteTarget.source ?? deleteTarget.id}` : undefined}
+        targetLabel={deleteTarget ? `${deleteTarget.action} ${deleteTarget.port ?? deleteTarget.source ?? deleteTarget.id}` : ''}
         destructive
         confirmLabel={text('Delete', 'حذف')}
         onConfirm={handleDeleteRule}

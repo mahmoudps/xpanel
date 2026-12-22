@@ -226,7 +226,8 @@ export function PhpPage(props: WorkspacePageProps) {
   const [confirmState, setConfirmState] = useState<{
     readonly title: string
     readonly description: string
-    readonly targetLabel?: string
+    readonly targetLabel: string
+    readonly reversible: boolean
     readonly destructive?: boolean
     readonly onConfirm: () => Promise<void>
   } | null>(null)
@@ -419,6 +420,7 @@ export function PhpPage(props: WorkspacePageProps) {
               onClick={() =>
                 setConfirmState({
                   title: biTpl(locale, 'Remove PHP {v}?', 'إزالة PHP {v}؟', { v: r.version }),
+                  reversible: true,
                   description: bi(
                     locale,
                     'The packages of this PHP version are removed. No site uses it now, and you can install it again.',
@@ -501,6 +503,7 @@ export function PhpPage(props: WorkspacePageProps) {
             }
             setConfirmState({
               title: biTpl(locale, 'Disable {ext} on PHP {v}?', 'تعطيل {ext} على PHP {v}؟', { ext: r.module, v: selectedVersion }),
+              reversible: true,
               description: bi(
                 locale,
                 'Sites on this PHP version that need the extension stop working. You can turn it on again.',
@@ -553,6 +556,7 @@ export function PhpPage(props: WorkspacePageProps) {
           onClick={() =>
             setConfirmState({
               title: biTpl(locale, 'Revoke exception for {account}?', 'إلغاء الاستثناء للحساب {account}؟', { account: r.account }),
+              reversible: true,
               description: bi(locale, 'The restricted functions are off again for this account, and a site that calls them can fail. You can allow them again.', 'تُعطَّل الدوال المقيدة من جديد لهذا الحساب، وقد يتعطل موقع يستخدمها. يمكنك السماح بها من جديد.'),
               targetLabel: r.account,
               destructive: true,
@@ -888,6 +892,7 @@ export function PhpPage(props: WorkspacePageProps) {
                                 fns: fns.join(', '),
                                 account: excAccount.trim(),
                               }),
+                              reversible: true,
                               description: bi(
                                 locale,
                                 'Sites of this account can run commands on the server, which weakens its protection. You can revoke this at any time.',
@@ -941,7 +946,8 @@ export function PhpPage(props: WorkspacePageProps) {
         }}
         title={confirmState?.title ?? ''}
         description={confirmState?.description ?? ''}
-        targetLabel={confirmState?.targetLabel}
+        targetLabel={confirmState?.targetLabel ?? ''}
+        reversible={confirmState?.reversible ?? false}
         destructive={confirmState?.destructive}
         onConfirm={async () => {
           if (confirmState) await runChange(confirmState.onConfirm)

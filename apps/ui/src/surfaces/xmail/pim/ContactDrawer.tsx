@@ -436,6 +436,7 @@ export function ContactDrawer({
 
       {editingContact && (
         <ConfirmDialog
+          reversible={false}
           open={confirmDeleteOpen}
           onOpenChange={setConfirmDeleteOpen}
           title={pt('contacts.deleteTitle')}

@@ -497,6 +497,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={deletingUser !== null}
         onOpenChange={(open) => {
           if (!open) setDeletingUser(null)
@@ -504,10 +505,10 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
         title={bi(locale, 'Delete service user', 'حذف مستخدم الخدمة')}
         description={bi(
           locale,
-          'The login and every service it uses (email, FTP, Web Disk) stop working. This cannot be undone.',
-          'يتوقف هذا الحساب وكل خدمة يستخدمها (البريد وFTP وWeb Disk). لا يمكن التراجع.',
+          'The login and every service it uses (email, FTP, Web Disk) stop working.',
+          'يتوقف هذا الحساب وكل خدمة يستخدمها (البريد وFTP وWeb Disk).',
         )}
-        targetLabel={deletingUser?.login}
+        targetLabel={deletingUser?.login ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteUser}

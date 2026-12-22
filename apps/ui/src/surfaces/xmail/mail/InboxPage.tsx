@@ -1867,6 +1867,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
       {/* Confirm Permanent Delete / Empty Folder */}
       <ConfirmDialog
+        reversible={false}
         open={confirmPermanentDelete !== null}
         onOpenChange={(open) => {
           if (!open) setConfirmPermanentDelete(null)
@@ -1896,7 +1897,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             ? confirmPermanentDelete.subject
             : confirmPermanentDelete?.kind === 'empty'
               ? confirmPermanentDelete.folder
-              : undefined
+              : ''
         }
         confirmLabel={
           confirmPermanentDelete?.kind === 'empty'

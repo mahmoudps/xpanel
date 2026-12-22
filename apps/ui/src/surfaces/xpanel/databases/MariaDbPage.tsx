@@ -211,7 +211,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     if (!db.trashedAt) return
     setRestoringId(db.id)
     try {
-      await restoreMariaDbDatabase(db.id, db.trashedAt, db.name)
+      await restoreMariaDbDatabase(db.id, db.trashedAt)
       pushToast({ title: td('mariadb.restored', { name: db.name }), tone: 'ok' })
       await loadWorkspace()
     } catch (err) {
@@ -1405,16 +1405,17 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Trash Confirm */}
       <ConfirmDialog
+        reversible
         open={trashTarget !== null}
         onOpenChange={(open) => { if (!open) setTrashTarget(null) }}
         title={td('mariadb.trashTitle')}
         description={trashTarget ? td('mariadb.trashDesc', { name: trashTarget.name }) : ''}
-        targetLabel={trashTarget?.name}
+        targetLabel={trashTarget?.name ?? ''}
         confirmLabel={td('mariadb.moveToTrash')}
         destructive
         onConfirm={async () => {
           if (!trashTarget) return
-          await trashMariaDbDatabase(trashTarget.id, trashTarget.trashedAt, trashTarget.name)
+          await trashMariaDbDatabase(trashTarget.id, trashTarget.trashedAt)
           pushToast({ title: td('mariadb.trashed', { name: trashTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
@@ -1422,11 +1423,12 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Purge Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={purgeTarget !== null}
         onOpenChange={(open) => { if (!open) setPurgeTarget(null) }}
         title={td('mariadb.purgeTitle')}
         description={purgeTarget ? td('mariadb.purgeDesc', { name: purgeTarget.name }) : ''}
-        targetLabel={purgeTarget?.name}
+        targetLabel={purgeTarget?.name ?? ''}
         confirmLabel={td('mariadb.purge')}
         destructive
         onConfirm={async () => {
@@ -1439,11 +1441,12 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Delete User Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={deleteUserTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteUserTarget(null) }}
         title={td('mariadb.deleteUserTitle')}
         description={deleteUserTarget ? td('mariadb.deleteUserDesc', { name: deleteUserTarget.name }) : ''}
-        targetLabel={deleteUserTarget?.name}
+        targetLabel={deleteUserTarget?.name ?? ''}
         confirmLabel={td('mariadb.deleteUser')}
         destructive
         onConfirm={async () => {

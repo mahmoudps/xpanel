@@ -367,11 +367,12 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
 
       {/* Remove Host Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={td('remote.removeTitle')}
         description={removeTarget ? td('remote.removeDesc', { host: removeTarget.host }) : ''}
-        targetLabel={removeTarget?.host}
+        targetLabel={removeTarget?.host ?? ''}
         confirmLabel={td('remote.removeHost')}
         destructive
         onConfirm={async () => {

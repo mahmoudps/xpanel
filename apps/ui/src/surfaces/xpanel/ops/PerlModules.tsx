@@ -173,11 +173,12 @@ export function PerlModules() {
         emptyDescription={tr(locale, 'Search CPAN and install the module your program needs.', 'ابحث في CPAN وثبّت الوحدة التي يحتاجها برنامجك.')}
       />
       <ConfirmDialog
+        reversible
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={tr(locale, 'Remove module', 'إزالة الوحدة')}
         description={tr(locale, 'Scripts that use this module stop working. You can install it again.', 'ستتوقف السكربتات التي تستخدم هذه الوحدة. يمكنك تثبيتها من جديد.')}
-        targetLabel={removing ?? undefined}
+        targetLabel={removing ?? ''}
         destructive
         onConfirm={async () => { if (removing) await run('uninstall', removing) }}
       />

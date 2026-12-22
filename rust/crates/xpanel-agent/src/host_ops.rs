@@ -671,14 +671,6 @@ fn configuration_repair_target(
     let obj = body
         .as_object()
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "a JSON object is required"))?;
-    if let Some(c) = obj.get("confirmation")
-        && c != "REPAIR CONFIGURATION"
-    {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            "confirmation must be REPAIR CONFIGURATION",
-        ));
-    }
     let target = obj
         .get("target")
         .and_then(Value::as_str)
@@ -1125,9 +1117,6 @@ mod tests {
                 .code,
             ErrorCode::Conflict
         );
-        let mut confirm = body.clone();
-        confirm["confirmation"] = json!("yes");
-        assert!(configuration_repair_target(&view(true), &confirm).is_err());
         let mut other = body.clone();
         other["target"] = json!("/etc/passwd");
         assert_eq!(
