@@ -21,6 +21,7 @@ import {
   useForm,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
@@ -271,7 +272,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         const disk = usageById[r.id]?.disk
         const usedText = disk?.state === 'read' && disk.bytes !== null ? formatBytes(disk.bytes, locale) : '—'
         return (
-          <span className="tabular-nums text-[13px]">
+          <span className="tabular-nums text-[13px] whitespace-nowrap">
             <Bdi>{usedText}</Bdi> / <Bdi>{formatMibLimit(r.totalDiskMb, locale)}</Bdi>
           </span>
         )
@@ -284,7 +285,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         const traffic = usageById[r.id]?.traffic
         const usedText = traffic?.state === 'read' && traffic.bytes !== null ? formatBytes(traffic.bytes, locale) : '—'
         return (
-          <span className="tabular-nums text-[13px]">
+          <span className="tabular-nums text-[13px] whitespace-nowrap">
             <Bdi>{usedText}</Bdi> / <Bdi>{formatMibLimit(r.totalBandwidthMb, locale)}</Bdi>
           </span>
         )
@@ -311,12 +312,12 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         </div>
       ),
     },
+  ], [locale, t, ownedCountById, usageById, openEditDrawer])
+
+  const rowActions = useMemo<RowAction<ResellerRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'menu',
+      action: r => (
         <ActionMenu
           items={[
             {
@@ -352,7 +353,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         />
       ),
     },
-  ], [locale, t, ownedCountById, usageById, openEditDrawer, handleUnsuspend])
+  ], [locale, t, openEditDrawer, handleUnsuspend])
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -402,6 +403,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         <DataTable
           rows={resellers}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.id}
           getRowLabel={r => r.username}
           searchable

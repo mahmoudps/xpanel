@@ -19,6 +19,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { ApiError, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
@@ -167,12 +168,11 @@ export function WebStatisticsSection() {
         : translate(locale, 'xwhmMonitoring.webStatisticsSection.minutesMinutes', { minutes: row.minutes })),
     },
     { id: 'pending', header: translate(locale, 'xwhmMonitoring.webStatisticsSection.waitingLog'), align: 'end', numeric: true, mobileRole: 'metric', sortValue: row => row.pendingBytes, cell: row => <Bdi>{formatBytes(row.pendingBytes, locale)}</Bdi> },
+  ]
+  const lateActions: readonly RowAction<LateAccount>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'process',
+      action: row => (
         <Button size="sm" variant="secondary" loading={busy === row.username} disabled={busy !== null || data.host?.running} leadingIcon={<Play className="size-4" />} onClick={() => void process(row.username)}>
           {translate(locale, 'xwhmMonitoring.webStatisticsSection.process')}
         </Button>
@@ -272,7 +272,7 @@ export function WebStatisticsSection() {
               </div>
               <fieldset className="space-y-2">
                 <legend className="text-[13px] font-medium text-text">{translate(locale, 'xwhmMonitoring.webStatisticsSection.hoursNoProcessingUtc')}</legend>
-                <div className="flex flex-wrap gap-2" dir="ltr">
+                <div className="grid w-fit grid-cols-6 gap-2 @min-[40rem]/page:grid-cols-12" dir="ltr">
                   {HOURS.map(hour => (
                     <Button
                       key={hour}
@@ -347,7 +347,15 @@ export function WebStatisticsSection() {
         <Card>
           <CardHeader title={translate(locale, 'xwhmMonitoring.webStatisticsSection.accountsWaitingProcessing')} />
           <CardBody>
-            <DataTable rows={data.host.behind} columns={lateColumns} getRowId={row => row.username} getRowLabel={row => row.username} emptyTitle={translate(locale, 'xwhmMonitoring.webStatisticsSection.everyAccountUpDate')} emptyDescription={translate(locale, 'xwhmMonitoring.webStatisticsSection.accountListedHereWhenStatistics')} />
+            <DataTable
+              rows={data.host.behind}
+              columns={lateColumns}
+              rowActions={lateActions}
+              getRowId={row => row.username}
+              getRowLabel={row => row.username}
+              emptyTitle={translate(locale, 'xwhmMonitoring.webStatisticsSection.everyAccountUpDate')}
+              emptyDescription={translate(locale, 'xwhmMonitoring.webStatisticsSection.accountListedHereWhenStatistics')}
+            />
           </CardBody>
         </Card>
       )}

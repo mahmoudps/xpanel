@@ -368,24 +368,26 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
               </Field>
             )}
           </div>
-          <Field label={t('auth.passwordLabel')} required hint={t('auth.passwordMinLength')}>
-            {({ id, describedBy }) => (
-              <Input
-                id={id}
-                type="password"
-                autoComplete="new-password"
-                aria-describedby={describedBy}
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                onGenerate={setPassword}
-              />
-            )}
-          </Field>
-          <Switch
-            checked={forcePasswordChange}
-            onCheckedChange={setForcePasswordChange}
-            label={translate(locale, 'xwhmAccounts.createAccount.requirePasswordChangeFirstSignin')}
-          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Field label={t('auth.passwordLabel')} required hint={t('auth.passwordMinLength')}>
+              {({ id, describedBy }) => (
+                <Input
+                  id={id}
+                  type="password"
+                  autoComplete="new-password"
+                  aria-describedby={describedBy}
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                  onGenerate={setPassword}
+                />
+              )}
+            </Field>
+            <Switch
+              checked={forcePasswordChange}
+              onCheckedChange={setForcePasswordChange}
+              label={translate(locale, 'xwhmAccounts.createAccount.requirePasswordChangeFirstSignin')}
+            />
+          </div>
         </div>
       ),
     },
@@ -507,31 +509,33 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
               />
             )}
           </Field>
-          <Switch
-            checked={enableSpf}
-            onCheckedChange={(checked) => {
-              setEnableSpf(checked)
-              if (!checked) setEnableDmarc(false)
-            }}
-            label={translate(locale, 'xwhmAccounts.createAccount.enableSpfRecord')}
-            description={translate(locale, 'xwhmAccounts.createAccount.publishesTxtSpfPolicyAccount')}
-          />
-          <Switch
-            checked={enableDkim}
-            onCheckedChange={(checked) => {
-              setEnableDkim(checked)
-              if (!checked) setEnableDmarc(false)
-            }}
-            label={translate(locale, 'xwhmAccounts.createAccount.enableDkimSigning')}
-            description={translate(locale, 'xwhmAccounts.createAccount.provisionsDkimKeypairPublicSelector')}
-          />
-          <Switch
-            checked={enableDmarc}
-            onCheckedChange={setEnableDmarc}
-            disabled={!enableSpf || !enableDkim}
-            label={translate(locale, 'xwhmAccounts.createAccount.enableDmarcRecord')}
-            description={translate(locale, 'xwhmAccounts.createAccount.requiresBothSpfDkimEnabled')}
-          />
+          <div className="grid items-start gap-4 @min-[50rem]/page:grid-cols-3 @min-[50rem]/page:[&>*]:pe-4">
+            <Switch
+              checked={enableSpf}
+              onCheckedChange={(checked) => {
+                setEnableSpf(checked)
+                if (!checked) setEnableDmarc(false)
+              }}
+              label={translate(locale, 'xwhmAccounts.createAccount.enableSpfRecord')}
+              description={translate(locale, 'xwhmAccounts.createAccount.publishesTxtSpfPolicyAccount')}
+            />
+            <Switch
+              checked={enableDkim}
+              onCheckedChange={(checked) => {
+                setEnableDkim(checked)
+                if (!checked) setEnableDmarc(false)
+              }}
+              label={translate(locale, 'xwhmAccounts.createAccount.enableDkimSigning')}
+              description={translate(locale, 'xwhmAccounts.createAccount.provisionsDkimKeypairPublicSelector')}
+            />
+            <Switch
+              checked={enableDmarc}
+              onCheckedChange={setEnableDmarc}
+              disabled={!enableSpf || !enableDkim}
+              label={translate(locale, 'xwhmAccounts.createAccount.enableDmarcRecord')}
+              description={translate(locale, 'xwhmAccounts.createAccount.requiresBothSpfDkimEnabled')}
+            />
+          </div>
         </div>
       ),
     },

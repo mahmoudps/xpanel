@@ -475,13 +475,7 @@ const UNCONVERTED = {
     /files/git`,
   'xpanel/databases': `/databases/phpmyadmin /databases/mariadb /databases/insights /databases/remote-access /databases/postgresql
     /databases/phppgadmin`,
-  'xwhm/monitoring': `/whm/jobs /whm/audit /whm/support /whm/monitoring/health /whm/monitoring/repair
-    /whm/monitoring/performance /whm/monitoring/traffic /whm/monitoring/io /whm/monitoring/limits
-    /whm/monitoring/processes /whm/monitoring/disk /whm/monitoring/logs /whm/services/web-status
-    /whm/monitoring/server-info /whm/monitoring/benchmark /whm/monitoring/health/ops-assistant`,
-  'xwhm/accounts': `/whm/accounts /whm/accounts/new /whm/accounts/health /whm/accounts/bandwidth /whm/accounts/announcements
-    /whm/accounts/templates /whm/plans /whm/plans/features /whm/plans/enhancements /whm/resellers
-    /whm/resellers/privileges /whm/resellers/ips-nameservers`,
+  'xwhm/monitoring': `/whm/monitoring/processes`,
   'xwhm/mail': `/whm/email/monitor /whm/domains /whm/dns /whm/ssl /whm/ssl/install /whm/dns/providers /whm/dns/cluster /whm/email/queue
     /whm/email/delivery /whm/email/outbound /whm/email/spam /whm/email/quality /whm/email/routing /whm/email/relay
     /whm/email/server /whm/email/maintenance /whm/email/bcc /whm/email/marketing`,
