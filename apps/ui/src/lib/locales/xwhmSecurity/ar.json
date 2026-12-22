@@ -61,7 +61,7 @@
     "confirmConnectivity": "تأكيد استمرار الاتصال",
     "saveRefused": "تم رفض الحفظ",
     "removeFailed": "فشلت الإزالة",
-    "reviewApply": "حفظ التغييرات",
+    "saveChanges": "حفظ التغييرات",
     "username": "اسم المستخدم",
     "hostgated": "مقيد بالمضيف",
     "kind": "النوع",

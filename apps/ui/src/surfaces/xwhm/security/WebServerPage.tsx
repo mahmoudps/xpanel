@@ -427,7 +427,7 @@ export function WebServerPage(props: WorkspacePageProps) {
       onRetry={() => void loadData()}
       // The stack has its own buttons.
       primaryAction={tab === 'stack' ? undefined : {
-        label: t('xwhmSecurity.common.reviewApply'),
+        label: t('xwhmSecurity.common.saveChanges'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !s,
         onClick: () => void handleSaveSettings(),
@@ -750,7 +750,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       loading={saving}
                       onClick={() => void handleSaveSettings()}
                     >
-                      {t('xwhmSecurity.common.reviewApply')}
+                      {t('xwhmSecurity.common.saveChanges')}
                     </Button>
                   </CardFooter>
                 </Card>

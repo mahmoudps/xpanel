@@ -70,7 +70,7 @@ async function open(browser, language, width, replies = {}) {
 }
 
 // Each tab: whether the header saves its form, and the button of the form itself, by its key in the catalog.
-const APPLY = 'common.reviewApply'
+const APPLY = 'common.saveChanges'
 const PAGES = {
   '/whm/services/web': [[true, null], [true, APPLY], [false, 'webServer.applyStack']],
   '/whm/services/dns': [[false, null], [true, APPLY], [false, null]],
@@ -267,7 +267,7 @@ async function sshFormSavesAsOne(browser, language, width) {
     },
   })
   await page.goto(`${origin}/whm/security/ssh`)
-  const save = page.locator('.ds-page-head').getByRole('button', { name: common.reviewApply, exact: true })
+  const save = page.locator('.ds-page-head').getByRole('button', { name: common.saveChanges, exact: true })
   const alarm = page.getByRole('switch', { name: text.alertInteractiveRootSshSignin })
   const dialog = page.getByRole('dialog')
   const keys = () => sent.map(({ key }) => key)
@@ -291,7 +291,7 @@ async function sshFormSavesAsOne(browser, language, width) {
   await expect(dialog).toHaveCount(0)
   assert.equal(sent.length, 2)
   await save.click()
-  await dialog.getByRole('button', { name: common.reviewApply, exact: true }).click()
+  await dialog.getByRole('button', { name: common.saveChanges, exact: true }).click()
   await expect(dialog).toHaveCount(0)
   assert.deepEqual([sent.length, sent[2].key, sent[2].body.rootLogin], [3, 'PUT /api/server/ssh', 'no'])
   await context.close()

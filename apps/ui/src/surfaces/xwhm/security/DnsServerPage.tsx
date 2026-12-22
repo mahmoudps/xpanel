@@ -307,7 +307,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={tab === 'settings' ? {
-        label: t('xwhmSecurity.common.reviewApply'),
+        label: t('xwhmSecurity.common.saveChanges'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !serverSettings,
         onClick: () => void handleSaveSettings(),
@@ -426,7 +426,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
                 </CardBody>
                 <CardFooter>
                   <Button variant="primary" loading={saving} onClick={() => void handleSaveSettings()}>
-                    {t('xwhmSecurity.common.reviewApply')}
+                    {t('xwhmSecurity.common.saveChanges')}
                   </Button>
                 </CardFooter>
               </Card>

@@ -434,7 +434,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={(tab === 'allowlist' || tab === 'gate') ? {
-        label: t('xwhmSecurity.common.reviewApply'),
+        label: t('xwhmSecurity.common.saveChanges'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving,
         onClick: () => void (tab === 'gate' ? handleSaveGate() : handleSaveAllowlists()),

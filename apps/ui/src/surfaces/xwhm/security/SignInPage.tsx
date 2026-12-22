@@ -570,7 +570,7 @@ export function SignInPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={tab === 'policy' ? {
-        label: t('xwhmSecurity.common.reviewApply'),
+        label: t('xwhmSecurity.common.saveChanges'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !signInView,
         onClick: () => void handleSavePolicy(),
@@ -799,7 +799,7 @@ export function SignInPage(props: WorkspacePageProps) {
                     </CardBody>
                     <CardFooter>
                       <Button variant="primary" loading={saving} onClick={() => void handleSavePolicy()}>
-                        {t('xwhmSecurity.common.reviewApply')}
+                        {t('xwhmSecurity.common.saveChanges')}
                       </Button>
                     </CardFooter>
                   </Card>

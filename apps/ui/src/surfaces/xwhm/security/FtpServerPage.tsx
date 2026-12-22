@@ -248,7 +248,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={tab === 'policy' ? {
-        label: t('xwhmSecurity.common.reviewApply'),
+        label: t('xwhmSecurity.common.saveChanges'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving,
         onClick: () => void handleSave(),
@@ -413,7 +413,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
                   </CardBody>
                   <CardFooter>
                     <Button variant="primary" loading={saving} onClick={() => void handleSave()}>
-                      {t('xwhmSecurity.common.reviewApply')}
+                      {t('xwhmSecurity.common.saveChanges')}
                     </Button>
                   </CardFooter>
                 </Card>

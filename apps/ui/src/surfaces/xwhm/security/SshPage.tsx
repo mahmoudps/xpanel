@@ -398,7 +398,7 @@ export function SshPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={tab === 'policy' ? {
-        label: t('xwhmSecurity.common.reviewApply'),
+        label: t('xwhmSecurity.common.saveChanges'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !sshData,
         onClick: handleSavePolicy,
@@ -539,7 +539,7 @@ export function SshPage(props: WorkspacePageProps) {
                   </CardBody>
                   <CardFooter>
                     <Button variant="primary" loading={saving} onClick={handleSavePolicy}>
-                      {t('xwhmSecurity.common.reviewApply')}
+                      {t('xwhmSecurity.common.saveChanges')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -658,7 +658,7 @@ export function SshPage(props: WorkspacePageProps) {
         description={t('xwhmSecurity.ssh.closeSignInEffect')}
         targetLabel={closedLogins}
         destructive
-        confirmLabel={t('xwhmSecurity.common.reviewApply')}
+        confirmLabel={t('xwhmSecurity.common.saveChanges')}
         onConfirm={savePolicy}
       />
       <ConfirmDialog
