@@ -1130,33 +1130,33 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
           description={translate(locale, 'xpanelOps.advanced.addDomainBeforeConfiguringDirectory')}
         />
       ) : (
-        <Columns split="7:5">
+        <Columns peers>
           <Card>
-            <CardHeader title={translate(locale, 'xpanelOps.common.targetDomain')} />
+            <CardHeader
+              title={translate(locale, 'xpanelOps.common.targetDomain')}
+              subtitle={data && (
+                <div className="flex flex-wrap gap-x-4">
+                  <p>
+                    {translate(locale, 'xpanelOps.common.path')}: <TechnicalCode>{data.context.path}</TechnicalCode>
+                  </p>
+                  <p>
+                    {translate(locale, 'xpanelOps.common.engine')}: <TechnicalCode>{data.context.engine}</TechnicalCode>
+                  </p>
+                </div>
+              )}
+            />
             <CardBody>
-              <div className="grid grid-cols-1 items-end gap-4 md:grid-cols-[2fr_3fr]">
-                <Field label={translate(locale, 'xpanelOps.common.domain')}>
-                  {fieldProps => (
-                    <Select
-                      id={fieldProps.id}
-                      ariaDescribedBy={fieldProps.describedBy}
-                      value={selectedDomainId}
-                      onValueChange={selectDomain}
-                      options={domains.map(d => ({ value: d.id, label: d.name }))}
-                    />
-                  )}
-                </Field>
-                {data && (
-                  <div className="text-xs text-muted space-y-1">
-                    <p>
-                      {translate(locale, 'xpanelOps.common.path')}: <TechnicalCode>{data.context.path}</TechnicalCode>
-                    </p>
-                    <p>
-                      {translate(locale, 'xpanelOps.common.engine')}: <TechnicalCode>{data.context.engine}</TechnicalCode>
-                    </p>
-                  </div>
+              <Field label={translate(locale, 'xpanelOps.common.domain')}>
+                {fieldProps => (
+                  <Select
+                    id={fieldProps.id}
+                    ariaDescribedBy={fieldProps.describedBy}
+                    value={selectedDomainId}
+                    onValueChange={selectDomain}
+                    options={domains.map(d => ({ value: d.id, label: d.name }))}
+                  />
                 )}
-              </div>
+              </Field>
             </CardBody>
           </Card>
 

@@ -996,6 +996,7 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
           checked={r.modsecurity}
           disabled={busyDomain !== null}
           label={r.modsecurity ? t('common.enabled') : t('common.disabled')}
+          labelHidden
           onCheckedChange={async (checked) => {
             if (!data) return
             setBusyDomain(r.domain)
