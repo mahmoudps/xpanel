@@ -172,7 +172,9 @@
     "notSetOnServer": "غير مضبوط على هذا الخادم",
     "notMeasured": "لم يُقس",
     "actionFailed": "تعذّر إكمال «{action}»",
-    "actionFailedTitle": "تعذّر إكمال هذا الإجراء"
+    "actionFailedTitle": "تعذّر إكمال هذا الإجراء",
+    "renderFailedTitle": "تعذّر عرض هذا القسم",
+    "renderFailedBody": "توقف بسبب خطأ غير متوقع. بقية اللوحة تعمل كالمعتاد."
   },
   "table": {
     "jumpToPage": "الانتقال إلى الصفحة",

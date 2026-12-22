@@ -172,7 +172,9 @@
     "notSetOnServer": "Not set on this server",
     "notMeasured": "Not measured",
     "actionFailed": "Could not complete “{action}”",
-    "actionFailedTitle": "Could not complete this action"
+    "actionFailedTitle": "Could not complete this action",
+    "renderFailedTitle": "Could not show this section",
+    "renderFailedBody": "It stopped with an unexpected error. The rest of the panel keeps working."
   },
   "table": {
     "jumpToPage": "Go to page",
