@@ -19424,6 +19424,17 @@
                           "role": {
                             "type": "string"
                           },
+                          "trashedAccounts": {
+                            "items": {
+                              "properties": {
+                                "username": {
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
                           "version": {
                             "type": "number"
                           }
@@ -23194,6 +23205,12 @@
                                   "none"
                                 ],
                                 "type": "string"
+                              },
+                              "trashedAccounts": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
                               },
                               "updatedAt": {
                                 "type": "string"

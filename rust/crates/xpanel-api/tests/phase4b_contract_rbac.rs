@@ -2587,7 +2587,7 @@ async fn an_account_in_the_trash_is_in_no_list() {
         "/api/transfers/convert-addon",
         "/api/databases/users",
     ];
-    // The totals that count sites, one less once the account's one site is in the Trash.
+    // The totals that count sites, two fewer once the account's two sites are in the Trash.
     const TOTALS: &[(&str, &str)] = &[
         ("/api/server/php/fpm-summary", "/domainsCount"),
         ("/api/server/tuning", "/siteCount"),
@@ -2627,6 +2627,19 @@ async fn an_account_in_the_trash_is_in_no_list() {
         )
         .unwrap();
     store
+        .create_domain(
+            &serde_json::from_value(json!({
+                "accountId": alice.id, "name": "shop.example.test", "kind": "addon",
+                "parentId": null, "docRoot": "/home/alice/shop.example.test", "siteType": "php",
+                "upstream": null, "redirect": null, "php": default_php(), "wildcard": false,
+                "certificateId": null, "suspended": false, "expiresAt": null,
+                "pathQuotaMb": "unlimited",
+            }))
+            .unwrap(),
+            &opts,
+        )
+        .unwrap();
+    store
         .update_mail_routing(&opts, |r| {
             r.mailing_lists = Some(vec![json!({
                 "id": Uuid::new_v4().to_string(), "accountId": alice.id,
@@ -2657,25 +2670,36 @@ async fn an_account_in_the_trash_is_in_no_list() {
         let text = body.to_string();
         text.contains("alice") || text.contains(&alice.id)
     };
+    let lists_bob = |body: &Value| body.to_string().contains("bob");
+    let (mut unlisted, mut with_bob) = (Vec::new(), Vec::new());
     for path in LISTS {
-        assert!(names(&get(path).await), "{path} lists a live account");
+        let body = get(path).await;
+        if !names(&body) {
+            unlisted.push(path);
+        }
+        with_bob.push(lists_bob(&body));
     }
+    assert!(unlisted.is_empty(), "no live account in {unlisted:?}");
     let mut totals = Vec::new();
     for (path, at) in TOTALS {
         totals.push(get(path).await.pointer(at).and_then(Value::as_u64).unwrap());
     }
     let usage = get("/api/ips/usage").await;
     move_to_trash(&router, &fix, &root, "alice").await;
-    for path in LISTS {
+    let mut wrong = Vec::new();
+    for (path, with_bob) in LISTS.iter().zip(with_bob) {
         let body = get(path).await;
-        assert!(
-            !names(&body),
-            "{path} lists an account in the Trash: {body}"
-        );
+        if names(&body) || lists_bob(&body) != with_bob {
+            wrong.push(format!("{path}: {body}"));
+        }
     }
+    assert!(
+        wrong.is_empty(),
+        "the Trash is listed, or a live account is not: {wrong:#?}"
+    );
     for ((path, at), whole) in TOTALS.iter().zip(totals) {
         let now = get(path).await.pointer(at).and_then(Value::as_u64).unwrap();
-        assert_eq!(now + 1, whole, "{path}");
+        assert_eq!(now + 2, whole, "{path}");
     }
 
     // What the Trash still holds is said, not hidden: an address, a plan, a name.
