@@ -769,14 +769,16 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                 />
                 <CardBody className="ds-form">
                   <LiveFormNotice form={settingsForm} />
-                  <div className="grid grid-cols-1 gap-4 @min-[50rem]/page:grid-cols-2">
+                  <div className="flex flex-wrap gap-x-8 gap-y-2">
                     <Switch
+                      className="max-sm:w-full"
                       checked={archiveEnabled}
                       onCheckedChange={setArchiveEnabled}
                       label={translate(locale, 'xpanelOps.metrics.archiveRawAccessLogsDaily')}
                       description={translate(locale, 'xpanelOps.metrics.saveCompressedGzAccessLogs')}
                     />
                     <Switch
+                      className="max-sm:w-full"
                       checked={removePrev}
                       onCheckedChange={setRemovePrev}
                       label={translate(locale, 'xpanelOps.metrics.prunePreviousMonthArchives')}
