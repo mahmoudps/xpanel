@@ -18,6 +18,14 @@ export interface DataTableColumn<T> {
   readonly align?: 'start' | 'end'
   readonly numeric?: boolean
   readonly mobileRole?: 'primary' | 'secondary' | 'metric' | 'actions'
+  /**
+   * Where the value stands on a phone, without its label: under the name, one line for all of them, or opposite the
+   * name. One such column turns every row into these two lines; a column without a place follows with its label. A row
+   * whose `cell` is null shows a dash, and nothing on a phone.
+   */
+  readonly phone?: 'under' | 'opposite'
+  /** A bare count does not say what it counts: its label stands before it in the phone row. */
+  readonly phoneLabel?: boolean
   readonly className?: string
 }
 
@@ -26,6 +34,8 @@ export interface RowAction<T> {
   readonly id: string
   /** The button of this row, or nothing. Actions that take turns, such as Start and Stop, share one place. */
   readonly action: (row: T) => ReactNode
+  /** Not in the two lines of a phone row, where the name or the menu does the same. */
+  readonly phone?: 'none'
 }
 
 export interface DataTableBulkAction<T> {
@@ -271,6 +281,7 @@ export function DataTable<T>({
 
   // Some pages hide search below a row threshold. A live refresh must leave any active filter removable.
   const showSearch = searchable || query.length > 0
+  const inLines = columns.some(col => col.phone)
   const hasToolbar = showSearch || Boolean(toolbarExtra)
 
   return (
@@ -384,7 +395,7 @@ export function DataTable<T>({
         className="ds-table-wrap"
         data-grows={pagedRows.length <= GROWS_TO || undefined}
       >
-        <table id={tableId} aria-label={tableLabel} className="ds-table ds-table-records">
+        <table id={tableId} aria-label={tableLabel} className="ds-table ds-table-records" data-phone={inLines ? 'lines' : undefined}>
           <thead>
             <tr>
               {selectable && (
@@ -482,11 +493,15 @@ export function DataTable<T>({
                       const mobileRole = col.mobileRole ?? (idx === 0 ? 'primary' : col.numeric ? 'metric' : idx === 1 ? 'secondary' : 'detail')
                       const alignClass = alignment(col)
                       const numClass = col.numeric ? 'tabular-nums' : ''
-                      const content = col.cell(row)
+                      const value = col.cell(row)
+                      const none = col.phone !== undefined && !value && value !== 0
+                      const content = none ? <span className="text-muted">—</span> : value
                       return (
                         <td
                           key={col.id}
                           data-cell={mobileRole}
+                          data-phone={none ? 'none' : col.phone}
+                          data-phone-label={col.phoneLabel}
                           className={`${alignClass} ${numClass} ${col.className ?? ''}`.trim()}
                         >
                           {mobileRole !== 'primary' && mobileRole !== 'actions' && (
@@ -498,8 +513,8 @@ export function DataTable<T>({
                       )
                     })}
                     {rowActions.length > 0 && (
-                      <td data-cell="actions" colSpan={rowActions.length} className="ds-row-actions">
-                        {rowActions.map(place => <div key={place.id} data-action={place.id}>{place.action(row)}</div>)}
+                      <td data-cell="actions" data-phone={inLines && rowActions.filter(place => !place.phone).length <= 2 ? 'opposite' : undefined} colSpan={rowActions.length} className="ds-row-actions">
+                        {rowActions.map(place => <div key={place.id} data-action={place.id} data-phone={place.phone}>{place.action(row)}</div>)}
                       </td>
                     )}
                   </tr>

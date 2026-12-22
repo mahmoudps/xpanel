@@ -224,38 +224,30 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       id: 'email',
       header: t('xmailPim.contacts.colEmail'),
       mobileRole: 'secondary',
+      phone: 'under',
       sortValue: row => row.email,
-      cell: row => (
-        row.email
-          ? <Bdi className="text-[13px] leading-[20px] text-text-2">{row.email}</Bdi>
-          : <span className="text-muted">—</span>
-      ),
+      cell: row => row.email && <Bdi className="text-[13px] leading-[20px] text-text-2">{row.email}</Bdi>,
     },
     {
       id: 'phone',
       header: t('xmailPim.contacts.colPhone'),
+      phone: 'under',
       sortValue: row => row.phone,
-      cell: row => (
-        row.phone
-          ? <Bdi className="text-[13px] leading-[20px] text-text-2 tabular-nums">{row.phone}</Bdi>
-          : <span className="text-muted">—</span>
-      ),
+      cell: row => row.phone && <Bdi className="text-[13px] leading-[20px] text-text-2 tabular-nums">{row.phone}</Bdi>,
     },
     {
       id: 'organization',
       header: t('xmailPim.contacts.colOrg'),
+      phone: 'under',
       sortValue: row => row.organization,
-      cell: row => (
-        row.organization
-          ? <span className="text-[13px] leading-[20px] text-text-2">{row.organization}</span>
-          : <span className="text-muted">—</span>
-      ),
+      cell: row => row.organization && <span className="text-[13px] leading-[20px] text-text-2">{row.organization}</span>,
     },
     {
       id: 'groups',
       header: t('xmailPim.contacts.colGroups'),
+      phone: 'under',
       cell: row => (
-        row.groups.length > 0 ? (
+        row.groups.length > 0 && (
           <div className="flex flex-wrap gap-1">
             {row.groups.slice(0, 3).map(group => (
               <StatusBadge key={group} tone="neutral" label={group} />
@@ -264,8 +256,6 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
               <StatusBadge tone="info" label={`+${formatNumber(row.groups.length - 3, locale)}`} />
             )}
           </div>
-        ) : (
-          <span className="text-[12px] leading-[18px] text-muted">—</span>
         )
       ),
     },
@@ -273,6 +263,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       id: 'access',
       header: t('xmailPim.contacts.colAccess'),
       mobileRole: 'metric',
+      phone: 'opposite',
       sortValue: row => (isOwnedContact(row) ? 0 : 1),
       cell: row => (
         isOwnedContact(row)

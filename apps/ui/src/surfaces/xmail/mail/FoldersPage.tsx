@@ -282,7 +282,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           <div className={`flex items-center gap-2 min-w-0 ${padClass}`}>
             <Folder className="size-4 text-muted shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="font-medium text-text wrap-anywhere">{displayName}</div>
+              <div className="font-medium text-text wrap-anywhere">{row.system ? displayName : <Bdi>{displayName}</Bdi>}</div>
               {row.folder !== displayName && (
                 <div className="font-mono text-[12px] leading-[18px] text-muted wrap-anywhere">
                   <Bdi>{row.folder}</Bdi>
@@ -298,6 +298,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
       header: translate(locale, 'xmailMail.folderColType'),
       sortValue: row => (row.system ? 0 : 1),
       mobileRole: 'secondary',
+      phone: 'under',
       cell: (row) => (
         <div className="flex flex-wrap items-center gap-1.5">
           <StatusBadge
@@ -316,6 +317,8 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
       sortValue: row => row.messages ?? -1,
       numeric: true,
       mobileRole: 'metric',
+      phone: 'opposite',
+      phoneLabel: true,
       cell: (row) =>
         row.messages !== null ? (
           <Bdi>{formatMailCount(row.messages, locale)}</Bdi>
@@ -328,6 +331,8 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
       header: translate(locale, 'xmailMail.folderColUnread'),
       sortValue: row => row.unseen ?? -1,
       numeric: true,
+      phone: 'under',
+      phoneLabel: true,
       cell: (row) =>
         row.unseen !== null ? (
           <Bdi>{formatMailCount(row.unseen, locale)}</Bdi>
@@ -338,6 +343,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
     {
       id: 'subscribed',
       header: translate(locale, 'xmailMail.folderColSubscribed'),
+      phone: 'under',
       cell: (row) =>
         row.subscribed === null ? (
           <span className="text-muted">{t('common.unavailable')}</span>

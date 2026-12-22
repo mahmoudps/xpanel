@@ -1420,6 +1420,126 @@ body {
     line-height: var(--ds-lh-12);
     color: var(--text-2);
   }
+
+  /* A row of two lines: the name, what stands opposite it and up to two actions; under the name its small facts, on one
+     line while they fit. A column without a place follows with its label. The actions come last in the source and are
+     seen before the facts: the keyboard follows what is seen. */
+  .ds-table-records[data-phone] tbody tr {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--ds-space-8);
+    padding-block: var(--ds-space-4);
+    reading-flow: flex-visual;
+  }
+
+  /* The box stands on the padding edge of the card; its touch area reaches past it. */
+  .ds-table-card:has([data-phone="lines"]) {
+    --check-start: calc((var(--ds-space-16) - var(--ds-touch-min)) / 2);
+  }
+
+  .ds-table-card:has([data-phone="lines"]) .ds-table-phone > .ds-table-check {
+    margin-inline-start: var(--check-start);
+  }
+
+  .ds-table-records[data-phone] tr:has(> [data-cell="select"]) {
+    padding-inline-start: calc(var(--ds-space-16) + var(--check-start) + var(--ds-touch-min) + var(--ds-space-8));
+  }
+
+  .ds-table-records[data-phone] td[data-cell="select"] {
+    order: 0;
+    flex: none;
+    margin-inline-start: calc(0px - var(--ds-touch-min) - var(--ds-space-8));
+    padding-block: 0;
+  }
+
+  /* The ends of the first line and of the facts. */
+  .ds-table-records[data-phone] tbody tr::before,
+  .ds-table-records[data-phone] tbody tr::after {
+    content: "";
+    flex: 0 0 100%;
+  }
+
+  .ds-table-records[data-phone] tbody tr::before {
+    order: 2;
+  }
+
+  .ds-table-records[data-phone] tbody tr::after {
+    order: 4;
+  }
+
+  .ds-table-records[data-phone] tbody td {
+    order: 5;
+    align-self: flex-start;
+    flex: 1 1 40%;
+    padding-block: var(--ds-space-4);
+    text-align: start;
+  }
+
+  .ds-table-records[data-phone] td[data-cell="primary"] {
+    order: 0;
+    align-self: center;
+    flex: 1 1 0;
+    padding-block: 0;
+  }
+
+  .ds-table-records[data-phone] td[data-phone] {
+    align-self: center;
+    flex: 0 1 auto;
+    padding-block: 0;
+  }
+
+  .ds-table-records[data-phone] td[data-phone="opposite"] {
+    order: 1;
+    flex-shrink: 0;
+  }
+
+  .ds-table-records[data-phone] td[data-phone="under"] {
+    order: 3;
+    margin-inline-end: var(--ds-space-8);
+    font-size: var(--ds-text-13);
+    line-height: var(--ds-lh-13);
+    color: var(--text-2);
+  }
+
+  /* The same switch stands under itself in every row. */
+  .ds-table-records[data-phone] td[data-phone="under"]:has([role="switch"]) {
+    margin-inline: auto 0;
+  }
+
+  .ds-table-records[data-phone] tbody [data-phone="none"] {
+    display: none;
+  }
+
+  .ds-table-records[data-phone] td[data-cell="actions"]:not([data-phone]) {
+    order: 6;
+    flex: 0 0 100%;
+  }
+
+  .ds-table-records[data-phone] td[data-phone]:not([data-phone-label]) > .ds-table-field {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .ds-table-records[data-phone] td[data-phone-label] > .ds-table-field {
+    display: inline;
+    margin: 0;
+    margin-inline-end: var(--ds-space-4);
+  }
+}
+
+/* On the narrowest phones the switch does not fit beside every fact: it has a line of its own in all rows. */
+@media (max-width: 22.4375rem) {
+  .ds-table-records[data-phone] td[data-phone="under"]:has([role="switch"]) {
+    display: flex;
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
 }
 
 /* Status Badge */
