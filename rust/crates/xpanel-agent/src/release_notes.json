@@ -1,9 +1,11 @@
 [
   {
-    "version": "0.1.240",
+    "version": "0.1.241",
     "notes": [
       "An account with reseller access signs in to xWHM with its own login. Its privileges now hold in the interface as they did for API tokens, the unlimited plans and overselling ones included.",
       "Accounts in the Trash no longer appear in any list, count or default choice, and can be deleted permanently, one by one or all at once.",
+      "The Web server page holds one limit for the largest upload to a site, and NGINX, PHP, Apache, OpenLiteSpeed and phpMyAdmin follow it. The upgrade takes over the limit saved with the web application firewall. A site that kept PHP's own 2 and 8 MB gets the server's limit; a lower value of its own stays.",
+      "Every page is arranged again: cards that belong together end level, long lists scroll and are searched inside their card, a wizard shows its summary beside each step, and the same action stands in the same place in every row.",
       "The firewall, services and mail pages show what the server runs. A setting that is saved but does not run reads as a problem.",
       "One alerting pipeline covers security and monitoring, with email, Telegram, SMS, Slack, Discord and signed webhooks, quiet hours and the provider's own error when a send fails.",
       "Every long job shows its real progress and log on its page and in the command line: backups, restores, transfers, imports, archives, certificates, applications and upgrades. Those with a safe point can be stopped.",
@@ -16,7 +18,11 @@
       "A saved setting no longer reloads the service manager twice, a minute of mail is read without scanning the whole journal, and the host is sampled only while a page is open.",
       "Accounts are imported from HestiaCP, Plesk and CyberPanel with their owner, limits, mail, databases and scheduled tasks, by a backup file or a direct stream.",
       "Every page ends with one footer that names the running release and links to the project.",
-      "xPanel installs on Ubuntu 26.04, Debian 12 and Debian 13, and a page builds the one-line install command."
+      "xPanel installs on Ubuntu 26.04, Debian 12 and Debian 13, and a page builds the one-line install command.",
+      "OpenLiteSpeed starts with the configuration the panel writes, and a server without a panel certificate keeps its web server running when an account turns Web Disk on.",
+      "An account can be imported or transferred to a new server that has no feature list yet.",
+      "A bulk action reaches every selected row and names the ones it could not change. The DNS comparison and the nameserver audit read every zone.",
+      "Removing an installed application, a PHP package or a saved source sign-in asks first."
     ]
   },
   {
