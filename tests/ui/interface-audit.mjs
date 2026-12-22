@@ -1,6 +1,7 @@
 // Exercise registered routes in a disposable local Rust fixture. No external URL, stored session,
 // or pre-existing server is accepted. Report only public route names, layout metrics and rule IDs.
 import { readdirSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { hostname, networkInterfaces } from 'node:os'
 import { resolve } from 'node:path'
 import { createBrowserFixture } from '../browser/fixture.mjs'
 import { injectTestScript } from '../browser/csp-violations.mjs'
@@ -96,6 +97,9 @@ async function localContext(browser, base, settings, storageState) {
 // empty. Sign-in state and the running jobs stay the server's own.
 const now = new Date().setUTCHours(8, 0, 0, 0)
 const reads = new Map()
+// A picture shows a neutral server: a reply that names this machine or its public addresses fails the run.
+const revealing = new Set()
+const THIS_MACHINE = [hostname(), ...Object.values(networkInterfaces()).flat().filter(item => !item.internal && !/^(?:10\.|172\.|192\.168\.|fe80|fd)/.test(item.address)).map(item => item.address)]
 const PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#1a51c2"/></svg>'
 async function completeReads(ctx, base, surface, mode) {
   await ctx.route(url => url.origin === base && url.pathname.startsWith('/api/'), async route => {
@@ -120,6 +124,8 @@ async function completeReads(ctx, base, surface, mode) {
       }
       const { json, body } = await reads.get(key)
       const reply = json === false ? undefined : completeReply(surface, call, body, { mode, now })
+      const text = JSON.stringify(reply ?? body ?? '')
+      if (THIS_MACHINE.some(name => text.includes(name))) revealing.add(call)
       await (reply === undefined ? route.fallback() : route.fulfill({ json: reply }))
     } catch (error) {
       // The page went on to another route, or the server closed the connection: the next read asks again.
@@ -734,4 +740,5 @@ const later = new Set(results.filter(r => r.failures.some(failure => accepted(r,
 const jump = new Set(results.filter(r => r.failures.includes('action-edge')).map(r => `${r.surface} ${r.route}`))
 if (jump.size) console.log('action-edge:', [...jump].join(', '))
 console.log(results.length, 'measurements', failed.length, 'failed', later.size, 'routes with dead space not yet converted')
-if (!results.length || failed.length) process.exitCode = 1
+if (revealing.size) console.log('These replies name this machine; give them neutral data in reply-records.mjs:', [...revealing].join(', '))
+if (!results.length || failed.length || revealing.size) process.exitCode = 1

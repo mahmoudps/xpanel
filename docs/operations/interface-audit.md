@@ -56,7 +56,9 @@ the server filled stays whole, a service this machine lacks reads as present,
 and the same call always gives the same data. The data looks like a system in
 use: a fault here and there, and an account within its plan. What a declaration
 leaves open, and the lists of files a page asks for with a POST, stand in
-`tests/ui/fixtures/reply-records.mjs` in the shape the server sends. `--tabs` also opens each tab of a
+`tests/ui/fixtures/reply-records.mjs` in the shape the server sends. No picture
+may show the machine the audit runs on: a reply that names it or one of its
+public addresses fails the run. `--tabs` also opens each tab of a
 page. `--geometry` leaves out axe. `--screenshots=1440` takes whole pages at the
 named widths. The check of one page before and after a layout change is
 
