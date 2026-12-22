@@ -90,7 +90,8 @@
     "noResellersYet": "لا يوجد موزعون بعد",
     "subject": "الموضوع",
     "message": "الرسالة",
-    "listName": "اسم القائمة"
+    "listName": "اسم القائمة",
+    "unlimitedPlansNeedPrivilege": "الخطط غير المحدودة تتطلب صلاحية «السماح بخطط غير محدودة»."
   },
   "accountHealth": {
     "repairPreviewUnavailable": "تعذر معاينة الإصلاح",
@@ -224,7 +225,8 @@
     "deletePlan": "حذف الخطة",
     "planDeleted": "تم حذف الخطة",
     "planDeletedPlanAccountsUse": "تُحذف الخطة. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى.",
-    "trashedAccounts": "في السلة: {count}"
+    "trashedAccounts": "في السلة: {count}",
+    "unlimitedNeedsPrivilege": "صلاحياتك لا تشمل الخطط غير المحدودة، لذلك يحتاج كل حدّ إلى قيمة. يمكن أن تبقى سرعة القرص وحجم صندوق البريد الافتراضي فقط بلا حد."
   },
   "templates": {
     "accountTemplateSaved": "تم حفظ قالب الحساب",
@@ -355,7 +357,8 @@
     "accountMovedTrash": "نُقل الحساب إلى السلة",
     "terminateAccount": "إنهاء الحساب نهائيًا",
     "accountWebsitesMailboxesDatabasesDeleted": "يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته.",
-    "accountTerminated": "تم إنهاء الحساب"
+    "accountTerminated": "تم إنهاء الحساب",
+    "unlimitedOverrideNeedsPrivilege": "القيمة «unlimited» تتطلب صلاحية «السماح بخطط غير محدودة»."
   },
   "bulkChangeDialog": {
     "changePlanSelectedAccounts": "تغيير خطة الحسابات المحددة",
@@ -431,7 +434,9 @@
     "noAccountToPromote": "لا يوجد حساب نشط بلا مالك وبلا صلاحية موزع.",
     "signsInAsAccount": "يدخل باسم حسابه",
     "cannotSignIn": "لا يمكنه الدخول: احذفه ثم أضفه من جديد",
-    "accessRemovedAccountStays": "يفقد الحساب دخوله إلى xWHM وتنتهي جلساته الآن. يبقى الحساب ومواقعه ودخوله إلى xPanel. يُرفض ذلك ما دام يملك حسابات أخرى."
+    "accessRemovedAccountStays": "يفقد الحساب دخوله إلى xWHM وتنتهي جلساته الآن. يبقى الحساب ومواقعه ودخوله إلى xPanel. يُرفض ذلك ما دام يملك حسابات أخرى.",
+    "oversellMeaning": "يمكن أن يتجاوز مجموع الخطط الإجمالي، ويبقى الاستخدام الفعلي للحسابات ضمنه.",
+    "oversellByPrivilege": "الإجماليان مفتوحان عبر صلاحية «السماح بتجاوز التخصيص»."
   },
   "bandwidth": {
     "liveBandwidthMeteringDataUnavailable": "بيانات قياس النطاق الترددي المباشرة غير متاحة من وكيل الخادم.",

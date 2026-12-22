@@ -131,6 +131,54 @@ pub(crate) fn new_id() -> Id {
     Uuid::new_v4().to_string()
 }
 
+/// Refuses what a change takes more than the reseller's totals leave over what it has allocated
+/// already. The totals it may oversell are held to real use, which the API reads from the host.
+fn assert_reseller_totals(
+    reseller: &Reseller,
+    allocated: &ResellerUsage,
+    taken: &ResellerUsage,
+) -> Result<()> {
+    if taken.accounts > 0 {
+        assert_cap_available(
+            reseller.max_accounts,
+            allocated.accounts as u64,
+            taken.accounts as u64,
+            "reseller accounts",
+        )?;
+    }
+    let may_oversell = reseller.may_oversell();
+    for (oversold, total, allocated, taken, what) in [
+        (
+            may_oversell.disk,
+            reseller.total_disk_mb,
+            allocated.disk_mb,
+            taken.disk_mb,
+            "disk",
+        ),
+        (
+            may_oversell.bandwidth,
+            reseller.total_bandwidth_mb,
+            allocated.bandwidth_mb,
+            taken.bandwidth_mb,
+            "bandwidth",
+        ),
+    ] {
+        if oversold || total.is_unlimited() || taken == Limit::Bounded(0) {
+            continue;
+        }
+        let (Limit::Bounded(allocated), Limit::Bounded(taken)) = (allocated, taken) else {
+            return Err(XpanelError::new(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "an unlimited {what} plan cannot fit a finite reseller {what} total while overselling is off"
+                ),
+            ));
+        };
+        assert_cap_available(total, allocated, taken, &format!("reseller {what}"))?;
+    }
+    Ok(())
+}
+
 fn safe_rel_segment(raw: &str, field: &str) -> Result<String> {
     if raw.is_empty()
         || raw == "."
@@ -1153,7 +1201,8 @@ impl StateStore {
         Ok(res)
     }
 
-    pub fn update_plan(&self, id: &str, patch: &PlanPatch, opts: &MutationOptions) -> Result<Plan> {
+    /// The plan as `patch` would save it.
+    pub fn patched_plan(&self, id: &str, patch: &PlanPatch) -> Result<Plan> {
         let mut current = self
             .get_plan(id)?
             .ok_or_else(|| not_found(format!("plan {id} not found")))?;
@@ -1249,11 +1298,23 @@ impl StateStore {
             current.updated_by = Some(actor.clone());
         }
 
-        let valid = if patch.name.is_some() {
-            validate_new_plan(&current)?
+        if patch.name.is_some() {
+            validate_new_plan(&current)
         } else {
-            validate_plan(&current)?
-        };
+            validate_plan(&current)
+        }
+    }
+
+    /// Saves `patch`. A change that raises what a reseller has allocated through its accounts on
+    /// the plan must fit the reseller's totals.
+    pub fn update_plan(&self, id: &str, patch: &PlanPatch, opts: &MutationOptions) -> Result<Plan> {
+        let valid = self.patched_plan(id, patch)?;
+        if let Some(owner_id) = &valid.owner_id
+            && let Some(reseller) = self.get_reseller(owner_id)?
+        {
+            let usage = self.reseller_usage(owner_id)?;
+            assert_reseller_totals(&reseller, &usage, &self.plan_growth(owner_id, &valid)?)?;
+        }
         let existing = self.list_plans(None)?;
         if existing.iter().any(|p| {
             p.id != valid.id
@@ -1569,46 +1630,16 @@ impl StateStore {
             ));
         }
         let usage = self.reseller_usage(owner_id)?;
-        assert_cap_available(
-            reseller.max_accounts,
-            usage.accounts as u64,
-            1,
-            "reseller accounts",
-        )?;
-        if !reseller.oversell.disk {
-            let needed_disk = match plan.resources.disk_mb {
-                Limit::Unlimited => 1,
-                Limit::Bounded(v) => v,
-            };
-            assert_cap_available(
-                reseller.total_disk_mb,
-                match usage.disk_mb {
-                    Limit::Unlimited => u64::MAX,
-                    Limit::Bounded(v) => v,
-                },
-                needed_disk,
-                "reseller disk",
-            )?;
-        }
-        if !reseller.oversell.bandwidth {
-            let needed_bw = match plan.resources.bandwidth_mb_month {
-                Limit::Unlimited => 1,
-                Limit::Bounded(v) => v,
-            };
-            assert_cap_available(
-                reseller.total_bandwidth_mb,
-                match usage.bandwidth_mb {
-                    Limit::Unlimited => u64::MAX,
-                    Limit::Bounded(v) => v,
-                },
-                needed_bw,
-                "reseller bandwidth",
-            )?;
-        }
+        assert_reseller_totals(&reseller, &usage, &ResellerUsage::of_new_account(plan))?;
         Ok(usage)
     }
 
     pub fn reseller_usage(&self, reseller_id: &str) -> Result<ResellerUsage> {
+        self.reseller_usage_with(reseller_id, None)
+    }
+
+    /// What the reseller has allocated, with `plan` in place of the saved one it changes.
+    fn reseller_usage_with(&self, reseller_id: &str, plan: Option<&Plan>) -> Result<ResellerUsage> {
         let valid_id = assert_id(reseller_id, "resellerId")?;
         let accounts = self.list_stored_accounts(Some(&AccountFilter {
             owner_id: Some(Some(valid_id)),
@@ -1617,6 +1648,7 @@ impl StateStore {
         let plans_by_id: BTreeMap<Id, Plan> = self
             .list_plans(None)?
             .into_iter()
+            .chain(plan.cloned())
             .map(|p| (p.id.clone(), p))
             .collect();
         let mut disk_limits = Vec::with_capacity(accounts.len());
@@ -2076,15 +2108,6 @@ impl StateStore {
             ));
         }
 
-        let owned_accounts = self.list_stored_accounts(Some(&AccountFilter {
-            owner_id: Some(Some(owner_id.to_owned())),
-            ..Default::default()
-        }))?;
-        let other_accounts: Vec<&StoredAccount> = owned_accounts
-            .iter()
-            .filter(|a| a.id != account.id)
-            .collect();
-
         if account.owner_id.as_deref() != Some(owner_id) {
             if reseller.suspended == Some(true) {
                 return Err(XpanelError::new(
@@ -2101,69 +2124,44 @@ impl StateStore {
                     "the account has reseller access, so another reseller cannot own it",
                 ));
             }
-            assert_cap_available(
-                reseller.max_accounts,
-                other_accounts.len() as u64,
-                1,
-                "reseller accounts",
-            )?;
         }
+        let usage = self.reseller_usage(owner_id)?;
+        let taken = self.account_growth(account, Some(owner_id), &new_plan, new_limits)?;
+        assert_reseller_totals(&reseller, &usage, &taken)
+    }
 
-        let plans_by_id: BTreeMap<Id, Plan> = self
-            .list_plans(None)?
-            .into_iter()
-            .map(|p| (p.id.clone(), p))
-            .collect();
-        let mut other_disks = Vec::with_capacity(other_accounts.len());
-        let mut other_bws = Vec::with_capacity(other_accounts.len());
-        for other in &other_accounts {
-            if let Some(p) = plans_by_id.get(&other.plan_id) {
-                let eff = effective_plan(p, other);
-                other_disks.push(eff.resources.disk_mb);
-                other_bws.push(eff.resources.bandwidth_mb_month);
-            }
-        }
-        let other_disk_used = sum_limits(&other_disks);
-        let other_bw_used = sum_limits(&other_bws);
-
-        let mut candidate = account.clone();
-        candidate.plan_id = new_plan_id.to_owned();
+    /// What a change of the account's owner, plan or own limits takes more of its owner's totals.
+    pub fn account_growth(
+        &self,
+        account: &StoredAccount,
+        new_owner_id: Option<&str>,
+        new_plan: &Plan,
+        new_limits: Option<&AccountLimits>,
+    ) -> Result<ResellerUsage> {
+        let mut changed = account.clone();
         if let Some(l) = new_limits {
-            candidate.limits = Some(l.clone());
+            changed.limits = Some(l.clone());
         }
-        let new_eff = effective_plan(&new_plan, &candidate);
+        let after = ResellerUsage::of_new_account(&effective_plan(new_plan, &changed));
+        if account.owner_id.as_deref() != new_owner_id {
+            return Ok(after);
+        }
+        let plan = self
+            .get_plan(&account.plan_id)?
+            .ok_or_else(|| not_found("referenced plan not found"))?;
+        Ok(
+            after.more_than(&ResellerUsage::of_new_account(&effective_plan(
+                &plan, account,
+            ))),
+        )
+    }
 
-        if !reseller.oversell.disk {
-            let needed_disk = match new_eff.resources.disk_mb {
-                Limit::Unlimited => 1,
-                Limit::Bounded(v) => v,
-            };
-            assert_cap_available(
-                reseller.total_disk_mb,
-                match other_disk_used {
-                    Limit::Unlimited => u64::MAX,
-                    Limit::Bounded(v) => v,
-                },
-                needed_disk,
-                "reseller disk",
-            )?;
-        }
-        if !reseller.oversell.bandwidth {
-            let needed_bw = match new_eff.resources.bandwidth_mb_month {
-                Limit::Unlimited => 1,
-                Limit::Bounded(v) => v,
-            };
-            assert_cap_available(
-                reseller.total_bandwidth_mb,
-                match other_bw_used {
-                    Limit::Unlimited => u64::MAX,
-                    Limit::Bounded(v) => v,
-                },
-                needed_bw,
-                "reseller bandwidth",
-            )?;
-        }
-        Ok(())
+    /// What a change of a reseller's own plan takes more of the reseller's totals, through its
+    /// accounts on that plan.
+    pub fn plan_growth(&self, owner_id: &str, plan: &Plan) -> Result<ResellerUsage> {
+        Ok(self
+            .reseller_usage_with(owner_id, Some(plan))?
+            .more_than(&self.reseller_usage(owner_id)?))
     }
 
     pub fn update_account(

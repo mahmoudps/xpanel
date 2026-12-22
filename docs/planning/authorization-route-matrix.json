@@ -5182,7 +5182,7 @@
       "surface": "api",
       "resource": "plans",
       "requiredScope": "plans:write",
-      "resellerAcl": "manage-plans",
+      "resellerAcl": "manage-plans (+ allow-unlimited-plans for a limit it leaves off)",
       "featureEntitlement": [],
       "ownershipSource": "store.plans.ownerId",
       "allowedPrincipals": [
@@ -5197,9 +5197,9 @@
       "surface": "api",
       "resource": "plans",
       "requiredScope": "plans:write",
-      "resellerAcl": "manage-plans",
+      "resellerAcl": "manage-plans (+ allow-unlimited-plans for a limit it leaves off)",
       "featureEntitlement": [],
-      "ownershipSource": "store.plans.ownerId",
+      "ownershipSource": "store.plans.ownerId; reseller totals in the state store, allow-oversell for real use instead",
       "allowedPrincipals": [
         "root",
         "reseller"
@@ -5436,7 +5436,7 @@
       "surface": "api",
       "resource": "accounts",
       "requiredScope": "accounts:write",
-      "resellerAcl": "create-account",
+      "resellerAcl": "create-account (+ allow-unlimited-plans for a plan with a limit left off)",
       "featureEntitlement": [],
       "ownershipSource": "store.resellers(id, limits) | root",
       "allowedPrincipals": [
@@ -5552,7 +5552,7 @@
       "surface": "api",
       "resource": "accounts",
       "requiredScope": "accounts:write",
-      "resellerAcl": "edit-account (+ change-plan when planId changes; rootOnly when ownerId changes)",
+      "resellerAcl": "edit-account (+ change-plan when planId changes, allow-unlimited-plans when that plan leaves a limit off; rootOnly when ownerId changes)",
       "featureEntitlement": [],
       "ownershipSource": "store.accounts.ownerId (allowUserSelf=false)",
       "allowedPrincipals": [

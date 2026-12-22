@@ -90,7 +90,8 @@
     "noResellersYet": "No resellers yet",
     "subject": "Subject",
     "message": "Message",
-    "listName": "List name"
+    "listName": "List name",
+    "unlimitedPlansNeedPrivilege": "Plans marked unlimited need the privilege “Allow unlimited plans”."
   },
   "accountHealth": {
     "repairPreviewUnavailable": "Repair preview unavailable",
@@ -224,7 +225,8 @@
     "deletePlan": "Delete plan",
     "planDeleted": "Plan deleted",
     "planDeletedPlanAccountsUse": "The plan is deleted. A plan that accounts use is refused until they move to another plan.",
-    "trashedAccounts": "In the Trash: {count}"
+    "trashedAccounts": "In the Trash: {count}",
+    "unlimitedNeedsPrivilege": "Your privileges do not include unlimited plans, so every limit needs a value. Only disk speed and the default mailbox size may stay unlimited."
   },
   "templates": {
     "accountTemplateSaved": "Account template saved",
@@ -355,7 +357,8 @@
     "accountMovedTrash": "Account moved to trash",
     "terminateAccount": "Terminate account",
     "accountWebsitesMailboxesDatabasesDeleted": "The account, its websites, mailboxes and databases are deleted.",
-    "accountTerminated": "Account terminated"
+    "accountTerminated": "Account terminated",
+    "unlimitedOverrideNeedsPrivilege": "“unlimited” needs the privilege “Allow unlimited plans”."
   },
   "bulkChangeDialog": {
     "changePlanSelectedAccounts": "Change the plan of the selected accounts",
@@ -431,7 +434,9 @@
     "noAccountToPromote": "No active account without an owner or reseller access.",
     "signsInAsAccount": "Account login",
     "cannotSignIn": "Cannot sign in: delete it and add it again",
-    "accessRemovedAccountStays": "The account no longer opens xWHM and its open sessions end now. The account, its sites and its xPanel login stay. This is refused while it owns other accounts."
+    "accessRemovedAccountStays": "The account no longer opens xWHM and its open sessions end now. The account, its sites and its xPanel login stay. This is refused while it owns other accounts.",
+    "oversellMeaning": "Plans may add up to more than the total. What the accounts really use is held to it.",
+    "oversellByPrivilege": "Both totals are open through the privilege “Allow overselling”."
   },
   "bandwidth": {
     "liveBandwidthMeteringDataUnavailable": "Live bandwidth metering data is unavailable from the host agent.",

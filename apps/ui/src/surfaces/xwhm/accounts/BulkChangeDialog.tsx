@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { Bdi, Button, Dialog, ErrorState, Field, Select, StatusBadge } from '../../../components/index.ts'
+import type { SelectOption } from '../../../components/Select.tsx'
 import { apiDelete, apiPost } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
-import { extractErrorMessage, type AccountRecord, type PlanRecord, type ResellerRecord } from './shared.tsx'
+import { extractErrorMessage, planOptions, planOptionsHint, type AccountRecord, type PlanRecord, type ResellerRecord } from './shared.tsx'
 import './messages.ts'
 
 export type BulkChange = 'plan' | 'owner' | 'shell' | 'terminate'
@@ -49,6 +51,7 @@ export interface BulkChangeDialogProps {
 /** Changes several accounts at once and reports what happened to each one. */
 export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, onFinished }: BulkChangeDialogProps) {
   const { locale, t } = useI18n()
+  const canUnlimited = useAuth().canAccessRoles(['root', 'reseller:allow-unlimited-plans'])
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<BulkResult | null>(null)
@@ -61,8 +64,8 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
     shell: translate(locale, 'xwhmAccounts.bulkChangeDialog.changeShellSelectedAccounts'),
     terminate: translate(locale, 'xwhmAccounts.bulkChangeDialog.terminateSelectedAccounts'),
   }[change]
-  const choices = {
-    plan: plans.map(plan => ({ value: plan.id, label: plan.name })),
+  const choices: readonly SelectOption[] = {
+    plan: planOptions(plans, canUnlimited, locale),
     owner: [{ value: ROOT, label: 'root' }, ...resellers.map(reseller => ({ value: reseller.id, label: reseller.username }))],
     shell: [
       { value: 'none', label: translate(locale, 'xwhmAccounts.bulkChangeDialog.noShell') },
@@ -159,8 +162,8 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
           })}
         </ul>
         {!result && change !== 'terminate' && (
-          <Field label={label} required>
-            {({ id }) => <Select id={id} value={value} onValueChange={setValue} options={choices} />}
+          <Field label={label} required hint={change === 'plan' ? planOptionsHint(choices, locale) : undefined}>
+            {({ id, describedBy }) => <Select id={id} ariaDescribedBy={describedBy} value={value} onValueChange={setValue} options={choices} />}
           </Field>
         )}
       </div>

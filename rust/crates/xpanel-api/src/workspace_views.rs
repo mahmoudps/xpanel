@@ -125,7 +125,17 @@ pub(crate) fn build_accounts_preflight(
     let selected_plan = plans.iter().find(|p| p.id == plan_id);
     let (capacity, capacity_reason, accounts_after) = match (selected_plan, owner_id.as_deref()) {
         (None, _) => ("unavailable", json!("Choose a hosting plan"), Value::Null),
-        (Some(plan), Some(id)) => match store.reseller_room(id, plan) {
+        (Some(plan), Some(id)) => match caller
+            .map_or(Ok(()), |caller| {
+                crate::reseller_limits::assert_limited(
+                    store,
+                    caller,
+                    None,
+                    (&plan.resources, &plan.caps),
+                )
+            })
+            .and_then(|()| store.reseller_room(id, plan))
+        {
             Ok(usage) => ("fits", Value::Null, json!(usage.accounts + 1)),
             Err(e) if matches!(e.code, ErrorCode::LimitExceeded | ErrorCode::Forbidden) => {
                 let after = store.reseller_usage(id).map(|u| u.accounts + 1).ok();

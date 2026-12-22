@@ -240,7 +240,7 @@ impl AppState {
             .map_err(ApiError::from_xpanel)?
             .filter(|r| r.username == *username && !r.suspended.unwrap_or(false))
             .ok_or_else(denied)?;
-        if acl.is_some_and(|acl| !reseller.acl.iter().any(|a| a == acl.as_str())) {
+        if acl.is_some_and(|acl| !reseller.holds(acl)) {
             return Err(ApiError::unchanged(
                 ErrorCode::Forbidden,
                 "your reseller privileges do not include this action",

@@ -37,6 +37,8 @@ import {
   extractErrorMessage,
   formatMibLimit,
   isValidHandoffGrant,
+  planOptions,
+  planOptionsHint,
   QuotaBar,
   submitXpanelHandoff,
   type AccountRecord,
@@ -156,6 +158,15 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     setEditBandwidthMb(bwOverride === undefined || bwOverride === null ? '' : String(bwOverride))
     setNewPassword('')
   }, [])
+
+  const planChoices = useMemo(
+    () => planOptions(plans, canUnlimited, locale, editing?.planId),
+    [plans, canUnlimited, locale, editing?.planId],
+  )
+  const overrideHint = [
+    translate(locale, 'xwhmAccounts.accounts.leaveBlankUsePlanLimit'),
+    !canUnlimited && translate(locale, 'xwhmAccounts.accounts.unlimitedOverrideNeedsPrivilege'),
+  ].filter(Boolean).join(' ')
 
   const parseOverrideInput = (raw: string): LimitValue | null | 'invalid' => {
     const trimmed = raw.trim().toLowerCase()
@@ -694,14 +705,15 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         {editing && (
           <div className="space-y-6">
             <div className="ds-form">
-              <Field label={translate(locale, 'xwhmAccounts.common.hostingPlan')}>
-                {({ id }) => (
+              <Field label={translate(locale, 'xwhmAccounts.common.hostingPlan')} hint={canChangePlan ? planOptionsHint(planChoices, locale) : undefined}>
+                {({ id, describedBy }) => (
                   <Select
                     id={id}
+                    ariaDescribedBy={describedBy}
                     value={editPlanId}
                     onValueChange={setEditPlanId}
                     disabled={!canChangePlan}
-                    options={plans.map(p => ({ value: p.id, label: p.name }))}
+                    options={planChoices}
                   />
                 )}
               </Field>
@@ -733,7 +745,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
               </Field>
               <Field
                 label={translate(locale, 'xwhmAccounts.accounts.diskQuotaOverrideMib')}
-                hint={translate(locale, 'xwhmAccounts.accounts.leaveBlankUsePlanLimit')}
+                hint={overrideHint}
               >
                 {({ id, describedBy }) => (
                   <Input
@@ -749,7 +761,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
               </Field>
               <Field
                 label={translate(locale, 'xwhmAccounts.accounts.monthlyBandwidthOverrideMib')}
-                hint={translate(locale, 'xwhmAccounts.accounts.leaveBlankUsePlanLimit')}
+                hint={overrideHint}
               >
                 {({ id, describedBy }) => (
                   <Input

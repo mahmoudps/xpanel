@@ -311,7 +311,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
           {r.signIn === 'none' && (
             <StatusBadge tone="bad" label={translate(locale, 'xwhmAccounts.resellers.cannotSignIn')} />
           )}
-          {(r.oversell.disk || r.oversell.bandwidth) && (
+          {(r.oversell.disk || r.oversell.bandwidth || r.acl.includes('allow-oversell')) && (
             <StatusBadge tone="info" label={translate(locale, 'xwhmAccounts.resellers.oversell')} />
           )}
         </div>
@@ -362,6 +362,22 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
+
+  // The privilege opens both totals; without it root opens each one here.
+  const oversellSwitch = (
+    label: 'allowDiskOverselling' | 'allowBandwidthOverselling',
+    checked: boolean,
+    onChange: (next: boolean) => void,
+    byPrivilege: boolean,
+  ) => (
+    <Switch
+      checked={checked || byPrivilege}
+      onCheckedChange={onChange}
+      disabled={byPrivilege}
+      label={translate(locale, `xwhmAccounts.resellers.${label}`)}
+      description={translate(locale, byPrivilege ? 'xwhmAccounts.resellers.oversellByPrivilege' : 'xwhmAccounts.resellers.oversellMeaning')}
+    />
+  )
 
   return (
     <div className="space-y-4">
@@ -492,8 +508,8 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
               {({ id }) => <Input id={id} technicalLtr value={newTotalBandwidthMb} onChange={e => setNewTotalBandwidthMb(e.target.value)} />}
             </Field>
           </div>
-          <Switch checked={newOversellDisk} onCheckedChange={setNewOversellDisk} label={translate(locale, 'xwhmAccounts.resellers.allowDiskOverselling')} />
-          <Switch checked={newOversellBw} onCheckedChange={setNewOversellBw} label={translate(locale, 'xwhmAccounts.resellers.allowBandwidthOverselling')} />
+          {oversellSwitch('allowDiskOverselling', newOversellDisk, setNewOversellDisk, newAcl.includes('allow-oversell'))}
+          {oversellSwitch('allowBandwidthOverselling', newOversellBw, setNewOversellBw, newAcl.includes('allow-oversell'))}
           <fieldset className="border border-line rounded-control p-3 space-y-2">
             <legend className="px-1 text-[13px] font-semibold text-text">{translate(locale, 'xwhmAccounts.resellers.initialPrivileges')}</legend>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -544,8 +560,8 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
             <Field label={translate(locale, 'xwhmAccounts.resellers.totalBandwidthMibMoUnlimited')}>
               {({ id }) => <Input id={id} technicalLtr value={editTotalBwMb} onChange={e => setEditTotalBwMb(e.target.value)} />}
             </Field>
-            <Switch checked={editOversellDisk} onCheckedChange={setEditOversellDisk} label={translate(locale, 'xwhmAccounts.resellers.allowDiskOverselling')} />
-            <Switch checked={editOversellBw} onCheckedChange={setEditOversellBw} label={translate(locale, 'xwhmAccounts.resellers.allowBandwidthOverselling')} />
+            {oversellSwitch('allowDiskOverselling', editOversellDisk, setEditOversellDisk, editing.acl.includes('allow-oversell'))}
+            {oversellSwitch('allowBandwidthOverselling', editOversellBw, setEditOversellBw, editing.acl.includes('allow-oversell'))}
           </div>
         )}
       </Drawer>
