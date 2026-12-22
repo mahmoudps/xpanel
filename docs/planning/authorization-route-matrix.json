@@ -12523,6 +12523,24 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:handleEmailAllUsersRoute"
     },
     {
+      "method": "DELETE",
+      "path": "/api/server/announcements/:id",
+      "sample": "/api/server/announcements/11111111-1111-4111-8111-111111111111",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "helpers.assertRoot (root principal only)",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:server_announcements_change"
+    },
+    {
       "method": "GET",
       "path": "/api/admin/favorites",
       "surface": "api",

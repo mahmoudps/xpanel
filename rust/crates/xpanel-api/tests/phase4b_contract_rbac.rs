@@ -25179,6 +25179,23 @@ async fn account_proxy_rules_change_only_path_rules_of_owned_domains() {
 
     let (st, view) = owner_mailx(&s, Method::GET, root, None).await;
     assert_eq!(st, StatusCode::OK, "{view}");
+    // Delete needs the read revision too, and leaves nothing behind.
+    let (st, res) = root(
+        Method::DELETE,
+        item.clone(),
+        Some(json!({ "expectedRevision": put["revision"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{res}");
+    let revision = json!({ "expectedRevision": gone["revision"] });
+    let (st, left) = root(Method::DELETE, item.clone(), Some(revision)).await;
+    assert_eq!(st, StatusCode::OK, "{left}");
+    assert_eq!(left["changed"], json!(id));
+    assert_eq!(left["announcements"], json!([]));
+    let revision = json!({ "expectedRevision": left["revision"] });
+    let (st, res) = root(Method::DELETE, item, Some(revision)).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
+
     assert_eq!(view["state"], json!("default"));
     assert_eq!(view["limit"], json!(64));
     assert_eq!(view["runtimePorts"], json!([4000, 4100]));

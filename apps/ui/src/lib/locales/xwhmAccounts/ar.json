@@ -488,7 +488,13 @@
     "senderName": "اسم المرسل",
     "senderEmail": "بريد المرسل",
     "includeResellerCustomers": "تضمين عملاء الموزعين",
-    "readySendRecipientsAccountsSkippedcount": "جاهز للإرسال إلى {recipients} حسابًا (تم تخطي {skippedCount} بدون بريد)."
+    "readySendRecipientsAccountsSkippedcount": "جاهز للإرسال إلى {recipients} حسابًا (تم تخطي {skippedCount} بدون بريد).",
+    "endAfterStart": "يجب أن تكون النهاية بعد البداية.",
+    "endInFuture": "يجب أن تكون النهاية في وقت لاحق.",
+    "accountUsernamesRule": "أدخل أسماء مستخدمي الحسابات مفصولة بفواصل، مثل alpha, beta.",
+    "deleteAnnouncement": "حذف الإعلان",
+    "announcementLeavesListAccounts": "يختفي الإعلان من هذه القائمة ومن كل حساب يعرضه.",
+    "announcementDeleted": "حُذف الإعلان"
   },
   "accountEnhancements": {
     "plan": "خطة",

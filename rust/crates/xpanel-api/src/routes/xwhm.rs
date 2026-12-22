@@ -942,7 +942,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/server/announcements/{id}",
-            put(server_announcements_put),
+            put(server_announcements_put).delete(server_announcements_delete),
         )
         .route(
             "/api/server/announcements/{id}/archive",
@@ -15198,6 +15198,16 @@ async fn server_announcements_archive(
     server_announcements_change(state, id, headers, meta, body, "archive").await
 }
 
+async fn server_announcements_delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    server_announcements_change(state, id, headers, meta, body, "delete").await
+}
+
 async fn server_announcements_change(
     state: AppState,
     id: String,
@@ -15212,13 +15222,11 @@ async fn server_announcements_change(
             "announcement not found",
         ));
     }
-    let (method, path) = if action == "archive" {
-        (
-            Method::POST,
-            format!("/api/server/announcements/{id}/archive"),
-        )
-    } else {
-        (Method::PUT, format!("/api/server/announcements/{id}"))
+    let item = format!("/api/server/announcements/{id}");
+    let (method, path) = match action {
+        "archive" => (Method::POST, format!("{item}/archive")),
+        "delete" => (Method::DELETE, item),
+        _ => (Method::PUT, item),
     };
     let caller = require_root_admin(
         &state,

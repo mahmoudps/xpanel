@@ -9320,12 +9320,14 @@ fn dispatch_store_mutate(
             announcements::Change::Create,
             body,
         ),
-        "server.announcements.update" | "server.announcements.archive" => {
+        "server.announcements.update"
+        | "server.announcements.archive"
+        | "server.announcements.delete" => {
             let id = req_str_param(params, "id", "announcement id is required")?;
-            let change = if op == "server.announcements.update" {
-                announcements::Change::Update(id)
-            } else {
-                announcements::Change::Archive(id)
+            let change = match op {
+                "server.announcements.update" => announcements::Change::Update(id),
+                "server.announcements.archive" => announcements::Change::Archive(id),
+                _ => announcements::Change::Delete(id),
             };
             announcements::change(store, caller.username(), change, body)
         }

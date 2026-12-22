@@ -488,7 +488,13 @@
     "senderName": "Sender name",
     "senderEmail": "Sender email",
     "includeResellerCustomers": "Include reseller customers",
-    "readySendRecipientsAccountsSkippedcount": "Ready to send to {recipients} accounts ({skippedCount} skipped without email)."
+    "readySendRecipientsAccountsSkippedcount": "Ready to send to {recipients} accounts ({skippedCount} skipped without email).",
+    "endAfterStart": "The end must be after the start.",
+    "endInFuture": "The end must be in the future.",
+    "accountUsernamesRule": "Enter account usernames separated by commas, such as alpha, beta.",
+    "deleteAnnouncement": "Delete announcement",
+    "announcementLeavesListAccounts": "The announcement leaves this list and every account that shows it.",
+    "announcementDeleted": "Announcement deleted"
   },
   "accountEnhancements": {
     "plan": "Plan",
