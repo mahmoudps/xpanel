@@ -1158,7 +1158,8 @@ async fn job_actor(state: &AgentAppState, headers: &HeaderMap, acc: &AccountReco
 }
 
 /// An account job's spec. `cancellable` marks work that stops at its next safe point when asked
-/// (an archive between its steps, a restore between databases); the rest runs to its end.
+/// (an archive between its steps, a database restore between databases, a home restore before
+/// its files are extracted); the rest runs to its end.
 fn account_job(
     kind: &'static str,
     acc: &AccountRecord,
@@ -4691,7 +4692,7 @@ async fn account_backup_restore_handler(
         &caller.actor,
         "Restore the home of",
         &["recovery", "files", "verify"],
-        false,
+        true,
     );
     let work = {
         let state = state.clone();
@@ -4754,6 +4755,7 @@ async fn account_backup_components_handler(
             &["databases"][..],
             true,
         )),
+        // Mail is extracted in one archive run (two for a differential), so it cannot stop part way.
         "restore" => Some(("restore.mail", "Restore mail of", &[][..], false)),
         _ => None,
     };
@@ -4855,6 +4857,7 @@ async fn restore_files(
             &job_actor(state, headers, &acc).await,
             "Restore files of",
             &[],
+            // One archive run (two for a differential) writes the files; no safe stop within it.
             false,
         ))
     } else {

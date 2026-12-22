@@ -2022,7 +2022,7 @@ pub async fn restore_home(
         ));
     }
     job_progress::phase("recovery");
-    let recovery = crate::backups::create_account_backup(
+    let recovery = match crate::backups::create_account_backup(
         executor,
         root,
         account,
@@ -2030,7 +2030,17 @@ pub async fn restore_home(
         &[],
         &crate::backups::ArchiveContent::default(),
     )
-    .await?;
+    .await
+    {
+        Ok(recovery) => recovery,
+        // Stopped as asked while the recovery archive was made: the home is as it was.
+        Err(e) if crate::backups::is_stopped(&e) => {
+            return Ok(
+                json!({ "file": file, "recovery": null, "scope": "home", "home": "unchanged" }),
+            );
+        }
+        Err(e) => return Err(e),
+    };
     let kept = [
         ("stateChanged", json!(false)),
         ("recoveryFile", json!(recovery.file)),
@@ -2055,6 +2065,12 @@ pub async fn restore_home(
         ("verificationRequired", json!(true)),
         ("recoveryFile", json!(recovery.file)),
     ];
+    // The last safe stop: from here the archive is extracted over the home in one run.
+    if job_progress::cancel_requested() {
+        return Ok(
+            json!({ "file": file, "recovery": recovery, "scope": "home", "home": "unchanged" }),
+        );
+    }
     job_progress::phase("files");
     let restored = async {
         // A differential's unchanged files come from its full, mail and its settings left out.
