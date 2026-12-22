@@ -304,14 +304,18 @@
   --scrollbar-thumb-hover: var(--nav-muted);
 }
 
+/* The colour runs down to the end of the page; the links stay in the window. */
 .tg-nav {
+  background-color: var(--nav);
+  color: var(--nav-text);
+  border-inline-end: 1px solid var(--nav-line);
+}
+
+.tg-nav__view {
   position: sticky;
   inset-block-start: var(--ds-topbar-h);
   block-size: calc(100dvh - var(--ds-topbar-h));
   overflow-y: auto;
-  background-color: var(--nav);
-  color: var(--nav-text);
-  border-inline-end: 1px solid var(--nav-line);
 }
 
 .tg-shell[data-surface="xwhm"] .tg-nav {
@@ -511,6 +515,7 @@
 }
 
 .tg-main {
+  container: page / inline-size;
   flex: 1 0 auto;
   inline-size: 100%;
   min-inline-size: 0;
@@ -1303,7 +1308,6 @@ html[data-ui-theme="tools-grid"] .ds-drawer {
     inset-inline-start: 0;
     z-index: 60;
     inline-size: min(84vw, 300px);
-    block-size: 100dvh;
     transform: translateX(-100%);
     transition: transform var(--dur-overlay) var(--ease-out);
   }
@@ -1324,6 +1328,11 @@ html[data-ui-theme="tools-grid"] .ds-drawer {
 
   .tg-nav[data-open="false"] {
     visibility: hidden;
+  }
+
+  .tg-nav__view {
+    position: static;
+    block-size: 100%;
   }
 
   .tg-nav__head {

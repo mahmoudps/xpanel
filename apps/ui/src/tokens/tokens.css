@@ -137,7 +137,7 @@
   --dur-overlay: 200ms;
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  --ds-max-width: 1280px;
+  --ds-max-width: 1680px;
   --ds-gutter: 24px;
   --ds-gutter-mobile: 16px;
   --ds-topbar-h: 64px;
@@ -406,16 +406,20 @@ body {
   grid-template-columns: var(--ds-sidebar-collapsed-w) minmax(0, 1fr);
 }
 
+/* The navigation paints its column down to the end of the page; its content stays in the window. */
 .ds-sidebar {
+  background-color: var(--nav);
+  color: var(--nav-text);
+  border-inline-end: 1px solid var(--nav-line);
+  z-index: 30;
+}
+
+.ds-sidebar__view {
   position: sticky;
   inset-block-start: 0;
   block-size: 100dvh;
   display: flex;
   flex-direction: column;
-  background-color: var(--nav);
-  color: var(--nav-text);
-  border-inline-end: 1px solid var(--nav-line);
-  z-index: 30;
   overflow: hidden;
 }
 
@@ -434,7 +438,7 @@ body {
 
   .ds-sidebar {
     position: fixed;
-    inset-block-start: 0;
+    inset-block: 0;
     inset-inline-start: 0;
     inline-size: min(84vw, 300px);
     z-index: 60;
@@ -553,6 +557,7 @@ body {
 }
 
 .ds-main {
+  container: page / inline-size;
   flex: 1;
   inline-size: 100%;
   min-inline-size: 0;
@@ -762,6 +767,112 @@ body {
   padding-inline: 0;
 }
 
+/* A number card holds two lines: its badge is no higher than the label's line. */
+.ds-stat {
+  padding: var(--ds-space-16);
+}
+
+.ds-stat .ds-badge {
+  padding-block: 2px;
+}
+
+/* A page is a stack of bands, and a band is one card or a row of columns. Every card is as tall as its content. In the
+   components layer so a utility still wins. */
+@layer components {
+  .ds-bands {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--ds-space-32);
+  }
+
+  .ds-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: var(--ds-space-24);
+  }
+
+  .ds-column {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ds-space-16);
+  }
+
+  .ds-bands > *,
+  .ds-columns > *,
+  .ds-column > * {
+    min-inline-size: 0;
+  }
+
+  .ds-scroll {
+    max-block-size: 640px;
+    overflow-y: auto;
+  }
+
+  @container page (min-width: 800px) {
+    .ds-columns {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .ds-columns[data-split="7:5"] {
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    }
+
+    .ds-columns[data-split="5:7"] {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    }
+
+    .ds-columns[data-split="8:4"] {
+      grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+    }
+
+    .ds-columns[data-split="4:8"] {
+      grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+    }
+
+    .ds-columns > :last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+
+    /* A held card adds only its floor to the band, so its neighbour sets the height; the card inside takes what its
+       records need and no more than that. */
+    .ds-column:has(> .ds-held) {
+      align-self: stretch;
+    }
+
+    .ds-held:not(:only-child) {
+      position: relative;
+      align-self: stretch;
+      flex: 1 1 0;
+      min-block-size: 360px;
+    }
+
+    .ds-held:not(:only-child) > .ds-card {
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline: 0;
+      max-block-size: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .ds-held:not(:only-child) .ds-card__body {
+      display: flex;
+      flex-direction: column;
+      min-block-size: 0;
+    }
+
+    .ds-held:not(:only-child) .ds-scroll {
+      max-block-size: none;
+      min-block-size: 0;
+    }
+  }
+}
+
+.ds-scroll:focus-visible {
+  outline-offset: -2px;
+}
+
 .ds-form {
   display: flex;
   flex-direction: column;
@@ -945,6 +1056,11 @@ body {
   border-block-end: none;
 }
 
+/* A button's column is as wide as its longest word: the table never breaks a label inside a word. */
+.ds-table tbody .ds-btn {
+  overflow-wrap: normal;
+}
+
 .ds-table tbody tr:hover td {
   background-color: var(--subtle);
 }
@@ -955,6 +1071,7 @@ body {
 
 @media (max-width: 40rem) {
   .ds-table-wrap {
+    max-block-size: none;
     scroll-padding-block-start: 0;
   }
 
@@ -970,6 +1087,10 @@ body {
     padding-block: var(--ds-space-12);
     padding-inline: var(--ds-space-16);
     border-block-end: 1px solid var(--line);
+  }
+
+  .ds-table tbody tr:last-child {
+    border-block-end: none;
   }
 
   .ds-table tbody td {

@@ -179,6 +179,10 @@
     "renderFailedTitle": "Could not show this section",
     "renderFailedBody": "It stopped with an unexpected error. The rest of the panel keeps working."
   },
+  "statusSummary": {
+    "attention": "Needs attention",
+    "healthy": "Healthy"
+  },
   "table": {
     "jumpToPage": "Go to page",
     "sortColumn": "Sort by",

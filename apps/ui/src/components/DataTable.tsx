@@ -49,6 +49,7 @@ export interface DataTableProps<T> {
   readonly bulkActions?: readonly DataTableBulkAction<T>[]
   /** Controls shown in the bulk bar beside the actions, such as a value to apply to the selection. */
   readonly bulkContent?: (selectedRows: readonly T[], clearSelection: () => void) => ReactNode
+  /** False leaves the search field out; a list of five rows or fewer never shows one. */
   readonly searchable?: boolean
   readonly searchPlaceholder?: string
   readonly searchMatcher?: (row: T, query: string) => boolean
@@ -62,6 +63,8 @@ export interface DataTableProps<T> {
   readonly className?: string
 }
 
+/** A list this short is read at a glance: it has no search field of its own. */
+const SEARCH_FROM = 6
 /** How long typing pauses before the server is asked. */
 const SEARCH_DELAY_MS = 300
 
@@ -256,8 +259,8 @@ export function DataTable<T>({
     </label>
   )
 
-  // Some pages hide search below a row threshold. A live refresh must leave any active filter removable.
-  const showSearch = searchable || query.length > 0
+  // A short list needs no search row. A live refresh must leave any active filter removable.
+  const showSearch = (searchable && (paged || rows.length >= SEARCH_FROM)) || query.length > 0
   const hasToolbar = showSearch || Boolean(toolbarExtra)
 
   return (

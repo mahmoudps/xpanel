@@ -45,7 +45,7 @@ export function NavigationDrawer({ children, open, onOpenChange, trigger, backdr
   const panel = (
     <div id={id} className={className} data-open={open ? 'true' : 'false'}>
       {open && <Dialog.Title className="sr-only">{t('shell.primaryNav')}</Dialog.Title>}
-      {children}
+      <div className={`${className}__view`}>{children}</div>
     </div>
   )
   if (!open) return panel

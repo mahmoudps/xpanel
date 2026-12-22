@@ -66,6 +66,11 @@ describe('account workspaces', () => {
     const filtered = renderPage(path + '?result=passed', data)
     expect(filtered).toContain(locale === 'ar' ? 'تصفية حسب النتيجة' : 'Filter by result')
     domains.push({ domain: 'other.example', mailboxes: 0, zone: null })
+    const two = renderPage(path, data)
+    // Two rows are read at a glance; they can still be selected together.
+    expect(two).not.toContain('type="search"')
+    expect(two).toContain('data-row-select')
+    for (const name of ['third', 'fourth', 'fifth', 'sixth']) domains.push({ domain: `${name}.example`, mailboxes: 0, zone: null })
     const many = renderPage(path, data)
     expect(many).toContain('type="search"')
     expect(many).toContain('data-row-select')

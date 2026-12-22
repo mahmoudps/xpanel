@@ -22,7 +22,7 @@ export function StatusBadge({ tone = 'neutral', label, icon, className = '' }: S
   return (
     <span className={`ds-badge ds-badge--${tone} min-w-0 max-w-full tabular-nums ${className}`.trim()}>
       {icon ? <span className="shrink-0" aria-hidden="true">{icon}</span> : DEFAULT_ICONS[tone]}
-      <bdi className="min-w-0 whitespace-normal wrap-anywhere">{label}</bdi>
+      <bdi className="min-w-0 whitespace-normal wrap-break-word">{label}</bdi>
     </span>
   )
 }
