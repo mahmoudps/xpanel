@@ -93,6 +93,9 @@ and never add one. A page that shows its error state under a data mode fails as
 `render`, with the exception in `thrown`: either the generated reply is unlike a
 real one, which is fixed in the generator, or the page has a defect.
 
+The `KEPT` list names the gaps that a page keeps on purpose: its route, the signal, the largest size measured and the
+reason. A larger gap, or another signal on the same page, still fails. The run prints every kept gap it meets.
+
 Review measurements.json in the output directory. Each row records a route,
 language, layout, color scheme and width. A blank page, unresolved loading,
 incorrect heading count, unexpected route, language or theme, horizontal

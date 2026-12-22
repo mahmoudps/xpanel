@@ -425,7 +425,9 @@ function measureSpace() {
         }
         return out
       }
-      const controls = el => [...el.querySelectorAll('.ds-btn, .ds-badge, button, input, select, svg, img, meter, progress, [role="switch"]')].filter(shown)
+      const painted = el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'
+      const controls = el => [...el.querySelectorAll('*')].filter(part => shown(part)
+        && (part.matches('.ds-btn, .ds-badge, button, input, select, svg, img, meter, progress, [role="switch"]') || painted(part)))
       const title = extent(head, texts)
       const cells = rows.map(row => extent(row.children[i], el => [...texts(el), ...controls(el)])).filter(Boolean)
       if (!title || !cells.length) continue
@@ -494,11 +496,29 @@ const UNCONVERTED = {
     /mail/settings/preferences /mail/settings/identities /mail/settings/security`,
   'router': `/account/password`,
 }
+// Gaps that a page keeps on purpose, each with the largest size it was measured at: a larger one, or another signal on
+// the same page, still fails. The run names every one it meets.
+const KEPT = [
+  { route: '/files/manager', signal: 'outer-gap', size: 365, reason: 'the folder tree is as tall as the folders it shows' },
+  { route: '/files/web-disk', signal: 'outer-gap', size: 372, reason: 'the cards keep their order, and the scripts are the last and shortest' },
+  { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
+  { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
+  { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
+  { route: '/whm/server/trusted-proxies', signal: 'outer-gap', size: 303, reason: 'no active range to list' },
+  { route: '/whm/server/terminal', signal: 'inner-gap', size: 397, reason: 'the console is empty before sign-in' },
+]
+const sizeOf = {
+  'inner-gap': ({ inner }) => Math.max(0, ...inner.flatMap(({ space, hole, height, peer }) => [space > (peer ? height / 2 : LIMITS.inner) ? space : 0, hole > LIMITS.hole ? hole : 0])),
+  'outer-gap': ({ outer }) => Math.max(0, ...outer.filter(({ space, last }) => space > (last ? LIMITS.end : LIMITS.outer)).map(({ space }) => space)),
+  'uneven-peers': ({ uneven }) => Math.max(0, ...uneven.map(({ height, width }) => Math.max(height, width > 1 && height <= 1 ? width : 0))),
+}
 const PAGE_SPACE = ['inner-gap', 'outer-gap', 'orphan-card', 'uneven-peers', 'crowding', 'broken-word', 'nested-scroll']
 const waiting = new Set(Object.values(UNCONVERTED).flatMap(routes => routes.split(/\s+/)))
+const keptGap = ({ route, space }, failure) => KEPT.find(gap => gap.route === route && gap.signal === failure && sizeOf[failure](space) <= gap.size)
 // The standard theme shows the account overview at the address of the home.
 // Until every table declares its `rowActions`, a page whose actions jump from row to row is listed and does not fail.
-const accepted = ({ route, ui }, failure) => failure === 'action-edge' || PAGE_SPACE.includes(failure) && waiting.has(ui === 'standard' && route === '/home' ? '/home?view=overview' : route)
+const accepted = (result, failure) => failure === 'action-edge' || Boolean(keptGap(result, failure))
+  || PAGE_SPACE.includes(failure) && waiting.has(result.ui === 'standard' && result.route === '/home' ? '/home?view=overview' : result.route)
 function spaceFailures({ inner, outer, orphans, uneven, crowded, edges, jumping, scrolls, broken, content, navigationShort }) {
   return [
     // Peers and tiles take the height of their row: only one that is half empty is a finding.
@@ -545,6 +565,9 @@ async function checkMeasurement(browser) {
     const forms = await page.evaluate(measureSpace)
     const approved = JSON.stringify([...gaps(forms), forms.edges.map(edge => edge.column)])
     if (approved !== '[[],[[30,false]],[],["Wrong"]]') throw new Error(`An approved form is reported: ${approved}`)
+    const [{ route, signal, size }] = KEPT
+    const kept = space => Boolean(keptGap({ route, space: { outer: [{ space, last: true }] } }, signal))
+    if (!kept(size) || kept(size + 1)) throw new Error('A kept gap is not held to its size')
   } finally { await page.close() }
 }
 
@@ -729,7 +752,9 @@ try {
   writeFileSync(resolve(out, 'measurements.json'), JSON.stringify(results), { mode: 0o600 })
 }
 const failed = results.filter(r => r.failures.some(failure => !accepted(r, failure)))
-const later = new Set(results.filter(r => r.failures.some(failure => accepted(r, failure))).map(r => r.route))
+const kept = new Set(results.flatMap(r => r.failures.map(failure => keptGap(r, failure)).filter(Boolean)))
+for (const { route, signal, size, reason } of kept) console.log('kept:', route, signal, `up to ${size} pixels,`, reason)
+const later = new Set(results.filter(r => r.failures.some(failure => failure !== 'action-edge' && !keptGap(r, failure) && accepted(r, failure))).map(r => r.route))
 const jump = new Set(results.filter(r => r.failures.includes('action-edge')).map(r => `${r.surface} ${r.route}`))
 if (jump.size) console.log('action-edge:', [...jump].join(', '))
 console.log(results.length, 'measurements', failed.length, 'failed', later.size, 'routes with dead space not yet converted')
