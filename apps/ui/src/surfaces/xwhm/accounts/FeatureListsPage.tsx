@@ -306,37 +306,31 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
               {lists.length > 0 && (
-                <div className="w-44">
-                  <Select
-                    ariaLabel={translate(locale, 'xwhmAccounts.common.featureList')}
-                    value={selectedListId}
-                    onValueChange={handleSelectList}
-                    options={lists.map(l => ({ value: l.id, label: l.name }))}
-                  />
-                </div>
+                <Select
+                  ariaLabel={translate(locale, 'xwhmAccounts.common.featureList')}
+                  value={selectedListId}
+                  onValueChange={handleSelectList}
+                  options={lists.map(l => ({ value: l.id, label: l.name }))}
+                />
               )}
               {selectedList && (
-                <div className="w-40">
-                  <Input
-                    aria-label={translate(locale, 'xwhmAccounts.common.listName')}
-                    value={draftName}
-                    onChange={e => setDraftName(e.target.value)}
-                    disabled={!canEditSelected}
-                  />
-                </div>
-              )}
-              <div className="w-40">
-                <Select
-                  ariaLabel={translate(locale, 'xwhmAccounts.featureLists.filterCategory')}
-                  value={groupFilter}
-                  onValueChange={setGroupFilter}
-                  options={[
-                    { value: 'all', label: translate(locale, 'xwhmAccounts.featureLists.allCategories') },
-                    ...FEATURE_GROUPS.map(g => ({ value: g.id, label: translate(locale, g.label) })),
-                    ...(pluginFeatures.length > 0 ? [{ value: 'plugins', label: translate(locale, 'xwhmAccounts.featureLists.plugins') }] : []),
-                  ]}
+                <Input
+                  aria-label={translate(locale, 'xwhmAccounts.common.listName')}
+                  value={draftName}
+                  onChange={e => setDraftName(e.target.value)}
+                  disabled={!canEditSelected}
                 />
-              </div>
+              )}
+              <Select
+                ariaLabel={translate(locale, 'xwhmAccounts.featureLists.filterCategory')}
+                value={groupFilter}
+                onValueChange={setGroupFilter}
+                options={[
+                  { value: 'all', label: translate(locale, 'xwhmAccounts.featureLists.allCategories') },
+                  ...FEATURE_GROUPS.map(g => ({ value: g.id, label: translate(locale, g.label) })),
+                  ...(pluginFeatures.length > 0 ? [{ value: 'plugins', label: translate(locale, 'xwhmAccounts.featureLists.plugins') }] : []),
+                ]}
+              />
               {selectedList && (
                 <span className="text-[12px] leading-[18px] text-muted tabular-nums">
                   {translate(locale, 'xwhmAccounts.featureLists.assignedplanscountPlans', { assignedPlansCount: formatNumber(assignedPlansCount, locale) })}

@@ -2,10 +2,10 @@ import { Archive, Mail, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import {
   ActionMenu,
-  Bdi,
   Button,
   ConfirmDialog,
   DataTable,
+  DateCell,
   Dialog,
   ErrorState,
   Field,
@@ -19,6 +19,7 @@ import {
   useForm,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
@@ -353,17 +354,17 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       header: translate(locale, 'xwhmAccounts.common.updated'),
       sortValue: r => r.updatedAt,
       cell: r => (
-        <span className="text-[12px] leading-[18px] text-muted" data-ds-ts="true">
-          <Bdi>{formatDateTime(r.updatedAt, locale)}</Bdi>
+        <span className="text-[12px] leading-[18px] text-muted">
+          <DateCell>{formatDateTime(r.updatedAt, locale)}</DateCell>
         </span>
       ),
     },
+  ], [locale, t, view])
+
+  const rowActions = useMemo<RowAction<AnnouncementRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'menu',
+      action: r => (
         <ActionMenu
           items={[
             ...(r.status !== 'archived'
@@ -393,7 +394,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
         />
       ),
     },
-  ], [locale, t, view, openEdit])
+  ], [locale, t, openEdit])
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -430,6 +431,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
         <DataTable
           rows={filtered}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.id}
           getRowLabel={r => (locale === 'ar' ? r.title.ar : r.title.en)}
           searchable
@@ -441,20 +443,18 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
             || r.body.ar.toLowerCase().includes(q)}
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
-              <div className="w-40">
-                <Select
-                  ariaLabel={t('common.status')}
-                  value={phaseFilter}
-                  onValueChange={setPhaseFilter}
-                  options={[
-                    { value: 'all', label: translate(locale, 'xwhmAccounts.announcements.allPhases') },
-                    { value: 'live', label: translate(locale, 'xwhmAccounts.announcements.live') },
-                    { value: 'scheduled', label: translate(locale, 'xwhmAccounts.announcements.scheduled') },
-                    { value: 'ended', label: translate(locale, 'xwhmAccounts.announcements.ended') },
-                    { value: 'archived', label: translate(locale, 'xwhmAccounts.announcements.archived') },
-                  ]}
-                />
-              </div>
+              <Select
+                ariaLabel={t('common.status')}
+                value={phaseFilter}
+                onValueChange={setPhaseFilter}
+                options={[
+                  { value: 'all', label: translate(locale, 'xwhmAccounts.announcements.allPhases') },
+                  { value: 'live', label: translate(locale, 'xwhmAccounts.announcements.live') },
+                  { value: 'scheduled', label: translate(locale, 'xwhmAccounts.announcements.scheduled') },
+                  { value: 'ended', label: translate(locale, 'xwhmAccounts.announcements.ended') },
+                  { value: 'archived', label: translate(locale, 'xwhmAccounts.announcements.archived') },
+                ]}
+              />
               <Button variant="secondary" size="sm" leadingIcon={<RefreshCw className="size-4" />} onClick={() => void load()}>
                 {t('common.refresh')}
               </Button>

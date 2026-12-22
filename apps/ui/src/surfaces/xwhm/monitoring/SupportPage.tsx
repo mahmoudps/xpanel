@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -225,7 +226,7 @@ export default function SupportPage(props: WorkspacePageProps) {
             <>
               <StatStrip items={stats} />
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <Columns split="4:8">
                 <Card>
                   <CardHeader
                     title={translate(locale, 'xwhmMonitoring.support.supportContact')}
@@ -269,7 +270,7 @@ export default function SupportPage(props: WorkspacePageProps) {
                     ) : undefined}
                     actions={<StatusBadge tone="ok" icon={<ShieldCheck className="size-3.5 shrink-0" />} label={translate(locale, 'xwhmMonitoring.support.secretsExcluded')} />}
                   />
-                  <CardBody className="space-y-4">
+                  <CardBody className="grid gap-4 @min-[40rem]/page:grid-cols-2">
                     <div>
                       <h3 className="mb-2 text-[13px] leading-[20px] font-semibold text-text">
                         {translate(locale, 'xwhmMonitoring.support.includedSections')}
@@ -297,28 +298,26 @@ export default function SupportPage(props: WorkspacePageProps) {
                     </div>
                   </CardBody>
                 </Card>
-              </div>
+              </Columns>
 
               {summary && summary.failedJobs.items.length > 0 && (
                 <Card>
                   <CardHeader
                     title={translate(locale, 'xwhmMonitoring.support.failedHostJobsIncludedSummary')}
                   />
-                  <CardBody className="space-y-2">
+                  <CardBody className="grid gap-2 @min-[50rem]/page:grid-cols-2 @min-[50rem]/page:[&>:last-child:nth-child(odd)]:col-span-2">
                     {summary.failedJobs.items.map((job) => (
                       <div
                         key={job.id}
-                        className="rounded-control border border-bad-line bg-bad-soft p-3 flex flex-wrap items-center justify-between gap-3"
+                        className="min-w-0 rounded-control border border-bad-line bg-bad-soft p-3"
                       >
-                        <div className="min-w-0">
-                          <div className="font-mono text-[13px] leading-[20px] font-semibold text-text">
-                            <Bdi>{job.referenceCode ?? job.id}</Bdi> · <Bdi>{job.kind}</Bdi>
-                          </div>
-                          {job.error && <div className="text-[12px] leading-[18px] text-text-2 wrap-anywhere"><Bdi>{job.error}</Bdi></div>}
+                        <div className="font-mono text-[13px] leading-[20px] font-semibold text-text">
+                          <Bdi>{job.referenceCode ?? job.id}</Bdi> · <Bdi>{job.kind}</Bdi>
                         </div>
-                        <span className="text-[12px] leading-[18px] text-muted tabular-nums" data-ds-ts="true">
+                        {job.error && <div className="text-[12px] leading-[18px] text-text-2 wrap-anywhere"><Bdi>{job.error}</Bdi></div>}
+                        <div className="text-[12px] leading-[18px] text-muted tabular-nums" data-ds-ts="true">
                           <Bdi>{formatDateTime(job.failedAt, locale)}</Bdi>
-                        </span>
+                        </div>
                       </div>
                     ))}
                   </CardBody>

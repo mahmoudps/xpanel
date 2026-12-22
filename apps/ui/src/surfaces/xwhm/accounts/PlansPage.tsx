@@ -21,6 +21,7 @@ import {
   useForm,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
@@ -289,12 +290,12 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
         </div>
       ),
     },
+  ], [locale, resellersById, listsById, accountCountByPlan, canListAccounts])
+
+  const rowActions = useMemo<RowAction<PlanRecord>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
+      id: 'menu',
+      action: r => (
         canModifyPlan(r) ? (
           <ActionMenu
             items={[
@@ -318,7 +319,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
         )
       ),
     },
-  ], [locale, t, resellersById, listsById, accountCountByPlan, canListAccounts, canModifyPlan, openEdit])
+  ], [locale, t, canModifyPlan, openEdit])
 
   const renderLimitInput = (
     label: string,
@@ -399,6 +400,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
         <DataTable
           rows={plans}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.id}
           getRowLabel={r => r.name}
           searchable

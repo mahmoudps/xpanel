@@ -14,6 +14,8 @@ export interface WizardStep {
   readonly content: ReactNode
   readonly blockedReason?: string
   readonly validate?: () => boolean | Promise<boolean>
+  /** This step shows no summary: it is far longer, and nothing is chosen yet. */
+  readonly summary?: false
 }
 
 export interface WizardSummaryEntry {
@@ -113,6 +115,7 @@ export function Wizard({
   }, [stepIndex])
 
   const activeStep = steps[stepIndex]
+  const summary = activeStep?.summary === false ? [] : summaryItems
   const isFirst = stepIndex === 0
   const isLast = stepIndex === steps.length - 1
 
@@ -177,7 +180,7 @@ export function Wizard({
       </ol>
 
       {activeStep && (
-        <div className={summaryItems.length > 0 ? 'grid items-start gap-6 @min-[56rem]/wizard:grid-cols-[minmax(0,1fr)_20rem]' : undefined}>
+        <div className={summary.length > 0 ? 'grid items-start gap-6 @min-[56rem]/wizard:grid-cols-[minmax(0,1fr)_20rem]' : undefined}>
           <Card>
             <h2 ref={heading} tabIndex={-1} className="text-[20px] leading-(--ds-lh-20) font-semibold text-text text-balance">
               {activeStep.title}
@@ -238,11 +241,11 @@ export function Wizard({
           </Card>
 
           {/* Beside the step and in sight while a long one scrolls; under it where the wizard is narrow. */}
-          {summaryItems.length > 0 && (
+          {summary.length > 0 && (
             <Card role="region" aria-labelledby={summaryId} className="@min-[56rem]/wizard:sticky @min-[56rem]/wizard:top-20">
               <h2 id={summaryId} className="text-[16px] leading-(--ds-lh-16) font-semibold text-text">{t('wizard.summaryTitle')}</h2>
               <dl className="mt-4 grid gap-4 border-t border-line pt-4 @min-[28rem]/wizard:grid-cols-2 @min-[56rem]/wizard:grid-cols-1">
-                {summaryItems.map((item, idx) => (
+                {summary.map((item, idx) => (
                   <div key={idx} className="min-w-0 space-y-2">
                     <dt className="text-[12px] leading-(--ds-lh-12) font-medium text-muted">{item.label}</dt>
                     <dd className="text-[14px] leading-(--ds-lh-14) font-medium text-text">{item.value}</dd>
