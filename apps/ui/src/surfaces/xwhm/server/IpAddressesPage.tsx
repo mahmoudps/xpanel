@@ -261,7 +261,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         const usage = usageById.get(row.id)
         const binding = usage?.binding ?? 'unverified'
         return (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 max-sm:justify-end">
             <StatusBadge tone={bindingTone(binding)} label={stateLabel(locale, binding)} />
             {usage && (
               <span className="text-[12px] text-muted tabular-nums">

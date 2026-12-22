@@ -66,7 +66,7 @@ export function FrpTab() {
 
   return (
     <div className="space-y-6">
-      <Columns>
+      <Columns peers>
         <PolicyCard<FrpView>
           endpoint={`${BASE}/frp-server`}
           title={translate(locale, 'xwhmServer.frpTab.publicSideFrpServer')}
