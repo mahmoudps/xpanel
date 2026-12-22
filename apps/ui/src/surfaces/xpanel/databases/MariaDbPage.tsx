@@ -809,16 +809,16 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
           <Card className="ds-card--row">
             <h2 className="text-[20px] leading-(--ds-lh-20) font-semibold text-text">{t('xpanelDatabases.mariadb.connectionCard')}</h2>
-            <dl className="flex grow flex-wrap gap-x-6 gap-y-2">
+            <dl className="grid min-w-0 grow basis-80 grid-cols-2 gap-4">
               <div>
                 <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.mariadb.connectionHost')}</dt>
-                <dd className="font-mono text-[14px] leading-[22px] text-text">
+                <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                   <Bdi>localhost:3306</Bdi>
                 </dd>
               </div>
               <div>
                 <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.mariadb.newNamePrefix')}</dt>
-                <dd className="font-mono text-[14px] leading-[22px] text-text">
+                <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                   <Bdi>{username ? `${username}_` : '—'}</Bdi>
                 </dd>
               </div>

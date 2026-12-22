@@ -511,45 +511,43 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                       </CardBody>
                     </Card>
 
-                    <Card>
-                      <CardHeader title={translate(locale, 'xpanelGeneral.resources.isolationTelemetry')} />
-                      <CardBody>
-                        <dl className="grid min-w-0 grid-cols-2 lg:grid-cols-4 gap-4 wrap-anywhere">
-                          <div>
-                            <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.resources.configuredCgroupSlice')}</dt>
-                            <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
-                              {live?.account.configuredSlice ? <Bdi className="font-mono">{live.account.configuredSlice}</Bdi> : t('common.unavailable')}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.common.defaultPhp')}</dt>
-                            <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
-                              {usage?.phpVersion ? <Bdi className="font-mono">{usage.phpVersion}</Bdi> : t('common.unavailable')}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.resources.ioCapEnforcement')}</dt>
-                            <dd className="mt-2">
-                              <StatusBadge
-                                tone={ioEnforced === true ? 'ok' : ioEnforced === false ? 'warn' : 'neutral'}
-                                label={
-                                  ioEnforced === true
-                                    ? translate(locale, 'xpanelGeneral.resources.verified')
-                                    : ioEnforced === false
-                                      ? translate(locale, 'xpanelGeneral.resources.mismatch')
-                                      : t('common.unknown')
-                                }
-                              />
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.resources.observed')}</dt>
-                            <dd className="mt-2 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
-                              {live?.observedAt ? <Bdi>{formatDateTime(live.observedAt, locale)}</Bdi> : '—'}
-                            </dd>
-                          </div>
-                        </dl>
-                      </CardBody>
+                    <Card className="ds-card--row">
+                      <h2 className="text-[20px] leading-(--ds-lh-20) font-semibold text-text">{translate(locale, 'xpanelGeneral.resources.isolationTelemetry')}</h2>
+                      <dl className="grid min-w-0 grow basis-[40rem] grid-cols-2 gap-4 wrap-anywhere sm:grid-cols-4">
+                        <div>
+                          <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.resources.configuredCgroupSlice')}</dt>
+                          <dd className="mt-1 text-[14px] leading-(--ds-lh-14) text-text">
+                            {live?.account.configuredSlice ? <Bdi className="font-mono">{live.account.configuredSlice}</Bdi> : t('common.unavailable')}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.common.defaultPhp')}</dt>
+                          <dd className="mt-1 text-[14px] leading-(--ds-lh-14) text-text">
+                            {usage?.phpVersion ? <Bdi className="font-mono">{usage.phpVersion}</Bdi> : t('common.unavailable')}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.resources.ioCapEnforcement')}</dt>
+                          <dd className="mt-1">
+                            <StatusBadge
+                              tone={ioEnforced === true ? 'ok' : ioEnforced === false ? 'warn' : 'neutral'}
+                              label={
+                                ioEnforced === true
+                                  ? translate(locale, 'xpanelGeneral.resources.verified')
+                                  : ioEnforced === false
+                                    ? translate(locale, 'xpanelGeneral.resources.mismatch')
+                                    : t('common.unknown')
+                              }
+                            />
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.resources.observed')}</dt>
+                          <dd className="mt-1 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
+                            {live?.observedAt ? <Bdi>{formatDateTime(live.observedAt, locale)}</Bdi> : '—'}
+                          </dd>
+                        </div>
+                      </dl>
                     </Card>
                   </div>
                 ),

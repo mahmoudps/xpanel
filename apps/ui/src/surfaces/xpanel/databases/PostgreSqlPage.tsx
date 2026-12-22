@@ -4,7 +4,7 @@ import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
-import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Card } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -550,37 +550,31 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
             }
           />
 
-          <Card>
-            <CardHeader title={t('xpanelDatabases.common.status')} />
-            <CardBody>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div>
-                  <div className="text-[13px] text-muted">{t('xpanelDatabases.common.status')}</div>
-                  <div className="mt-1">
-                    <StatusBadge
-                      tone={workspace?.state === 'read' || workspace?.state === undefined ? 'ok' : workspace?.state === 'unavailable' ? 'neutral' : 'warn'}
-                      label={serverStateLabel}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[13px] text-muted">{t('xpanelDatabases.common.version')}</div>
-                  <div className="mt-1 font-mono text-[14px] text-text">
-                    <Bdi>{workspace?.version ?? '—'}</Bdi>
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[13px] text-muted">{t('xpanelDatabases.common.quota')}</div>
-                  <div className="mt-1 text-[14px] font-medium text-text tabular-nums">{quotaDisplay}</div>
-                </div>
-                <div>
-                  <div className="text-[13px] text-muted">{t('xpanelDatabases.common.observedAt')}</div>
-                  <div className="mt-1 text-[14px] text-text-2 tabular-nums">
-                    <Bdi>{formatDateTime(workspace?.observedAt, locale)}</Bdi>
-                  </div>
-                </div>
+          <Card className="ds-card--row">
+            <h2 className="text-[20px] leading-(--ds-lh-20) font-semibold text-text">{t('xpanelDatabases.common.status')}</h2>
+            <dl className="grid min-w-0 grow basis-[40rem] grid-cols-2 gap-4 sm:grid-cols-4">
+              <div>
+                <dt className="text-[13px] text-muted">{t('xpanelDatabases.common.status')}</dt>
+                <dd className="mt-1">
+                  <StatusBadge
+                    tone={workspace?.state === 'read' || workspace?.state === undefined ? 'ok' : workspace?.state === 'unavailable' ? 'neutral' : 'warn'}
+                    label={serverStateLabel}
+                  />
+                </dd>
               </div>
-            </CardBody>
+              <div>
+                <dt className="text-[13px] text-muted">{t('xpanelDatabases.common.version')}</dt>
+                <dd className="mt-1 font-mono text-[14px] text-text"><Bdi>{workspace?.version ?? '—'}</Bdi></dd>
+              </div>
+              <div>
+                <dt className="text-[13px] text-muted">{t('xpanelDatabases.common.quota')}</dt>
+                <dd className="mt-1 text-[14px] font-medium text-text tabular-nums">{quotaDisplay}</dd>
+              </div>
+              <div>
+                <dt className="text-[13px] text-muted">{t('xpanelDatabases.common.observedAt')}</dt>
+                <dd className="mt-1 text-[14px] text-text-2 tabular-nums"><Bdi>{formatDateTime(workspace?.observedAt, locale)}</Bdi></dd>
+              </div>
+            </dl>
           </Card>
         </div>
       ),

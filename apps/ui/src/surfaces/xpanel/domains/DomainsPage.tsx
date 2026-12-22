@@ -600,7 +600,7 @@ export function DomainsPage(props: WorkspacePageProps) {
             dryRunPlan={[
               `${t('xpanelDomains.domains.dryRunKind')}: ${kindLabel(createKind)}`,
               `${t('xpanelDomains.domains.dryRunDocRoot')}: ${resolvedCreateDocRoot}`,
-              `${t('xpanelDomains.domains.siteTypeLabel')}: ${createKind === 'alias' ? t('xpanelDomains.domains.aliasInheritedHint') : createSiteType}`,
+              `${t('xpanelDomains.domains.siteTypeLabel')}: ${t(createKind === 'alias' ? 'xpanelDomains.domains.aliasInheritedHint' : createSiteType === 'php' ? 'xpanelDomains.domains.siteTypePhp' : 'xpanelDomains.domains.siteTypeStatic')}`,
             ]}
             steps={[
               {
