@@ -1752,7 +1752,13 @@ pub fn render_ols_server_base(settings: &ServerSettings, os: &XpanelOsProfile) -
         ols_kv("user", "nobody")?,
         ols_kv("group", group)?,
         ols_kv("useIpInProxyHeader", "2")?,
+        // OpenLiteSpeed ends with a fatal error when its MIME file or its error log is not named.
+        ols_kv("mime", "conf/mime.properties")?,
     ];
+    lines.extend(ols_block(
+        "errorlog logs/error.log",
+        &[ols_kv("logLevel", "ERROR")?, ols_kv("rollingSize", "10M")?],
+    ));
     lines.extend(ols_block(
         "accessControl",
         &[ols_kv("allow", "ALL, 127.0.0.1T, ::1T")?],
@@ -2087,6 +2093,11 @@ mod ols_tests {
 user                    nobody
 group                   nogroup
 useIpInProxyHeader      2
+mime                    conf/mime.properties
+errorlog logs/error.log {{
+  logLevel                ERROR
+  rollingSize             10M
+}}
 accessControl {{
   allow                   ALL, 127.0.0.1T, ::1T
 }}
