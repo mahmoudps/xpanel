@@ -2,6 +2,7 @@ import { ChevronDown, ChevronsDownUp, ChevronsUpDown, Search, X } from 'lucide-r
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 import { useNarrowLayout } from '../../components/NavigationDrawer.tsx'
+import { Skeleton } from '../../components/Skeleton.tsx'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 import { filterToolGroups, initialClosedGroups, sectionHeight, shareColumns, useColumnCount, useMotionAfterFirstPaint, useToolGroups, type ResolvedGroup } from './tools.ts'
@@ -37,14 +38,16 @@ export interface ToolsHomeProps {
   readonly aside?: ReactNode
   // Their height, from what they hold.
   readonly asideHeight?: number
-  // What the administrator keeps at hand, above the tools.
+  // What comes before the tools: what an administrator keeps at hand, or the account's notices.
   readonly lead?: ReactNode
+  // Whether there is a `lead` is not known yet: placeholders stand for the tools, so it never pushes them down.
+  readonly waiting?: boolean
   // `tiles` shows an icon per tool; `list` is the server panel's dense link list.
   readonly layout?: 'tiles' | 'list'
 }
 
 // Search-first tools home: one search field over collapsible tool groups.
-export function ToolsHome({ title, aside, asideHeight = 0, lead, layout = 'tiles' }: ToolsHomeProps) {
+export function ToolsHome({ title, aside, asideHeight = 0, lead, waiting = false, layout = 'tiles' }: ToolsHomeProps) {
   const { t, ensureCatalog } = useI18n()
   const { surface } = useAuth()
   const { hash, key } = useLocation()
@@ -100,7 +103,7 @@ export function ToolsHome({ title, aside, asideHeight = 0, lead, layout = 'tiles
   // A rail link (`#<group>`) opens its group and moves focus to its heading.
   useEffect(() => {
     const id = hash.slice(1)
-    if (!id || !groups.some(group => group.id === id)) return
+    if (waiting || !id || !groups.some(group => group.id === id)) return
     setQuery('')
     const current = choices.get(storageKey) ?? readCollapsed(storageKey)
     const closed = initialClosedGroups(groups, mobile, current)
@@ -115,7 +118,7 @@ export function ToolsHome({ title, aside, asideHeight = 0, lead, layout = 'tiles
       toggle?.focus({ preventScroll: true })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [hash, key, groups, storageKey, mobile, save])
+  }, [hash, key, groups, storageKey, mobile, save, waiting])
 
   const toggleGroup = (id: string) => {
     const next = new Set(collapsed)
@@ -184,6 +187,7 @@ export function ToolsHome({ title, aside, asideHeight = 0, lead, layout = 'tiles
   }
 
   const noMatches = visible.length === 0 ? <p className="tg-empty">{t('toolsGrid.noMatches', { query: query.trim() })}</p> : null
+  const placeholder = <div className="tg-groups__column">{visible.map(group => <Skeleton key={group.id} heightClass="h-[50px]" />)}</div>
   const asidePanels = aside ? <div className="tg-home__aside">{aside}</div> : null
 
   return (
@@ -248,7 +252,7 @@ export function ToolsHome({ title, aside, asideHeight = 0, lead, layout = 'tiles
 
         {lead && !searching ? <div className="tg-home__lead">{lead}</div> : null}
         <div ref={groupsRef} className="tg-groups" data-layout={layout} data-motion={motion}>
-          {layout === 'list' ? <>{noMatches}{visible.map(section)}</> : shared.map((indexes, column) => (
+          {layout === 'list' ? <>{noMatches}{visible.map(section)}</> : waiting && !searching ? placeholder : shared.map((indexes, column) => (
             <div key={column} className="tg-groups__column">
               {columns > 1 && column === columns - 1 ? asidePanels : null}
               {column === 0 ? noMatches : null}

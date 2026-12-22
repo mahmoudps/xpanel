@@ -1401,6 +1401,10 @@ html[data-ui-theme="tools-grid"] .ds-drawer {
     min-block-size: 44px;
   }
 
+  .tg-panel__links--plugins {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .tg-group__tools {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 196px), 1fr));
   }

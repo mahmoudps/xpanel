@@ -3,6 +3,7 @@
 // gives the same data for one `now`.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { records } from './reply-records.mjs'
 
 const replies = Object.entries(JSON.parse(readFileSync(
   new URL('../../../rust/crates/xpanel-contract/src/reply_bodies.json', import.meta.url), 'utf8')))
@@ -51,8 +52,12 @@ const BOUNDED = {
   engines: 2, steps: 6, checks: 10, phases: 6, channels: 5, roles: 4, profiles: 4, locales: 2, languages: 2,
   offeredLocales: 2, networks: 4, interfaces: 3, listeners: 3, mounts: 4, disks: 4, filesystems: 4, scopes: 6,
   sections: 5, folders: 8, extensions: 24, agents: 3, protocols: 3, providers: 4, resolvers: 2, sources: 3,
-  plugins: 5, ports: 5, options: 5, variables: 12, nodes: 4, stacks: 4, categories: 6, templates: 6, identities: 4,
+  plugins: 5, ports: 5, cache: 2, runtimes: 3, excluded: 3, python: 5, writers: 1, options: 5, variables: 12, nodes: 4, stacks: 4, categories: 6, templates: 6, identities: 4,
 }
+// Replies whose lists the server itself keeps short.
+const SHORT_LISTS = [[/plugin/, 5], [/\/server\/support$/, 10], [/\/mail-log\/monitor/, 10]]
+// Real answers that name what else runs on this machine and change from run to run: the audit uses generated ones.
+const OF_THIS_MACHINE = /^\/api\/server\/(?:software\/|software-center$|updates\/|application-projects$|site-software|composer$|php\/)/
 const EXCEPTIONAL_LIST = /^(problems|issues|conflicts|warnings|errors|failures|missing|refus|blockers|gaps|duplicates|orphan|unsecured|unmapped|pending|locked|expected|removed|removals|announcements|skipped|disabledFeatures|disabledPages)/
 const EXCEPTIONAL = /^(error|failure|failed|refus|reason|expiryReason|delayReason|problem|conflict$|issue$|warning|suspend|trash|purge|delet|revok|cancel|locked|blocked|lastError|syncError|stop|rollback|impersonation|handoff|movingTo|migration|brokenAt|nextCursor|recovery)/
 const FALSE = /(suspend|truncat|pending|stale|dirty|locked?$|invalid|verificationRequired|stateChanged|cancelRequested|recoveryRequired|held|skip|offline|required|trashed|blocked|paused|broken|partial|unread|flagged|expired|exceeded|over[A-Z]|failing|critical|readOnly|anonymous|wildcard|gated|refuse|drift|replaceInvalid|matchesSent|receiptCandidate|readReceipt|development|dryRun|limited|possible|remove|needs|deny|disable)/i
@@ -216,12 +221,14 @@ function text(name, ctx) {
   return rule ? rule[1](name, ctx) : `${words(name.replace('[]', ''))} ${ctx.i + 1}`
 }
 
-/** One of the known values: a record keeps to the healthy ones and shows another now and then. */
+// A long list holds one or two records in another state, as on a server in use.
+const ODD = [3, 11]
+/** One of the known values: a record keeps to the healthy ones, but for the odd one. */
 function known(examples, ctx) {
   const healthy = HEALTHY.find(value => examples.includes(value)) ?? examples.find(value => !UNHEALTHY.test(value) && !PROGRESS.test(value))
   const stateful = examples.some(value => UNHEALTHY.test(value) || PROGRESS.test(value))
   if (!ctx.depth) return healthy ?? examples[0]
-  if (stateful) return ctx.i % 5 === 3 ? pick(examples.filter(value => !PROGRESS.test(value)), ctx.i) : healthy ?? examples[0]
+  if (stateful) return ODD.includes(ctx.i) ? pick(examples.filter(value => !PROGRESS.test(value)), ctx.i) : healthy ?? examples[0]
   return pick(examples, ctx.i)
 }
 
@@ -241,8 +248,7 @@ function list(schema, real, name, ctx) {
   // Only the server knows the records of a list the schema leaves open.
   if (!schemaTypes(items).length || (record && !items.properties)) return kept
   if (items.examples) return ctx.mode === 'empty' ? kept : [...new Set([...kept, ...items.examples])]
-  // The plugins of an account, whatever the reply calls their list.
-  const few = /plugin/.test(ctx.call) ? 5 : Infinity
+  const few = SHORT_LISTS.find(([call]) => call.test(ctx.call))?.[1] ?? Infinity
   const values = record && items.properties?.id && valuesOf('id', ctx.call)
   // A record without a name is shown by its id: that one reads as a name.
   if (record && !Object.keys(items.properties ?? {}).some(key => /name|label|title|domain|address|email|path|subject|login|host|file/i.test(key))) ctx = { ...ctx, nameless: true }
@@ -289,7 +295,7 @@ function fill(schema, real, name, ctx) {
   // The server names its own services: one without a unit has none.
   if (real === null && name === 'unit') return null
   if (nullable && (EXCEPTIONAL.test(name) || ctx.mode === 'empty' || (real === null && ctx.depth && ctx.i % 4 === 3))) return null
-  if (types.includes('boolean')) return !FALSE.test(name) || (ctx.depth > 0 && ctx.i % 7 === 5)
+  if (types.includes('boolean')) return !FALSE.test(name) || (ctx.depth > 0 && ctx.i === 5)
   if (types.includes('number')) return number(name, ctx)
   if (schema.examples) return known(schema.examples, ctx)
   const values = valuesOf(name, ctx.call)
@@ -305,11 +311,13 @@ function fill(schema, real, name, ctx) {
 export function completeReply(surface, url, real, { mode, now }) {
   if (!Object.hasOwn(LISTS, mode)) throw new Error('Use long, short or empty')
   const reply = declared(surface, url)
-  if (!reply) return undefined
   const [path, query] = url.split('?')
+  if (!reply) return records('GET', path, real, { mode, now })
   const asked = new URLSearchParams(query)
   const limit = Number(asked.get('limit') ?? asked.get('pageSize')) || Infinity
   const at = reply.parts.lastIndexOf('{param}')
   const param = at < 0 ? null : decodeURIComponent(path.split('/')[at])
-  return fill(reply.schema, real, '', { mode, now, limit, param, call: path, list: '', parent: '', i: 0, depth: 0, path: '' })
+  const filled = fill(reply.schema, OF_THIS_MACHINE.test(path) ? undefined : real, '', { mode, now, limit, param, call: path, list: '', parent: '', i: 0, depth: 0, path: '' })
+  const known = records('GET', path, filled, { mode, now })
+  return known ? { ...filled, ...known } : filled
 }

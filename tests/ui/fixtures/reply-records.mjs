@@ -1,0 +1,213 @@
+// The parts of a reply that reply_bodies.json cannot describe: a field it leaves open, and what the machine under the
+// fixture lacks. Each value has the shape the server sends (rust/crates/xpanel-api, xpanel-agent).
+const HOUR = 3600_000
+const time = (now, hours) => new Date(now - hours * HOUR).toISOString()
+const amount = { long: 40, short: 2, empty: 0 }
+const some = (mode, make) => Array.from({ length: amount[mode] }, (_, i) => make(i))
+const pick = (list, i) => list[i % list.length]
+
+const service = (id, label, unit, state = 'active') => ({ id, label, unit, state })
+// One service has failed and one is not installed; the health report below says the same.
+const SERVICES = [
+  service('nginx', 'nginx', 'nginx.service'), service('apache', 'Apache', 'apache2.service'), service('php-fpm', 'PHP-FPM', 'php8.4-fpm.service'),
+  service('mariadb', 'MariaDB', 'mariadb.service'), service('postgresql', 'PostgreSQL', null, 'not-installed'), service('redis', 'Redis', 'redis-server.service'),
+  service('postfix', 'Postfix', 'postfix.service'), service('dovecot', 'Dovecot', 'dovecot.service'), service('ftp', 'pure-ftpd', 'pure-ftpd.service', 'failed'),
+  service('pdns', 'PowerDNS', 'pdns.service'), service('opendkim', 'OpenDKIM', 'opendkim.service'), service('xpanel-api', 'xpanel-api', 'xpanel-api.service'),
+  service('xpanel-agent', 'xpanel-agent', 'xpanel-agent.service'), service('cron', 'cron', 'cron.service'), service('ssh', 'ssh', 'ssh.service'),
+]
+const LOAD = { load1: 2.41, load5: 2.18, load15: 1.96 }
+const HEALTH = {
+  load: { state: 'ok', reason: 'load_ok', facts: { ...LOAD, processors: 8, perProcessor: 0.27 } },
+  swap: { state: 'ok', reason: 'swap_ok', facts: { usedBytes: 2 ** 28, totalBytes: 2 ** 32, usedPercent: 6.3 } },
+  services: {
+    state: 'problem', reason: 'services_failed', facts: { total: 15, active: 13, failed: 1, inactive: 0, unused: 0, notInstalled: 1, unchecked: 0 },
+    items: [{ name: 'pure-ftpd', state: 'problem', reason: 'service_failed', facts: { unit: 'pure-ftpd.service' } }],
+  },
+  reboot: { state: 'warning', reason: 'reboot_required', facts: {} },
+}
+function serverHealth(reply) {
+  const checks = reply.checks.map(check => ({ ...check, ...HEALTH[check.id] }))
+  const counts = Object.fromEntries(['ok', 'warning', 'problem', 'unavailable'].map(state => [state, checks.filter(check => check.state === state).length]))
+  return { checks, counts, host: 'read' }
+}
+
+const NOTICES = [
+  ['warning', 'Scheduled maintenance on Friday night', 'The server restarts on Friday at 02:00 UTC. Sites and mail are away for about ten minutes.',
+    'صيانة مجدولة ليلة الجمعة', 'يُعاد تشغيل الخادم يوم الجمعة الساعة 02:00 بتوقيت UTC، وتتوقف المواقع والبريد نحو عشر دقائق.'],
+  ['info', 'PHP 8.5 is available', 'Choose it per domain under Software, PHP.', 'أصبح PHP 8.5 متاحًا', 'اختره لكل نطاق من البرمجيات ثم PHP.'],
+]
+const PLUGINS = ['Site builder', 'Image optimizer', 'Cookie banner', 'Uptime monitor', 'SEO checker']
+
+// A plan has room for what its account holds; one meter is close to its limit.
+function accountHome(reply, { mode }) {
+  const room = name => Math.max(Number(reply.plan.caps[name]) || 0, 2 * amount[mode])
+  return {
+    announcements: NOTICES.slice(0, { long: 2, short: 1, empty: 0 }[mode]).map(([severity, title, body, titleAr, bodyAr], i) => ({
+      ...reply.announcements[i], severity, title: { en: title, ar: titleAr }, body: { en: body, ar: bodyAr },
+    })),
+    plan: { ...reply.plan, name: 'Business 10 GB', caps: { ...reply.plan.caps, mailboxes: room('mailboxes'), ftpAccounts: room('ftpAccounts'), databases: room('databases') } },
+    usage: reply.usage && { ...reply.usage, diskBytes: 4.3 * 2 ** 30, processCount: 14, bandwidthMonth: { ...reply.usage.bandwidthMonth, totalBytes: 131 * 2 ** 30, limitBytes: 480 * 2 ** 30, limited: false, usedPercent: 27.3 } },
+  }
+}
+
+// Most sites run PHP; one answers with a redirect and one is suspended.
+const siteDomains = reply => ({
+  domains: reply.domains.map((item, i) => ({
+    ...item, siteType: pick(['php', 'php', 'static', 'php', 'node'], i), suspended: i === 7,
+    ...(item.redirect === undefined ? {} : { redirect: i === 5 ? item.redirect : null, upstream: null }),
+  })),
+})
+
+const DIRECTIVES = {
+  'indexes': () => ({ listing: 'disabled' }),
+  'error-pages': () => ({ entries: [{ code: 404, path: '/errors/not-found.html' }, { code: 500, path: '/errors/server.html' }] }),
+  'handlers': () => ({ entries: [{ handler: 'cgi-script', extensions: ['.cgi', '.pl'] }, { handler: 'server-parsed', extensions: ['.shtml'] }] }),
+  'mime-types': () => ({ entries: [{ type: 'image/avif', extensions: ['.avif'] }, { type: 'application/wasm', extensions: ['.wasm'] }, { type: 'font/woff2', extensions: ['.woff2'] }] }),
+}
+const PATHS = ['/', '/shop/', '/shop/cart', '/blog/how-we-roast-our-coffee', '/contact', '/wp-login.php', '/assets/app.css', '/images/products/colombia-250g.webp']
+const AGENTS = ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36', 'Mozilla/5.0 (iPhone; CPU iPhone OS 19_2 like Mac OS X) AppleWebKit/605.1.15', 'curl/8.17.0']
+const access = (now, host) => i => ({
+  time: time(now, i / 6), host, ip: `203.0.113.${i % 250 + 1}`, method: i % 9 === 4 ? 'POST' : 'GET', uri: pick(PATHS, i), status: i % 11 === 6 ? 404 : 200,
+  bytes: 1800 + (i * 7919) % 90_000, referer: i % 3 ? '-' : 'https://www.example.org/', agent: pick(AGENTS, i),
+})
+const FAULTS = [['error', 'PHP Warning: Undefined array key "size" in /home/browserowner/public_html/shop/cart.php on line 88'], ['notice', 'client denied by server configuration: /home/browserowner/public_html/.env'], ['error', 'File does not exist: /home/browserowner/public_html/favicon.ico']]
+function siteLog(reply, { mode, now, path }) {
+  const line = path.endsWith('/error') ? i => ({ time: time(now, i), level: pick(FAULTS, i)[0], message: pick(FAULTS, i)[1] }) : access(now, reply.context.domainName)
+  return { entries: some(mode, line), file: { ...reply.file, exists: true, truncated: false }, unparsedLines: 0 }
+}
+function webStats(reply, { mode }) {
+  if (!reply.report) return {}
+  return {
+    report: {
+      ...reply.report,
+      days: some(mode, i => [`2026-12-${String(i % 22 + 1).padStart(2, '0')}`, 90 + i, 210 + i * 3, 640 + i * 5, 5_400_000 + i * 9000]).slice(0, 22),
+      urls: some(mode, i => [i < PATHS.length ? PATHS[i] : `/blog/article-${i}`, 4100 - i * 90, 62_000_000 - i * 900_000, 900 - i * 20, 400 - i * 9]),
+      status: [['200', 18_240, 1_900_000_000], ['304', 5210, 1_200_000], ['404', 312, 940_000]].slice(0, amount[mode]),
+      countries: [['de', 5200, 9400, 700_000_000], ['ps', 3100, 5200, 410_000_000], ['jo', 1200, 2100, 160_000_000]].slice(0, amount[mode]),
+      browsers: [['Chrome', 12_400], ['Safari', 6300], ['Firefox', 2100]].slice(0, amount[mode]),
+    },
+  }
+}
+
+const SUBJECTS = ['Your parcel is waiting', 'Invoice overdue: act now', 'You have won a voucher', 'Reset your password today']
+const quarantine = (reply, { mode, now }) => ({
+  quarantine: {
+    state: 'available', revision: 'b2c4', totalMessages: amount[mode], nextBeforeUid: null, policy: { retentionDays: 30 },
+    source: { kind: 'dovecot', folder: 'Junk', observedAt: time(now, 0) },
+    messages: some(mode, i => ({
+      locator: { mailboxGuid: 'a1', uidValidity: 1, uid: 400 - i, messageGuid: `m${i}` }, revision: `r${i}`, from: `offers${i}@deals.example`,
+      to: reply.context.mailboxes[0] ?? 'lina.haddad@northwind.example', subject: pick(SUBJECTS, i), receivedAt: time(now, i * 3), heldAt: time(now, i * 3),
+      sizeBytes: 4200 + i * 310, score: 8.4 + (i % 7), reason: 'Spam score', headers: 'X-Spam-Status: Yes', releaseEligible: true,
+    })),
+  },
+})
+
+const TEMPLATES = Object.fromEntries(['verify', 'released', 'failed', 'deny'].map(name => [name, { subject: 'Please confirm your message', body: 'Reply to this message once and it is delivered.' }]))
+const senderVerification = (_, { path, mode }) => ({
+  context: { mailbox: path.startsWith('/api/mail/') ? decodeURIComponent(path.split('/').at(-1)) : 'lina.haddad@northwind.example' }, revision: 'c3d5',
+  config: {
+    enabled: true, extraAddresses: [], displayName: 'Lina Haddad', retentionDays: 15, spamBypass: -2.5, autoAllowSent: true, allowByAssociation: true, forward: [],
+    templates: { verify: null, released: null, failed: null, deny: null },
+  },
+  defaults: TEMPLATES, host: { state: 'connected', ready: true, active: true }, listsRevision: 'd4e6',
+  lists: { allow: some(mode, i => `partner${i}@example.org`), ignore: some(mode, i => `news${i}@example.net`), deny: some(mode, i => `offers${i}@deals.example`) },
+})
+const heldQueue = (_, { mode, now }) => ({
+  days: some(mode, i => ({ day: time(now, i * 24).slice(0, 10), count: 3 + i % 4 })).slice(0, 7), day: mode === 'empty' ? null : time(now, 0).slice(0, 10),
+  rows: some(mode, i => ({ id: `h${i}`, at: time(now, i / 2), from: `sender${i}@example.org`, subject: pick(SUBJECTS, i), size: 5100 + i * 90 })),
+})
+
+const channel = (i, name, type, settings, secret) => ({
+  id: `channel-${i}`, name, type, settings, enabled: true, minSeverity: i ? 'critical' : 'warning', categories: ['security', 'monitoring'], escalation: i === 1,
+  accounts: false, updatedBy: 'root', configured: true, secret: secret && { field: secret, set: true, fingerprint: '9f31', updatedAt: null },
+})
+const channels = (_, { mode, now }) => ({
+  channels: [
+    channel(0, 'Operations mail', 'email', { addresses: ['ops@example.com', 'lina.haddad@northwind.example'] }, null),
+    channel(1, 'On-call Telegram', 'telegram', { chatId: '-1002003004005' }, 'botToken'),
+    channel(2, 'Incident webhook', 'webhook', { url: 'https://hooks.example.com/xpanel' }, 'signingKey'),
+  ].slice(0, { long: 3, short: 1, empty: 0 }[mode]).map(item => ({ ...item, updatedAt: time(now, 30) })),
+})
+
+const FOLDERS = ['public_html', 'mail', 'logs', 'ssl', 'tmp', 'backups', 'northwind.example', 'staging.northwind.example']
+const FILES = ['index.php', '.htaccess', 'wp-config.php', 'robots.txt', 'favicon.ico', 'composer.json', 'style.css', 'app.js', 'catalogue-2026.pdf', 'logo.svg']
+/** The two readings of the account's files, which the pages ask for with a POST. */
+function accountFiles(body, { mode, now }) {
+  if (body.op === 'list-trash') {
+    return { items: some(mode, i => ({ id: `trash-${i}`, name: pick(FILES, i), originalPath: `/public_html/old/${i}/${pick(FILES, i)}`, sizeBytes: 900 + i * 4211, deletedAt: time(now, i * 5) })) }
+  }
+  if (body.op !== 'list') return undefined
+  const base = body.path === '/' || !body.path ? '' : body.path
+  const top = base === ''
+  return {
+    entries: some(mode, i => {
+      const directory = top ? i < FOLDERS.length : i < 3
+      const n = top ? i - FOLDERS.length : i
+      const name = directory ? (top ? FOLDERS[i] : ['assets', 'images', 'uploads'][i]) : n < FILES.length ? pick(FILES, n) : `photo-${n}.webp`
+      return { name, path: `${base}/${name}`, kind: directory ? 'directory' : 'file', sizeBytes: directory ? 4096 : 700 + i * 5381, mode: directory ? 493 : 420, mtime: time(now, i * 7) }
+    }),
+  }
+}
+
+const AUDIENCES = [{ kind: 'all' }, { kind: 'accounts', usernames: ['northwind', 'olivepress'] }]
+const announcements = reply => ({ announcements: reply.announcements.map((item, i) => ({ ...item, audience: pick(AUDIENCES, i) })) })
+function enhancements(reply) {
+  const { definitions } = reply.document
+  const values = i => Object.fromEntries(definitions.slice(0, 2).map(item => [item.id, item.kind === 'flag' ? true : 5 + i]))
+  const by = (list, value) => Object.fromEntries(list.slice(0, 3).map((item, i) => [item.id, value(i)]))
+  const { plans, accounts, resellers } = reply.directory
+  return { document: { ...reply.document, planAssignments: by(plans, values), accountAssignments: by(accounts, values), resellerLimits: by(resellers, i => ({ [definitions[0]?.id ?? 'sites']: 10 + i })) } }
+}
+// The variables and counters of rust/crates/xpanel-agent/src/db_tuning.rs, and the Postfix parameters of mail_server.rs.
+const VARIABLES = {
+  innodb_buffer_pool_size: 2 ** 32, max_connections: 300, tmp_table_size: 2 ** 26, max_heap_table_size: 2 ** 26, table_open_cache: 4000,
+  thread_cache_size: 64, slow_query_log: 'ON', long_query_time: 2,
+}
+const COUNTERS = {
+  Uptime: 1_468_000, Uptime_since_flush_status: 1_468_000, Threads_connected: 18, Threads_running: 2, Max_used_connections: 74, Connections: 981_204,
+  Aborted_connects: 12, Connection_errors_max_connections: 0, Slow_queries: 41, Questions: 38_204_118, Innodb_buffer_pool_reads: 90_412,
+  Innodb_buffer_pool_read_requests: 812_004_331, Created_tmp_disk_tables: 1204, Created_tmp_tables: 88_120, Open_tables: 2210, Opened_tables: 2904, Threads_created: 81,
+}
+const databaseTuning = reply => ({
+  variables: VARIABLES, status: COUNTERS,
+  plan: { ...reply.plan, checks: reply.plan.checks.slice(0, 6).map((check, i) => ({ ...check, evidence: Object.entries({ ...VARIABLES, ...COUNTERS }).slice(i * 3, i * 3 + 2 + i % 3).map(([name, value]) => ({ name, value })) })) },
+})
+const OUTBOUND = {
+  message_size_limit: '52428800', smtpd_recipient_limit: '500', smtpd_client_message_rate_limit: '200', smtpd_client_recipient_rate_limit: '400',
+  smtpd_client_connection_rate_limit: '60', smtpd_client_connection_count_limit: '30', smtpd_client_event_limit_exceptions: '$mynetworks', anvil_rate_time_unit: '60s',
+  default_destination_concurrency_limit: '20', default_destination_recipient_limit: '50', default_destination_rate_delay: '0s', smtp_destination_concurrency_limit: '20',
+  default_process_limit: '100',
+}
+const outbound = () => ({ settings: Object.entries(OUTBOUND).map(([key, value], i) => ({ key, desired: i < 6 ? value : null, observed: value, state: i < 6 ? 'match' : 'not-managed' })) })
+
+const RECORDS = [
+  ['GET', /^\/api\/server\/announcements$/, announcements],
+  ['GET', /^\/api\/server\/account-enhancements$/, enhancements],
+  ['GET', /^\/api\/server\/databases\/tuning$/, databaseTuning],
+  ['GET', /^\/api\/server\/mail-server\/outbound$/, outbound],
+  ['GET', /^\/api\/server\/info$/, () => ({ certificates: [] })],
+  ['GET', /^\/api\/server\/support$/, () => ({ contact: { state: 'configured', email: 'support@example.com', url: 'https://support.example.com' } })],
+  ['GET', /^\/api\/server\/overview$/, reply => ({
+    hostname: 'server1.example.com', services: SERVICES, hostSample: reply.hostSample && { ...reply.hostSample, ...LOAD, hostname: 'server1.example.com' },
+  })],
+  ['GET', /^\/api\/server\/server-health$/, serverHealth],
+  ['GET', /^\/api\/account\/home$/, accountHome],
+  ['GET', /^\/api\/account\/plugins$/, reply => ({ items: reply.items.map((item, i) => ({ ...item, name: pick(PLUGINS, i) })) })],
+  ['GET', /^\/api\/domains\/[^/]+\/web-directives\/(?:indexes|error-pages|handlers|mime-types)$/, (_, { path }) => ({ model: DIRECTIVES[path.split('/').at(-1)]() })],
+  ['GET', /^\/api\/account\/logs\/[^/]+\/(?:access|error)$/, siteLog],
+  ['GET', /^\/api\/account\/web-stats$/, webStats],
+  ['GET', /^\/api\/mail\/quarantine$/, quarantine],
+  ['GET', /^\/api\/account\/terminal$/, () => ({ execution: { state: 'available' }, shell: 'jailed', audit: 'enabled' })],
+  ['GET', /^\/api\/server\/terminal$/, () => ({ execution: { state: 'available', idleTimeoutSeconds: 900, absoluteTimeoutSeconds: 28_800, maxInputBytes: 65_536 } })],
+  ['GET', /^\/api\/(?:account\/)?alerting\/channels$/, channels],
+  ['GET', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)$/, senderVerification],
+  ['POST', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)\/queue$/, heldQueue],
+  ['GET', /^\/api\/domains$/, siteDomains],
+  ['POST', /^\/api\/accounts\/[^/]+\/files$/, accountFiles],
+]
+
+/** What replaces the open parts of `reply` (the body sent, for a reading by POST); undefined for a call without records. */
+export function records(method, path, reply, options) {
+  const found = RECORDS.find(([verb, pattern]) => verb === method && pattern.test(path))
+  return found?.[2](reply, { ...options, path })
+}

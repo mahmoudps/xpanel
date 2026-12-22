@@ -1,5 +1,7 @@
+import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { Bdi } from '../components/Bdi.tsx'
 import { ScrollRegion } from '../components/ScrollRegion.tsx'
 import { StatStrip } from '../components/StatStrip.tsx'
 
@@ -14,6 +16,12 @@ describe('StatStrip', () => {
       expect(columns, `${count} cards`).toBeGreaterThan(1)
       expect(count % columns, `${count} cards in ${columns} columns`).not.toBe(1)
     }
+  })
+
+  it('sets a name, a state or a date smaller than a number', () => {
+    const large = (value: ReactNode) => renderToStaticMarkup(<StatStrip items={[{ id: 'a', label: 'A', value }]} />).includes('text-[32px]')
+    for (const value of [12, '0', '—', '64.9%', '378.9 MiB', '16d 23h', '16 ي 23 س', '3 / 10', '-2.5', <Bdi>1,204</Bdi>]) expect(large(value), JSON.stringify(value)).toBe(true)
+    for (const value of ['Enabled', 'مفعّل', 'server1.example.com', 'Ubuntu 26.04', '2026-12-22 03:00 UTC', <Bdi>Business</Bdi>]) expect(large(value), JSON.stringify(value)).toBe(false)
   })
 
   it('keeps up to five cards in one row', () => {
