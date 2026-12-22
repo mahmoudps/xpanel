@@ -144,6 +144,8 @@ export interface AutoSslStatus {
 }
 
 export interface AccountHomeAuditEntry {
+  /** What was done, in the reader's language; `action` is its stable id. */
+  readonly label: string
   readonly action: string
   readonly actor: string
   readonly target: string

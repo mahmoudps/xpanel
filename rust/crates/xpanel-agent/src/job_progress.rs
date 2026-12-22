@@ -121,6 +121,19 @@ pub fn finished_before_stop() {
     let _ = CURRENT.try_with(|live| live.cancel.store(false, Ordering::Release));
 }
 
+/// Runs blocking `work` off the async workers as a part of the current job, so what it reports
+/// reaches that job. An error means that `work` panicked.
+pub async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::result::Result<T, tokio::task::JoinError> {
+    let live = CURRENT.try_with(Arc::clone).ok();
+    tokio::task::spawn_blocking(move || match live {
+        Some(live) => CURRENT.sync_scope(live, work),
+        None => work(),
+    })
+    .await
+}
+
 /// Runs `work` while reporting the size of the file at `path` as the bytes of the current phase:
 /// what a child process (tar, a dump) has written so far. The link itself is read, never what
 /// it points to, because the file may lie in an account's home.

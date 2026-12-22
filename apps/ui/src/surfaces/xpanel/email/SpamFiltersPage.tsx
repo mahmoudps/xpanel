@@ -2,7 +2,7 @@ import { Check, RefreshCw, ShieldAlert } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -365,32 +365,35 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
           <span className="text-[13px] text-muted">{t('xpanelEmail.spamFilters.inheritsAccountPolicy')}</span>
         ),
     },
+  ], [t])
+
+  const mailboxActions = useMemo<readonly RowAction<MailboxSpamToolRow>[]>(() => [
     {
-      id: 'train',
-      header: t('xpanelEmail.spamFilters.trainFilter'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!toolsView?.capabilities.learning}
-            loading={trainingMailbox === `${row.mailbox}:ham`}
-            onClick={() => { void handleTrainMailbox(row.mailbox, 'ham') }}
-          >
-            {t('xpanelEmail.spamFilters.trainHam')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!toolsView?.capabilities.learning}
-            loading={trainingMailbox === `${row.mailbox}:spam`}
-            onClick={() => { void handleTrainMailbox(row.mailbox, 'spam') }}
-          >
-            {t('xpanelEmail.spamFilters.trainSpam')}
-          </Button>
-        </div>
+      id: 'ham',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!toolsView?.capabilities.learning}
+          loading={trainingMailbox === `${row.mailbox}:ham`}
+          onClick={() => { void handleTrainMailbox(row.mailbox, 'ham') }}
+        >
+          {t('xpanelEmail.spamFilters.trainHam')}
+        </Button>
+      ),
+    },
+    {
+      id: 'spam',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!toolsView?.capabilities.learning}
+          loading={trainingMailbox === `${row.mailbox}:spam`}
+          onClick={() => { void handleTrainMailbox(row.mailbox, 'spam') }}
+        >
+          {t('xpanelEmail.spamFilters.trainSpam')}
+        </Button>
       ),
     },
   ], [t, toolsView, trainingMailbox])
@@ -635,6 +638,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={toolsView?.mailboxes ?? []}
                   columns={mailboxColumns}
+                  rowActions={mailboxActions}
                   getRowId={r => r.mailbox}
                   getRowLabel={r => r.mailbox}
                   searchable

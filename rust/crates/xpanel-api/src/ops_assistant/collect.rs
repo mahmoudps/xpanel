@@ -1,5 +1,6 @@
 use super::{Endpoint, Summary};
 use crate::{AgentClient, session::parse_iso_ms};
+use axum::http::Method;
 use std::{fs::File, io::Read};
 use xpanel_core::AuditOutcome;
 use xpanel_db::{
@@ -10,7 +11,19 @@ use xpanel_db::{
     },
 };
 
-pub(super) async fn collect(state: &crate::AppState, whm_https: bool) -> Summary {
+/// What the host's own HTTPS request to each panel listener found; unknown when it could not ask.
+pub(super) async fn listeners(state: &crate::AppState, principal: &str) -> [Endpoint; 3] {
+    let mut seen = state
+        .agent
+        .call_json(Method::GET, "/host/ops/https", Some(principal), None)
+        .await
+        .unwrap_or_default();
+    ["xpanel", "xwhm", "xmail"]
+        .map(|id| serde_json::from_value(seen[id].take()).unwrap_or_default())
+}
+
+/// Everything the panel reads about itself; its listeners are asked apart ([`listeners`]).
+pub(super) async fn collect(state: &crate::AppState) -> Summary {
     let db = state.db.clone();
     let agent = state.agent.clone();
     let (sample, backup_at, agent_listening) = tokio::task::spawn_blocking(move || {
@@ -26,23 +39,15 @@ pub(super) async fn collect(state: &crate::AppState, whm_https: bool) -> Summary
         .as_ref()
         .map(|(_, obs)| usage(obs))
         .unwrap_or_default();
-    let measured_at = time::OffsetDateTime::now_utc().unix_timestamp();
     Summary {
-        measured_at,
-        // A trusted HTTPS ingress proves transport for this xWHM request only.
-        xpanel: Endpoint::default(),
-        xwhm: Endpoint {
-            observed_at: whm_https.then_some(measured_at),
-            https: whm_https.then_some(true),
-            expires_at: None,
-        },
-        xmail: Endpoint::default(),
+        measured_at: time::OffsetDateTime::now_utc().unix_timestamp(),
         resources_at: sample.map(|(at, _)| at),
         disk_percent,
         memory_percent,
         api_responding: Some(true),
         agent_listening,
         backup_at,
+        ..Summary::default()
     }
 }
 

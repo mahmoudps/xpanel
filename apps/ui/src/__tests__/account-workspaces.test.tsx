@@ -87,6 +87,16 @@ describe('account workspaces', () => {
     expect(renderPage('/home', home)).not.toContain('site.example')
   })
 
+  it('names a recent event in the words the server gives, never by its code', () => {
+    const entry = {
+      label: 'Moved an account to the trash', action: 'accounts.trash', actor: 'owner', target: 'account:one',
+      detail: {}, at: '2026-12-22T10:00:00.000Z', outcome: 'ok',
+    }
+    const page = renderPage('/home', { ...home, recentAudit: [entry] })
+    expect(page).toContain(entry.label)
+    expect(page).not.toContain(entry.action)
+  })
+
   it('only displays the slice returned by the host', () => {
     const live = {
       state: 'read', account: { configuredSlice: 'xpanel-12345.slice' },

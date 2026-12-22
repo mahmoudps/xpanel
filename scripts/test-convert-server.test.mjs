@@ -40,7 +40,7 @@ case "$1 $2" in
     file="\${3#filename=}"; name="\${file%.tar.gz}"; id="imp-\${name#*-}"
     [[ -f "$R/var/lib/xpanel/state/server/transfers/inbox/$file" ]] || refuse 404 'the inbox holds no such file'
     printf '{"id":"%s","state":"review","revision":"rev-a"}\\n' "$id" > "$A/imports/$id"
-    ok 201 "{\\"cpanelImport\\":{\\"id\\":\\"$id\\",\\"state\\":\\"inspecting\\",\\"revision\\":\\"rev-0\\"},\\"chunkBytes\\":1}" ;;
+    ok 202 "{\\"job\\":{\\"id\\":\\"job-2\\"},\\"cpanelImport\\":{\\"id\\":\\"$id\\",\\"state\\":\\"inspecting\\",\\"revision\\":\\"rev-0\\"},\\"chunkBytes\\":1}" ;;
   'GET /api/transfers/cpanel-imports') ok 200 "{\\"cpanelImports\\":[$(cat "$A/imports"/* 2>/dev/null | paste -sd, -)]}" ;;
   PATCH\\ /api/transfers/cpanel-imports/*)
     id="\${2##*/}"; user="\${id#imp-}"
@@ -625,7 +625,7 @@ test('the next run goes on from the record: PHP from what xPanel builds, an impo
   assert.deepEqual(state(root).steps, { ...afterInstall, tidy: 'done', import: 'done', probe: 'done' })
   assert.equal(read(root, 'calls.log'), 'apt-get -y -q -o DPkg::Lock::Timeout=600 autoremove --purge\n')
   // xPanel says what it builds; the list is read again after an install, which changes its revision.
-  assert.equal(read(root, 'api/calls.log'), ['GET /api/server/php/manage', 'POST /api/server/php/manage/apply expectedRevision=php-1 version=8.2 operation=install-version',
+  assert.equal(read(root, 'api/calls.log'), ['GET /api/server/php/manage', 'POST /api/server/php/manage/apply expectedRevision=php-1 version=8.2 operation=install-version --no-wait',
     'GET /api/jobs/job-1', 'GET /api/server/php/manage', ''].join('\n'))
   assert.match(got.stdout, /PHP 8\.2 is installed/)
   assert.match(got.stdout, /PHP 9\.0 is not built for this system: its sites run on the nearest installed version, named in each account's notices/)
@@ -639,7 +639,7 @@ test('every account is imported through the API, with what its backup holds', li
   const got = run('convert', '--yes')
   assert.equal(got.status, 0, got.stdout + got.stderr)
   assert.deepEqual([state(root).steps.import, state(root).steps.probe], ['done', 'done'])
-  inOrder(read(root, 'api/calls.log'), ['POST /api/transfers/cpanel-imports filename=hestia-alice.tar.gz inbox:=true', 'GET /api/transfers/cpanel-imports',
+  inOrder(read(root, 'api/calls.log'), ['POST /api/transfers/cpanel-imports filename=hestia-alice.tar.gz inbox:=true --no-wait', 'GET /api/transfers/cpanel-imports',
     'PATCH /api/transfers/cpanel-imports/imp-alice action=import expectedRevision=rev-a planFromSource:=true cleanup:=[0,1] importMailRouting:=false',
     'GET /api/transfers/cpanel-imports', 'POST /api/transfers/cpanel-imports filename=hestia-carol.tar.gz inbox:=true',
     'PATCH /api/transfers/cpanel-imports/imp-carol action=import'])

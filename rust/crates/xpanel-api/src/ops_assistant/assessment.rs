@@ -1,20 +1,21 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use xpanel_core::Locale;
 
 // This is the entire interpreter boundary. No free text, identities, paths or control handles.
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(serde::Deserialize), serde(deny_unknown_fields))]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Endpoint {
     pub observed_at: Option<i64>,
     pub https: Option<bool>,
+    /// Whether the certificate verifies for the listener's name against this server's authorities.
+    pub trusted: Option<bool>,
     pub expires_at: Option<i64>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(serde::Deserialize), serde(deny_unknown_fields))]
+#[cfg_attr(test, derive(Deserialize), serde(deny_unknown_fields))]
 pub(super) struct Summary {
     pub measured_at: i64,
     pub xpanel: Endpoint,
@@ -54,7 +55,7 @@ impl Interpreter for Local {
             )
         } else if reasons
             .values()
-            .any(|r| matches!(*r, "expired" | "expiring" | "down"))
+            .any(|r| matches!(*r, "expired" | "expiring" | "untrusted" | "down"))
         {
             (
                 "Check affected endpoints and certificate renewal before users lose access.",
@@ -114,11 +115,12 @@ fn checks(s: &Summary, now: i64) -> Checks {
         if freshness != "ok" {
             return freshness;
         }
-        match (endpoint.https, endpoint.expires_at) {
-            (Some(false), _) => "down",
-            (_, Some(t)) if t <= now => "expired",
-            (Some(true), Some(t)) if t - now <= 14 * DAY => "expiring",
-            (Some(true), Some(_)) => "ok",
+        match (endpoint.https, endpoint.expires_at, endpoint.trusted) {
+            (Some(false), ..) => "down",
+            (_, Some(t), _) if t <= now => "expired",
+            (Some(true), _, Some(false)) => "untrusted",
+            (Some(true), Some(t), Some(true)) if t - now <= 14 * DAY => "expiring",
+            (Some(true), Some(_), Some(true)) => "ok",
             _ => "unknown",
         }
     };
@@ -153,7 +155,10 @@ pub(super) fn assess(summary: &Summary, now: i64, interpreter: &dyn Interpreter)
         || checks.values().any(|r| matches!(*r, "down" | "expired"))
     {
         "critical"
-    } else if checks.values().any(|r| matches!(*r, "expiring" | "high")) {
+    } else if checks
+        .values()
+        .any(|r| matches!(*r, "expiring" | "untrusted" | "high"))
+    {
         "attention"
     } else if checks.values().any(|r| *r != "ok") {
         "incomplete"
@@ -199,6 +204,60 @@ mod tests {
         let mut nested = json!(s);
         nested["xmail"]["subject"] = json!("excluded");
         assert!(serde_json::from_value::<Summary>(nested).is_err());
+    }
+
+    #[test]
+    fn each_listener_is_graded_by_the_request_the_host_made_to_it() {
+        let now = 1_797_681_600;
+        let seen = |https: Value, trusted: Value, expires: Value| -> Endpoint {
+            serde_json::from_value(json!({
+                "observedAt": now, "https": https, "trusted": trusted, "expiresAt": expires,
+            }))
+            .unwrap()
+        };
+        let year = || json!(now + 365 * DAY);
+        let mut s: Summary = serde_json::from_value(fixture()["summary"].clone()).unwrap();
+        s.disk_percent = Some(40);
+        for endpoint in [&mut s.xpanel, &mut s.xwhm, &mut s.xmail] {
+            *endpoint = seen(json!(true), json!(true), year());
+        }
+        let healthy = assess(&s, now, &Local(Locale::En));
+        assert_eq!(healthy.overall, "ok", "{:?}", healthy.checks);
+        for (endpoint, reason, overall) in [
+            (
+                seen(json!(false), json!(null), json!(null)),
+                "down",
+                "critical",
+            ),
+            // Expiry fails the trust check too, and is the finding to name.
+            (
+                seen(json!(true), json!(false), json!(now - 1)),
+                "expired",
+                "critical",
+            ),
+            (
+                seen(json!(true), json!(false), year()),
+                "untrusted",
+                "attention",
+            ),
+            (
+                seen(json!(true), json!(true), json!(now + DAY)),
+                "expiring",
+                "attention",
+            ),
+            (
+                seen(json!(true), json!(null), json!(null)),
+                "unknown",
+                "incomplete",
+            ),
+            (Endpoint::default(), "unknown", "incomplete"),
+        ] {
+            s.xmail = endpoint;
+            let result = assess(&s, now, &Local(Locale::En));
+            assert_eq!(result.checks["xmail"], reason);
+            assert_eq!(result.overall, overall, "{reason}");
+            assert_eq!(result.checks["xpanel"], "ok");
+        }
     }
 
     #[test]

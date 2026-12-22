@@ -35,10 +35,11 @@ export function formatPercent(value: number, locale: LocaleCode, fractionDigits 
 
 /**
  * In a right-to-left line a Latin unit or zone changes places with the number before it (`KiB 18.0`), so the value
- * is isolated there with U+2066 and U+2069. Text in a left-to-right language stays as it is.
+ * is isolated there with U+2066 and U+2069. Text in a left-to-right language stays as it is. An Arabic duration has its
+ * units in Arabic: U+2067 keeps `16 ي 23 س` in its order after a Latin name too.
  */
-function isolate(value: string, locale: LocaleCode): string {
-  return locale === 'ar' ? `\u2066${value}\u2069` : value
+function isolate(value: string, locale: LocaleCode, mark = '\u2066'): string {
+  return locale === 'ar' ? `${mark}${value}\u2069` : value
 }
 
 const IEC_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] as const
@@ -97,7 +98,7 @@ export function formatDuration(totalSeconds: number, locale: LocaleCode): string
     ['seconds', rounded % 60],
   ] as const
   const shown = units.filter(([unit, count]) => count > 0 || (unit === 'seconds' && rounded === 0))
-  return shown.slice(0, 2).map(([unit, count]) => translate(locale, `common.duration.${unit}`, { count })).join(' ')
+  return isolate(shown.slice(0, 2).map(([unit, count]) => translate(locale, `common.duration.${unit}`, { count })).join(' '), locale, '\u2067')
 }
 
 /** Owner format `YYYY-MM-DD HH:mm <zone>` with ASCII digits in every locale. No zone means UTC;

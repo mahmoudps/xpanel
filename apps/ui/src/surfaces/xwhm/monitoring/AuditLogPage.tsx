@@ -349,7 +349,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setSelectedEntry(null)
         }}
-        title={selectedEntry?.action ?? t('common.details')}
+        title={selectedEntry?.label ?? t('common.details')}
         description={selectedEntry ? `${selectedEntry.actor} · ${selectedEntry.target}` : undefined}
         footer={
           <Button variant="primary" onClick={() => setSelectedEntry(null)}>

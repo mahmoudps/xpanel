@@ -104,7 +104,7 @@ describe('formatters', () => {
   ])('formats duration $seconds s across en and ar with at most two units', ({ seconds, en, ar }) => {
     expect(formatDuration(seconds, 'en')).toBe(en)
     const arOut = formatDuration(seconds, 'ar')
-    expect(arOut).toBe(ar)
+    expect(arOut).toBe(`\u2067${ar}\u2069`)
     expect(arOut).not.toMatch(NON_ASCII_DIGIT_RE)
   })
 

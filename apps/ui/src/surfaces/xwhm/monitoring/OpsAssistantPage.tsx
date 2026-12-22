@@ -18,7 +18,7 @@ import './messages.ts'
 const surfaces = ['xpanel', 'xwhm', 'xmail'] as const
 type Surface = typeof surfaces[number]
 type Check = Surface | 'disk' | 'memory' | 'api' | 'agent' | 'backup'
-type Reason = 'ok' | 'down' | 'stale' | 'expired' | 'expiring' | 'high' | 'unknown'
+type Reason = 'ok' | 'down' | 'stale' | 'expired' | 'expiring' | 'untrusted' | 'high' | 'unknown'
 type Time = number | null
 type Summary = Record<Surface, { https: boolean | null; observedAt: Time; expiresAt: Time }> & {
   measuredAt: number
@@ -50,6 +50,7 @@ function Measurements({ report }: { report: Report }) {
     stale: ['warn', translate(locale, 'xwhmMonitoring.opsAssistant.outDate')],
     expired: ['bad', translate(locale, 'xwhmMonitoring.opsAssistant.expired')],
     expiring: ['warn', translate(locale, 'xwhmMonitoring.opsAssistant.expiresWithin14Days')],
+    untrusted: ['warn', translate(locale, 'xwhmMonitoring.opsAssistant.certificateNotTrusted')],
     high: ['warn', translate(locale, 'xwhmMonitoring.opsAssistant.least90')],
   }
   function item(id: Check, label: string, value: ReactNode, observed: Time, step: string) {

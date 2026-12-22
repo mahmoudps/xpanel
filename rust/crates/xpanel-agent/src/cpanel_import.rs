@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use regex::Regex;
 use serde_json::{Value, json};
@@ -3986,7 +3986,8 @@ pub fn open_archive(state_root: &Path, id: &str) -> Result<(PathBuf, std::fs::Fi
     ))
 }
 
-fn sha256_of(f: &mut std::fs::File) -> Result<(u64, String)> {
+/// The size and digest of an archive; the job that asks sees the bytes read of all.
+pub(crate) fn sha256_of(f: &mut std::fs::File) -> Result<(u64, String)> {
     let mut hash = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
@@ -4007,7 +4008,42 @@ fn now_iso() -> String {
     crate::ports::now_iso_utc()
 }
 
-/// Reads the archive without writing anything: its size, digest, plan and unmapped items.
+/// The steps of a job that reads an archive (`restore.cpanel-import.inspect`), in the order
+/// [`inspect`] enters them.
+pub const INSPECT_STEPS: &[&str] = &["check-archive", "read-archive"];
+
+/// What finished read jobs found, until the API takes it. A plan holds password hashes, and the
+/// result of a job is shown to whoever follows it.
+static READS: Mutex<BTreeMap<String, Value>> = Mutex::new(BTreeMap::new());
+
+/// The work of a read job: [`inspect`], whose answer waits for [`take_read`]. The job's own
+/// result names the archive only.
+pub(crate) fn inspect_job(
+    state_root: &Path,
+    id: &str,
+    body: &Value,
+    server: &ServerNames,
+) -> Result<Value> {
+    let read = inspect(state_root, id, body, server)?;
+    let archive = json!({ "archive": id, "bytes": read["bytes"], "sha256": read["sha256"] });
+    READS
+        .lock()
+        .expect("archive reads")
+        .insert(id.to_owned(), read);
+    Ok(archive)
+}
+
+/// The answer of the read job of import `id`, given once.
+pub(crate) fn take_read(id: &str) -> Result<Value> {
+    READS
+        .lock()
+        .expect("archive reads")
+        .remove(id)
+        .ok_or_else(|| xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"))
+}
+
+/// Reads the archive without writing anything: its size, digest, plan and unmapped items. It
+/// tells the job it runs in each step of [`INSPECT_STEPS`].
 pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) -> Result<Value> {
     let target = match body.get("targetUsername") {
         None | Some(Value::Null) => None,
@@ -4015,7 +4051,9 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) 
         Some(_) => return Err(invalid("invalid targetUsername")),
     };
     let (path, mut f) = open_archive(state_root, id)?;
+    crate::job_progress::phase("check-archive");
     let (bytes, sha256) = sha256_of(&mut f)?;
+    crate::job_progress::phase("read-archive");
     let mut read = formats::read_path(&path, target, Limits::default(), None, &now_iso())?;
     db_names::settle(&mut read, server)?;
     php_directives::note_large_uploads(&mut read, server.upload_mb);
@@ -4370,6 +4408,70 @@ pub(crate) async fn restore(
     Ok(value)
 }
 
+/// The steps of a sync job (`restore.cpanel-import.sync`): the fetch, then the restore without
+/// the certificates, which the import placed.
+pub const SYNC_STEPS: &[&str] = &[
+    "exporting",
+    "copying",
+    "home",
+    "check-archive",
+    "unpack",
+    "files",
+    "verify",
+    "databases",
+    "dkim",
+];
+
+/// Whether the source's clock, read as its export began, is no earlier than the last copy.
+fn clock_went_on(previous: &Value, next: &Value) -> bool {
+    matches!((previous.as_u64(), next.as_u64()), (Some(start), Some(end))
+        if start > 0 && start <= end && end <= 4_102_444_800)
+}
+
+/// Brings an imported account up to its source before the cut-over: fetches what changed there
+/// (`source`), then restores it over the account as `request` asks; its digest is the fetched
+/// archive's. Runs as a job, which it tells each step of [`SYNC_STEPS`]. The result is the
+/// restore's with the fetched `archive`, which an error after the fetch names too; an error before
+/// anything was restored says so.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync(
+    executor: &LinuxHostExecutor,
+    id: &str,
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    source: &Value,
+    mut request: Value,
+    store: &crate::state_store::FileDesiredStateStore,
+    files: Option<&crate::staging::ConfinedStagingFiles<'_>>,
+) -> Result<Value> {
+    let fetched = crate::cpanel_fetch::fetch(store.root_dir(), id, source)
+        .await
+        .map_err(before_restore)?;
+    let restored = async {
+        if !clock_went_on(&source["changedSince"], &fetched["sourceStartedAt"]) {
+            return Err(before_restore(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the source clock is invalid or earlier than the last successful copy",
+            )));
+        }
+        request["sha256"] = fetched["sha256"].clone();
+        let has_files = files.is_some();
+        let prepared = prepare_restore(executor, store, id, account, &request, has_files).await?;
+        restore(executor, id, account, databases, prepared, store, files).await
+    }
+    .await;
+    match restored {
+        Ok(mut done) => {
+            done["archive"] = fetched;
+            Ok(done)
+        }
+        Err(mut e) => {
+            e.detail.insert("archive".to_owned(), fetched);
+            Err(e)
+        }
+    }
+}
+
 async fn stage_restore(
     executor: &LinuxHostExecutor,
     archive: &Path,
@@ -4649,6 +4751,126 @@ mod tests {
         assert_eq!(meter["bytesTotal"], 600 * 1024);
         assert_eq!(meter["steps"][0]["state"], "done");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sync_accepts_the_same_source_second_but_never_a_regression_or_unknown_clock() {
+        let start = json!(100);
+        for at in [
+            json!(99),
+            json!(0),
+            json!(null),
+            json!("101"),
+            json!(-1),
+            json!(4_102_444_801_u64),
+        ] {
+            assert!(!clock_went_on(&start, &at));
+        }
+        assert!(clock_went_on(&start, &start));
+        assert!(clock_went_on(&start, &json!(101)));
+    }
+
+    #[tokio::test]
+    async fn fetch_and_read_jobs_report_the_archive_and_never_the_plan() {
+        use crate::job_progress::{JobSpec, TrackedJobs, blocking};
+        let dir = crate::test_dir::TestDir::new("xpanel-archive-jobs");
+        let db: std::sync::Arc<dyn crate::ports::AgentDbPort> = std::sync::Arc::new(
+            crate::state_store::LocalAgentDb::new(Path::new(":memory:"), &dir),
+        );
+        let jobs = TrackedJobs::new(db.clone());
+        let spec = |kind, steps| JobSpec {
+            kind,
+            account_id: None,
+            actor: "root".to_owned(),
+            summary: "Archive".to_owned(),
+            steps,
+            cancellable: false,
+        };
+        let bytes = archive(&[Item::File(
+            "cpmove-bob/cp/bob",
+            b"USER=bob\nDNS=bobshop.example\n",
+        )]);
+        crate::cpanel_fetch::inbox::list(&dir).unwrap();
+        let inbox = dir.join(crate::cpanel_fetch::inbox::INBOX_REL);
+        std::fs::write(inbox.join("cpmove-bob.tar.gz"), &bytes).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+
+        let kind = "restore.cpanel-import.fetch";
+        let (root, import) = (dir.to_path_buf(), id.clone());
+        jobs.run(spec(kind, crate::cpanel_fetch::FETCH_STEPS), async move {
+            let body = json!({ "method": "inbox", "filename": "cpmove-bob.tar.gz" });
+            crate::cpanel_fetch::fetch(&root, &import, &body).await
+        })
+        .await
+        .unwrap();
+        let row = db
+            .list_durable_jobs(Some(kind), None, 1)
+            .await
+            .unwrap()
+            .remove(0);
+        // The digest runs off the async workers and still reaches the job's meter.
+        let meter = &row.detail["meter"];
+        assert_eq!(meter["phase"], "check-archive");
+        assert_eq!(meter["bytes"], bytes.len());
+        assert_eq!(meter["bytesTotal"], bytes.len());
+        assert_eq!(row.detail["result"]["bytes"], bytes.len());
+
+        let kind = "restore.cpanel-import.inspect";
+        let (root, import) = (dir.to_path_buf(), id.clone());
+        jobs.run(spec(kind, INSPECT_STEPS), async move {
+            blocking(move || inspect_job(&root, &import, &json!({}), &ServerNames::default()))
+                .await
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        let row = db
+            .list_durable_jobs(Some(kind), None, 1)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(row.status, "succeeded");
+        assert_eq!(row.detail["meter"]["phase"], "read-archive");
+        assert_eq!(row.detail["meter"]["bytesTotal"], bytes.len());
+        // A plan holds password hashes: the job names the archive, the API takes the plan once.
+        let result = row.detail["result"].as_object().unwrap();
+        assert_eq!(
+            result.keys().collect::<Vec<_>>(),
+            ["archive", "bytes", "sha256"]
+        );
+        assert_eq!(take_read(&id).unwrap()["plan"]["sourceUsername"], "bob");
+        assert!(take_read(&id).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_sync_that_stops_before_its_restore_says_so_and_names_the_archive_it_holds() {
+        let dir = crate::test_dir::TestDir::new("xpanel-archive-sync");
+        let store = crate::state_store::FileDesiredStateStore::new(dir.to_path_buf());
+        let account = crate::staging::tests::account();
+        let executor = LinuxHostExecutor::for_account_data();
+        let id = uuid::Uuid::new_v4().to_string();
+        let run = |source: Value| {
+            let (executor, store, account, id) = (&executor, &store, &account, &id);
+            async move {
+                sync(executor, id, account, &[], &source, json!({}), store, None)
+                    .await
+                    .unwrap_err()
+            }
+        };
+        let source = json!({ "method": "inbox", "filename": "bob.tar", "changedSince": 100 });
+        let failed = run(source.clone()).await;
+        assert_eq!(failed.code, ErrorCode::NotFound);
+        assert_eq!(failed.detail["restoreStarted"], false);
+        assert!(!failed.detail.contains_key("archive"));
+
+        // An archive without a source time cannot tell what the next sync starts from.
+        crate::cpanel_fetch::inbox::list(&dir).unwrap();
+        let inbox = dir.join(crate::cpanel_fetch::inbox::INBOX_REL);
+        std::fs::write(inbox.join("bob.tar"), b"archive").unwrap();
+        let failed = run(source).await;
+        assert_eq!(failed.code, ErrorCode::PreconditionFailed);
+        assert_eq!(failed.detail["restoreStarted"], false);
+        assert_eq!(failed.detail["archive"]["bytes"], 7);
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -320,12 +320,12 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
         </span>
       ),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<readonly RowAction<HealthFindingRow>[]>(() => [
     {
       id: 'fix',
-      header: translate(locale, 'xpanelGeneral.siteHealth.fix'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      action: row => (
         <Link
           to={`${row.fix}?domain=${encodeURIComponent(row.domainName)}`}
           className={`ds-btn ds-btn--sm ${row.state === 'problem' ? 'ds-btn--primary' : 'ds-btn--secondary'}`}
@@ -335,7 +335,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
         </Link>
       ),
     },
-  ], [locale, t])
+  ], [locale])
 
   return (
     <div className="space-y-6">
@@ -374,6 +374,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={visibleFindings}
             columns={columns}
+            rowActions={rowActions}
             getRowId={row => row.id}
             getRowLabel={row => `${row.domainName} ${row.checkId}`}
             searchable

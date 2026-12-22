@@ -97,10 +97,7 @@ pub(super) async fn analyze(
     if !book.rule(state, "hermes-review").mode.executable() || grants(state, &book) != reviewed {
         return Err(super::conflict());
     }
-    let secure = actor
-        .web
-        .is_some_and(|(_, m)| m.trusted_ingress && m.is_tls && m.cli_peer.is_none());
-    let summary = measurements(state, &book, secure).await;
+    let summary = measurements(state, actor.principal).await;
     // Never collect a separate host diagnostic under the model's grant.
     let worker = actor.web.is_none().then_some(actor.principal);
     let evidence = Evidence::collect(&book, &reviewed, worker, summary.measured_at);

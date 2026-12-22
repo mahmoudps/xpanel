@@ -1,7 +1,9 @@
 //! cPanel account import: the saved import records, the chunked archive upload, and the account
-//! a reviewed plan builds. The agent reads the archive (`/transfers/cpanel-imports/{id}/inspect`)
-//! and, once the account is saved and applied, restores its home, databases and certificates
-//! (`/restore`). A failed import removes only the account it created.
+//! a reviewed plan builds. The agent fetches an archive (`/transfers/cpanel-imports/{id}/fetch`),
+//! reads it (`/inspect`) and, once the account is saved and applied, restores its home, databases
+//! and certificates (`/restore`); `/sync` brings an imported account up to its source. Each runs
+//! as a job of the agent, whose end this module records. A failed import removes only the account
+//! it created.
 
 mod carry;
 mod cleanup;
@@ -234,11 +236,8 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
         // After dispatch a lost response cannot tell us whether extraction started.
         if rec["state"] == "syncing" && !rec["id"].as_str().is_some_and(running) {
             rec["state"] = json!("imported");
-            rec["syncError"] = json!(if rec["syncReviewRequired"] == true {
-                SYNC_REVIEW
-            } else {
-                "the sync stopped when the panel restarted; sync again"
-            });
+            rec["syncReviewRequired"] = json!(true);
+            rec["syncError"] = json!(SYNC_REVIEW);
             changed = true;
             continue;
         }
@@ -613,7 +612,9 @@ pub(crate) async fn fetch_queue(
                         return;
                     }
                 }
-                fetch(state, caller, id, source).await;
+                if let Ok(started) = start_fetch(&state, &caller, &id, source).await {
+                    fetched(state, caller, id, started).await;
+                }
             }
         })
         .await;
@@ -628,20 +629,61 @@ fn record_archive(rec: &mut Value, got: &Value) {
     rec["sourceLeftover"] = got.get("sourceLeftover").cloned().unwrap_or(Value::Null);
 }
 
-/// Has the host fetch the archive over the pinned SSH connection, then reads it exactly like an
-/// uploaded archive.
-pub(crate) async fn fetch(state: AppState, caller: CallerContext, id: String, source: Value) {
-    let answer = state
+/// How long one of the host's jobs on an archive may run: as long as the archive is large.
+const HOST_LIMIT: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
+
+/// Asks the host to run `step` of an import: `fetch`, `inspect`, `restore` or `sync`. What the
+/// host can refuse it refuses at once; the step runs as a job, which the reply names.
+async fn host_start(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    step: &str,
+    request: Value,
+) -> std::result::Result<Value, ApiError> {
+    state
         .forward_agent_json(
-            Some(&caller),
+            Some(caller),
             Method::POST,
-            &format!("/transfers/cpanel-imports/{id}/fetch"),
-            Some(source),
+            &format!("/transfers/cpanel-imports/{id}/{step}"),
+            Some(request),
         )
-        .await;
+        .await
+}
+
+/// Starts a fetch or a read, which leave a failed record behind when the host refuses them.
+async fn start_or_fail(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    step: &str,
+    request: Value,
+) -> std::result::Result<Value, ApiError> {
+    let started = host_start(state, caller, id, step, request).await;
+    if let Err(e) = &started
+        && !record_failure(&state.store, id, &e.message)
+    {
+        stop(id);
+    }
+    started
+}
+
+/// Has the host fetch the archive over the pinned SSH connection; [`fetched`] finishes the job.
+pub(crate) async fn start_fetch(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    source: Value,
+) -> std::result::Result<Value, ApiError> {
+    start_or_fail(state, caller, id, "fetch", source).await
+}
+
+/// Waits for the fetch job `started`, then reads the archive exactly like an uploaded one.
+pub(crate) async fn fetched(state: AppState, caller: CallerContext, id: String, started: Value) {
+    let answer = crate::routes::job_outcome(&state, &caller, &started, HOST_LIMIT).await;
     let store = state.store.clone();
     let id_c = id.clone();
-    let fetched = tokio::task::spawn_blocking(move || match answer {
+    let stored = tokio::task::spawn_blocking(move || match answer {
         Ok(got) => update(&store, &id_c, |rec| {
             record_archive(rec, &got);
             rec["state"] = json!("inspecting");
@@ -655,10 +697,10 @@ pub(crate) async fn fetch(state: AppState, caller: CallerContext, id: String, so
     })
     .await
     .unwrap_or(false);
-    if fetched {
-        inspect(state, caller, id).await;
-    } else {
+    if !stored {
         set_running(&id, false);
+    } else if let Ok(started) = start_inspect(&state, &caller, &id).await {
+        inspected(state, caller, id, started).await;
     }
 }
 
@@ -785,29 +827,27 @@ fn record_failure(store: &StateStore, id: &str, message: &str) -> bool {
     .is_ok()
 }
 
-/// Reads the sealed archive on the host and saves its plan for review.
-pub(crate) async fn inspect(state: AppState, caller: CallerContext, id: String) {
-    let target = state
-        .store
-        .server_settings()
-        .read_or_default(DOC, json!({ "imports": [] }))
-        .ok()
-        .and_then(|doc: Value| {
-            doc["imports"]
-                .as_array()?
-                .iter()
-                .find(|r| r["id"] == id.as_str())
-                .map(|r| r["targetUsername"].clone())
-        })
-        .unwrap_or(Value::Null);
-    let answer = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/transfers/cpanel-imports/{id}/inspect"),
-            Some(json!({ "targetUsername": target })),
-        )
-        .await;
+/// Has the host read the sealed archive; [`inspected`] saves its plan for review.
+pub(crate) async fn start_inspect(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+) -> std::result::Result<Value, ApiError> {
+    let target = saved_record(state, id).map_or(Value::Null, |r| r["targetUsername"].clone());
+    let request = json!({ "targetUsername": target });
+    start_or_fail(state, caller, id, "inspect", request).await
+}
+
+/// Waits for the read job `started` and saves the archive's plan for review.
+pub(crate) async fn inspected(state: AppState, caller: CallerContext, id: String, started: Value) {
+    let answer = async {
+        crate::routes::job_outcome(&state, &caller, &started, HOST_LIMIT).await?;
+        let path = format!("/transfers/cpanel-imports/{id}/inspect");
+        state
+            .forward_agent_json(Some(&caller), Method::GET, &path, None)
+            .await
+    }
+    .await;
     // An unknown PHP state leaves the review without PHP warnings rather than guessing.
     let observed = match &answer {
         Ok(_) => state
@@ -2273,27 +2313,6 @@ fn restore_request(rec: &Value, request: Value, delta: bool) -> Value {
     request
 }
 
-/// How long the host may restore one archive: as long as the archive is large.
-const RESTORE_LIMIT: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
-
-/// Asks the host to restore an import's archive into its account. What the host can refuse it
-/// refuses at once; the restore runs as a `restore.cpanel-import` job, which the reply names.
-async fn host_restore(
-    state: &AppState,
-    caller: &CallerContext,
-    id: &str,
-    request: Value,
-) -> std::result::Result<Value, ApiError> {
-    state
-        .forward_agent_json(
-            Some(caller),
-            Method::POST,
-            &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(request),
-        )
-        .await
-}
-
 fn planned_databases(plan: &Value) -> Vec<Value> {
     plan["databases"]
         .as_array()
@@ -2330,14 +2349,14 @@ pub(crate) async fn start_restore(
         }),
         false,
     );
-    host_restore(state, caller, id, request).await
+    host_start(state, caller, id, "restore", request).await
 }
 
 /// Waits for the restore job `started`, then finishes the import and records the result. Any
 /// failure removes the account the import created, so a retry starts clean.
 pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String, started: Value) {
     let outcome = async {
-        let restored = crate::routes::job_outcome(&state, &caller, &started, RESTORE_LIMIT).await?;
+        let restored = crate::routes::job_outcome(&state, &caller, &started, HOST_LIMIT).await?;
         restore_steps(&state, &caller, &id, &restored).await
     }
     .await;
@@ -2436,7 +2455,9 @@ fn syncs(rec: &Value) -> bool {
 }
 
 /// `transfers.cpanel_imports.sync`: marks an account imported over SSH for a sync of what
-/// changed on the source since its last successful restore. The host work runs in [`sync`].
+/// changed on the source since its last successful restore ([`start_sync`]). The record asks for
+/// a review from here on: a crash or a lost end of the job must not allow another extraction into
+/// a mailbox under new Maildir names. Only an end that names no restore takes that back.
 pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
     let id = params["id"].as_str().unwrap_or_default().to_owned();
     only_keys(
@@ -2483,7 +2504,7 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
         ));
     }
     rec["state"] = json!("syncing");
-    rec["syncReviewRequired"] = json!(false);
+    rec["syncReviewRequired"] = json!(true);
     rec["syncError"] = Value::Null;
     rec["updatedAt"] = json!(crate::session::now_iso_utc());
     let out = project(rec);
@@ -2492,19 +2513,107 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
     Ok(json!({ "cpanelImport": out }))
 }
 
+/// Has the host fetch what changed on the source of `rec` and restore it over the account, as one
+/// job; [`synced`] records its end.
+pub(crate) async fn start_sync(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    sign_in: &Value,
+) -> std::result::Result<Value, ApiError> {
+    let started = async {
+        let rec = saved_record(state, id)?;
+        let mut source = if rec["ssh"].is_object() {
+            rec["ssh"].clone()
+        } else {
+            account_source(&rec, sign_in)
+        };
+        source["changedSince"] = rec["sourceFetchedAt"].clone();
+        let plan = &rec["plan"];
+        // Certificates were placed by the import; a sync moves only files and data.
+        let restore = restore_request(
+            &rec,
+            json!({
+                "username": plan["account"]["username"],
+                "databases": planned_databases(plan),
+                "certificates": [],
+            }),
+            true,
+        );
+        let request = json!({ "source": source, "restore": restore });
+        host_start(state, caller, id, "sync", request).await
+    }
+    .await;
+    if let Err(e) = &started {
+        let mut e = e.clone();
+        // A host that answers a refusal started nothing; without its answer nobody knows.
+        if e.status.is_client_error() {
+            e.detail.insert("restoreStarted".to_owned(), json!(false));
+        }
+        settle_sync(state, id, Err(e)).await;
+    }
+    started
+}
+
+/// Waits for the sync job `started` and records its end.
+pub(crate) async fn synced(state: AppState, caller: CallerContext, id: String, started: Value) {
+    // The job fetches, then restores: each may take as long as the archive is large.
+    let outcome = async {
+        let done = crate::routes::job_outcome(&state, &caller, &started, 2 * HOST_LIMIT).await?;
+        verified_sync(&saved_record(&state, &id)?, done)
+    }
+    .await;
+    settle_sync(&state, &id, outcome).await;
+}
+
+/// A sync that restored the home and every planned database whole.
+fn verified_sync(rec: &Value, done: Value) -> std::result::Result<Value, ApiError> {
+    let databases = planned_databases(&rec["plan"]);
+    if done["home"]["compared"] == true
+        && done["databases"].as_array().is_some_and(|loaded| {
+            loaded.len() == databases.len()
+                && loaded
+                    .iter()
+                    .zip(&databases)
+                    .all(|(db, requested)| db["name"] == requested["target"])
+        })
+    {
+        return Ok(done);
+    }
+    let mut e = ApiError::new(
+        ErrorCode::ServiceUnavailable,
+        "protected host response could not be verified",
+    );
+    e.detail
+        .insert("archive".to_owned(), done["archive"].clone());
+    Err(e)
+}
+
 /// Only a verified restore advances the source clock, in the same write as its receipt.
 /// Extraction can precede a later database failure, so an uncertain result needs review.
-pub(crate) async fn sync(state: AppState, caller: CallerContext, id: String, sign_in: Value) {
-    let outcome = sync_steps(&state, &caller, &id, &sign_in).await;
+async fn settle_sync(state: &AppState, id: &str, outcome: std::result::Result<Value, ApiError>) {
     let store = state.store.clone();
-    let id_c = id.clone();
+    let id_c = id.to_owned();
     let settled = tokio::task::spawn_blocking(move || {
         update(&store, &id_c, |rec| {
             rec["state"] = json!("imported");
+            let archive = match &outcome {
+                Ok(done) => done.get("archive"),
+                Err(e) => e.detail.get("archive"),
+            };
+            if let Some(got) = archive.filter(|got| got.is_object()) {
+                record_archive(rec, got);
+            }
             match outcome {
                 Ok(done) => {
+                    rec["lastSync"] = json!({
+                        "at": crate::session::now_iso_utc(),
+                        "changedSince": rec["sourceFetchedAt"],
+                        "home": done["home"],
+                        "cleanupTrashId": done["cleanupTrashId"],
+                        "databases": done["databases"],
+                    });
                     rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
-                    rec["lastSync"] = done;
                     rec["syncReviewRequired"] = json!(false);
                 }
                 Err(e) => {
@@ -2519,98 +2628,8 @@ pub(crate) async fn sync(state: AppState, caller: CallerContext, id: String, sig
     })
     .await;
     if !matches!(settled, Ok(Ok(()))) {
-        set_running(&id, false);
+        set_running(id, false);
     }
-}
-
-fn valid_sync_clock(previous: &Value, next: &Value) -> bool {
-    matches!((previous.as_u64(), next.as_u64()), (Some(start), Some(end))
-        if start > 0 && start <= end && end <= 4_102_444_800)
-}
-
-async fn sync_steps(
-    state: &AppState,
-    caller: &CallerContext,
-    id: &str,
-    sign_in: &Value,
-) -> std::result::Result<Value, ApiError> {
-    let rec = saved_record(state, id)?;
-    let mut source = if rec["ssh"].is_object() {
-        rec["ssh"].clone()
-    } else {
-        account_source(&rec, sign_in)
-    };
-    source["changedSince"] = rec["sourceFetchedAt"].clone();
-    let got = state
-        .forward_agent_json(
-            Some(caller),
-            Method::POST,
-            &format!("/transfers/cpanel-imports/{id}/fetch"),
-            Some(source),
-        )
-        .await?;
-    let store = state.store.clone();
-    let (id_c, fetched) = (id.to_owned(), got.clone());
-    let ready = tokio::task::spawn_blocking(move || {
-        update(&store, &id_c, |rec| {
-            record_archive(rec, &fetched);
-            let valid = valid_sync_clock(&rec["sourceFetchedAt"], &rec["archiveSourceStartedAt"]);
-            // Persist before dispatch. A crash or failure to save the outcome must not
-            // allow another extraction into a mailbox under new Maildir names.
-            rec["syncReviewRequired"] = json!(valid);
-            Ok(valid)
-        })
-    })
-    .await
-    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "the sync stopped"))?
-    .map_err(ApiError::from_xpanel)?;
-    if !ready {
-        return Err(ApiError::unchanged(
-            ErrorCode::PreconditionFailed,
-            "the source clock is invalid or earlier than the last successful copy",
-        ));
-    }
-    let plan = &rec["plan"];
-    let databases = planned_databases(plan);
-    // Certificates were placed by the import; a sync moves only files and data.
-    let started = host_restore(
-        state,
-        caller,
-        id,
-        restore_request(
-            &rec,
-            json!({
-                "username": plan["account"]["username"],
-                "sha256": got["sha256"],
-                "databases": databases,
-                "certificates": [],
-            }),
-            true,
-        ),
-    )
-    .await?;
-    let restored = crate::routes::job_outcome(state, caller, &started, RESTORE_LIMIT).await?;
-    if restored["home"]["compared"] != true
-        || !restored["databases"].as_array().is_some_and(|loaded| {
-            loaded.len() == databases.len()
-                && loaded
-                    .iter()
-                    .zip(&databases)
-                    .all(|(db, requested)| db["name"] == requested["target"])
-        })
-    {
-        return Err(ApiError::new(
-            ErrorCode::ServiceUnavailable,
-            "protected host response could not be verified",
-        ));
-    }
-    Ok(json!({
-        "at": crate::session::now_iso_utc(),
-        "changedSince": rec["sourceFetchedAt"],
-        "home": restored["home"],
-        "cleanupTrashId": restored["cleanupTrashId"],
-        "databases": restored["databases"],
-    }))
 }
 
 /// Removes the account an import created (by id) and records the failure honestly.
@@ -2690,6 +2709,25 @@ mod tests {
         ] {
             assert_eq!(again.unwrap_err().code, ErrorCode::Conflict);
         }
+    }
+
+    #[test]
+    fn a_restart_settles_every_step_whose_job_nobody_follows_any_more() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-restart");
+        let store = StateStore::from_root(&*dir);
+        let states = ["fetching", "inspecting", "importing", "syncing", "review"];
+        let records = states.map(|s| json!({ "id": s, "state": s, "syncReviewRequired": false }));
+        write_all(&store, &records).unwrap();
+        list(&store).unwrap();
+        let rows = read_all(&store).unwrap();
+        let after: Vec<_> = rows.iter().map(|r| r["state"].as_str().unwrap()).collect();
+        assert_eq!(after, ["failed", "failed", "failed", "imported", "review"]);
+        for (rec, said) in rows.iter().zip(["fetching", "reading", "import"]) {
+            assert!(rec["error"].as_str().unwrap().contains(said), "{rec}");
+        }
+        // The host may still be at the sync, or have ended it halfway.
+        assert_eq!(rows[3]["syncError"], SYNC_REVIEW);
+        assert_eq!(rows[3]["syncReviewRequired"], true);
     }
 
     #[test]
@@ -2856,23 +2894,6 @@ mod tests {
         assert!(syncs(&from(json!({"method": "tar"}))));
         assert!(syncs(&json!({"account": {"host": "source.example.test"}})));
         assert!(!syncs(&json!({"origin": "upload"})));
-    }
-
-    #[test]
-    fn sync_accepts_the_same_source_second_but_never_a_regression_or_unknown_clock() {
-        let start = json!(100);
-        for at in [
-            json!(99),
-            json!(0),
-            json!(null),
-            json!("101"),
-            json!(-1),
-            json!(4_102_444_801_u64),
-        ] {
-            assert!(!valid_sync_clock(&start, &at));
-        }
-        assert!(valid_sync_clock(&start, &start));
-        assert!(valid_sync_clock(&start, &json!(101)));
     }
 
     #[test]

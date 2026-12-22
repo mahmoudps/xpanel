@@ -24,7 +24,6 @@ import type { CapabilityState } from '../../../lib/types.ts'
 import {
   ApiErrorBanner,
   DriftBadge,
-  FactGrid,
   parseActionFailure,
   parseApiFailure,
   stateTone,
@@ -1125,7 +1124,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
       id: 'time',
       header: translate(locale, 'xwhmSoftware.dbOverview.duration'),
       numeric: true,
-      cell: row => <Bdi className="tabular-nums">{formatDuration(row.timeSeconds, locale)}</Bdi>,
+      cell: row => <span className="whitespace-nowrap">{formatDuration(row.timeSeconds, locale)}</span>,
       sortValue: row => row.timeSeconds,
       mobileRole: 'metric',
     },
@@ -1191,27 +1190,10 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
       ) : (
         <div className="space-y-4">
           {data?.observed.observedAt && (
-            <Card>
-              <FactGrid
-                columns={3}
-                items={[
-                  {
-                    id: 'observedAt',
-                    label: translate(locale, 'xwhmSoftware.common.observed'),
-                    value: <TimestampCell value={data.observed.observedAt} locale={locale} />,
-                  },
-                  {
-                    id: 'count',
-                    label: translate(locale, 'xwhmSoftware.dbOverview.activeThreads'),
-                    value: formatNumber(data.processes?.length ?? 0, locale),
-                  },
-                  {
-                    id: 'privacy',
-                    label: translate(locale, 'xwhmSoftware.dbOverview.queryTextPolicy'),
-                    value: translate(locale, 'xwhmSoftware.dbOverview.hiddenPrivacy'),
-                  },
-                ]}
-              />
+            <Card className="ds-card--row text-[13px] text-text-2 tabular-nums">
+              <span>{translate(locale, 'xwhmSoftware.common.observed')}: <TimestampCell value={data.observed.observedAt} locale={locale} /></span>
+              <span>{translate(locale, 'xwhmSoftware.dbOverview.activeThreads')}: {formatNumber(data.processes?.length ?? 0, locale)}</span>
+              <span>{translate(locale, 'xwhmSoftware.dbOverview.queryTextPolicy')}: {translate(locale, 'xwhmSoftware.dbOverview.hiddenPrivacy')}</span>
             </Card>
           )}
 

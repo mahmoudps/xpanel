@@ -120,7 +120,7 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
     facts.push({
       key: 'count',
       label: t(`progress.unit.${meter.unit}`),
-      value: <Bdi>{meter.total !== undefined ? t('progress.of', { done: meter.done, total: meter.total }) : meter.done}</Bdi>,
+      value: meter.total !== undefined ? t('progress.of', { done: meter.done, total: meter.total }) : meter.done,
     })
   }
   if (meter?.item) facts.push({ key: 'item', label: t('progress.item'), value: <Bdi className="wrap-anywhere">{meter.item}</Bdi> })
@@ -129,13 +129,13 @@ export function ProgressMeter({ title, status, meter, error, percent, onCancel, 
     facts.push({
       key: 'bytes',
       label: t('progress.bytes'),
-      value: <Bdi>{meter.bytesTotal !== undefined ? t('progress.of', { done, total: formatBytes(meter.bytesTotal, locale) }) : done}</Bdi>,
+      value: meter.bytesTotal !== undefined ? t('progress.of', { done, total: formatBytes(meter.bytesTotal, locale) }) : done,
     })
   }
   if (running && meter?.rate !== undefined) facts.push({ key: 'rate', label: t('progress.rate'), value: <Bdi>{formatRate(meter.rate, locale)}</Bdi> })
-  if (elapsed !== undefined) facts.push({ key: 'elapsed', label: t('progress.elapsed'), value: <Bdi>{formatDuration(elapsed, locale)}</Bdi> })
+  if (elapsed !== undefined) facts.push({ key: 'elapsed', label: t('progress.elapsed'), value: formatDuration(elapsed, locale) })
   if (running && meter?.etaSeconds !== undefined) {
-    facts.push({ key: 'eta', label: t('progress.eta'), value: <Bdi>{formatDuration(meter.etaSeconds, locale)}</Bdi> })
+    facts.push({ key: 'eta', label: t('progress.eta'), value: formatDuration(meter.etaSeconds, locale) })
   }
   const steps = meter?.steps ?? []
 

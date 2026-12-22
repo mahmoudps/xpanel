@@ -204,9 +204,13 @@ sections of section 7 came on 2026-12-20.
 - During a browser upload, the Transfer tool displays the bytes acknowledged by each chunk response and the
   corresponding percentage of the selected file. The last response starts inspection. An unexpected archive ID,
   byte offset or phase stops the upload. Refresh the archive list before retrying an unconfirmed request.
-- SSH fetches can be queued. Inspection, import and sync show their recorded states without a percentage.
-  HTTP `202` accepts a request for background processing. Batch counts cover accepted requests. Check for
-  `imported` to confirm restoration and use the last sync time or sync error to check a later sync.
+- SSH fetches can be queued. A fetch, an inspection, an import and a sync each run as a job of the host
+  (`restore.cpanel-import.fetch`, `.inspect`, `restore.cpanel-import`, `.sync`): HTTP `202` names it, and the page and
+  `xwhmapi` follow its meter. A group fetch answers its records, and each archive has its own job in the jobs list. The
+  record keeps its states beside the job. A job shows bytes of a total only where the total is known: the copy of a
+  finished archive, its digest and the read of its contents; an export, a streamed home or a cPanel download has none.
+  Batch counts cover accepted requests. Check for `imported` to confirm restoration and use the last sync time or sync
+  error to check a later sync.
 - Root enters the source host and SSH port in the Transfer tool. Compare a scanned fingerprint with the source
   before trusting it. The transfer key must already be authorized there. `POST /api/transfers/cpanel-imports/ssh`
   without a fingerprint only scans keys. `POST .../ssh/accounts` with `host`, `port` and `hostKeyFingerprint` reads
@@ -274,7 +278,7 @@ sections of section 7 came on 2026-12-20.
   a confirmed refusal before extraction (for example, mailbox quota) can be retried from that cutoff after
   correcting the cause.
 - If the agent may have started extraction, the import record shows an unconfirmed sync outcome and
-  `syncReviewRequired: true`. This includes losing the reply or restarting the panel during restore.
+  `syncReviewRequired: true`. This includes losing the reply, or restarting the panel or the agent during a sync.
   Keep the source authoritative. Verify the previous job has stopped, preserve any new destination mail,
   and compare the home, mailbox and databases with a verified pre-sync copy. Reverse any partial changes
   before retrying. Replaying a partial copy can duplicate imported messages or overwrite newer data.
