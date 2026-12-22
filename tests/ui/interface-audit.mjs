@@ -483,13 +483,7 @@ const UNCONVERTED = {
     /software/php /software/installer /software/apps /software/containers /software/cache /software/htaccess
     /software/optimize /software/packages /advanced/terminal /advanced/cron /advanced/network-tools
     /advanced/indexes /advanced/error-pages /advanced/handlers /advanced/mime-types /advanced/api-shell`,
-  'xwhm/monitoring': `/whm/jobs /whm/audit /whm/support /whm/monitoring/health /whm/monitoring/alerts /whm/monitoring/repair
-    /whm/monitoring/performance /whm/monitoring/traffic /whm/monitoring/io /whm/monitoring/limits
-    /whm/monitoring/processes /whm/monitoring/disk /whm/monitoring/logs /whm/services/web-status
-    /whm/monitoring/server-info /whm/monitoring/benchmark /whm/monitoring/health/ops-assistant`,
-  'xwhm/accounts': `/whm/accounts /whm/accounts/new /whm/accounts/health /whm/accounts/bandwidth /whm/accounts/announcements
-    /whm/accounts/templates /whm/plans /whm/plans/features /whm/plans/enhancements /whm/resellers
-    /whm/resellers/privileges /whm/resellers/ips-nameservers`,
+  'xwhm/monitoring': `/whm/monitoring/alerts /whm/monitoring/processes`,
   'xwhm/security': `/whm/services /whm/services/web /whm/services/health /whm/services/ftp /whm/services/dns
     /whm/services/certificates /whm/services/ftp-log-analysis /whm/services/default-index /whm/services/nginx-proxy
     /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf

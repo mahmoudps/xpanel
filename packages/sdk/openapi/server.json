@@ -1342,6 +1342,58 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "results": {
+                      "items": {
+                        "properties": {
+                          "accountId": {
+                            "type": "string"
+                          },
+                          "code": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "message": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "outcome": {
+                            "examples": [
+                              "applied",
+                              "not-attempted",
+                              "refused",
+                              "review-required"
+                            ],
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "accountId",
+                          "code",
+                          "message",
+                          "outcome",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "examples": [
+                        "completed",
+                        "stopped"
+                      ],
+                      "type": "string"
+                    },
                     "summary": {
                       "properties": {
                         "applied": {
@@ -1367,6 +1419,8 @@
                     }
                   },
                   "required": [
+                    "results",
+                    "status",
                     "summary"
                   ],
                   "type": "object"
@@ -1444,6 +1498,58 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "results": {
+                      "items": {
+                        "properties": {
+                          "accountId": {
+                            "type": "string"
+                          },
+                          "code": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "message": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "outcome": {
+                            "examples": [
+                              "applied",
+                              "not-attempted",
+                              "refused",
+                              "review-required"
+                            ],
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "accountId",
+                          "code",
+                          "message",
+                          "outcome",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "examples": [
+                        "completed",
+                        "stopped"
+                      ],
+                      "type": "string"
+                    },
                     "summary": {
                       "properties": {
                         "applied": {
@@ -1469,6 +1575,8 @@
                     }
                   },
                   "required": [
+                    "results",
+                    "status",
                     "summary"
                   ],
                   "type": "object"
