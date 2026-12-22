@@ -505,6 +505,8 @@ const KEPT = [
   { route: '/files/manager', signal: 'outer-gap', size: 367, reason: 'the folder tree is as tall as the folders it shows' },
   { route: '/files/web-disk', signal: 'outer-gap', size: 372, reason: 'the cards keep their order, and the scripts are the last and shortest' },
   { route: '/software/packages', signal: 'first-screen', size: 652, reason: 'the number tiles and the package search stand above the table' },
+  { route: '/whm/software/composer', signal: 'first-screen', size: 614, reason: 'the site is chosen above the packages it holds' },
+  { route: '/whm/software/php', signal: 'outer-gap', size: 216, reason: 'the preview of php.ini holds only the values that were changed' },
   { route: '/mail/folders', signal: 'header-edge', size: 16, reason: 'a folder inside another one stands one step further in' },
   { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
   { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
