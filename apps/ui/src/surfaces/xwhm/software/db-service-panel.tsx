@@ -1315,52 +1315,50 @@ export function DbServicePanel({
                 >
                   {translate(locale, 'xwhmSoftware.dbServicePanel.saveKey')}
                 </Button>
-                <div className="flex flex-wrap gap-2 sm:ms-auto">
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={locked}
-                    onClick={() =>
-                      setConfirmState({
-                        title: translate(locale, 'xwhmSoftware.dbServicePanel.flushRedisDatabaseDb', { db: redisDb }),
-                        reversible: false,
-                        description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyDatabaseDeletedCannot'),
-                        targetLabel: redisDb,
-                        destructive: true,
-                        confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushDb'),
-                        onConfirm: () =>
-                          runAction(async () => {
-                            await apiPost(`${base}/flush`, { db: Number(redisDb) })
-                            setRedisKeys([])
-                          }, translate(locale, 'xwhmSoftware.dbServicePanel.databaseFlushed')),
-                      })
-                    }
-                  >
-                    {translate(locale, 'xwhmSoftware.dbServicePanel.flushSelectedDb')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={locked}
-                    onClick={() =>
-                      setConfirmState({
-                        title: translate(locale, 'xwhmSoftware.dbServicePanel.flushAllRedisDatabases'),
-                        reversible: false,
-                        description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyEveryRedisDatabase'),
-                        targetLabel: translate(locale, 'xwhmSoftware.common.allDatabases'),
-                        destructive: true,
-                        confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushAll'),
-                        onConfirm: () =>
-                          runAction(async () => {
-                            await apiPost(`${base}/flush`, { db: null })
-                            setRedisKeys([])
-                          }, translate(locale, 'xwhmSoftware.dbServicePanel.allRedisDatabasesFlushed')),
-                      })
-                    }
-                  >
-                    {translate(locale, 'xwhmSoftware.dbServicePanel.flushAllDbs')}
-                  </Button>
-                </div>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={locked}
+                  onClick={() =>
+                    setConfirmState({
+                      title: translate(locale, 'xwhmSoftware.dbServicePanel.flushRedisDatabaseDb', { db: redisDb }),
+                      reversible: false,
+                      description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyDatabaseDeletedCannot'),
+                      targetLabel: redisDb,
+                      destructive: true,
+                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushDb'),
+                      onConfirm: () =>
+                        runAction(async () => {
+                          await apiPost(`${base}/flush`, { db: Number(redisDb) })
+                          setRedisKeys([])
+                        }, translate(locale, 'xwhmSoftware.dbServicePanel.databaseFlushed')),
+                    })
+                  }
+                >
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.flushSelectedDb')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={locked}
+                  onClick={() =>
+                    setConfirmState({
+                      title: translate(locale, 'xwhmSoftware.dbServicePanel.flushAllRedisDatabases'),
+                      reversible: false,
+                      description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyEveryRedisDatabase'),
+                      targetLabel: translate(locale, 'xwhmSoftware.common.allDatabases'),
+                      destructive: true,
+                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushAll'),
+                      onConfirm: () =>
+                        runAction(async () => {
+                          await apiPost(`${base}/flush`, { db: null })
+                          setRedisKeys([])
+                        }, translate(locale, 'xwhmSoftware.dbServicePanel.allRedisDatabasesFlushed')),
+                    })
+                  }
+                >
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.flushAllDbs')}
+                </Button>
               </div>
             </CardBody>
           </Card>
