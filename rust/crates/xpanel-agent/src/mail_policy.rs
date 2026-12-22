@@ -728,8 +728,14 @@ impl LogQuery {
         })
     }
 
-    /// journalctl(1) over the mail facility in the window, UTC timestamps.
-    pub fn argv(&self) -> Vec<String> {
+    /// The mail log of the window, oldest line first; `None` when the journal cannot be read.
+    pub async fn read(&self, executor: &LinuxHostExecutor) -> Option<String> {
+        let res = executor.run_command(&self.argv()).await.ok()?;
+        res.ok.then(|| crate::journal::oldest_first(&res.stdout))
+    }
+
+    /// journalctl(1) over the mail facility in the window, UTC timestamps, newest first.
+    fn argv(&self) -> Vec<String> {
         [
             "/usr/bin/journalctl".to_owned(),
             "SYSLOG_FACILITY=2".to_owned(),
@@ -738,6 +744,7 @@ impl LogQuery {
             "--output=short-iso".to_owned(),
             "--utc".to_owned(),
             "--no-pager".to_owned(),
+            "--reverse".to_owned(),
             format!("--lines={LOG_LINES}"),
         ]
         .into()
@@ -757,10 +764,9 @@ pub async fn account_log(
         .filter(|d| d.account_id == account.id)
         .map(|d| d.name.to_ascii_lowercase())
         .collect();
-    let res = executor.run_command(&query.argv()).await;
-    let (state, messages) = match res {
-        Ok(r) if r.ok => ("read", account_deliveries(&r.stdout, &domains, query)),
-        _ => ("unavailable", Vec::new()),
+    let (state, messages) = match query.read(executor).await {
+        Some(log) => ("read", account_deliveries(&log, &domains, query)),
+        None => ("unavailable", Vec::new()),
     };
     let iso = |t: time::OffsetDateTime| xpanel_state::format_iso_utc(t);
     Ok(json!({
@@ -927,15 +933,15 @@ pub async fn mailbox_log(
         "observedAt": xpanel_state::now_iso_utc(),
         "window": { "since": iso(query.since), "until": iso(query.until) },
     });
-    match executor.run_command(&query.argv()).await {
-        Ok(r) if r.ok => {
-            let (messages, omitted) = mailbox_deliveries(&r.stdout, &mailbox.to_ascii_lowercase());
+    match query.read(executor).await {
+        Some(log) => {
+            let (messages, omitted) = mailbox_deliveries(&log, &mailbox.to_ascii_lowercase());
             view["state"] = json!("read");
-            view["complete"] = json!(r.stdout.lines().count() < LOG_LINES && omitted == 0);
+            view["complete"] = json!(log.lines().count() < LOG_LINES && omitted == 0);
             view["messages"] = json!(messages);
             view["omittedMessages"] = json!(omitted);
         }
-        _ => {
+        None => {
             view["state"] = json!("unavailable");
             view["reason"] = json!("the mail log (journalctl) could not be read on this server");
             view["complete"] = json!(false);

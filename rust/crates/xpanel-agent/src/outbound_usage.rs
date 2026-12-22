@@ -113,15 +113,12 @@ pub async fn tick(st: &AgentAppState) -> Result<String> {
         recipient: None,
         statuses: Vec::new(),
     };
-    let log = match st.executor.run_command(&query.argv()).await {
-        Ok(r) if r.ok => r.stdout,
-        _ => {
-            return Err(XpanelError::new(
-                ErrorCode::EngineUnavailable,
-                "the mail log could not be read; this window is counted on the next tick",
-            ));
-        }
-    };
+    let log = query.read(&st.executor).await.ok_or_else(|| {
+        XpanelError::new(
+            ErrorCode::EngineUnavailable,
+            "the mail log could not be read; this window is counted on the next tick",
+        )
+    })?;
     let (sent, campaign) = log_outcomes(&log, start);
     let at = format_iso_utc(now);
     crate::mail_marketing::apply_outcomes(&store, &campaign, &at)?;

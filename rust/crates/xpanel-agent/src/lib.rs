@@ -85,6 +85,7 @@ pub mod inplace_adopt;
 mod inplace_migration;
 pub mod integrations;
 pub mod job_progress;
+mod journal;
 pub mod leech_protection;
 pub mod lifecycle_client;
 mod lifecycle_hooks;
