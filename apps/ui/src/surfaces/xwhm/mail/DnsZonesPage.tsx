@@ -696,7 +696,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           title={translate(locale, 'xwhmMail.dnsZones.dnssecSigningKeys')}
           subtitle={translate(locale, 'xwhmMail.dnsZones.inspectDsRecordsKeyRollover')}
           actions={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Select
                 value={selectedZoneName}
                 onValueChange={(val) => {
