@@ -34,24 +34,13 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { findRouteMatch } from '../../manifests.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { submitCrossPanelHandoff } from '../../login/HandoffLanding.tsx'
 import { PluginAnchor, usePluginLinks } from '../../PluginLinks.tsx'
-import {
-  bi,
-  buildBreadcrumbs,
-  computeQuotaPercent,
-  extractErrorMessage,
-  formatLimitValue,
-  formatMibLimit,
-  QuotaMeter,
-  type AccountAnnouncement,
-  type AccountHomePayload,
-  type DomainInfo,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { buildBreadcrumbs, computeQuotaPercent, extractErrorMessage, formatLimitValue, formatMibLimit, QuotaMeter, type AccountAnnouncement, type AccountHomePayload, type DomainInfo, type WorkspacePageProps } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface DomainWorkspaceMeta {
   readonly revision: string
@@ -153,11 +142,11 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     return [
       {
         id: 'disk',
-        label: bi(locale, 'Disk space', 'مساحة القرص'),
+        label: translate(locale, 'xpanelGeneral.common.diskSpace'),
         value: typeof diskUsed === 'number' ? formatBytes(diskUsed, locale) : t('common.unavailable'),
         helper: (
           <span className="tabular-nums">
-            {bi(locale, 'Limit', 'الحد')}: {formatMibLimit(plan?.resources.diskMb, locale)}
+            {translate(locale, 'xpanelGeneral.common.limit')}: {formatMibLimit(plan?.resources.diskMb, locale)}
           </span>
         ),
         badge: diskPct !== null
@@ -169,28 +158,28 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
       },
       {
         id: 'bandwidth',
-        label: bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري'),
+        label: translate(locale, 'xpanelGeneral.common.monthlyBandwidth'),
         value: typeof bwUsed === 'number'
           ? formatBytes(bwUsed, locale)
-          : bi(locale, 'Unmeasured', 'غير مقاس'),
+          : translate(locale, 'xpanelGeneral.common.unmeasured'),
         helper: (
           <span className="tabular-nums">
-            {bi(locale, 'Limit', 'الحد')}: {formatMibLimit(plan?.resources.bandwidthMbMonth, locale)}
+            {translate(locale, 'xpanelGeneral.common.limit')}: {formatMibLimit(plan?.resources.bandwidthMbMonth, locale)}
           </span>
         ),
         badge: usage?.bandwidthMonth?.limited
-          ? { tone: 'bad', label: bi(locale, 'Limited', 'مقيّد') }
+          ? { tone: 'bad', label: translate(locale, 'xpanelGeneral.home.limited') }
           : typeof bwUsed === 'number'
             ? { tone: 'info', label: usage?.bandwidthMonth?.month ?? '—' }
-            : { tone: 'neutral', label: bi(locale, 'Pending', 'قيد الانتظار') },
+            : { tone: 'neutral', label: translate(locale, 'common.pending') },
       },
       {
         id: 'domains',
-        label: bi(locale, 'Sites & domains', 'المواقع والنطاقات'),
+        label: translate(locale, 'xpanelGeneral.home.sitesDomains'),
         value: data ? formatNumber(data.domains.length, locale) : '—',
         helper: (
           <span>
-            {bi(locale, 'Addon cap', 'حد النطاقات الإضافية')}: {formatLimitValue(plan?.caps.addonDomains, locale)}
+            {translate(locale, 'xpanelGeneral.home.addonCap')}: {formatLimitValue(plan?.caps.addonDomains, locale)}
           </span>
         ),
         badge: data?.account.primaryDomain
@@ -199,11 +188,11 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
       },
       {
         id: 'mailboxes',
-        label: bi(locale, 'Email accounts', 'حسابات البريد'),
+        label: translate(locale, 'xpanelGeneral.home.emailAccounts'),
         value: data ? formatNumber(mailboxes.length, locale) : '—',
         helper: (
           <span>
-            {bi(locale, 'Cap', 'الحد')}: {formatLimitValue(plan?.caps.mailboxes, locale)}
+            {translate(locale, 'xpanelGeneral.common.cap')}: {formatLimitValue(plan?.caps.mailboxes, locale)}
           </span>
         ),
       },
@@ -213,7 +202,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
   const domainColumns = useMemo<DataTableColumn<DomainInfo>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xpanelGeneral.common.domain'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -229,12 +218,12 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
               tone={row.kind === 'primary' ? 'info' : 'neutral'}
               label={
                 row.kind === 'primary'
-                  ? bi(locale, 'Primary', 'رئيسي')
+                  ? translate(locale, 'xpanelGeneral.home.primary')
                   : row.kind === 'addon'
-                    ? bi(locale, 'Addon', 'إضافي')
+                    ? translate(locale, 'xpanelGeneral.home.addon')
                     : row.kind === 'alias'
-                      ? bi(locale, 'Alias', 'مستعار')
-                      : bi(locale, 'Subdomain', 'فرعي')
+                      ? translate(locale, 'xpanelGeneral.home.alias')
+                      : translate(locale, 'xpanelGeneral.home.subdomain')
               }
             />
           </div>
@@ -257,12 +246,12 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'ssl',
-      header: bi(locale, 'SSL / Status', 'الشهادة والحالة'),
+      header: translate(locale, 'xpanelGeneral.home.sslStatus'),
       mobileRole: 'metric',
       cell: row => {
         const cert = data?.certificates.find(c => c.id === row.certificateId)
         if (row.suspended) {
-          return <StatusBadge tone="warn" label={bi(locale, 'Suspended', 'معلّق')} />
+          return <StatusBadge tone="warn" label={translate(locale, 'xpanelGeneral.common.suspended')} />
         }
         if (cert) {
           const expiry = Date.parse(cert.notAfter)
@@ -271,11 +260,11 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           return (
             <StatusBadge
               tone={expired ? 'bad' : 'ok'}
-              label={expired ? bi(locale, 'Expired SSL', 'شهادة منتهية') : bi(locale, 'SSL active', 'SSL مفعّل')}
+              label={expired ? translate(locale, 'xpanelGeneral.home.expiredSsl') : translate(locale, 'xpanelGeneral.home.sslActive')}
             />
           )
         }
-        return <StatusBadge tone="neutral" label={bi(locale, 'No certificate', 'بدون شهادة')} />
+        return <StatusBadge tone="neutral" label={translate(locale, 'xpanelGeneral.home.noCertificate')} />
       },
     },
     ...(settingsVisible ? [{
@@ -289,7 +278,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             to={`/domains/site-settings?domain=${encodeURIComponent(row.name)}`}
             className="ds-btn ds-btn--secondary ds-btn--sm"
           >
-            {bi(locale, 'Manage', 'إدارة')}
+            {translate(locale, 'xpanelGeneral.home.manage')}
           </Link>
         </div>
       ),
@@ -302,13 +291,13 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
       await apiPost(`/api/account/announcements/${encodeURIComponent(announcement.id)}/dismiss`)
       await loadHome()
       pushToast({
-        title: bi(locale, 'Announcement dismissed', 'تم إخفاء الإعلان'),
+        title: translate(locale, 'xpanelGeneral.home.announcementDismissed'),
         tone: 'ok',
       })
     } catch (err) {
       const parsed = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Could not dismiss announcement', 'تعذر إخفاء الإعلان'),
+        title: translate(locale, 'xpanelGeneral.home.couldNotDismissAnnouncement'),
         description: parsed.message,
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
       })
@@ -329,7 +318,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       const parsed = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Webmail sign-in failed', 'تعذر فتح البريد'),
+        title: translate(locale, 'xpanelGeneral.home.webmailSigninFailed'),
         description: parsed.message,
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
       })
@@ -342,11 +331,11 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     if (!canCreateDomain || domainSaving) return
     const trimmed = domainName.trim().toLowerCase()
     if (!trimmed) {
-      setDomainError(bi(locale, 'Enter a domain name.', 'أدخل اسم النطاق.'))
+      setDomainError(translate(locale, 'xpanelGeneral.home.enterDomainName'))
       return
     }
     if (domainKind === 'subdomain' && !parentDomainId) {
-      setDomainError(bi(locale, 'Select a parent domain.', 'اختر النطاق الأب.'))
+      setDomainError(translate(locale, 'xpanelGeneral.home.selectParentDomain'))
       return
     }
 
@@ -362,7 +351,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
         expectedRevision: workspace.revision,
       })
       pushToast({
-        title: bi(locale, 'Domain added', 'تمت إضافة النطاق'),
+        title: translate(locale, 'xpanelGeneral.home.domainAdded'),
         description: trimmed,
         tone: 'ok',
       })
@@ -378,12 +367,12 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
   }
 
   const quickLinks = useMemo(() => [
-    { to: '/files/manager', icon: <FolderOpen className="size-4 text-accent" aria-hidden="true" />, label: bi(locale, 'File manager', 'مدير الملفات') },
-    { to: '/email/accounts', icon: <Mail className="size-4 text-accent" aria-hidden="true" />, label: bi(locale, 'Email accounts', 'حسابات البريد') },
-    { to: '/databases/mariadb', icon: <Database className="size-4 text-accent" aria-hidden="true" />, label: bi(locale, 'MariaDB databases', 'قواعد البيانات') },
-    { to: '/domains', icon: <Globe className="size-4 text-accent" aria-hidden="true" />, label: bi(locale, 'Domains', 'النطاقات') },
+    { to: '/files/manager', icon: <FolderOpen className="size-4 text-accent" aria-hidden="true" />, label: translate(locale, 'xpanelGeneral.common.fileManager') },
+    { to: '/email/accounts', icon: <Mail className="size-4 text-accent" aria-hidden="true" />, label: translate(locale, 'xpanelGeneral.home.emailAccounts') },
+    { to: '/databases/mariadb', icon: <Database className="size-4 text-accent" aria-hidden="true" />, label: translate(locale, 'xpanelGeneral.home.mariadbDatabases') },
+    { to: '/domains', icon: <Globe className="size-4 text-accent" aria-hidden="true" />, label: translate(locale, 'xpanelGeneral.home.domains') },
     { to: '/security/ssl', icon: <Lock className="size-4 text-accent" aria-hidden="true" />, label: 'SSL/TLS' },
-    { to: '/resources', icon: <HardDrive className="size-4 text-accent" aria-hidden="true" />, label: bi(locale, 'Resources & quotas', 'الموارد والحصص') },
+    { to: '/resources', icon: <HardDrive className="size-4 text-accent" aria-hidden="true" />, label: translate(locale, 'xpanelGeneral.home.resourcesQuotas') },
   ].filter(item => {
     const target = findRouteMatch(surface, item.to)
     return target && canAccessPage(target.page)
@@ -402,7 +391,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={headerStatus}
         primaryAction={canCreateDomain ? {
-          label: bi(locale, 'Add domain', 'إضافة نطاق'),
+          label: translate(locale, 'xpanelGeneral.home.addDomain'),
           icon: <Plus className="size-4" aria-hidden="true" />,
           onClick: () => {
             setDomainError(null)
@@ -418,13 +407,13 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           },
           {
             id: 'resources',
-            label: bi(locale, 'View resources', 'عرض الموارد'),
+            label: translate(locale, 'xpanelGeneral.home.viewResources'),
             icon: <Activity className="size-4" aria-hidden="true" />,
             onSelect: () => navigate('/resources'),
           },
           {
             id: 'site-health',
-            label: bi(locale, 'Check site health', 'فحص صحة المواقع'),
+            label: translate(locale, 'xpanelGeneral.home.checkSiteHealth'),
             icon: <ShieldCheck className="size-4" aria-hidden="true" />,
             onSelect: () => navigate('/health'),
           },
@@ -455,7 +444,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
 
           {plugins.length > 0 && (
             <Card>
-              <CardHeader title={bi(locale, 'Plugins', 'الإضافات')} />
+              <CardHeader title={translate(locale, 'xpanelGeneral.home.plugins')} />
               <CardBody>
                 <ul className="flex flex-wrap gap-x-6 gap-y-2">
                   {plugins.map(link => (
@@ -469,7 +458,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           )}
 
           {data.announcements.length > 0 && (
-            <section aria-label={bi(locale, 'Announcements', 'الإعلانات')} className="space-y-3">
+            <section aria-label={translate(locale, 'xpanelGeneral.home.announcements')} className="space-y-3">
               {data.announcements.map((item) => (
                 <Card key={item.id} className="border-info-line bg-info-soft">
                   <div className="flex items-start justify-between gap-4">
@@ -479,10 +468,10 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                           tone={item.severity === 'warning' ? 'warn' : item.severity === 'maintenance' ? 'info' : 'neutral'}
                           label={
                             item.severity === 'warning'
-                              ? bi(locale, 'Warning', 'تنبيه')
+                              ? translate(locale, 'xpanelGeneral.home.warning')
                               : item.severity === 'maintenance'
-                                ? bi(locale, 'Maintenance', 'صيانة')
-                                : bi(locale, 'Info', 'معلومة')
+                                ? translate(locale, 'xpanelGeneral.home.maintenance')
+                                : translate(locale, 'xpanelGeneral.home.info')
                           }
                         />
                         <h2 className="text-[16px] leading-[24px] font-semibold text-text">
@@ -500,7 +489,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                       disabled={dismissingId !== null}
                       loading={dismissingId === item.id}
                       onClick={() => { void handleDismissAnnouncement(item) }}
-                      aria-label={bi(locale, 'Dismiss announcement', 'إخفاء الإعلان')}
+                      aria-label={translate(locale, 'xpanelGeneral.home.dismissAnnouncement')}
                     >
                       <X className="size-4" aria-hidden="true" />
                     </Button>
@@ -518,21 +507,21 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
               getRowId={row => row.id}
               getRowLabel={row => row.name}
               searchable={data.domains.length > 1}
-              scrollRegionLabel={bi(locale, 'Sites & domains', 'المواقع والنطاقات')}
-              searchPlaceholder={bi(locale, 'Filter domains...', 'تصفية النطاقات...')}
+              scrollRegionLabel={translate(locale, 'xpanelGeneral.home.sitesDomains')}
+              searchPlaceholder={translate(locale, 'xpanelGeneral.home.filterDomains')}
               searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.docRoot.toLowerCase().includes(q)}
               pageSize={10}
               toolbarExtra={
                 <Link to="/domains" className="ds-btn ds-btn--secondary ds-btn--sm">
-                  {bi(locale, 'All domains', 'كل النطاقات')}
+                  {translate(locale, 'xpanelGeneral.home.allDomains')}
                 </Link>
               }
-              emptyTitle={bi(locale, 'No domains configured', 'لا توجد نطاقات مضافة')}
-              emptyDescription={bi(locale, 'Add a domain to start hosting files and mail.', 'أضف نطاقاً لبدء استضافة الملفات والبريد.')}
+              emptyTitle={translate(locale, 'xpanelGeneral.home.noDomainsConfigured')}
+              emptyDescription={translate(locale, 'xpanelGeneral.home.addDomainStartHostingFiles')}
             /></div>}
 
             {quickLinks.length > 0 && <Card className={domainsVisible ? 'lg:col-span-4 min-w-0' : 'lg:col-span-12 min-w-0'}>
-              <CardHeader title={bi(locale, 'Quick actions', 'إجراءات سريعة')} />
+              <CardHeader title={translate(locale, 'xpanelGeneral.home.quickActions')} />
               <CardBody>
                 <div className="grid grid-cols-2 gap-2.5">
                   {quickLinks.map(item => (
@@ -551,52 +540,52 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
 
             <Card className={mailVisible ? 'lg:col-span-8 min-w-0' : 'lg:col-span-12 min-w-0'}>
               <CardHeader
-                title={bi(locale, 'Resource quotas', 'حصص الموارد')}
+                title={translate(locale, 'xpanelGeneral.home.resourceQuotas')}
                 subtitle={data.plan.name}
                 actions={resourcesVisible && (
                   <Link to="/resources" className="ds-btn ds-btn--ghost ds-btn--sm">
-                    {bi(locale, 'Details', 'التفاصيل')}
+                    {translate(locale, 'common.details')}
                   </Link>
                 )}
               />
               <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <QuotaMeter
-                  label={bi(locale, 'Disk space', 'مساحة القرص')}
+                  label={translate(locale, 'xpanelGeneral.common.diskSpace')}
                   usedLabel={typeof data.usage?.diskBytes === 'number' ? formatBytes(data.usage.diskBytes, locale) : t('common.unavailable')}
                   limitLabel={formatMibLimit(data.plan.resources.diskMb, locale)}
                   percent={computeQuotaPercent(data.usage?.diskBytes, diskLimitBytes)}
                   locale={locale}
                 />
                 <QuotaMeter
-                  label={bi(locale, 'Memory', 'الذاكرة')}
+                  label={translate(locale, 'xpanelGeneral.common.memory')}
                   usedLabel={typeof data.usage?.memoryBytes === 'number' ? formatBytes(data.usage.memoryBytes, locale) : t('common.unavailable')}
                   limitLabel={formatMibLimit(data.plan.resources.memoryMb, locale)}
                   percent={computeQuotaPercent(data.usage?.memoryBytes, memoryLimitBytes)}
                   locale={locale}
                 />
                 <QuotaMeter
-                  label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
-                  usedLabel={typeof data.usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(data.usage.bandwidthMonth.totalBytes, locale) : bi(locale, 'Unmeasured', 'غير مقاس')}
+                  label={translate(locale, 'xpanelGeneral.common.monthlyBandwidth')}
+                  usedLabel={typeof data.usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(data.usage.bandwidthMonth.totalBytes, locale) : translate(locale, 'xpanelGeneral.common.unmeasured')}
                   limitLabel={formatMibLimit(data.plan.resources.bandwidthMbMonth, locale)}
                   percent={computeQuotaPercent(data.usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
                   locale={locale}
                 />
                 <QuotaMeter
-                  label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
+                  label={translate(locale, 'xpanelGeneral.common.addonDomains')}
                   usedLabel={formatNumber(addonDomainCount, locale)}
                   limitLabel={formatLimitValue(data.plan.caps.addonDomains, locale)}
                   percent={computeQuotaPercent(addonDomainCount, data.plan.caps.addonDomains)}
                   locale={locale}
                 />
                 <QuotaMeter
-                  label={bi(locale, 'Mailboxes', 'صناديق البريد')}
+                  label={translate(locale, 'xpanelGeneral.common.mailboxes')}
                   usedLabel={formatNumber(mailboxes.length, locale)}
                   limitLabel={formatLimitValue(data.plan.caps.mailboxes, locale)}
                   percent={computeQuotaPercent(mailboxes.length, data.plan.caps.mailboxes)}
                   locale={locale}
                 />
                 <QuotaMeter
-                  label={bi(locale, 'Databases', 'قواعد البيانات')}
+                  label={translate(locale, 'xpanelGeneral.home.databases')}
                   usedLabel={formatNumber(activeDatabases.length, locale)}
                   limitLabel={formatLimitValue(data.plan.caps.databases, locale)}
                   percent={computeQuotaPercent(activeDatabases.length, data.plan.caps.databases)}
@@ -607,23 +596,23 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
 
             {mailVisible && <Card className="lg:col-span-4 min-w-0">
               <CardHeader
-                title={bi(locale, 'Webmail handoff', 'فتح البريد الإلكتروني (xMail)')}
-                subtitle={bi(locale, 'Open a mailbox directly in xMail without re-entering credentials.', 'افتح صندوق البريد مباشرة في xMail دون إعادة إدخال كلمة المرور.')}
+                title={translate(locale, 'xpanelGeneral.home.webmailHandoff')}
+                subtitle={translate(locale, 'xpanelGeneral.home.openMailboxDirectlyXmailWithout')}
               />
               <CardBody className="space-y-4">
                 {mailboxes.length === 0 ? (
                   <EmptyState
-                    title={bi(locale, 'No mailboxes yet', 'لا توجد صناديق بريد')}
-                    description={bi(locale, 'Create an email account first to open xMail.', 'أنشئ حساب بريد إلكتروني أولاً لفتح xMail.')}
+                    title={translate(locale, 'xpanelGeneral.home.noMailboxesYet')}
+                    description={translate(locale, 'xpanelGeneral.home.createEmailAccountFirstOpen')}
                     action={
                       <Link to="/email/accounts" className="ds-btn ds-btn--secondary ds-btn--sm">
-                        {bi(locale, 'Email accounts', 'حسابات البريد')}
+                        {translate(locale, 'xpanelGeneral.home.emailAccounts')}
                       </Link>
                     }
                   />
                 ) : (
                   <>
-                    <Field label={bi(locale, 'Mailbox', 'صندوق البريد')}>
+                    <Field label={translate(locale, 'xpanelGeneral.home.mailbox')}>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -634,7 +623,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={bi(locale, 'Destination', 'الوجهة')}>
+                    <Field label={translate(locale, 'xpanelGeneral.home.destination')}>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -642,9 +631,9 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                           disabled={handoffPending}
                           onValueChange={val => setHandoffLanding(val as 'home' | 'calendar' | 'contacts')}
                           options={[
-                            { value: 'home', label: bi(locale, 'Inbox', 'البريد الوارد') },
-                            { value: 'calendar', label: bi(locale, 'Calendar', 'التقويم') },
-                            { value: 'contacts', label: bi(locale, 'Contacts', 'جهات الاتصال') },
+                            { value: 'home', label: translate(locale, 'xpanelGeneral.home.inbox') },
+                            { value: 'calendar', label: translate(locale, 'xpanelGeneral.home.calendar') },
+                            { value: 'contacts', label: translate(locale, 'xpanelGeneral.home.contacts') },
                           ]}
                         />
                       )}
@@ -657,7 +646,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                       trailingIcon={<ArrowUpRight className="size-4" aria-hidden="true" />}
                       onClick={() => { void handleOpenWebmail() }}
                     >
-                      {bi(locale, 'Open in xMail', 'فتح في xMail')}
+                      {translate(locale, 'xpanelGeneral.home.openXmail')}
                     </Button>
                   </>
                 )}
@@ -689,22 +678,22 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
               <CardBody>
                 <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   <div>
-                    <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Last run', 'آخر تشغيل')}</dt>
+                    <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.lastRun')}</dt>
                     <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
                       {data.autoSsl?.lastRunAt ? <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi> : '—'}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Next scheduled run', 'التشغيل المجدول التالي')}</dt>
+                    <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.nextScheduledRun')}</dt>
                     <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
                       {data.autoSsl?.nextRunAt ? <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi> : '—'}
                     </dd>
                   </div>
                   {data.autoSsl?.renewDays !== null && data.autoSsl?.renewDays !== undefined && (
                     <div className="col-span-2 sm:col-span-1">
-                      <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Renewal window', 'نافذة التجديد')}</dt>
+                      <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.renewalWindow')}</dt>
                       <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
-                        {formatNumber(data.autoSsl.renewDays, locale)} {bi(locale, 'days before expiry', 'يوم قبل الانتهاء')}
+                        {formatNumber(data.autoSsl.renewDays, locale)} {translate(locale, 'xpanelGeneral.home.daysBeforeExpiry')}
                       </dd>
                     </div>
                   )}
@@ -714,12 +703,12 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
 
             <Card className="lg:col-span-12 min-w-0">
               <CardHeader
-                title={bi(locale, 'Recent activity', 'النشاط الأخير')}
+                title={translate(locale, 'xpanelGeneral.home.recentActivity')}
                 subtitle={
                   data.lastSignInAt
                     ? (
                       <span>
-                        {bi(locale, 'Previous sign-in', 'آخر تسجيل دخول')}: <Bdi>{formatDateTime(data.lastSignInAt, locale)}</Bdi>
+                        {translate(locale, 'xpanelGeneral.home.previousSignin')}: <Bdi>{formatDateTime(data.lastSignInAt, locale)}</Bdi>
                       </span>
                     )
                     : undefined
@@ -728,8 +717,8 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
               <CardBody>
                 {data.recentAudit.length === 0 ? (
                   <EmptyState
-                    title={bi(locale, 'No recent events', 'لا توجد أحداث حديثة')}
-                    description={bi(locale, 'Account changes and sign-in events will appear here.', 'ستظهر تغييرات الحساب وأحداث الدخول هنا.')}
+                    title={translate(locale, 'xpanelGeneral.home.noRecentEvents')}
+                    description={translate(locale, 'xpanelGeneral.home.accountChangesSigninEventsAppear')}
                   />
                 ) : (
                   <ul className="divide-y divide-line p-0 list-none">
@@ -767,8 +756,8 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!domainSaving) setAddDomainOpen(open)
         }}
-        title={bi(locale, 'Add domain', 'إضافة نطاق')}
-        description={bi(locale, 'Create an addon domain or subdomain under this hosting account.', 'أنشئ نطاقاً إضافياً أو نطاقاً فرعياً ضمن حساب الاستضافة.')}
+        title={translate(locale, 'xpanelGeneral.home.addDomain')}
+        description={translate(locale, 'xpanelGeneral.home.createAddonDomainSubdomainUnder')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddDomainOpen(false)} disabled={domainSaving}>
@@ -781,13 +770,13 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
               loading={domainSaving}
               disabled={domainSaving}
             >
-              {bi(locale, 'Create domain', 'إنشاء النطاق')}
+              {translate(locale, 'xpanelGeneral.home.createDomain')}
             </Button>
           </>
         }
       >
         <form id="add-domain-form" className="ds-form" onSubmit={(e) => { void handleCreateDomain(e) }} noValidate>
-          <Field label={bi(locale, 'Domain type', 'نوع النطاق')} required>
+          <Field label={translate(locale, 'xpanelGeneral.home.domainType')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -795,15 +784,15 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                 onValueChange={val => setDomainKind(val as 'addon' | 'subdomain')}
                 disabled={domainSaving}
                 options={[
-                  { value: 'addon', label: bi(locale, 'Addon domain', 'نطاق إضافي') },
-                  { value: 'subdomain', label: bi(locale, 'Subdomain', 'نطاق فرعي') },
+                  { value: 'addon', label: translate(locale, 'xpanelGeneral.home.addonDomain') },
+                  { value: 'subdomain', label: translate(locale, 'xpanelGeneral.home.subdomainLabel') },
                 ]}
               />
             )}
           </Field>
 
           {domainKind === 'subdomain' && (
-            <Field label={bi(locale, 'Parent domain', 'النطاق الأب')} required>
+            <Field label={translate(locale, 'xpanelGeneral.home.parentDomain')} required>
               {({ id }) => (
                 <Select
                   id={id}
@@ -817,9 +806,9 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           )}
 
           <Field
-            label={bi(locale, 'Domain name', 'اسم النطاق')}
+            label={translate(locale, 'xpanelGeneral.home.domainName')}
             required
-            hint={domainKind === 'subdomain' ? bi(locale, 'Enter the full subdomain, e.g. blog.example.com.', 'أدخل النطاق الفرعي كاملاً مثل blog.example.com.') : bi(locale, 'Example: example.com', 'مثال: example.com')}
+            hint={domainKind === 'subdomain' ? translate(locale, 'xpanelGeneral.home.enterFullSubdomainEG') : translate(locale, 'xpanelGeneral.home.exampleExampleCom')}
           >
             {({ id }) => (
               <Input
@@ -834,7 +823,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={bi(locale, 'Site runtime', 'نوع الموقع')}>
+          <Field label={translate(locale, 'xpanelGeneral.home.siteRuntime')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -843,7 +832,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                 disabled={domainSaving}
                 options={[
                   { value: 'php', label: 'PHP' },
-                  { value: 'static', label: bi(locale, 'Static files', 'ملفات ثابتة') },
+                  { value: 'static', label: translate(locale, 'xpanelGeneral.home.staticFiles') },
                 ]}
               />
             )}

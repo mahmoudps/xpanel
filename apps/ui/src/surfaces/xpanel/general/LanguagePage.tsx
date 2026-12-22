@@ -14,10 +14,11 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { isSupportedLocale, useI18n } from '../../../lib/i18n.tsx'
+import { isSupportedLocale, translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { bi, buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import { buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import './messages.ts'
 
 interface PersonalPreferencesView {
   readonly state: 'default' | 'saved' | 'invalid'
@@ -94,13 +95,13 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
 
       const targetLang: LocaleCode = isSupportedLocale(nextRemoteLocale) ? nextRemoteLocale : locale
       pushToast({
-        title: bi(targetLang, 'Language updated', 'تم تحديث اللغة'),
+        title: translate(targetLang, 'xpanelGeneral.language.languageUpdated'),
         tone: 'ok',
       })
     } catch (err) {
       const parsed = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Could not update language', 'تعذر تحديث اللغة'),
+        title: translate(locale, 'xpanelGeneral.language.couldNotUpdateLanguage'),
         description: parsed.message,
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
       })
@@ -119,7 +120,7 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
       }
     })
     return [
-      { value: AUTO_VALUE, label: bi(locale, 'Browser / Server default', 'افتراضي المتصفح / الخادم') },
+      { value: AUTO_VALUE, label: translate(locale, 'xpanelGeneral.language.browserServerDefault') },
       ...items,
     ]
   }, [locale, offeredLocales, prefs?.choices.locales])
@@ -153,8 +154,8 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <Card>
             <CardHeader
-              title={bi(locale, 'Interface language', 'لغة الواجهة')}
-              subtitle={bi(locale, 'Switches interface copy, typography, and RTL/LTR layout direction.', 'تبديل نصوص الواجهة والخطوط واتجاه العرض RTL/LTR.')}
+              title={translate(locale, 'xpanelGeneral.language.interfaceLanguage')}
+              subtitle={translate(locale, 'xpanelGeneral.language.switchesInterfaceCopyTypographyRtl')}
               actions={<Languages className="size-5 text-accent" aria-hidden="true" />}
             />
             <CardBody className="space-y-5">
@@ -186,7 +187,7 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
                       </div>
                       <p className="mt-1 text-[13px] leading-[20px] text-muted">
                         {entry.name} · <Bdi>{entry.dir.toUpperCase()}</Bdi>
-                        {isActive && !isSelected ? ` · ${bi(locale, 'Active', 'نشط')}` : ''}
+                        {isActive && !isSelected ? ` · ${translate(locale, 'common.active')}` : ''}
                       </p>
                     </button>
                   )
@@ -194,10 +195,10 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
               </div>
 
               <Field
-                label={bi(locale, 'Saved preference', 'التفضيل المحفوظ')}
+                label={translate(locale, 'xpanelGeneral.language.savedPreference')}
                 hint={
                   prefs.inheritedLocale
-                    ? bi(locale, `Without a choice: the server language, ${prefs.inheritedLocale.toUpperCase()}`, `من دون اختيار: لغة الخادم، ${prefs.inheritedLocale.toUpperCase()}`)
+                    ? translate(locale, 'xpanelGeneral.language.withoutChoiceServerLanguageInheritedlocale', { inheritedLocale: prefs.inheritedLocale.toUpperCase() })
                     : undefined
                 }
               >
@@ -216,43 +217,39 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
 
           <Card>
             <CardHeader
-              title={bi(locale, 'Direction & technical formatting', 'اتجاه العرض وتنسيق القيم التقنية')}
+              title={translate(locale, 'xpanelGeneral.language.directionTechnicalFormatting')}
               actions={
                 <StatusBadge
                   tone="info"
-                  label={dir === 'rtl' ? 'RTL (العربية)' : 'LTR (English)'}
+                  label={`${dir.toUpperCase()} (${offeredLocales.find(entry => entry.tag === locale)?.nativeName ?? locale})`}
                 />
               }
             />
             <CardBody className="space-y-4">
               <p className="text-[14px] leading-[22px] text-text-2">
-                {bi(
-                  locale,
-                  'Numeric counters, dates, and quotas always render with ASCII 0-9 digits. Domains, usernames, and paths remain isolated in LTR reading order.',
-                  'تُعرض الأرقام والتواريخ والحصص دائماً بأرقام إنجليزية (0-9). كما تبقى النطاقات وأسماء المستخدمين والمسارات معزولة باتجاه LTR للحفاظ على وضوحها.',
-                )}
+                {translate(locale, 'xpanelGeneral.language.numericCountersDatesQuotasAlways')}
               </p>
               <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-line">
                 <div>
-                  <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Active direction', 'الاتجاه النشط')}</dt>
+                  <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.language.activeDirection')}</dt>
                   <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                     <Bdi>{dir.toUpperCase()}</Bdi>
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Digits format', 'صيغة الأرقام')}</dt>
+                  <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.language.digitsFormat')}</dt>
                   <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text tabular-nums">
                     <Bdi>{formatNumber(1234567890, locale)}</Bdi>
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Account username', 'اسم المستخدم')}</dt>
+                  <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.common.accountUsername')}</dt>
                   <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                     <Bdi>{principal?.username ?? '—'}</Bdi>
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Updated at', 'آخر تحديث')}</dt>
+                  <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.language.updated')}</dt>
                   <dd className="mt-1 text-[13px] leading-[20px] text-text-2 tabular-nums">
                     {prefs.updatedAt ? <Bdi>{formatDateTime(prefs.updatedAt, locale)}</Bdi> : '—'}
                   </dd>

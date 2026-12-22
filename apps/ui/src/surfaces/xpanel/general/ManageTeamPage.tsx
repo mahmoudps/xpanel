@@ -30,49 +30,20 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { bi, buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import { buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
 import { TeamActivity } from './TeamActivity.tsx'
+import './messages.ts'
 
 type TeamRole = 'administrator' | 'database' | 'email' | 'web'
 
-const TEAM_ROLE_DEFS: readonly {
-  readonly id: TeamRole
-  readonly en: string
-  readonly ar: string
-  readonly descEn: string
-  readonly descAr: string
-}[] = [
-  {
-    id: 'administrator',
-    en: 'Administrator',
-    ar: 'مدير',
-    descEn: 'All account tools except calendars/contacts, service users, owner preferences, API tokens, and team management.',
-    descAr: 'جميع أدوات الحساب باستثناء التقويم وجهات الاتصال ومستخدمي الخدمات وتفضيلات المالك والرموز وإدارة الفريق.',
-  },
-  {
-    id: 'database',
-    en: 'Database',
-    ar: 'قواعد البيانات',
-    descEn: 'MariaDB, PostgreSQL, remote access, and database tools.',
-    descAr: 'أدوات MariaDB وPostgreSQL والوصول البعيد.',
-  },
-  {
-    id: 'email',
-    en: 'Email',
-    ar: 'البريد الإلكتروني',
-    descEn: 'Email accounts, forwarders, filters, deliverability, and quarantine.',
-    descAr: 'حسابات البريد والمحولات والمرشحات وقابلية التسليم والحجر.',
-  },
-  {
-    id: 'web',
-    en: 'Web',
-    ar: 'الويب والملفات',
-    descEn: 'Files, domains, DNS, staging, and software tools.',
-    descAr: 'الملفات والنطاقات وDNS ومواقع التجربة والبرمجيات.',
-  },
+const TEAM_ROLE_DEFS: readonly { readonly id: TeamRole; readonly name: string; readonly description: string }[] = [
+  { id: 'administrator', name: 'xpanelGeneral.manageTeam.roleDefs.administrator.name', description: 'xpanelGeneral.manageTeam.roleDefs.administrator.description' },
+  { id: 'database', name: 'xpanelGeneral.manageTeam.roleDefs.database.name', description: 'xpanelGeneral.manageTeam.roleDefs.database.description' },
+  { id: 'email', name: 'xpanelGeneral.manageTeam.roleDefs.email.name', description: 'xpanelGeneral.manageTeam.roleDefs.email.description' },
+  { id: 'web', name: 'xpanelGeneral.manageTeam.roleDefs.web.name', description: 'xpanelGeneral.manageTeam.roleDefs.web.description' },
 ]
 
 interface TeamMemberRow {
@@ -108,7 +79,7 @@ interface TeamViewResponse {
 
 function roleLabel(role: TeamRole, locale: LocaleCode): string {
   const def = TEAM_ROLE_DEFS.find(r => r.id === role)
-  return def ? bi(locale, def.en, def.ar) : role
+  return def ? translate(locale, def.name) : role
 }
 
 function toDatetimeLocalValue(iso: string | null): string {
@@ -202,11 +173,11 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
 
     const emailVal = contactEmail.trim().toLowerCase()
     if (!emailVal) {
-      setFormError(bi(locale, 'Contact email is required.', 'بريد التواصل مطلوب.'))
+      setFormError(translate(locale, 'xpanelGeneral.manageTeam.contactEmailRequired'))
       return
     }
     if (!editingMember && !username.trim()) {
-      setFormError(bi(locale, 'Username is required.', 'اسم المستخدم مطلوب.'))
+      setFormError(translate(locale, 'xpanelGeneral.common.usernameRequired'))
       return
     }
 
@@ -214,7 +185,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     if (expiresLocal.trim()) {
       const parsed = new Date(expiresLocal.trim())
       if (Number.isNaN(parsed.getTime())) {
-        setFormError(bi(locale, 'Invalid expiry date/time.', 'تاريخ أو وقت الانتهاء غير صالح.'))
+        setFormError(translate(locale, 'xpanelGeneral.manageTeam.invalidExpiryDateTime'))
         return
       }
       expiresAtIso = parsed.toISOString()
@@ -236,7 +207,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         })
         await loadTeam()
         pushToast({
-          title: bi(locale, 'Team member updated', 'تم تحديث عضو الفريق'),
+          title: translate(locale, 'xpanelGeneral.manageTeam.teamMemberUpdated'),
           description: editingMember.username,
           tone: 'ok',
         })
@@ -252,7 +223,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         })
         await loadTeam()
         pushToast({
-          title: bi(locale, 'Team member added', 'تمت إضافة عضو الفريق'),
+          title: translate(locale, 'xpanelGeneral.manageTeam.teamMemberAdded'),
           description: username.trim().toLowerCase(),
           tone: 'ok',
         })
@@ -290,14 +261,14 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         setCopiedLink(false)
       }
       pushToast({
-        title: bi(locale, 'Password link created', 'تم إنشاء رابط كلمة المرور'),
+        title: translate(locale, 'xpanelGeneral.manageTeam.passwordLinkCreated'),
         description: member.username,
         tone: 'ok',
       })
     } catch (err) {
       const parsed = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Could not create password link', 'تعذر إنشاء رابط كلمة المرور'),
+        title: translate(locale, 'xpanelGeneral.manageTeam.couldNotCreatePasswordLink'),
         description: parsed.message,
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
       })
@@ -319,7 +290,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
       setSuspendingMember(null)
       setSuspendReason('')
       pushToast({
-        title: bi(locale, 'Team member suspended', 'تم تعليق عضو الفريق'),
+        title: translate(locale, 'xpanelGeneral.manageTeam.teamMemberSuspended'),
         description: suspendingMember.username,
         tone: 'ok',
       })
@@ -339,14 +310,14 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
       )
       await loadTeam()
       pushToast({
-        title: bi(locale, 'Team member reinstated', 'تمت إعادة تفعيل عضو الفريق'),
+        title: translate(locale, 'xpanelGeneral.manageTeam.teamMemberReinstated'),
         description: member.username,
         tone: 'ok',
       })
     } catch (err) {
       const parsed = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Could not reinstate member', 'تعذر إعادة التفعيل'),
+        title: translate(locale, 'xpanelGeneral.manageTeam.couldNotReinstateMember'),
         description: parsed.message,
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
       })
@@ -364,7 +335,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     )
     await loadTeam()
     pushToast({
-      title: bi(locale, 'Team member removed', 'تمت إزالة عضو الفريق'),
+      title: translate(locale, 'xpanelGeneral.manageTeam.teamMemberRemoved'),
       description: deletingMember.username,
       tone: 'ok',
     })
@@ -375,9 +346,9 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     try {
       await navigator.clipboard.writeText(generatedLink.url)
       setCopiedLink(true)
-      pushToast({ title: bi(locale, 'Link copied', 'تم نسخ الرابط'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelGeneral.manageTeam.linkCopied'), tone: 'ok' })
     } catch {
-      pushToast({ title: bi(locale, 'Copy from the field above', 'انسخ الرابط من الحقل أعلاه'), tone: 'info' })
+      pushToast({ title: translate(locale, 'xpanelGeneral.manageTeam.copyFieldAbove'), tone: 'info' })
     }
   }
 
@@ -387,24 +358,24 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     return [
       {
         id: 'members',
-        label: bi(locale, 'Team members', 'أعضاء الفريق'),
+        label: translate(locale, 'xpanelGeneral.manageTeam.teamMembers'),
         value: team ? formatNumber(members.length, locale) : '—',
-        helper: team ? `${bi(locale, 'Limit', 'الحد')}: ${formatNumber(team.limits.members, locale)}` : undefined,
+        helper: team ? `${translate(locale, 'xpanelGeneral.common.limit')}: ${formatNumber(team.limits.members, locale)}` : undefined,
       },
       {
         id: 'role-holders',
-        label: bi(locale, 'Role holders', 'حاملو الأدوار'),
+        label: translate(locale, 'xpanelGeneral.manageTeam.roleHolders'),
         value: team ? `${formatNumber(team.limits.roleHoldersUsed, locale)} / ${formatNumber(team.limits.roleHolders, locale)}` : '—',
-        helper: bi(locale, 'Max members holding roles', 'الحد الأقصى لحاملي الأدوار'),
+        helper: translate(locale, 'xpanelGeneral.manageTeam.maxMembersHoldingRoles'),
       },
       {
         id: 'active',
-        label: bi(locale, 'Active members', 'الأعضاء النشطون'),
+        label: translate(locale, 'xpanelGeneral.manageTeam.activeMembers'),
         value: team ? formatNumber(activeCount, locale) : '—',
       },
       {
         id: 'signin',
-        label: bi(locale, 'Team sign-in', 'تسجيل دخول الفريق'),
+        label: translate(locale, 'xpanelGeneral.manageTeam.teamSignin'),
         value: team?.signIn.available ? t('common.enabled') : t('common.unavailable'),
         badge: team
           ? {
@@ -435,12 +406,12 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'roles',
-      header: bi(locale, 'Roles', 'الأدوار'),
+      header: translate(locale, 'xpanelGeneral.manageTeam.roles'),
       mobileRole: 'secondary',
       cell: row => (
         <div className="flex flex-wrap items-center gap-1.5">
           {row.roles.length === 0 ? (
-            <StatusBadge tone="neutral" label={bi(locale, 'No tools', 'بدون أدوات')} />
+            <StatusBadge tone="neutral" label={translate(locale, 'xpanelGeneral.manageTeam.noTools')} />
           ) : (
             row.roles.map(role => (
               <StatusBadge key={role} tone="info" label={roleLabel(role, locale)} />
@@ -462,8 +433,8 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
               row.phase === 'active'
                 ? t('common.active')
                 : row.phase === 'suspended'
-                  ? bi(locale, 'Suspended', 'معلّق')
-                  : bi(locale, 'Expired', 'منتهي الصلاحية')
+                  ? translate(locale, 'xpanelGeneral.common.suspended')
+                  : translate(locale, 'xpanelGeneral.manageTeam.expired')
             }
           />
           {row.expiresAt && (
@@ -476,13 +447,13 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'signIn',
-      header: bi(locale, 'Sign-in', 'الدخول'),
+      header: translate(locale, 'xpanelGeneral.manageTeam.signin'),
       cell: row => (
         <div className="text-[13px] leading-[20px] text-text-2 space-y-0.5">
           <div>
             {row.signIn.password === 'set'
-              ? bi(locale, 'Password set', 'كلمة المرور معيّنة')
-              : bi(locale, 'Password not set', 'لم تُعيّن بعد')}
+              ? translate(locale, 'xpanelGeneral.manageTeam.passwordSet')
+              : translate(locale, 'xpanelGeneral.manageTeam.passwordNotSet')}
           </div>
           {row.signIn.lastLoginAt && (
             <div className="text-[12px] leading-[18px] text-muted tabular-nums">
@@ -508,7 +479,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
             },
             {
               id: 'password-link',
-              label: bi(locale, 'Create password link', 'إنشاء رابط كلمة مرور'),
+              label: translate(locale, 'xpanelGeneral.manageTeam.createPasswordLink'),
               icon: <KeyRound className="size-4" aria-hidden="true" />,
               disabled: !team?.signIn.available || row.phase !== 'active',
               onSelect: () => { void handleIssuePasswordLink(row) },
@@ -516,7 +487,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
             row.status === 'active'
               ? {
                   id: 'suspend',
-                  label: bi(locale, 'Suspend', 'تعليق'),
+                  label: translate(locale, 'xpanelGeneral.manageTeam.suspend'),
                   icon: <Ban className="size-4" aria-hidden="true" />,
                   onSelect: () => {
                     setSuspendingMember(row)
@@ -527,7 +498,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
                 }
               : {
                   id: 'reinstate',
-                  label: bi(locale, 'Reinstate', 'إعادة تفعيل'),
+                  label: translate(locale, 'xpanelGeneral.manageTeam.reinstate'),
                   icon: <RotateCcw className="size-4" aria-hidden="true" />,
                   onSelect: () => { void handleReinstate(row) },
                 },
@@ -551,7 +522,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={team ? <LiveReadState state="verified" /> : error ? <LiveReadState state="unavailable" /> : undefined}
         primaryAction={{
-          label: bi(locale, 'Add team user', 'إضافة عضو فريق'),
+          label: translate(locale, 'xpanelGeneral.manageTeam.addTeamUser'),
           icon: <Plus className="size-4" aria-hidden="true" />,
           disabled: loading || !team,
           onClick: openCreateDrawer,
@@ -571,7 +542,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
       ) : error && !team ? (
         loadError instanceof ApiError && loadError.reason === 'impersonated_session' ? (
           <ErrorState
-            message={bi(locale, 'Team users are managed only when the account owner signs in. A session opened from xWHM cannot change them.', 'يُدار فريق الحساب فقط عند دخول صاحب الحساب بنفسه، ولا يمكن تعديله من جلسة مفتوحة من xWHM.')}
+            message={translate(locale, 'xpanelGeneral.manageTeam.teamUsersManagedOnlyWhen')}
           />
         ) : (
           <ErrorState
@@ -585,12 +556,8 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           {generatedLink && (
             <Card className="border-ok-line bg-ok-soft">
               <CardHeader
-                title={bi(locale, `One-time password link for ${generatedLink.username}`, `رابط تعيين كلمة المرور لـ ${generatedLink.username}`)}
-                subtitle={bi(
-                  locale,
-                  'Share this link privately. It works once and will not be shown again.',
-                  'شارك هذا الرابط بشكل خاص. يعمل لمرة واحدة فقط ولن يُعرض مجدداً.',
-                )}
+                title={translate(locale, 'xpanelGeneral.manageTeam.onetimePasswordLinkUsername', { username: generatedLink.username })}
+                subtitle={translate(locale, 'xpanelGeneral.manageTeam.shareLinkPrivatelyWorksOnce')}
                 actions={
                   <Button variant="ghost" size="sm" onClick={() => setGeneratedLink(null)}>
                     {t('common.close')}
@@ -603,7 +570,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
                     value={generatedLink.url}
                     readOnly
                     technicalLtr
-                    aria-label={bi(locale, 'Password setup link', 'رابط تعيين كلمة المرور')}
+                    aria-label={translate(locale, 'xpanelGeneral.manageTeam.passwordSetupLink')}
                     className="flex-1 min-w-[240px]"
                   />
                   <Button
@@ -611,11 +578,11 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
                     leadingIcon={copiedLink ? <Check className="size-4 text-ok" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />}
                     onClick={() => { void handleCopyLink() }}
                   >
-                    {copiedLink ? bi(locale, 'Copied', 'تم النسخ') : bi(locale, 'Copy link', 'نسخ الرابط')}
+                    {copiedLink ? translate(locale, 'xpanelGeneral.manageTeam.copied') : translate(locale, 'xpanelGeneral.manageTeam.copyLink')}
                   </Button>
                 </div>
                 <p className="text-[12px] leading-[18px] text-text-2 tabular-nums">
-                  {bi(locale, 'Expires', 'ينتهي في')}: <Bdi>{formatDateTime(generatedLink.expiresAt, locale)}</Bdi>
+                  {translate(locale, 'xpanelGeneral.manageTeam.expires')}: <Bdi>{formatDateTime(generatedLink.expiresAt, locale)}</Bdi>
                 </p>
               </CardBody>
             </Card>
@@ -627,18 +594,18 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
             getRowId={row => row.id}
             getRowLabel={row => row.username}
             searchable
-            searchPlaceholder={bi(locale, 'Search team members...', 'ابحث في أعضاء الفريق...')}
+            searchPlaceholder={translate(locale, 'xpanelGeneral.manageTeam.searchTeamMembers')}
             searchMatcher={(row, q) =>
               row.username.toLowerCase().includes(q)
               || row.contactEmail.toLowerCase().includes(q)
               || row.notes.toLowerCase().includes(q)
             }
             pageSize={25}
-            emptyTitle={bi(locale, 'No team members yet', 'لا يوجد أعضاء فريق بعد')}
-            emptyDescription={bi(locale, 'Invite team members to delegate Web, Email, Database, or Administrator access.', 'أضف أعضاء فريق لتفويض صلاحيات الويب أو البريد أو قواعد البيانات أو الإدارة.')}
+            emptyTitle={translate(locale, 'xpanelGeneral.manageTeam.noTeamMembersYet')}
+            emptyDescription={translate(locale, 'xpanelGeneral.manageTeam.inviteTeamMembersDelegateWeb')}
             emptyAction={
               <Button variant="primary" size="sm" onClick={openCreateDrawer}>
-                {bi(locale, 'Add team user', 'إضافة عضو فريق')}
+                {translate(locale, 'xpanelGeneral.manageTeam.addTeamUser')}
               </Button>
             }
           />
@@ -652,12 +619,8 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!formSaving) setDrawerOpen(open)
         }}
-        title={editingMember ? bi(locale, 'Edit team member', 'تعديل عضو الفريق') : bi(locale, 'Add team user', 'إضافة عضو فريق')}
-        description={bi(
-          locale,
-          'Up to 7 members can hold roles simultaneously. Members set their own password via a one-time link.',
-          'يمكن لحد أقصى 7 أعضاء حمل أدوار في الوقت نفسه. يضبط العضو كلمة مروره عبر رابط لمرة واحدة.',
-        )}
+        title={editingMember ? translate(locale, 'xpanelGeneral.manageTeam.editTeamMember') : translate(locale, 'xpanelGeneral.manageTeam.addTeamUser')}
+        description={translate(locale, 'xpanelGeneral.manageTeam.up7MembersHoldRoles')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setDrawerOpen(false)} disabled={formSaving}>
@@ -680,7 +643,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
             <Field
               label={t('auth.usernameLabel')}
               required
-              hint={bi(locale, 'Lowercase letters, digits, dots, underscores, or hyphens.', 'أحرف إنجليزية صغيرة وأرقام ونقاط وشرطات.')}
+              hint={translate(locale, 'xpanelGeneral.manageTeam.lowercaseLettersDigitsDotsUnderscores')}
             >
               {({ id }) => (
                 <Input
@@ -701,7 +664,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
             </div>
           )}
 
-          <Field label={bi(locale, 'Contact email', 'البريد الإلكتروني للتواصل')} required>
+          <Field label={translate(locale, 'xpanelGeneral.manageTeam.contactEmail')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -718,7 +681,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
 
           <div className="pt-2 border-t border-line space-y-2">
             <p className="text-[14px] leading-[22px] font-medium text-text">
-              {bi(locale, 'Delegated roles', 'الأدوار المفوضة')}
+              {translate(locale, 'xpanelGeneral.manageTeam.delegatedRoles')}
             </p>
             {TEAM_ROLE_DEFS.map(def => (
               <Switch
@@ -726,13 +689,13 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
                 checked={roles.includes(def.id)}
                 onCheckedChange={checked => toggleRole(def.id, checked)}
                 disabled={formSaving}
-                label={bi(locale, def.en, def.ar)}
-                description={bi(locale, def.descEn, def.descAr)}
+                label={translate(locale, def.name)}
+                description={translate(locale, def.description)}
               />
             ))}
           </div>
 
-          <Field label={bi(locale, 'Notes', 'ملاحظات')} hint={bi(locale, 'Optional, max 100 characters.', 'اختياري، بحد أقصى 100 حرف.')}>
+          <Field label={translate(locale, 'xpanelGeneral.manageTeam.notes')} hint={translate(locale, 'xpanelGeneral.manageTeam.optionalMax100Characters')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -745,8 +708,8 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           </Field>
 
           <Field
-            label={bi(locale, 'Access expires at', 'تاريخ انتهاء الصلاحية')}
-            hint={bi(locale, 'Leave empty for non-expiring access.', 'اتركه فارغاً لصلاحية مفتوحة.')}
+            label={translate(locale, 'xpanelGeneral.manageTeam.accessExpires')}
+            hint={translate(locale, 'xpanelGeneral.manageTeam.leaveEmptyNonexpiringAccess')}
           >
             {({ id }) => (
               <Input
@@ -761,7 +724,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           </Field>
 
           {expiresLocal.trim() !== '' && (
-            <Field label={bi(locale, 'Expiry reason (optional)', 'سبب انتهاء الصلاحية (اختياري)')}>
+            <Field label={translate(locale, 'xpanelGeneral.manageTeam.expiryReasonOptional')}>
               {({ id }) => (
                 <Input
                   id={id}
@@ -783,10 +746,10 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!suspendPending && !open) setSuspendingMember(null)
         }}
-        title={bi(locale, 'Suspend team member', 'تعليق عضو الفريق')}
+        title={translate(locale, 'xpanelGeneral.manageTeam.suspendTeamMember')}
         description={
           suspendingMember
-            ? bi(locale, `Suspending ${suspendingMember.username} revokes active sessions immediately.`, `سيؤدي تعليق ${suspendingMember.username} إلى إنهاء جلساته النشطة فوراً.`)
+            ? translate(locale, 'xpanelGeneral.manageTeam.suspendingUsernameRevokesActiveSessions', { username: suspendingMember.username })
             : undefined
         }
         footer={
@@ -801,13 +764,13 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
               loading={suspendPending}
               disabled={suspendPending}
             >
-              {bi(locale, 'Suspend', 'تعليق')}
+              {translate(locale, 'xpanelGeneral.manageTeam.suspend')}
             </Button>
           </>
         }
       >
         <form id="suspend-member-form" className="ds-form" onSubmit={(e) => { void handleSuspendConfirm(e) }} noValidate>
-          <Field label={bi(locale, 'Note (optional)', 'ملاحظة (اختيارية)')}>
+          <Field label={translate(locale, 'xpanelGeneral.manageTeam.noteOptional')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -828,12 +791,8 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeletingMember(null)
         }}
-        title={bi(locale, 'Remove team member', 'إزالة عضو الفريق')}
-        description={bi(
-          locale,
-          'The team member is removed, their sessions end and they can no longer sign in. This cannot be undone.',
-          'يُزال عضو الفريق وتنتهي جلساته ولن يتمكن من الدخول. لا يمكن التراجع.',
-        )}
+        title={translate(locale, 'xpanelGeneral.manageTeam.removeTeamMember')}
+        description={translate(locale, 'xpanelGeneral.manageTeam.teamMemberRemovedTheirSessions')}
         targetLabel={deletingMember?.username}
         confirmLabel={t('common.delete')}
         destructive

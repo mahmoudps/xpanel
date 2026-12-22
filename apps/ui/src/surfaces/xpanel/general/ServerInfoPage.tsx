@@ -10,16 +10,11 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import {
-  bi,
-  buildBreadcrumbs,
-  extractErrorMessage,
-  type AccountHomePayload,
-  type WorkspacePageProps,
-} from './shared.tsx'
+import { buildBreadcrumbs, extractErrorMessage, type AccountHomePayload, type WorkspacePageProps } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface ServerInformationPayload {
   readonly context: { readonly accountId: string }
@@ -103,13 +98,13 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'primary-domain',
-      label: bi(locale, 'Primary domain', 'النطاق الرئيسي'),
+      label: translate(locale, 'xpanelGeneral.serverInfo.primaryDomain'),
       value: home?.account.primaryDomain ? <Bdi>{home.account.primaryDomain}</Bdi> : '—',
       helper: home?.account.username ? <Bdi>{home.account.username}</Bdi> : undefined,
     },
     {
       id: 'plan',
-      label: bi(locale, 'Hosting plan', 'خطة الاستضافة'),
+      label: translate(locale, 'xpanelGeneral.serverInfo.hostingPlan'),
       value: serverInfo?.plan ?? home?.plan.name ?? '—',
       badge: home?.account.status
         ? { tone: home.account.status === 'active' ? 'ok' : 'warn', label: stateLabel(locale, home.account.status) }
@@ -117,7 +112,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'php',
-      label: bi(locale, 'Default PHP', 'إصدار PHP الافتراضي'),
+      label: translate(locale, 'xpanelGeneral.common.defaultPhp'),
       value: home?.usage?.phpVersion ? <Bdi>{home.usage.phpVersion}</Bdi> : t('common.unavailable'),
       badge: home?.usage?.phpVersion
         ? { tone: 'info', label: 'FPM' }
@@ -125,7 +120,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'panel',
-      label: bi(locale, 'Panel version', 'إصدار اللوحة'),
+      label: translate(locale, 'xpanelGeneral.serverInfo.panelVersion'),
       value: serverInfo?.panelVersion ? <Bdi>{serverInfo.panelVersion}</Bdi> : t('common.unavailable'),
       helper: serverInfo?.hostname ? <Bdi>{serverInfo.hostname}</Bdi> : undefined,
     },
@@ -146,7 +141,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
               : undefined
         }
         primaryAction={{
-          label: refreshing ? bi(locale, 'Refreshing...', 'جارٍ التحديث...') : t('common.refresh'),
+          label: refreshing ? translate(locale, 'xpanelGeneral.common.refreshing') : t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           disabled: refreshing || loading,
           onClick: () => { void loadInfo() },
@@ -178,7 +173,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
 
           {hostError && !gated && (
             <ErrorState
-              title={bi(locale, 'Host environment details unavailable', 'تفاصيل بيئة الخادم غير متاحة حالياً')}
+              title={translate(locale, 'xpanelGeneral.serverInfo.hostEnvironmentDetailsUnavailable')}
               message={hostError}
               onRetry={loadInfo}
             />
@@ -187,38 +182,38 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <div className="space-y-6">
               <Card>
-                <CardHeader title={bi(locale, 'Host & network identity', 'هوية الخادم والشبكة')} />
+                <CardHeader title={translate(locale, 'xpanelGeneral.serverInfo.hostNetworkIdentity')} />
                 <CardBody>
                   <dl className="grid grid-cols-2 gap-4">
-                    <FactItem label={bi(locale, 'Hostname', 'اسم الخادم')} value={serverInfo?.hostname} mono />
-                    <FactItem label={bi(locale, 'Operating system', 'نظام التشغيل')} value={osString} mono />
-                    <FactItem label={bi(locale, 'Architecture', 'المعمارية')} value={serverInfo?.os.arch} mono />
-                    <FactItem label={bi(locale, 'Kernel', 'النواة')} value={serverInfo?.os.kernel} mono />
-                    <FactItem label={bi(locale, 'Shared / Dedicated IPv4', 'عنوان IPv4')} value={home.account.ipv4} mono />
-                    <FactItem label={bi(locale, 'IPv6 address', 'عنوان IPv6')} value={home.account.ipv6 ?? t('common.none')} mono />
-                    <FactItem label={bi(locale, 'Account username', 'اسم المستخدم')} value={home.account.username} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.hostname')} value={serverInfo?.hostname} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.operatingSystem')} value={osString} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.architecture')} value={serverInfo?.os.arch} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.kernel')} value={serverInfo?.os.kernel} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.sharedDedicatedIpv4')} value={home.account.ipv4} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.ipv6Address')} value={home.account.ipv6 ?? t('common.none')} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.common.accountUsername')} value={home.account.username} mono />
                     <FactItem
                       label="UID / GID"
                       value={`${formatNumber(home.account.uid, locale)} / ${formatNumber(home.account.gid, locale)}`}
                       mono
                     />
-                    <FactItem label={bi(locale, 'Home directory', 'المجلد الرئيسي')} value={home.account.home} mono />
-                    <FactItem label={bi(locale, 'Shell access', 'صلاحية الطرفية')} value={home.account.shell} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.homeDirectory')} value={home.account.home} mono />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.shellAccess')} value={home.account.shell} mono />
                   </dl>
                 </CardBody>
               </Card>
               <Card>
-                <CardHeader title={bi(locale, 'Account provisioning metadata', 'بيانات تهيئة الحساب')} />
+                <CardHeader title={translate(locale, 'xpanelGeneral.serverInfo.accountProvisioningMetadata')} />
                 <CardBody>
                   <dl className="grid grid-cols-2 gap-4">
-                    <FactItem label={bi(locale, 'Created at', 'تاريخ الإنشاء')} value={formatDateTime(home.account.createdAt, locale)} />
+                    <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.created')} value={formatDateTime(home.account.createdAt, locale)} />
                     <FactItem
-                      label={bi(locale, 'Active config generation', 'رقم جيل التهيئة النشط')}
+                      label={translate(locale, 'xpanelGeneral.serverInfo.activeConfigGeneration')}
                       value={home.generationId !== null ? formatNumber(home.generationId, locale) : '—'}
                       mono
                     />
                     <FactItem
-                      label={bi(locale, 'Generation activated', 'تاريخ تفعيل الجيل')}
+                      label={translate(locale, 'xpanelGeneral.serverInfo.generationActivated')}
                       value={home.generationActivatedAt ? formatDateTime(home.generationActivatedAt, locale) : '—'}
                     />
                   </dl>
@@ -227,7 +222,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
             </div>
 
             {serverInfo && <Card>
-              <CardHeader title={bi(locale, 'Software versions & binary paths', 'إصدارات البرامج والمسارات')} />
+              <CardHeader title={translate(locale, 'xpanelGeneral.serverInfo.softwareVersionsBinaryPaths')} />
               <CardBody className="space-y-6">
                 <dl className="grid grid-cols-2 gap-4">
                   <FactItem label="Nginx" value={serverInfo?.versions.nginx ?? t('common.unavailable')} mono />
@@ -236,19 +231,19 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                   <FactItem label="PostgreSQL" value={serverInfo?.versions.postgresql ?? t('common.unavailable')} mono />
                   <FactItem label="Perl" value={serverInfo?.versions.perl ?? t('common.unavailable')} mono />
                   <FactItem label="Python" value={serverInfo?.versions.python ?? t('common.unavailable')} mono />
-                  <FactItem label={bi(locale, 'Sendmail path', 'مسار Sendmail')} value={serverInfo?.paths.sendmail} mono />
-                  <FactItem label={bi(locale, 'Perl path', 'مسار Perl')} value={serverInfo?.paths.perl} mono />
+                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.sendmailPath')} value={serverInfo?.paths.sendmail} mono />
+                  <FactItem label={translate(locale, 'xpanelGeneral.serverInfo.perlPath')} value={serverInfo?.paths.perl} mono />
                 </dl>
 
                 {serverInfo && !serverInfo.services && (
                   <p className="pt-4 border-t border-line text-[13px] leading-(--ds-lh-13) text-text-2">
-                    {bi(locale, 'The server did not report its services.', 'لم يُبلغ الخادم عن خدماته.')}
+                    {translate(locale, 'xpanelGeneral.serverInfo.serverDidNotReportServices')}
                   </p>
                 )}
                 {serverInfo?.services && serverInfo.services.length > 0 && (
                   <div className="pt-4 border-t border-line space-y-3">
                     <h3 className="text-[14px] leading-[22px] font-semibold text-text">
-                      {bi(locale, 'Host services', 'خدمات الخادم')}
+                      {translate(locale, 'xpanelGeneral.serverInfo.hostServices')}
                     </h3>
                     <div className="grid grid-cols-2 gap-4">
                       {serverInfo.services.map(svc => {
