@@ -1,6 +1,7 @@
 import { Check, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import {
+  CutNotice,
   Button,
   DataTable,
   Dialog,
@@ -13,6 +14,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
@@ -180,7 +182,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
       header: translate(locale, 'xwhmMail.common.domain'),
       sortValue: (r) => r.domain,
       cell: (r) => (
-        <div className="space-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <Bdi>{r.domain}</Bdi>
           <span className="text-muted text-[12px]">{r.account}</span>
         </div>
@@ -204,27 +206,23 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
         r.mx.length === 0 ? (
           <StatusBadge tone="warn" label={stateLabel(locale, r.state)} />
         ) : (
-          <div className="space-y-2">
-            {r.mx.slice(0, 2).map((m, idx) => (
-              <span key={`${m.host}-${idx}`} className="text-[12px]">
-                <Bdi>{`${m.priority} ${m.host}`}</Bdi>
-              </span>
+          <div className="grid justify-items-start gap-1 text-[12px]">
+            {r.mx.map((m) => (
+              <Bdi key={`${m.priority}-${m.host}`}>{`${m.priority} ${m.host}`}</Bdi>
             ))}
           </div>
         ),
     },
+  ];
+
+  const rowActions: readonly RowAction<MergedRoutingRow>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      cell: (r) =>
-        !policyReadOnly && policyRes ? (
-          <Button size="sm" variant="secondary" onClick={() => handleOpenEdit(r)}>
-            {translate(locale, 'xwhmMail.mailRouting.configure')}
-          </Button>
-        ) : (
-          <span className="text-muted text-[12px]">{translate(locale, 'xwhmMail.mailRouting.rootOnly')}</span>
-        ),
+      id: 'configure',
+      action: r => !policyReadOnly && policyRes ? (
+        <Button size="sm" variant="secondary" onClick={() => handleOpenEdit(r)}>
+          {translate(locale, 'xwhmMail.mailRouting.configure')}
+        </Button>
+      ) : <span className="text-muted text-[12px]">{translate(locale, 'xwhmMail.mailRouting.rootOnly')}</span>,
     },
   ];
 
@@ -286,12 +284,14 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
         <DataTable
           rows={rows}
           columns={columns}
+          rowActions={rowActions}
           getRowId={(r) => r.domain}
           searchable
           searchPlaceholder={translate(locale, 'xwhmMail.common.searchDomainAccount')}
           searchMatcher={(r, q) =>
             r.domain.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
           }
+          toolbarExtra={observed?.truncated && <CutNotice shown={observed.domains.length} />}
           emptyTitle={translate(locale, 'xwhmMail.mailRouting.noDomainsAvailable')}
           emptyDescription={translate(locale, 'xwhmMail.mailRouting.hostedDomainsAppearHereManage')}
         />

@@ -484,14 +484,6 @@ const UNCONVERTED = {
     /software/optimize /software/packages /advanced/terminal /advanced/cron /advanced/network-tools
     /advanced/indexes /advanced/error-pages /advanced/handlers /advanced/mime-types /advanced/api-shell`,
   'xwhm/monitoring': `/whm/monitoring/alerts /whm/monitoring/processes`,
-  'xwhm/mail': `/whm/email/monitor /whm/domains /whm/dns /whm/ssl /whm/ssl/install /whm/dns/providers /whm/dns/cluster /whm/email/queue
-    /whm/email/delivery /whm/email/outbound /whm/email/spam /whm/email/quality /whm/email/routing /whm/email/relay
-    /whm/email/server /whm/email/maintenance /whm/email/bcc /whm/email/marketing`,
-  'xwhm/software': `/whm/databases /whm/databases/users /whm/databases/phpmyadmin /whm/databases/tuning /whm/databases/processes
-    /whm/databases/servers /whm/databases/upgrade /whm/databases/redis /whm/databases/mongodb /whm/software/php
-    /whm/software/runtimes /whm/software/catalog /whm/software/site-software /whm/software/modules
-    /whm/software/addon-services /whm/software/containers /whm/software/containers/engine /whm/software/updates
-    /whm/software/deployments /whm/software/application-projects /whm/software/composer`,
   'xwhm/security': `/whm/services /whm/services/web /whm/services/health /whm/services/ftp /whm/services/dns
     /whm/services/certificates /whm/services/ftp-log-analysis /whm/services/default-index /whm/services/nginx-proxy
     /whm/security /whm/security/firewall /whm/security/intrusion /whm/security/flood /whm/security/waf

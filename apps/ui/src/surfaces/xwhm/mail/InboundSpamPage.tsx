@@ -378,12 +378,14 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                   <CardBody>
                     <div className="space-y-4">
                       <LiveFormNotice form={spamForm} className="mb-4" />
-                      <Switch
-                        checked={enabled}
-                        onCheckedChange={setEnabled}
-                        label={translate(locale, 'xwhmMail.inboundSpam.enableInboundSpamFiltering')}
-                      />
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 @min-[50rem]/page:grid-cols-4 gap-4">
+                        <div className="flex items-end">
+                          <Switch
+                            checked={enabled}
+                            onCheckedChange={setEnabled}
+                            label={translate(locale, 'xwhmMail.inboundSpam.enableInboundSpamFiltering')}
+                          />
+                        </div>
                         <Field label={translate(locale, 'xwhmMail.inboundSpam.addSpamHeaderScore')}>
                           {({ id, describedBy }) => (
                             <Input
