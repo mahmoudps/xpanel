@@ -2,7 +2,7 @@ import { CheckCircle2, Eye, Inbox, RefreshCw, ShieldAlert, Trash2 } from 'lucide
 import { useCallback, useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -243,44 +243,52 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         </span>
       ),
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<QuarantineMessage>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={<Eye className="size-3.5" />}
-            onClick={() => setInspectMsg(row)}
-          >
-            {t('xpanelEmail.spamQuarantine.inspect')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<CheckCircle2 className="size-3.5" />}
-            disabled={!row.releaseEligible}
-            loading={actionBusyUid === row.locator.uid}
-            onClick={() => { void handleRelease(row) }}
-          >
-            {t('xpanelEmail.spamQuarantine.release')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={t('common.delete')}
-            onClick={() => setDeleteTarget(row)}
-          >
-            <Trash2 className="size-4 text-bad" />
-          </Button>
-        </div>
+      id: 'release',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<CheckCircle2 className="size-3.5" />}
+          disabled={!row.releaseEligible}
+          loading={actionBusyUid === row.locator.uid}
+          onClick={() => { void handleRelease(row) }}
+        >
+          {t('xpanelEmail.spamQuarantine.release')}
+        </Button>
       ),
     },
-  ], [actionBusyUid, handleRelease, locale, t])
+    {
+      id: 'inspect',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<Eye className="size-3.5" />}
+          onClick={() => setInspectMsg(row)}
+        >
+          {t('xpanelEmail.spamQuarantine.inspect')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-4 text-bad" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <EmailPageShell
@@ -344,6 +352,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         <DataTable
           rows={messages}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => `${r.locator.uidValidity}:${r.locator.uid}:${r.locator.messageGuid}`}
           getRowLabel={r => r.subject || r.from}
           selectable

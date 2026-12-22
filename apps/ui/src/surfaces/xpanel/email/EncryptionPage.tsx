@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -230,34 +230,37 @@ export function EncryptionPage(props: WorkspacePageProps) {
         />
       ),
     },
+  ], [locale, t])
+
+  const rowActions: readonly RowAction<PgpKey>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Eye className="size-3.5" />}
-            onClick={() => { void openPublicKey(row) }}
-          >
-            {t('xpanelEmail.encryption.publicKey')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={t('common.delete')}
-            onClick={() => setDeleteTarget(row)}
-          >
-            <Trash2 className="size-4 text-bad" />
-          </Button>
-        </div>
+      id: 'publicKey',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Eye className="size-3.5" />}
+          onClick={() => { void openPublicKey(row) }}
+        >
+          {t('xpanelEmail.encryption.publicKey')}
+        </Button>
       ),
     },
-  ], [locale, t])
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-4 text-bad" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <EmailPageShell
@@ -305,6 +308,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
         <DataTable
           rows={view?.keys ?? []}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.fingerprint}
           getRowLabel={r => r.uids[0] ?? r.fingerprint}
           searchable

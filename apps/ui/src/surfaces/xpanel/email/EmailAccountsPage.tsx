@@ -20,7 +20,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -469,83 +469,89 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         />
       ),
     },
+  ], [t, usageByLogin])
+
+  const rowActions: readonly RowAction<ServiceUserItem>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<ExternalLink className="size-3.5" />}
-            disabled={!row.services.email || handedOff}
-            title={handedOff ? t('xpanelEmail.emailAccounts.webmailOpensOnlyWhenAccount') : undefined}
-            loading={handoffBusyLogin === row.login}
-            onClick={() => {
-              void handleOpenWebmail(row.login)
-            }}
-          >
-            {t('xpanelEmail.emailAccounts.openWebmail')}
-          </Button>
-          {canConnectDevices && (
-            <Button
-              variant="ghost"
-              size="sm"
-              leadingIcon={<Settings2 className="size-3.5" />}
-              disabled={!row.services.email}
-              onClick={() => {
-                void openClientSetup(row.login)
-              }}
-            >
-              {t('xpanelEmail.emailAccounts.devices')}
-            </Button>
-          )}
-          <ActionMenu
-            items={[
-              {
-                id: 'quota',
-                label: t('xpanelEmail.emailAccounts.editQuota'),
-                icon: <SlidersHorizontal className="size-4" />,
-                onSelect: () => openEditDrawer(row, 'quota'),
-              },
-              {
-                id: 'password',
-                label: t('xpanelEmail.emailAccounts.changePassword'),
-                icon: <KeyRound className="size-4" />,
-                onSelect: () => openEditDrawer(row, 'password'),
-              },
-              {
-                id: 'toggle',
-                label: row.services.email ? t('xpanelEmail.emailAccounts.suspendEmail') : t('xpanelEmail.emailAccounts.resumeEmail'),
-                icon: row.services.email ? <PauseCircle className="size-4" /> : <PlayCircle className="size-4" />,
-                onSelect: () => {
-                  void handleToggleEmailService(row, !row.services.email)
-                },
-              },
-              {
-                id: 'disk',
-                label: t('xpanelEmail.emailAccounts.diskUsageCleanup'),
-                icon: <HardDrive className="size-4" />,
-                disabled: !row.services.email,
-                onSelect: () => {
-                  void openDiskUsage(row.login)
-                },
-              },
-              {
-                id: 'delete',
-                label: t('common.delete'),
-                icon: <Trash2 className="size-4" />,
-                destructive: true,
-                onSelect: () => setDeleteTarget(row),
-              },
-            ].filter(item => item.id !== 'disk' || canReadUsage)}
-          />
-        </div>
+      id: 'webmail',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<ExternalLink className="size-3.5" />}
+          disabled={!row.services.email || handedOff}
+          title={handedOff ? t('xpanelEmail.emailAccounts.webmailOpensOnlyWhenAccount') : undefined}
+          loading={handoffBusyLogin === row.login}
+          onClick={() => {
+            void handleOpenWebmail(row.login)
+          }}
+        >
+          {t('xpanelEmail.emailAccounts.openWebmail')}
+        </Button>
       ),
     },
-  ], [t, usageByLogin, handoffBusyLogin, handedOff, canConnectDevices, canReadUsage])
+    {
+      id: 'devices',
+      action: row => canConnectDevices && (
+        <Button
+          variant="ghost"
+          size="sm"
+          leadingIcon={<Settings2 className="size-3.5" />}
+          disabled={!row.services.email}
+          onClick={() => {
+            void openClientSetup(row.login)
+          }}
+        >
+          {t('xpanelEmail.emailAccounts.devices')}
+        </Button>
+      ),
+    },
+    {
+      id: 'menu',
+      action: row => (
+        <ActionMenu
+          items={[
+            {
+              id: 'quota',
+              label: t('xpanelEmail.emailAccounts.editQuota'),
+              icon: <SlidersHorizontal className="size-4" />,
+              onSelect: () => openEditDrawer(row, 'quota'),
+            },
+            {
+              id: 'password',
+              label: t('xpanelEmail.emailAccounts.changePassword'),
+              icon: <KeyRound className="size-4" />,
+              onSelect: () => openEditDrawer(row, 'password'),
+            },
+            {
+              id: 'toggle',
+              label: row.services.email ? t('xpanelEmail.emailAccounts.suspendEmail') : t('xpanelEmail.emailAccounts.resumeEmail'),
+              icon: row.services.email ? <PauseCircle className="size-4" /> : <PlayCircle className="size-4" />,
+              onSelect: () => {
+                void handleToggleEmailService(row, !row.services.email)
+              },
+            },
+            {
+              id: 'disk',
+              label: t('xpanelEmail.emailAccounts.diskUsageCleanup'),
+              icon: <HardDrive className="size-4" />,
+              disabled: !row.services.email,
+              onSelect: () => {
+                void openDiskUsage(row.login)
+              },
+            },
+            {
+              id: 'delete',
+              label: t('common.delete'),
+              icon: <Trash2 className="size-4" />,
+              destructive: true,
+              onSelect: () => setDeleteTarget(row),
+            },
+          ].filter(item => item.id !== 'disk' || canReadUsage)}
+        />
+      ),
+    },
+  ]
 
   const domainOptions = useMemo(
     () => [
@@ -597,6 +603,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         <DataTable
           rows={filteredUsers}
           columns={columns}
+          rowActions={rowActions}
           getRowId={row => row.id}
           getRowLabel={row => row.login}
           selectable

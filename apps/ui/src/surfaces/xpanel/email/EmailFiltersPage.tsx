@@ -14,7 +14,7 @@ import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -392,41 +392,49 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         </div>
       ),
     },
+  ], [t, locale, filters])
+
+  const rowActions: readonly RowAction<FilterRule>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => { void handleToggleRule(row) }}
-          >
-            {row.enabled ? t('xpanelEmail.emailFilters.disable') : t('xpanelEmail.emailFilters.enable')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Pencil className="size-3.5" />}
-            onClick={() => openEditEditor(row)}
-          >
-            {t('common.edit')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={t('common.delete')}
-            onClick={() => setDeleteTarget(row)}
-          >
-            <Trash2 className="size-4 text-bad" />
-          </Button>
-        </div>
+      id: 'edit',
+      action: row => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Pencil className="size-3.5" />}
+          onClick={() => openEditEditor(row)}
+        >
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [t, locale, filters])
+    {
+      id: 'toggle',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => { void handleToggleRule(row) }}
+        >
+          {row.enabled ? t('xpanelEmail.emailFilters.disable') : t('xpanelEmail.emailFilters.enable')}
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={t('common.delete')}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-4 text-bad" />
+        </Button>
+      ),
+    },
+  ]
 
   return (
     <EmailPageShell
@@ -475,6 +483,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         <DataTable
           rows={filters}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.id}
           getRowLabel={r => r.name}
           searchable
