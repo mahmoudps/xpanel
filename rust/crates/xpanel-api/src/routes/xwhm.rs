@@ -9661,16 +9661,34 @@ async fn transfers_cpanel_imports_patch(
             state.store_mutate(&caller, op, params).await?,
         ));
     }
-    match state.store_mutate(&caller, op, params).await {
-        Ok(res) => {
-            tokio::spawn(crate::cpanel_imports::restore(state.clone(), caller, id));
-            Ok(json_status(
-                json!({ "cpanelImport": res["cpanelImport"] }),
+    let started = match state.store_mutate(&caller, op, params).await {
+        Ok(res) => crate::cpanel_imports::start_restore(&state, &caller, &id)
+            .await
+            .map(|started| (res, started)),
+        Err(err) if err.detail.get("stateChanged") == Some(&Value::Bool(true)) => Err(err),
+        Err(err) => return Err(err),
+    };
+    match started {
+        // The restore runs as a job: the reply names it, and the import finishes when it ends.
+        Ok((res, started)) => {
+            tokio::spawn(crate::cpanel_imports::restore(
+                state.clone(),
+                caller.clone(),
+                id,
+                started.clone(),
+            ));
+            agent_reply(
+                &state,
+                &caller,
+                &headers,
+                json!({ "cpanelImport": res["cpanelImport"], "job": started["job"] }),
                 StatusCode::ACCEPTED,
-            ))
+            )
+            .await
         }
-        // The account was saved but the host did not apply it: remove it, then say so.
-        Err(mut err) if err.detail.get("stateChanged") == Some(&Value::Bool(true)) => {
+        // The account was saved but the host did not apply it or refused its restore: remove
+        // it, then say so.
+        Err(mut err) => {
             if !crate::cpanel_imports::rollback(&state, &caller, &id, err.message.clone()).await {
                 crate::cpanel_imports::stop(&id);
             }
@@ -9682,7 +9700,6 @@ async fn transfers_cpanel_imports_patch(
                 .insert("verificationRequired".to_owned(), Value::Bool(true));
             Err(err)
         }
-        Err(err) => Err(err),
     }
 }
 

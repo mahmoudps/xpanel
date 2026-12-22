@@ -40,6 +40,7 @@ pub const KIND_PREFIXES: [&str; 9] = [
     "mail.maintenance.search-rebuild",
     "monitoring.benchmark",
     "ssl.autossl.run",
+    "ssl.issue",
 ];
 
 /// What a job is, before it runs.

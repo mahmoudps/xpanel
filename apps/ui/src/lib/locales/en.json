@@ -1172,7 +1172,9 @@
       "restore_website-extract": "Website copy to a new folder",
       "ssl_autossl_run": "AutoSSL run",
       "files_compress": "Archive creation",
-      "files_extract": "Archive extraction"
+      "files_extract": "Archive extraction",
+      "restore_cpanel-import": "Archive import restore",
+      "ssl_issue": "Certificate request"
     },
     "phase": {
       "waiting": "Waiting for the running backup",
@@ -1194,7 +1196,16 @@
       "freezing": "Freezing the source",
       "syncing": "Syncing the latest changes",
       "cutting-over": "Switching over",
-      "extract": "Extracting the files"
+      "extract": "Extracting the files",
+      "check-archive": "Checking the archive",
+      "unpack": "Unpacking the archive",
+      "certificates": "Installing the archive certificates",
+      "dkim": "Mail signing keys",
+      "cleanup": "Moving the cleared items to the trash",
+      "names": "Checking the names point here",
+      "order": "Ordering and validating with the certificate authority",
+      "install": "Installing the certificate",
+      "reload": "Reloading the web server"
     },
     "step": {
       "pending": "not started",
@@ -1616,5 +1627,9 @@
   },
   "mailingLists": {
     "delivery": "Mailing list delivery"
+  },
+  "certificateRequest": {
+    "started": "Certificate requested",
+    "startedBody": "The certificate list shows it once the certificate authority has issued it and it is installed."
   }
 }
