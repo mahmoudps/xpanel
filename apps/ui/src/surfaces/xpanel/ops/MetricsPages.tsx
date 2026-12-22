@@ -155,8 +155,8 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       header: translate(locale, 'xpanelOps.metrics.request'),
       cell: row => (
         <span className="inline-flex items-center gap-2 min-w-0">
-          <StatusBadge tone="neutral" label={row.method} />
-          <TechnicalCode className="truncate max-w-[320px]">{row.path}</TechnicalCode>
+          <StatusBadge tone="neutral" label={row.method} className="shrink-0" />
+          <TechnicalCode>{row.path}</TechnicalCode>
         </span>
       ),
       sortValue: row => row.path,
@@ -172,7 +172,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'ip',
       header: translate(locale, 'xpanelOps.metrics.clientIp'),
-      cell: row => <TechnicalCode>{row.ip}</TechnicalCode>,
+      cell: row => <TechnicalCode className="sm:whitespace-nowrap">{row.ip}</TechnicalCode>,
       sortValue: row => row.ip,
     },
     {
@@ -188,7 +188,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'ip',
       header: translate(locale, 'xpanelOps.metrics.ipAddress'),
-      cell: row => <TechnicalCode>{row.ip}</TechnicalCode>,
+      cell: row => <TechnicalCode className="sm:whitespace-nowrap">{row.ip}</TechnicalCode>,
       sortValue: row => row.ip,
       mobileRole: 'primary',
     },
@@ -552,8 +552,8 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
       header: translate(locale, 'xpanelOps.metrics.request'),
       cell: row => (
         <span className="inline-flex items-center gap-2">
-          <StatusBadge tone="neutral" label={row.method} />
-          <TechnicalCode className="truncate max-w-[340px]">{row.uri}</TechnicalCode>
+          <StatusBadge tone="neutral" label={row.method} className="shrink-0" />
+          <TechnicalCode>{row.uri}</TechnicalCode>
         </span>
       ),
       sortValue: row => row.uri,
@@ -569,7 +569,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'ip',
       header: 'IP',
-      cell: row => <TechnicalCode>{row.ip}</TechnicalCode>,
+      cell: row => <TechnicalCode className="sm:whitespace-nowrap">{row.ip}</TechnicalCode>,
       sortValue: row => row.ip,
     },
     {
@@ -585,7 +585,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'time',
       header: translate(locale, 'xpanelOps.metrics.time'),
-      cell: row => row.time ? <Bdi>{toAsciiDigits(row.time)}</Bdi> : <span>—</span>,
+      cell: row => row.time ? <Bdi className="sm:whitespace-nowrap">{toAsciiDigits(row.time)}</Bdi> : <span>—</span>,
       mobileRole: 'secondary',
     },
     {
@@ -601,7 +601,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'message',
       header: translate(locale, 'xpanelOps.metrics.message'),
-      cell: row => <TechnicalCode className="break-all">{row.message}</TechnicalCode>,
+      cell: row => <TechnicalCode>{row.message}</TechnicalCode>,
       mobileRole: 'primary',
     },
   ], [locale])
@@ -674,6 +674,9 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
           <Download className="size-3.5" aria-hidden="true" />
           <span>{translate(locale, 'xpanelOps.metrics.downloadGz')}</span>
         </a>
+      )}
+      {logView?.file.truncated && (
+        <p className="text-[13px] leading-(--ds-lh-13) text-text-2">{translate(locale, 'xpanelOps.metrics.onlyNewestLinesShown')}</p>
       )}
     </div>
   )
@@ -1002,7 +1005,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
     {
       id: 'url',
       header: translate(locale, 'xpanelOps.metrics.url'),
-      cell: row => <TechnicalCode className="break-all">{row.url}</TechnicalCode>,
+      cell: row => <TechnicalCode>{row.url}</TechnicalCode>,
       sortValue: row => row.url,
       mobileRole: 'primary',
     },
@@ -1195,10 +1198,10 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                           title={translate(locale, 'xpanelOps.metrics.noSitesAvailable')}
                         />
                       ) : (
-                        <div className="space-y-4">
+                        <div className="grid grid-cols-1 gap-4 @min-[64rem]/page:grid-cols-2">
                           {data.sites.map((item) => (
                             <div key={item.site} className="rounded-control border border-line p-4 space-y-3">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                                 <span className="font-semibold text-text">
                                   <Bdi>{item.site}</Bdi>
                                 </span>
@@ -1206,7 +1209,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                                   {translate(locale, 'xpanelOps.metrics.pending')}: {formatBytes(item.schemes.https.pendingBytes + item.schemes.http.pendingBytes, locale)}
                                 </span>
                               </div>
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                              <div className="flex flex-wrap gap-x-8 gap-y-2">
                                 {engines.offered.map((eng) => {
                                   const choosable = data.choice.choosable.includes(eng)
                                   const checked = (siteChoices[item.site] ?? []).includes(eng)

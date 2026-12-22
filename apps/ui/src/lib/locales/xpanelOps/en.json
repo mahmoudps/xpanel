@@ -179,6 +179,7 @@
     "download": "Download",
     "liveTail10s": "Live tail (10s)",
     "downloadGz": "Download .gz",
+    "onlyNewestLinesShown": "Only the newest lines are shown here.",
     "accessLog": "Access log",
     "noAccessLogLinesYet": "No access log lines yet",
     "requestsServedDomainAppearHere": "Requests served for this domain will appear here.",

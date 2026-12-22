@@ -138,7 +138,7 @@ export function PerlModules() {
             </div>
           }
         />
-        <CardBody className="space-y-4">
+        <CardBody className="grid grid-cols-1 items-start gap-x-6 gap-y-4 @min-[50rem]/page:grid-cols-2">
           <CodeBlock title={translate(locale, 'xpanelOps.perlModules.addScripts')} language="Perl" code={data.useLine} />
           <Form
             className="flex flex-wrap items-end gap-4"

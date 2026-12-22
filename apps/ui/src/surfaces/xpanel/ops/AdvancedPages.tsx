@@ -24,6 +24,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { CronBuilder, describeCronExpression } from '../../../components/CronBuilder.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -1121,7 +1122,7 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
           description={translate(locale, 'xpanelOps.advanced.addDomainBeforeConfiguringDirectory')}
         />
       ) : (
-        <div className="space-y-6">
+        <Columns peers>
           <Card>
             <CardHeader title={translate(locale, 'xpanelOps.common.targetDomain')} />
             <CardBody>
@@ -1181,7 +1182,7 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
               </CardBody>
             </Card>
           )}
-        </div>
+        </Columns>
       )}
     </OpsPageShell>
   )
@@ -1483,7 +1484,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
               <CardBody>
                 <div className="space-y-2">
                   {data.system.map(sys => (
-                    <div key={sys.handler} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <div key={sys.handler} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
                       <TechnicalCode>{sys.handler}</TechnicalCode>
                       <TechnicalCode>{sys.extensions.join(' ')}</TechnicalCode>
                     </div>
@@ -1939,7 +1940,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                 </div>
 
                 {selectedFn && selectedFn.params.length > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     {selectedFn.params.map(p => (
                       <Field key={p} label={p}>
                         {fieldProps => (
@@ -1982,7 +1983,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                 readOnly
                 rows={14}
                 aria-label={translate(locale, 'xpanelOps.advanced.apiResponsePayload')}
-                className="ds-input min-h-[260px] py-2 font-mono text-[13px]"
+                className="ds-input font-mono text-[13px]"
                 value={callResult.json !== undefined ? JSON.stringify(callResult.json, null, 2) : callResult.raw}
               />
             </CardBody>
@@ -2001,7 +2002,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                 readOnly
                 rows={12}
                 aria-label={translate(locale, 'xpanelOps.advanced.apiResponsePayload')}
-                className="ds-input min-h-[220px] py-2 font-mono text-[13px]"
+                className="ds-input font-mono text-[13px]"
                 value={fallbackResult}
               />
             </CardBody>

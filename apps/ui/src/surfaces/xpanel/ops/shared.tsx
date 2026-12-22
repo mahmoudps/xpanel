@@ -183,7 +183,7 @@ export function FormattedTime({
 }) {
   if (!value) return <span>—</span>
   return (
-    <span data-ds-ts="true">
+    <span data-ds-ts="true" className="sm:whitespace-nowrap">
       <Bdi>{formatDateTime(value, locale)}</Bdi>
     </span>
   )

@@ -517,7 +517,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
               description: translate(locale, 'xpanelOps.security.chooseDomainIssueRenewAcme'),
               validate: () => Boolean(selectedDomain),
               content: (
-                <div className="ds-form">
+                <div className="grid grid-cols-1 items-end gap-4 @min-[50rem]/page:grid-cols-2">
                   <Field label={translate(locale, 'xpanelOps.common.targetDomain')} required>
                     {({ id }) => (
                       <Select
@@ -730,8 +730,8 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
       header: translate(locale, 'xpanelOps.security.client'),
       cell: r => (
         <div className="space-y-0.5">
-          <div className="flex items-center gap-2 font-medium text-text">
-            <span>{r.userAgent ? r.userAgent.slice(0, 64) : translate(locale, 'xpanelOps.security.browserSession')}</span>
+          <div className="font-medium text-text">
+            {r.userAgent || translate(locale, 'xpanelOps.security.browserSession')}{' '}
             {r.current && <StatusBadge tone="ok" label={translate(locale, 'xpanelOps.security.current')} />}
           </div>
           <div className="text-[12px] text-muted"><TechnicalCode>{r.ip ?? '—'}</TechnicalCode></div>
@@ -856,7 +856,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                     <CardHeader title={t('auth.changePasswordTitle')} />
                     <CardBody>
                       <Form
-                        className="ds-form max-w-md"
+                        className="ds-form"
                         onSubmit={async (e: FormEvent) => {
                           e.preventDefault()
                           setPwBusy(true)
@@ -871,31 +871,33 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                           }
                         }}
                       >
-                        <Field label={t('auth.currentPasswordLabel')} required>
-                          {({ id }) => (
-                            <Input id={id} type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} allowPasswordToggle required />
-                          )}
-                        </Field>
-                        <Field label={t('auth.newPasswordLabel')} required problem={newPassword.length < PASSWORD_MIN ? t('auth.passwordMinLength') : null}>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              type="password"
-                              value={newPassword}
-                              onChange={(e) => setNewPassword(e.target.value)}
-                              onGenerate={generated => {
-                                setNewPassword(generated)
-                                setConfirmPassword(generated)
-                              }}
-                              required
-                            />
-                          )}
-                        </Field>
-                        <Field label={t('auth.confirmPasswordLabel')} required problem={newPassword === confirmPassword ? null : t('auth.passwordMismatch')}>
-                          {({ id }) => (
-                            <Input id={id} type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} allowPasswordToggle required />
-                          )}
-                        </Field>
+                        <div className="grid grid-cols-1 gap-4 @min-[50rem]/page:grid-cols-3">
+                          <Field label={t('auth.currentPasswordLabel')} required>
+                            {({ id }) => (
+                              <Input id={id} type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} allowPasswordToggle required />
+                            )}
+                          </Field>
+                          <Field label={t('auth.newPasswordLabel')} required problem={newPassword.length < PASSWORD_MIN ? t('auth.passwordMinLength') : null}>
+                            {({ id }) => (
+                              <Input
+                                id={id}
+                                type="password"
+                                value={newPassword}
+                                onChange={(e) => setNewPassword(e.target.value)}
+                                onGenerate={generated => {
+                                  setNewPassword(generated)
+                                  setConfirmPassword(generated)
+                                }}
+                                required
+                              />
+                            )}
+                          </Field>
+                          <Field label={t('auth.confirmPasswordLabel')} required problem={newPassword === confirmPassword ? null : t('auth.passwordMismatch')}>
+                            {({ id }) => (
+                              <Input id={id} type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} allowPasswordToggle required />
+                            )}
+                          </Field>
+                        </div>
                         <div>
                           <Button type="submit" variant="primary" loading={pwBusy} disabled={!summary.authPersonal.canChangePassword}>
                             {t('auth.updatePasswordButton')}
@@ -1294,7 +1296,7 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
           />
           <CardBody>
             <Form
-              className="ds-form max-w-xl"
+              className="ds-form"
               onSubmit={async (e: FormEvent) => {
                 e.preventDefault()
                 if (!view || saving) return
@@ -1323,54 +1325,58 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
               }}
             >
               <LiveFormNotice form={policyForm} />
-              <Switch
-                checked={enabled}
-                onCheckedChange={setEnabled}
-                disabled={!view.capabilities.canSave}
-                label={translate(locale, 'xpanelOps.security.enableHotlinkProtection')}
-              />
-              <Field label={translate(locale, 'xpanelOps.security.allowedReferrerDomainsOnePer')} required={enabled}>
-                {({ id }) => (
-                  <textarea
-                    id={id}
-                    dir="ltr"
-                    rows={4}
-                    value={hostsText}
-                    onChange={(e) => setHostsText(e.target.value)}
-                    disabled={!view.capabilities.canSave}
-                    className="ds-input font-mono text-[13px]"
-                  />
-                )}
-              </Field>
-              <Field label={translate(locale, 'xpanelOps.security.protectedExtensionsCommaseparated')} required={enabled}>
-                {({ id }) => (
-                  <Input
-                    id={id}
-                    value={extensionsText}
-                    onChange={(e) => setExtensionsText(e.target.value)}
-                    disabled={!view.capabilities.canSave}
-                    technicalLtr
-                  />
-                )}
-              </Field>
-              <Switch
-                checked={allowEmpty}
-                onCheckedChange={setAllowEmpty}
-                disabled={!view.capabilities.canSave}
-                label={translate(locale, 'xpanelOps.security.allowDirectRequestsEmptyReferer')}
-              />
-              <Field label={translate(locale, 'xpanelOps.security.redirectBlockedRequestsUrlOptional')}>
-                {({ id }) => (
-                  <Input
-                    id={id}
-                    value={redirectUrl}
-                    onChange={(e) => setRedirectUrl(e.target.value)}
-                    disabled={!view.capabilities.canSave}
-                    placeholder="https://example.com/blocked.html"
-                    technicalLtr
-                  />
-                )}
-              </Field>
+              <div className="grid grid-cols-1 gap-4 @min-[50rem]/page:grid-cols-2">
+                <Switch
+                  checked={enabled}
+                  onCheckedChange={setEnabled}
+                  disabled={!view.capabilities.canSave}
+                  label={translate(locale, 'xpanelOps.security.enableHotlinkProtection')}
+                />
+                <Switch
+                  checked={allowEmpty}
+                  onCheckedChange={setAllowEmpty}
+                  disabled={!view.capabilities.canSave}
+                  label={translate(locale, 'xpanelOps.security.allowDirectRequestsEmptyReferer')}
+                />
+                <Field label={translate(locale, 'xpanelOps.security.allowedReferrerDomainsOnePer')} required={enabled}>
+                  {({ id }) => (
+                    <textarea
+                      id={id}
+                      dir="ltr"
+                      rows={5}
+                      value={hostsText}
+                      onChange={(e) => setHostsText(e.target.value)}
+                      disabled={!view.capabilities.canSave}
+                      className="ds-input font-mono text-[13px]"
+                    />
+                  )}
+                </Field>
+                <div className="ds-form">
+                  <Field label={translate(locale, 'xpanelOps.security.protectedExtensionsCommaseparated')} required={enabled}>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        value={extensionsText}
+                        onChange={(e) => setExtensionsText(e.target.value)}
+                        disabled={!view.capabilities.canSave}
+                        technicalLtr
+                      />
+                    )}
+                  </Field>
+                  <Field label={translate(locale, 'xpanelOps.security.redirectBlockedRequestsUrlOptional')}>
+                    {({ id }) => (
+                      <Input
+                        id={id}
+                        value={redirectUrl}
+                        onChange={(e) => setRedirectUrl(e.target.value)}
+                        disabled={!view.capabilities.canSave}
+                        placeholder="https://example.com/blocked.html"
+                        technicalLtr
+                      />
+                    )}
+                  </Field>
+                </div>
+              </div>
               <div>
                 <Button type="submit" variant="primary" loading={saving} disabled={!view.capabilities.canSave}>
                   {t('common.save')}

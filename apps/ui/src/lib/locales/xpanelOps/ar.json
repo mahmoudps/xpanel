@@ -179,6 +179,7 @@
     "download": "تنزيل",
     "liveTail10s": "تحديث تلقائي (10ث)",
     "downloadGz": "تنزيل .gz",
+    "onlyNewestLinesShown": "تظهر هنا أحدث الأسطر فقط.",
     "accessLog": "سجل الوصول",
     "noAccessLogLinesYet": "لا توجد سطور في سجل الوصول بعد",
     "requestsServedDomainAppearHere": "ستظهر الطلبات المخدومة لهذا النطاق هنا.",

@@ -611,7 +611,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                       title: translate(locale, 'xpanelOps.software.chooseApplicationTarget'),
                       validate: () => Boolean(appId && version && domainId),
                       content: (
-                        <div className="ds-form">
+                        <div className="grid grid-cols-1 gap-4 @min-[50rem]/page:grid-cols-2">
                           <Field label={translate(locale, 'xpanelOps.software.application')} required>
                             {({ id }) => (
                               <Select
@@ -774,7 +774,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
 
   const stats = useMemo<StatItem[]>(() => {
     const running = data?.apps.filter(a => a.state === 'running').length ?? 0
-    const avail = (data?.host.runtimes ?? []).filter(r => r.available).map(r => r.kind).join(', ')
+    const runtimes = (data?.host.runtimes ?? []).filter(r => r.available)
     return [
       {
         id: 'apps',
@@ -790,7 +790,9 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
       {
         id: 'runtimes',
         label: translate(locale, 'xpanelOps.software.availableRuntimes'),
-        value: avail || '—',
+        value: runtimes.length > 0
+          ? <span className="flex flex-wrap gap-2">{runtimes.map(r => <StatusBadge key={r.kind} tone="info" label={r.kind} />)}</span>
+          : '—',
       },
       {
         id: 'memory',
@@ -1863,7 +1865,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                 />
               ) : (
                 <Form
-                  className="ds-form max-w-lg"
+                  className="ds-form"
                   onSubmit={async (e: FormEvent) => {
                     e.preventDefault()
                     if (!runtimeRev || !compressionAvailable || saving) return
@@ -1889,37 +1891,39 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                   }}
                 >
                   <LiveFormNotice form={compressionForm} />
-                  <Field label={translate(locale, 'xpanelOps.software.compressionMode')}>
-                    {({ id }) => (
-                      <Select
-                        id={id}
-                        value={compMode}
-                        onValueChange={(v) => setCompMode(v as typeof compMode)}
-                        options={[
-                          { value: 'default', label: translate(locale, 'xpanelOps.software.serverDefault') },
-                          { value: 'all', label: translate(locale, 'xpanelOps.software.compressAllEligibleContent') },
-                          { value: 'types', label: translate(locale, 'xpanelOps.software.specificMimeTypes') },
-                          { value: 'disabled', label: translate(locale, 'xpanelOps.software.disabled') },
-                        ]}
-                      />
-                    )}
-                  </Field>
-                  {compMode === 'types' && (
-                    <Field label={translate(locale, 'xpanelOps.software.mimeTypesCommaseparated')}>
-                      {({ id }) => (
-                        <Input id={id} value={compTypes} onChange={(e) => setCompTypes(e.target.value)} technicalLtr />
-                      )}
-                    </Field>
-                  )}
                   {runtimeRev && !compressionAvailable && (
                     <p role="note" className="text-sm text-muted">
                       {translate(locale, 'xpanelOps.software.serverDoesNotApplyPersite')}
                     </p>
                   )}
-                  <div>
-                    <Button type="submit" variant="primary" loading={saving} disabled={!runtimeRev || !compressionAvailable}>
-                      {t('common.save')}
-                    </Button>
+                  <div className="grid grid-cols-1 items-end gap-4 @min-[50rem]/page:grid-cols-4">
+                    <Field label={translate(locale, 'xpanelOps.software.compressionMode')}>
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={compMode}
+                          onValueChange={(v) => setCompMode(v as typeof compMode)}
+                          options={[
+                            { value: 'default', label: translate(locale, 'xpanelOps.software.serverDefault') },
+                            { value: 'all', label: translate(locale, 'xpanelOps.software.compressAllEligibleContent') },
+                            { value: 'types', label: translate(locale, 'xpanelOps.software.specificMimeTypes') },
+                            { value: 'disabled', label: translate(locale, 'xpanelOps.software.disabled') },
+                          ]}
+                        />
+                      )}
+                    </Field>
+                    {compMode === 'types' && (
+                      <Field label={translate(locale, 'xpanelOps.software.mimeTypesCommaseparated')} className="@min-[50rem]/page:col-span-2">
+                        {({ id }) => (
+                          <Input id={id} value={compTypes} onChange={(e) => setCompTypes(e.target.value)} technicalLtr />
+                        )}
+                      </Field>
+                    )}
+                    <div>
+                      <Button type="submit" variant="primary" loading={saving} disabled={!runtimeRev || !compressionAvailable}>
+                        {t('common.save')}
+                      </Button>
+                    </div>
                   </div>
                 </Form>
               )}
@@ -2074,7 +2078,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
 
       <Card>
         <CardHeader title={translate(locale, 'xpanelOps.software.includePathPearSearch')} />
-        <CardBody className="space-y-4">
+        <CardBody className="grid grid-cols-1 items-end gap-x-6 gap-y-4 @min-[50rem]/page:grid-cols-2">
           <div className="rounded-control bg-code text-code-text p-3 font-mono text-[12px] overflow-x-auto">
             <Bdi>{data.includeSnippet}</Bdi>
           </div>
