@@ -25,8 +25,11 @@ function textOf(node: ReactNode): string {
   return isValidElement<{ readonly children?: ReactNode }>(node) ? textOf(node.props.children) : ''
 }
 
-/** A name, a state or a date, not a quantity: letters before any figure, or a calendar date. */
-const isWords = (value: ReactNode) => /^\P{N}*(?:\p{L}|\d{4}-\d{2}-\d{2})/u.test(textOf(value))
+/** A name, a state or a date, not a quantity. A short version such as "PHP 8.4" reads as a figure. */
+function isWords(value: ReactNode): boolean {
+  const text = textOf(value)
+  return /^\P{N}*\d{4}-\d{2}-\d{2}/u.test(text) || (/^\P{N}*\p{L}/u.test(text) && !/^(?=.*\p{N}).{1,10}$/u.test(text))
+}
 const NUMBER_SIZE = '@min-[9rem]:text-[26px] @min-[9rem]:leading-(--ds-lh-26) @min-[13rem]:text-[32px] @min-[13rem]:leading-(--ds-lh-32)'
 
 /** The columns of a wide strip: up to five cards share one row, and more never leave one card alone in a row. */
