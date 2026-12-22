@@ -30,13 +30,13 @@ import {
   ServiceStateBadge,
   Tech,
   TimestampCell,
-  bi,
-  biTpl,
   parseApiFailure,
   useWhmPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface HostContainerRow {
   readonly id: string
@@ -343,8 +343,8 @@ export function ContainersPage(props: WorkspacePageProps) {
     if (!row.revision) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Missing engine revision', 'مراجعة المحرك غير متوفرة'),
-        description: bi(locale, 'Refresh the page before running container actions.', 'حدث الصفحة قبل تنفيذ إجراءات الحاوية.'),
+        title: translate(locale, 'xwhmSoftware.container.missingEngineRevision'),
+        description: translate(locale, 'xwhmSoftware.container.refreshPageBeforeRunningContainer'),
       })
       return
     }
@@ -357,7 +357,7 @@ export function ContainersPage(props: WorkspacePageProps) {
     if (res.job?.id) {
       setReceipt({
         id: res.job.id,
-        message: biTpl(locale, 'Container {action} submitted for {name}.', 'تم إرسال أمر {action} للحاوية {name}.', {
+        message: translate(locale, 'xwhmSoftware.container.containerActionSubmittedName', {
           action,
           name: row.name,
         }),
@@ -365,7 +365,7 @@ export function ContainersPage(props: WorkspacePageProps) {
     }
     pushToast({
       tone: 'ok',
-      title: bi(locale, 'Container action queued', 'تمت جدولة إجراء الحاوية'),
+      title: translate(locale, 'xwhmSoftware.container.containerActionQueued'),
     })
     await loadAll()
   }
@@ -376,7 +376,7 @@ export function ContainersPage(props: WorkspacePageProps) {
       await runHostAction(row, 'start')
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Operation refused', 'تم رفض العملية'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.operationRefused'), description: parsed.message })
     } finally {
       setStartingHost(null)
     }
@@ -398,7 +398,7 @@ export function ContainersPage(props: WorkspacePageProps) {
       await scope.reload()
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Operation refused', 'تم رفض العملية'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.operationRefused'), description: parsed.message })
     }
   }
 
@@ -406,7 +406,7 @@ export function ContainersPage(props: WorkspacePageProps) {
     if (!pendingStackOp) return
     await runAccountOp(
       { op: pendingStackOp.op, name: pendingStackOp.name },
-      biTpl(locale, 'Stack {name}: {op}', 'المكدس {name}: {op}', {
+      translate(locale, 'xwhmSoftware.container.stackNameOp', {
         name: pendingStackOp.name,
         op: pendingStackOp.op,
       }),
@@ -456,7 +456,7 @@ export function ContainersPage(props: WorkspacePageProps) {
           notes: stackNotes.trim(),
           template: stackTemplate === '__custom__' ? null : stackTemplate,
         },
-        biTpl(locale, 'Stack {name} saved.', 'تم حفظ المكدس {name}.', { name: stackName.trim() }),
+        translate(locale, 'xwhmSoftware.container.stackNameSaved', { name: stackName.trim() }),
         dialogRevision,
       )
       setStackEditorOpen(false)
@@ -491,7 +491,7 @@ export function ContainersPage(props: WorkspacePageProps) {
           memoryMb: null,
           cpuPercent: null,
         },
-        biTpl(locale, 'Application {name} installed.', 'تم تثبيت التطبيق {name}.', { name: installReleaseName.trim() }),
+        translate(locale, 'xwhmSoftware.container.applicationNameInstalled', { name: installReleaseName.trim() }),
         dialogRevision,
       )
       setInstallAppOpen(false)
@@ -510,7 +510,7 @@ export function ContainersPage(props: WorkspacePageProps) {
       setDetailTarget(detail)
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Unable to read container', 'تعذر قراءة الحاوية'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.unableReadContainer'), description: parsed.message })
     } finally {
       setDetailLoading(false)
     }
@@ -525,14 +525,14 @@ export function ContainersPage(props: WorkspacePageProps) {
       setStackLogsTarget(logs)
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Unable to load stack logs', 'تعذر تحميل سجلات المكدس'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.unableLoadStackLogs'), description: parsed.message })
     }
   }
 
   const hostColumns: readonly DataTableColumn<HostFlatRow>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Container', 'الحاوية'),
+      header: translate(locale, 'xwhmSoftware.container.container'),
       mobileRole: 'primary',
       sortValue: r => r.name,
       cell: r => (
@@ -544,20 +544,20 @@ export function ContainersPage(props: WorkspacePageProps) {
     },
     {
       id: 'engine',
-      header: bi(locale, 'Engine', 'المحرك'),
+      header: translate(locale, 'xwhmSoftware.common.engine'),
       mobileRole: 'secondary',
       sortValue: r => r.engine,
       cell: r => <StatusBadge tone="info" label={r.engine} />,
     },
     {
       id: 'image',
-      header: bi(locale, 'Image', 'الصورة'),
+      header: translate(locale, 'xwhmSoftware.container.image'),
       sortValue: r => r.image,
       cell: r => <Tech>{r.image}</Tech>,
     },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmSoftware.common.state'),
       mobileRole: 'metric',
       sortValue: r => r.state,
       cell: r => (
@@ -569,12 +569,12 @@ export function ContainersPage(props: WorkspacePageProps) {
     },
     {
       id: 'ports',
-      header: bi(locale, 'Ports', 'المنافذ'),
+      header: translate(locale, 'xwhmSoftware.container.ports'),
       cell: r => (r.ports.length > 0 ? <Tech>{r.ports.join(', ')}</Tech> : <span className="text-muted">—</span>),
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'إجراءات'),
+      header: translate(locale, 'common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => (
@@ -588,7 +588,7 @@ export function ContainersPage(props: WorkspacePageProps) {
               onClick={() => void startHostContainer(r)}
               leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
             >
-              {bi(locale, 'Start', 'تشغيل')}
+              {translate(locale, 'xwhmSoftware.common.start')}
             </Button>
           )}
           {r.state === 'running' && (
@@ -600,7 +600,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                 onClick={() => setPendingHostOp({ row: r, action: 'restart' })}
                 leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
               >
-                {bi(locale, 'Restart', 'إعادة تشغيل')}
+                {translate(locale, 'xwhmSoftware.common.restart')}
               </Button>
               <Button
                 size="sm"
@@ -609,7 +609,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                 onClick={() => setPendingHostOp({ row: r, action: 'stop' })}
                 leadingIcon={<Square className="size-3.5" aria-hidden="true" />}
               >
-                {bi(locale, 'Stop', 'إيقاف')}
+                {translate(locale, 'xwhmSoftware.common.stop')}
               </Button>
             </>
           )}
@@ -621,7 +621,7 @@ export function ContainersPage(props: WorkspacePageProps) {
   const stackColumns: readonly DataTableColumn<CtrStackRow>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Stack', 'المكدس'),
+      header: translate(locale, 'xwhmSoftware.container.stack'),
       mobileRole: 'primary',
       sortValue: s => s.name,
       cell: s => (
@@ -633,7 +633,7 @@ export function ContainersPage(props: WorkspacePageProps) {
     },
     {
       id: 'services',
-      header: bi(locale, 'Services', 'الخدمات'),
+      header: translate(locale, 'xwhmSoftware.container.services'),
       mobileRole: 'secondary',
       cell: s => (
         <div className="flex flex-wrap gap-1.5">
@@ -648,21 +648,21 @@ export function ContainersPage(props: WorkspacePageProps) {
     },
     {
       id: 'updated',
-      header: bi(locale, 'Updated', 'آخر تحديث'),
+      header: translate(locale, 'xwhmSoftware.container.updated'),
       cell: s => <TimestampCell value={s.updatedAt} locale={locale} />,
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'إجراءات'),
+      header: translate(locale, 'common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: s => (
         <div className="flex flex-wrap justify-end gap-1">
           <Button size="sm" variant="ghost" onClick={() => openStackLogs(s.name)}>
-            {bi(locale, 'Logs', 'السجلات')}
+            {translate(locale, 'xwhmSoftware.common.logs')}
           </Button>
           <Button size="sm" variant="ghost" disabled={!scopeData?.actions.write} onClick={() => openEditStack(s)}>
-            {bi(locale, 'Edit', 'تعديل')}
+            {translate(locale, 'common.edit')}
           </Button>
           <Button
             size="sm"
@@ -670,7 +670,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             disabled={!scopeData?.actions.write}
             onClick={() => setPendingStackOp({ name: s.name, op: 'stack.restart' })}
           >
-            {bi(locale, 'Restart', 'إعادة تشغيل')}
+            {translate(locale, 'xwhmSoftware.common.restart')}
           </Button>
           <Button
             size="sm"
@@ -678,7 +678,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             disabled={!scopeData?.actions.jobs}
             onClick={() => setPendingStackOp({ name: s.name, op: 'stack.update' })}
           >
-            {bi(locale, 'Update', 'تحديث')}
+            {translate(locale, 'xwhmSoftware.container.update')}
           </Button>
           <Button
             size="sm"
@@ -686,7 +686,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             disabled={!scopeData?.actions.write}
             onClick={() => setPendingStackOp({ name: s.name, op: 'stack.remove' })}
           >
-            {bi(locale, 'Remove', 'إزالة')}
+            {translate(locale, 'xwhmSoftware.common.remove')}
           </Button>
         </div>
       ),
@@ -696,7 +696,7 @@ export function ContainersPage(props: WorkspacePageProps) {
   const statColumns: readonly DataTableColumn<CtrStatRow>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Container', 'الحاوية'),
+      header: translate(locale, 'xwhmSoftware.container.container'),
       mobileRole: 'primary',
       sortValue: r => r.name,
       cell: r => (
@@ -711,26 +711,26 @@ export function ContainersPage(props: WorkspacePageProps) {
     },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmSoftware.common.state'),
       cell: r => <ServiceStateBadge state={r.state} locale={locale} />,
     },
     {
       id: 'cpu',
-      header: bi(locale, 'CPU', 'المعالج'),
+      header: translate(locale, 'xwhmSoftware.container.cpu'),
       align: 'end',
       numeric: true,
       cell: r => <Tech>{r.cpu}</Tech>,
     },
     {
       id: 'memory',
-      header: bi(locale, 'Memory', 'الذاكرة'),
+      header: translate(locale, 'xwhmSoftware.container.memory'),
       align: 'end',
       numeric: true,
       cell: r => <Tech>{r.memory}</Tech>,
     },
     {
       id: 'network',
-      header: bi(locale, 'Network I/O', 'حركة الشبكة'),
+      header: translate(locale, 'xwhmSoftware.container.networkIO'),
       align: 'end',
       numeric: true,
       cell: r => <Tech>{r.network}</Tech>,
@@ -751,7 +751,7 @@ export function ContainersPage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onClick: () => void loadAll(),
         }}
@@ -769,7 +769,7 @@ export function ContainersPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'host',
-              label: bi(locale, 'Host Containers', 'حاويات الخادم'),
+              label: translate(locale, 'xwhmSoftware.container.hostContainers'),
               content: (
                 <div className="space-y-6">
                   <DataTable
@@ -777,42 +777,38 @@ export function ContainersPage(props: WorkspacePageProps) {
                     columns={hostColumns}
                     getRowId={r => `${r.engine}:${r.id}`}
                     getRowLabel={r => r.name}
-                    searchPlaceholder={bi(locale, 'Filter containers or images…', 'تصفية الحاويات أو الصور…')}
+                    searchPlaceholder={translate(locale, 'xwhmSoftware.container.filterContainersImages')}
                     searchMatcher={(r, q) =>
                       r.name.toLowerCase().includes(q) ||
                       r.image.toLowerCase().includes(q) ||
                       r.engine.toLowerCase().includes(q)
                     }
-                    emptyTitle={bi(locale, 'No host containers found', 'لا توجد حاويات على الخادم')}
-                    emptyDescription={bi(
-                      locale,
-                      'Host Podman and Docker engines reported zero containers.',
-                      'لم تبلغ محركات Podman وDocker على الخادم عن أي حاويات.',
-                    )}
+                    emptyTitle={translate(locale, 'xwhmSoftware.container.noHostContainersFound')}
+                    emptyDescription={translate(locale, 'xwhmSoftware.container.hostPodmanDockerEnginesReported')}
                   />
                   {hostData && (
                     <StatStrip
                       items={[
                         {
                           id: 'engines',
-                          label: bi(locale, 'Engines detected', 'المحركات المكتشفة'),
+                          label: translate(locale, 'xwhmSoftware.container.enginesDetected'),
                           value: formatNumber(hostData.engines.filter(e => e.state === 'read').length, locale),
                           helper: hostData.engines.map(e => `${e.engine}: ${e.version ?? stateLabel(locale, e.state)}`).join(' · '),
                         },
                         {
                           id: 'total',
-                          label: bi(locale, 'Containers', 'الحاويات'),
+                          label: translate(locale, 'xwhmSoftware.container.containers'),
                           value: formatNumber(hostRows.length, locale),
                         },
                         {
                           id: 'running',
-                          label: bi(locale, 'Running', 'قيد التشغيل'),
+                          label: translate(locale, 'xwhmSoftware.container.running'),
                           value: formatNumber(totalHostRunning, locale),
-                          badge: { tone: totalHostRunning > 0 ? 'ok' : 'neutral', label: bi(locale, 'Active', 'نشط') },
+                          badge: { tone: totalHostRunning > 0 ? 'ok' : 'neutral', label: translate(locale, 'common.active') },
                         },
                         {
                           id: 'observed',
-                          label: bi(locale, 'Last observed', 'آخر رصد'),
+                          label: translate(locale, 'xwhmSoftware.container.lastObserved'),
                           value: <TimestampCell value={hostData.observedAt} locale={locale} />,
                         },
                       ]}
@@ -823,7 +819,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             },
             {
               value: 'accounts',
-              label: bi(locale, 'Account Stacks & Workspaces', 'مكدسات ومساحات الحسابات'),
+              label: translate(locale, 'xwhmSoftware.container.accountStacksWorkspaces'),
               content: (
                 <div className="space-y-6">
                   {scopeLoading ? (
@@ -832,11 +828,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                     <>
                       {scopeData && !scopeData.actions.write && (
                         <p role="note" className="text-sm text-muted">
-                          {bi(
-                            locale,
-                            'This server reads containers but cannot change them. Start, stop and edit them on the server itself.',
-                            'يقرأ هذا الخادم الحاويات ولا يستطيع تغييرها. شغّلها وأوقفها وعدّلها على الخادم نفسه.',
-                          )}
+                          {translate(locale, 'xwhmSoftware.container.serverReadsContainersButCannot')}
                         </p>
                       )}
                       <DataTable
@@ -844,16 +836,16 @@ export function ContainersPage(props: WorkspacePageProps) {
                         columns={stackColumns}
                         getRowId={s => s.name}
                         getRowLabel={s => s.name}
-                        searchPlaceholder={bi(locale, 'Filter stacks…', 'تصفية المكدسات…')}
+                        searchPlaceholder={translate(locale, 'xwhmSoftware.container.filterStacks')}
                         searchMatcher={(s, q) => s.name.toLowerCase().includes(q) || (s.app ?? '').toLowerCase().includes(q)}
                         toolbarExtra={
                           <>
                             <div className="w-56">
                               <Select
-                                ariaLabel={bi(locale, 'Account', 'الحساب')}
+                                ariaLabel={translate(locale, 'xwhmSoftware.common.account')}
                                 value={selectedAccount}
                                 onValueChange={setSelectedAccount}
-                                placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
+                                placeholder={translate(locale, 'xwhmSoftware.common.selectAccount')}
                                 options={(accountsData?.accounts ?? []).map(acc => ({
                                   value: acc.username,
                                   label: `${acc.username} (${formatNumber(acc.stacks, locale)} / ${formatNumber(acc.running, locale)})`,
@@ -862,7 +854,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                             </div>
                             {accountsData?.version && (
                               <span className="text-[12px] leading-[18px] text-muted">
-                                {biTpl(locale, 'Runtime version: {ver}', 'إصدار بيئة التشغيل: {ver}', { ver: accountsData.version })}
+                                {translate(locale, 'xwhmSoftware.container.runtimeVersionVer', { ver: accountsData.version })}
                               </span>
                             )}
                             {policyData && policyData.apps.length > 0 && (
@@ -873,7 +865,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                                 onClick={openInstallApp}
                                 leadingIcon={<Box className="size-4" aria-hidden="true" />}
                               >
-                                {bi(locale, 'Install Catalog App', 'تثبيت تطبيق من الدليل')}
+                                {translate(locale, 'xwhmSoftware.container.installCatalogApp')}
                               </Button>
                             )}
                             <Button
@@ -883,11 +875,11 @@ export function ContainersPage(props: WorkspacePageProps) {
                               onClick={() => openEditStack()}
                               leadingIcon={<Plus className="size-4" aria-hidden="true" />}
                             >
-                              {bi(locale, 'New Stack', 'مكدس جديد')}
+                              {translate(locale, 'xwhmSoftware.container.newStack')}
                             </Button>
                           </>
                         }
-                        emptyTitle={bi(locale, 'No Compose stacks in this account', 'لا توجد مكدسات Compose في هذا الحساب')}
+                        emptyTitle={translate(locale, 'xwhmSoftware.container.noComposeStacksAccount')}
                       />
 
                       {scopeData && (
@@ -896,9 +888,9 @@ export function ContainersPage(props: WorkspacePageProps) {
                           columns={statColumns}
                           getRowId={r => r.id}
                           getRowLabel={r => r.name}
-                          searchPlaceholder={bi(locale, 'Filter running stats…', 'تصفية إحصاءات التشغيل…')}
+                          searchPlaceholder={translate(locale, 'xwhmSoftware.container.filterRunningStats')}
                           searchMatcher={(r, q) => r.name.toLowerCase().includes(q)}
-                          emptyTitle={bi(locale, 'No active rootless containers', 'لا توجد حاويات معزولة نشطة')}
+                          emptyTitle={translate(locale, 'xwhmSoftware.container.noActiveRootlessContainers')}
                         />
                       )}
                     </>
@@ -917,15 +909,15 @@ export function ContainersPage(props: WorkspacePageProps) {
         }}
         title={
           pendingHostOp?.action === 'stop'
-            ? bi(locale, 'Stop this container?', 'إيقاف هذه الحاوية؟')
-            : bi(locale, 'Restart this container?', 'إعادة تشغيل هذه الحاوية؟')
+            ? translate(locale, 'xwhmSoftware.container.stopContainer')
+            : translate(locale, 'xwhmSoftware.container.restartContainer')
         }
         description={
           pendingHostOp?.action === 'stop'
-            ? bi(locale, 'What it serves goes offline until you start it again.', 'يتوقف ما تقدمه حتى تشغّلها من جديد.')
-            : bi(locale, 'What it serves is offline for a moment while it restarts.', 'يتوقف ما تقدمه للحظات أثناء إعادة التشغيل.')
+            ? translate(locale, 'xwhmSoftware.container.whatServesGoesOfflineUntil')
+            : translate(locale, 'xwhmSoftware.container.whatServesOfflineMomentWhile')
         }
-        confirmLabel={pendingHostOp?.action === 'stop' ? bi(locale, 'Stop', 'إيقاف') : bi(locale, 'Restart', 'إعادة تشغيل')}
+        confirmLabel={pendingHostOp?.action === 'stop' ? translate(locale, 'xwhmSoftware.common.stop') : translate(locale, 'xwhmSoftware.common.restart')}
         targetLabel={pendingHostOp?.row.name}
         destructive={pendingHostOp?.action === 'stop'}
         onConfirm={async () => {
@@ -940,24 +932,24 @@ export function ContainersPage(props: WorkspacePageProps) {
         }}
         title={
           pendingStackOp?.op === 'stack.remove'
-            ? bi(locale, 'Remove this stack?', 'إزالة هذا المكدس؟')
+            ? translate(locale, 'xwhmSoftware.container.removeStack')
             : pendingStackOp?.op === 'stack.update'
-              ? bi(locale, 'Update this stack?', 'تحديث هذا المكدس؟')
-              : bi(locale, 'Restart this stack?', 'إعادة تشغيل هذا المكدس؟')
+              ? translate(locale, 'xwhmSoftware.container.updateStack')
+              : translate(locale, 'xwhmSoftware.container.restartStack')
         }
         description={
           pendingStackOp?.op === 'stack.remove'
-            ? bi(locale, 'Its containers stop and its definition is deleted. This cannot be undone.', 'تتوقف حاوياته ويُحذف تعريفه. لا يمكن التراجع.')
+            ? translate(locale, 'xwhmSoftware.container.containersStopDefinitionDeletedCannot')
             : pendingStackOp?.op === 'stack.update'
-              ? bi(locale, 'The newest images are downloaded and the stack restarts, so what it serves is offline for a moment. This cannot be undone.', 'تُنزَّل أحدث الصور ويُعاد تشغيل المكدس، فيتوقف ما يقدمه للحظات. لا يمكن التراجع.')
-              : bi(locale, 'What it serves is offline for a moment while it restarts.', 'يتوقف ما يقدمه للحظات أثناء إعادة التشغيل.')
+              ? translate(locale, 'xwhmSoftware.container.newestImagesDownloadedStackRestarts')
+              : translate(locale, 'xwhmSoftware.container.whatServesOfflineMomentWhileRestarts')
         }
         confirmLabel={
           pendingStackOp?.op === 'stack.remove'
-            ? bi(locale, 'Remove', 'إزالة')
+            ? translate(locale, 'xwhmSoftware.common.remove')
             : pendingStackOp?.op === 'stack.update'
-              ? bi(locale, 'Update', 'تحديث')
-              : bi(locale, 'Restart', 'إعادة تشغيل')
+              ? translate(locale, 'xwhmSoftware.container.update')
+              : translate(locale, 'xwhmSoftware.common.restart')
         }
         targetLabel={pendingStackOp?.name}
         destructive={pendingStackOp?.op === 'stack.remove'}
@@ -967,16 +959,12 @@ export function ContainersPage(props: WorkspacePageProps) {
       <Dialog
         open={stackEditorOpen}
         onOpenChange={setStackEditorOpen}
-        title={bi(locale, 'Save Compose Stack', 'حفظ مكدس Compose')}
-        description={bi(
-          locale,
-          'Define the Compose YAML, optional environment overrides, and notes for the selected account.',
-          'حدد ملف Compose YAML ومتغيرات البيئة الاختيارية والملاحظات للحساب المحدد.',
-        )}
+        title={translate(locale, 'xwhmSoftware.container.saveComposeStack')}
+        description={translate(locale, 'xwhmSoftware.container.defineComposeYamlOptionalEnvironment')}
         footer={
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setStackEditorOpen(false)}>
-              {bi(locale, 'Cancel', 'إلغاء')}
+              {translate(locale, 'common.cancel')}
             </Button>
             <Button
               variant="primary"
@@ -984,14 +972,14 @@ export function ContainersPage(props: WorkspacePageProps) {
               disabled={!scopeData?.actions.write || !stackName.trim() || !stackYaml.trim()}
               onClick={() => void handleSaveStack()}
             >
-              {bi(locale, 'Save Stack', 'حفظ المكدس')}
+              {translate(locale, 'xwhmSoftware.container.saveStack')}
             </Button>
           </div>
         }
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Stack Name', 'اسم المكدس')} required>
+            <Field label={translate(locale, 'xwhmSoftware.container.stackName')} required>
               {({ id, describedBy, invalid }) => (
                 <Input
                   id={id}
@@ -1004,7 +992,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Template', 'القالب')}>
+            <Field label={translate(locale, 'xwhmSoftware.container.template')}>
               {({ id, describedBy, invalid }) => (
                 <Select
                   id={id}
@@ -1013,14 +1001,14 @@ export function ContainersPage(props: WorkspacePageProps) {
                   value={stackTemplate}
                   onValueChange={applyTemplate}
                   options={[
-                    { value: '__custom__', label: bi(locale, 'Custom YAML', 'ملف YAML مخصص') },
+                    { value: '__custom__', label: translate(locale, 'xwhmSoftware.container.customYaml') },
                     ...(policyData?.templates ?? []).map(t => ({ value: t.name, label: `${t.name} — ${t.description}` })),
                   ]}
                 />
               )}
             </Field>
           </div>
-          <Field label={bi(locale, 'Compose YAML', 'محتوى Compose YAML')} required>
+          <Field label={translate(locale, 'xwhmSoftware.container.composeYaml')} required>
             {({ id, describedBy }) => (
               <textarea
                 id={id}
@@ -1033,7 +1021,7 @@ export function ContainersPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Environment (.env)', 'متغيرات البيئة (.env)')}>
+          <Field label={translate(locale, 'xwhmSoftware.container.environmentEnv')}>
             {({ id, describedBy }) => (
               <textarea
                 id={id}
@@ -1046,7 +1034,7 @@ export function ContainersPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Notes', 'ملاحظات')}>
+          <Field label={translate(locale, 'xwhmSoftware.container.notes')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -1062,11 +1050,11 @@ export function ContainersPage(props: WorkspacePageProps) {
       <Dialog
         open={installAppOpen}
         onOpenChange={setInstallAppOpen}
-        title={bi(locale, 'Install Catalog Application', 'تثبيت تطبيق من الدليل')}
+        title={translate(locale, 'xwhmSoftware.container.installCatalogApplication')}
         footer={
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setInstallAppOpen(false)}>
-              {bi(locale, 'Cancel', 'إلغاء')}
+              {translate(locale, 'common.cancel')}
             </Button>
             <Button
               variant="primary"
@@ -1074,13 +1062,13 @@ export function ContainersPage(props: WorkspacePageProps) {
               disabled={!scopeData?.actions.write || !installAppId || !installReleaseName.trim() || !installVersion.trim()}
               onClick={() => void handleInstallApp()}
             >
-              {bi(locale, 'Install', 'تثبيت')}
+              {translate(locale, 'xwhmSoftware.common.install')}
             </Button>
           </div>
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Catalog App', 'التطبيق')} required>
+          <Field label={translate(locale, 'xwhmSoftware.container.catalogApp')} required>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -1104,7 +1092,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Stack Name', 'اسم المكدس')} required>
+            <Field label={translate(locale, 'xwhmSoftware.container.stackName')} required>
               {({ id, describedBy }) => (
                 <Input
                   id={id}
@@ -1115,7 +1103,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Version Tag', 'وسم الإصدار')} required>
+            <Field label={translate(locale, 'xwhmSoftware.container.versionTag')} required>
               {({ id, describedBy }) => (
                 <Input
                   id={id}
@@ -1126,7 +1114,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Bind Address', 'عنوان الربط')}>
+            <Field label={translate(locale, 'xwhmSoftware.container.bindAddress')}>
               {({ id, describedBy }) => (
                 <Select
                   id={id}
@@ -1134,13 +1122,13 @@ export function ContainersPage(props: WorkspacePageProps) {
                   value={installBind}
                   onValueChange={v => setInstallBind(v === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1')}
                   options={[
-                    { value: '127.0.0.1', label: bi(locale, '127.0.0.1 (Loopback)', '127.0.0.1 (محلي فقط)') },
-                    { value: '0.0.0.0', label: bi(locale, '0.0.0.0 (Public)', '0.0.0.0 (عام)') },
+                    { value: '127.0.0.1', label: translate(locale, 'xwhmSoftware.container.127001Loopback') },
+                    { value: '0.0.0.0', label: translate(locale, 'xwhmSoftware.container.0000Public') },
                   ]}
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Host Port', 'منفذ الخادم')} required>
+            <Field label={translate(locale, 'xwhmSoftware.container.hostPort')} required>
               {({ id, describedBy }) => (
                 <Input
                   id={id}
@@ -1163,7 +1151,7 @@ export function ContainersPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setDetailTarget(null)
         }}
-        title={detailTarget ? detailTarget.name : bi(locale, 'Container Details', 'تفاصيل الحاوية')}
+        title={detailTarget ? detailTarget.name : translate(locale, 'xwhmSoftware.container.containerDetails')}
         description={detailTarget?.image}
       >
         {detailTarget && (
@@ -1171,17 +1159,17 @@ export function ContainersPage(props: WorkspacePageProps) {
             <FactGrid
               columns={2}
               items={[
-                { id: 'state', label: bi(locale, 'State', 'الحالة'), value: <ServiceStateBadge state={detailTarget.state} locale={locale} /> },
-                { id: 'id', label: bi(locale, 'ID', 'المعرف'), value: detailTarget.id.slice(0, 16), technical: true },
-                { id: 'ips', label: bi(locale, 'IPs', 'عناوين IP'), value: detailTarget.ips.join(', ') || '—', technical: true },
-                { id: 'ports', label: bi(locale, 'Ports', 'المنافذ'), value: detailTarget.ports.join(', ') || '—', technical: true },
-                { id: 'restart', label: bi(locale, 'Restart Policy', 'سياسة إعادة التشغيل'), value: detailTarget.restart ?? '—', technical: true },
-                { id: 'started', label: bi(locale, 'Started At', 'وقت البدء'), value: <TimestampCell value={detailTarget.startedAt} locale={locale} /> },
+                { id: 'state', label: translate(locale, 'xwhmSoftware.common.state'), value: <ServiceStateBadge state={detailTarget.state} locale={locale} /> },
+                { id: 'id', label: translate(locale, 'xwhmSoftware.common.id'), value: detailTarget.id.slice(0, 16), technical: true },
+                { id: 'ips', label: translate(locale, 'xwhmSoftware.container.ips'), value: detailTarget.ips.join(', ') || '—', technical: true },
+                { id: 'ports', label: translate(locale, 'xwhmSoftware.container.ports'), value: detailTarget.ports.join(', ') || '—', technical: true },
+                { id: 'restart', label: translate(locale, 'xwhmSoftware.container.restartPolicy'), value: detailTarget.restart ?? '—', technical: true },
+                { id: 'started', label: translate(locale, 'xwhmSoftware.container.started'), value: <TimestampCell value={detailTarget.startedAt} locale={locale} /> },
               ]}
             />
             {detailTarget.mounts.length > 0 && (
               <div className="space-y-2">
-                <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Mounts', 'نقاط الربط')}</h3>
+                <h3 className="text-[15px] font-semibold text-text">{translate(locale, 'xwhmSoftware.container.mounts')}</h3>
                 <ul className="ps-4 space-y-1 text-[13px] text-text-2">
                   {detailTarget.mounts.map((m, i) => (
                     <li key={`${m.target}-${i}`}>
@@ -1194,10 +1182,10 @@ export function ContainersPage(props: WorkspacePageProps) {
             <div className="space-y-2">
               <h3 className="text-[15px] font-semibold text-text flex items-center gap-2">
                 <Terminal className="size-4" aria-hidden="true" />
-                <span>{bi(locale, 'Recent Logs', 'السجلات الأخيرة')}</span>
+                <span>{translate(locale, 'xwhmSoftware.container.recentLogs')}</span>
               </h3>
               <pre dir="ltr" className="rounded-card border border-line bg-sunken p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-[260px]">
-                {detailTarget.logs.length > 0 ? detailTarget.logs.join('\n') : bi(locale, 'No log lines returned.', 'لم يتم إرجاع أسطر سجل.')}
+                {detailTarget.logs.length > 0 ? detailTarget.logs.join('\n') : translate(locale, 'xwhmSoftware.common.noLogLinesReturned')}
               </pre>
             </div>
           </div>
@@ -1209,12 +1197,12 @@ export function ContainersPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setStackLogsTarget(null)
         }}
-        title={stackLogsTarget ? `${stackLogsTarget.stack}` : bi(locale, 'Stack Logs', 'سجلات المكدس')}
+        title={stackLogsTarget ? `${stackLogsTarget.stack}` : translate(locale, 'xwhmSoftware.container.stackLogs')}
         description={stackLogsTarget?.account}
       >
         {stackLogsTarget && (
           <pre dir="ltr" className="rounded-card border border-line bg-sunken p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-[420px]">
-            {stackLogsTarget.lines.length > 0 ? stackLogsTarget.lines.join('\n') : bi(locale, 'No log lines returned.', 'لم يتم إرجاع أسطر سجل.')}
+            {stackLogsTarget.lines.length > 0 ? stackLogsTarget.lines.join('\n') : translate(locale, 'xwhmSoftware.common.noLogLinesReturned')}
           </pre>
         )}
       </Drawer>
@@ -1319,7 +1307,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       await scope.reload()
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Operation refused', 'تم رفض العملية'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.operationRefused'), description: parsed.message })
     }
   }
 
@@ -1333,7 +1321,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       setSearchResults(res)
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Registry search failed', 'فشل البحث في السجل'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.registrySearchFailed'), description: parsed.message })
     } finally {
       setSearching(false)
     }
@@ -1353,10 +1341,10 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       })
       policyForm.markSaved()
       await loadAll()
-      pushToast({ tone: 'ok', title: bi(locale, 'Container policy saved', 'تم حفظ سياسة الحاويات') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmSoftware.container.containerPolicySaved') })
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Save refused', 'تم رفض الحفظ'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.saveRefused'), description: parsed.message })
     } finally {
       setSavingPolicy(false)
     }
@@ -1370,16 +1358,16 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       })
       setCatalogEnvelopeOpen(false)
       void loadAll()
-      pushToast({ tone: 'ok', title: bi(locale, 'Catalog feed updated', 'تم تحديث دليل التطبيقات') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmSoftware.container.catalogFeedUpdated') })
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Catalog import failed', 'فشل استيراد الدليل'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.catalogImportFailed'), description: parsed.message })
     }
   }
 
   const accountSelector = (
     <div className="max-w-sm">
-      <Field label={bi(locale, 'Workspace Account', 'حساب مساحة العمل')}>
+      <Field label={translate(locale, 'xwhmSoftware.container.workspaceAccount')}>
         {({ id, describedBy, invalid }) => (
           <Select
             id={id}
@@ -1389,7 +1377,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             onValueChange={val => {
               setSelectedAccount(val)
             }}
-            placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
+            placeholder={translate(locale, 'xwhmSoftware.common.selectAccount')}
             options={(accountsData?.accounts ?? []).map(a => ({
               value: a.username,
               label: a.username,
@@ -1406,15 +1394,11 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Inspect host Podman and Docker runtime facts, rootless images, networks, volumes, and trust policy.',
-          'فحص خصائص محركات Podman وDocker على الخادم، والصور والشبكات ووحدات التخزين وسياسة الثقة.',
-        )}
+        subtitle={translate(locale, 'xwhmSoftware.container.inspectHostPodmanDockerRuntime')}
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capability} detail={containerReasonLabel(locale, engineData?.reason)} />}
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onClick: () => void loadAll(),
         }}
@@ -1432,7 +1416,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
           items={[
             {
               value: 'runtime',
-              label: bi(locale, 'Host Runtimes', 'بيئات التشغيل'),
+              label: translate(locale, 'xwhmSoftware.container.hostRuntimes'),
               content: (
                 <div className="space-y-6">
                   {(engineData?.engines ?? []).map(eng => (
@@ -1447,32 +1431,32 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                           <FactGrid
                             columns={4}
                             items={[
-                              { id: 'runtime', label: bi(locale, 'OCI Runtime', 'مشغل OCI'), value: eng.facts.runtime ?? '—', technical: true },
-                              { id: 'storage', label: bi(locale, 'Storage Driver', 'سائق التخزين'), value: eng.facts.storageDriver ?? '—', technical: true },
-                              { id: 'cgroup', label: bi(locale, 'cgroup Version', 'إصدار cgroup'), value: eng.facts.cgroupVersion ?? '—', technical: true },
+                              { id: 'runtime', label: translate(locale, 'xwhmSoftware.container.ociRuntime'), value: eng.facts.runtime ?? '—', technical: true },
+                              { id: 'storage', label: translate(locale, 'xwhmSoftware.container.storageDriver'), value: eng.facts.storageDriver ?? '—', technical: true },
+                              { id: 'cgroup', label: translate(locale, 'xwhmSoftware.container.cgroupVersion'), value: eng.facts.cgroupVersion ?? '—', technical: true },
                               {
                                 id: 'rootless',
-                                label: bi(locale, 'Rootless Support', 'دعم التشغيل المعزول'),
-                                value: eng.facts.rootless === null ? '—' : eng.facts.rootless ? bi(locale, 'Yes', 'نعم') : bi(locale, 'No', 'لا'),
+                                label: translate(locale, 'xwhmSoftware.container.rootlessSupport'),
+                                value: eng.facts.rootless === null ? '—' : eng.facts.rootless ? translate(locale, 'common.yes') : translate(locale, 'common.no'),
                               },
                               {
                                 id: 'images',
-                                label: bi(locale, 'Host Images', 'صور الخادم'),
+                                label: translate(locale, 'xwhmSoftware.container.hostImages'),
                                 value: formatNumber(eng.images.length, locale),
                               },
                               {
                                 id: 'networks',
-                                label: bi(locale, 'Host Networks', 'شبكات الخادم'),
+                                label: translate(locale, 'xwhmSoftware.container.hostNetworks'),
                                 value: formatNumber(eng.networks.length, locale),
                               },
                               {
                                 id: 'volumes',
-                                label: bi(locale, 'Host Volumes', 'وحدات التخزين'),
+                                label: translate(locale, 'xwhmSoftware.container.hostVolumes'),
                                 value: formatNumber(eng.volumes.length, locale),
                               },
                               {
                                 id: 'registries',
-                                label: bi(locale, 'Configured Registries', 'السجلات المهيأة'),
+                                label: translate(locale, 'xwhmSoftware.container.configuredRegistries'),
                                 value: eng.facts.registries.join(', ') || '—',
                                 technical: true,
                               },
@@ -1480,7 +1464,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                           />
                         ) : (
                           <EmptyState
-                            title={biTpl(locale, '{engine} runtime facts unavailable', 'بيانات {engine} غير متوفرة', { engine: eng.engine })}
+                            title={translate(locale, 'xwhmSoftware.container.engineRuntimeFactsUnavailable', { engine: eng.engine })}
                             description={containerReasonLabel(locale, eng.reason)}
                           />
                         )}
@@ -1491,16 +1475,16 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                   {scopeData && (
                     <Card>
                       <CardHeader
-                        title={bi(locale, 'Rootless Engine Maintenance', 'صيانة المحرك المعزول')}
+                        title={translate(locale, 'xwhmSoftware.container.rootlessEngineMaintenance')}
                         actions={
                           <Button
                             size="sm"
                             variant="secondary"
                             disabled={!scopeData.actions.write}
-                            onClick={() => void runOp({ op: 'engine.repair' }, bi(locale, 'Account engine repaired', 'تم إصلاح محرك الحساب'))}
+                            onClick={() => void runOp({ op: 'engine.repair' }, translate(locale, 'xwhmSoftware.container.accountEngineRepaired'))}
                             leadingIcon={<Wrench className="size-4" aria-hidden="true" />}
                           >
-                            {bi(locale, 'Repair Account Engine', 'إصلاح محرك الحساب')}
+                            {translate(locale, 'xwhmSoftware.container.repairAccountEngine')}
                           </Button>
                         }
                       />
@@ -1512,12 +1496,12 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             },
             {
               value: 'images',
-              label: bi(locale, 'Images & Registries', 'الصور والسجلات'),
+              label: translate(locale, 'xwhmSoftware.container.imagesRegistries'),
               content: (
                 <div className="space-y-6">
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Account Container Images', 'صور حاويات الحساب')}
+                      title={translate(locale, 'xwhmSoftware.container.accountContainerImages')}
                       actions={
                         <div className="flex flex-wrap gap-2">
                           <Button
@@ -1527,7 +1511,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                             onClick={() => openDialog(setPullOpen)}
                             leadingIcon={<Plus className="size-4" aria-hidden="true" />}
                           >
-                            {bi(locale, 'Pull Image', 'سحب صورة')}
+                            {translate(locale, 'xwhmSoftware.container.pullImage')}
                           </Button>
                           <Button
                             size="sm"
@@ -1535,15 +1519,15 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                             disabled={!scopeData?.actions.write}
                             onClick={() => openDialog(setLoginOpen)}
                           >
-                            {bi(locale, 'Registry Login', 'تسجيل دخول السجل')}
+                            {translate(locale, 'xwhmSoftware.container.registryLogin')}
                           </Button>
                           <Button
                             size="sm"
                             variant="ghost"
                             disabled={!scopeData?.actions.write}
-                            onClick={() => void runOp({ op: 'image.prune' }, bi(locale, 'Unused images pruned', 'تم تنظيف الصور غير المستخدمة'))}
+                            onClick={() => void runOp({ op: 'image.prune' }, translate(locale, 'xwhmSoftware.container.unusedImagesPruned'))}
                           >
-                            {bi(locale, 'Prune Images', 'تنظيف الصور')}
+                            {translate(locale, 'xwhmSoftware.container.pruneImages')}
                           </Button>
                         </div>
                       }
@@ -1551,7 +1535,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     <CardBody className="space-y-4">
                       {accountSelector}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                        <Field label={bi(locale, 'Registry', 'السجل')}>
+                        <Field label={translate(locale, 'xwhmSoftware.container.registry')}>
                           {({ id, describedBy }) => (
                             <Select
                               id={id}
@@ -1564,7 +1548,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'Search Term', 'عبارة البحث')}>
+                        <Field label={translate(locale, 'xwhmSoftware.container.searchTerm')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -1583,7 +1567,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                             disabled={!selectedAccount || !searchTerm.trim()}
                             onClick={() => void handleRegistrySearch()}
                           >
-                            {bi(locale, 'Search Registry', 'بحث في السجل')}
+                            {translate(locale, 'xwhmSoftware.container.searchRegistry')}
                           </Button>
                         </div>
                       </div>
@@ -1595,12 +1579,12 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                           searchable={false}
                           pageSize={5}
                           columns={[
-                            { id: 'name', header: bi(locale, 'Image', 'الصورة'), mobileRole: 'primary', cell: r => <Tech>{r.name}</Tech> },
-                            { id: 'desc', header: bi(locale, 'Description', 'الوصف'), cell: r => <span className="text-[13px] text-text-2">{r.description}</span> },
-                            { id: 'stars', header: bi(locale, 'Stars', 'النجوم'), align: 'end', numeric: true, cell: r => formatNumber(r.stars, locale) },
+                            { id: 'name', header: translate(locale, 'xwhmSoftware.container.image'), mobileRole: 'primary', cell: r => <Tech>{r.name}</Tech> },
+                            { id: 'desc', header: translate(locale, 'xwhmSoftware.common.description'), cell: r => <span className="text-[13px] text-text-2">{r.description}</span> },
+                            { id: 'stars', header: translate(locale, 'xwhmSoftware.container.stars'), align: 'end', numeric: true, cell: r => formatNumber(r.stars, locale) },
                             {
                               id: 'pull',
-                              header: bi(locale, 'Action', 'إجراء'),
+                              header: translate(locale, 'xwhmSoftware.container.action'),
                               align: 'end',
                               cell: r => (
                                 <Button
@@ -1611,7 +1595,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                                     openDialog(setPullOpen)
                                   }}
                                 >
-                                  {bi(locale, 'Pull', 'سحب')}
+                                  {translate(locale, 'xwhmSoftware.container.pull')}
                                 </Button>
                               ),
                             },
@@ -1625,29 +1609,29 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     rows={scopeData?.images ?? []}
                     getRowId={r => r.id}
                     getRowLabel={r => r.tags[0] ?? r.id.slice(0, 12)}
-                    emptyTitle={bi(locale, 'No images stored for this account', 'لا توجد صور محفوظة لهذا الحساب')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.container.noImagesStoredAccount')}
                     columns={[
                       {
                         id: 'tags',
-                        header: bi(locale, 'Tags', 'الوسوم'),
+                        header: translate(locale, 'xwhmSoftware.container.tags'),
                         mobileRole: 'primary',
                         cell: r => (r.tags.length > 0 ? <Tech>{r.tags.join(', ')}</Tech> : <Tech>{r.id.slice(0, 12)}</Tech>),
                       },
                       {
                         id: 'id',
-                        header: bi(locale, 'Digest', 'المعرف'),
+                        header: translate(locale, 'xwhmSoftware.container.digest'),
                         cell: r => <Tech>{r.id.slice(0, 16)}</Tech>,
                       },
                       {
                         id: 'size',
-                        header: bi(locale, 'Size', 'الحجم'),
+                        header: translate(locale, 'xwhmSoftware.common.size'),
                         align: 'end',
                         numeric: true,
                         cell: r => (r.size ? <Tech>{r.size}</Tech> : '—'),
                       },
                       {
                         id: 'actions',
-                        header: bi(locale, 'Actions', 'إجراءات'),
+                        header: translate(locale, 'common.actions'),
                         align: 'end',
                         mobileRole: 'actions',
                         cell: r => (
@@ -1655,10 +1639,10 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                             size="sm"
                             variant="danger"
                             disabled={!scopeData?.actions.write}
-                            onClick={() => void runOp({ op: 'image.remove', id: r.id }, bi(locale, 'Image removed', 'تمت إزالة الصورة'))}
+                            onClick={() => void runOp({ op: 'image.remove', id: r.id }, translate(locale, 'xwhmSoftware.container.imageRemoved'))}
                             leadingIcon={<Trash2 className="size-3.5" aria-hidden="true" />}
                           >
-                            {bi(locale, 'Remove', 'إزالة')}
+                            {translate(locale, 'xwhmSoftware.common.remove')}
                           </Button>
                         ),
                       },
@@ -1669,7 +1653,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             },
             {
               value: 'storage',
-              label: bi(locale, 'Networks & Volumes', 'الشبكات ووحدات التخزين'),
+              label: translate(locale, 'xwhmSoftware.container.networksVolumes'),
               content: (
                 <div className="space-y-6">
                   <Card>
@@ -1677,26 +1661,26 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                       {accountSelector}
                       <div className="flex flex-wrap gap-2">
                         <Button size="sm" variant="secondary" disabled={!scopeData?.actions.write} onClick={() => openDialog(setNetworkOpen)}>
-                          {bi(locale, 'Create Network', 'إنشاء شبكة')}
+                          {translate(locale, 'xwhmSoftware.container.createNetwork')}
                         </Button>
                         <Button
                           size="sm"
                           variant="ghost"
                           disabled={!scopeData?.actions.write}
-                          onClick={() => void runOp({ op: 'network.prune' }, bi(locale, 'Unused networks pruned', 'تم تنظيف الشبكات غير المستخدمة'))}
+                          onClick={() => void runOp({ op: 'network.prune' }, translate(locale, 'xwhmSoftware.container.unusedNetworksPruned'))}
                         >
-                          {bi(locale, 'Prune Networks', 'تنظيف الشبكات')}
+                          {translate(locale, 'xwhmSoftware.container.pruneNetworks')}
                         </Button>
                         <Button size="sm" variant="secondary" disabled={!scopeData?.actions.write} onClick={() => openDialog(setVolumeOpen)}>
-                          {bi(locale, 'Create Volume', 'إنشاء وحدة تخزين')}
+                          {translate(locale, 'xwhmSoftware.container.createVolume')}
                         </Button>
                         <Button
                           size="sm"
                           variant="ghost"
                           disabled={!scopeData?.actions.write}
-                          onClick={() => void runOp({ op: 'volume.prune' }, bi(locale, 'Unused volumes pruned', 'تم تنظيف وحدات التخزين غير المستخدمة'))}
+                          onClick={() => void runOp({ op: 'volume.prune' }, translate(locale, 'xwhmSoftware.container.unusedVolumesPruned'))}
                         >
-                          {bi(locale, 'Prune Volumes', 'تنظيف وحدات التخزين')}
+                          {translate(locale, 'xwhmSoftware.container.pruneVolumes')}
                         </Button>
                       </div>
                     </CardBody>
@@ -1706,23 +1690,23 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     rows={scopeData?.networks ?? []}
                     getRowId={n => n.name}
                     getRowLabel={n => n.name}
-                    emptyTitle={bi(locale, 'No custom account networks', 'لا توجد شبكات مخصصة للحساب')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.container.noCustomAccountNetworks')}
                     columns={[
-                      { id: 'name', header: bi(locale, 'Network', 'الشبكة'), mobileRole: 'primary', cell: n => <Tech>{n.name}</Tech> },
-                      { id: 'driver', header: bi(locale, 'Driver', 'السائق'), cell: n => n.driver ?? '—' },
-                      { id: 'subnets', header: bi(locale, 'Subnets', 'الشبكات الفرعية'), cell: n => <Tech>{n.subnets.join(', ') || '—'}</Tech> },
+                      { id: 'name', header: translate(locale, 'xwhmSoftware.container.network'), mobileRole: 'primary', cell: n => <Tech>{n.name}</Tech> },
+                      { id: 'driver', header: translate(locale, 'xwhmSoftware.container.driver'), cell: n => n.driver ?? '—' },
+                      { id: 'subnets', header: translate(locale, 'xwhmSoftware.container.subnets'), cell: n => <Tech>{n.subnets.join(', ') || '—'}</Tech> },
                       {
                         id: 'actions',
-                        header: bi(locale, 'Actions', 'إجراءات'),
+                        header: translate(locale, 'common.actions'),
                         align: 'end',
                         cell: n => (
                           <Button
                             size="sm"
                             variant="danger"
                             disabled={!scopeData?.actions.write}
-                            onClick={() => void runOp({ op: 'network.remove', name: n.name }, bi(locale, 'Network removed', 'تمت إزالة الشبكة'))}
+                            onClick={() => void runOp({ op: 'network.remove', name: n.name }, translate(locale, 'xwhmSoftware.container.networkRemoved'))}
                           >
-                            {bi(locale, 'Remove', 'إزالة')}
+                            {translate(locale, 'xwhmSoftware.common.remove')}
                           </Button>
                         ),
                       },
@@ -1733,22 +1717,22 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     rows={scopeData?.volumes ?? []}
                     getRowId={v => v.name}
                     getRowLabel={v => v.name}
-                    emptyTitle={bi(locale, 'No volumes in this account', 'لا توجد وحدات تخزين في هذا الحساب')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.container.noVolumesAccount')}
                     columns={[
-                      { id: 'name', header: bi(locale, 'Volume', 'وحدة التخزين'), mobileRole: 'primary', cell: v => <Tech>{v.name}</Tech> },
-                      { id: 'driver', header: bi(locale, 'Driver', 'السائق'), cell: v => <Tech>{v.driver}</Tech> },
+                      { id: 'name', header: translate(locale, 'xwhmSoftware.container.volume'), mobileRole: 'primary', cell: v => <Tech>{v.name}</Tech> },
+                      { id: 'driver', header: translate(locale, 'xwhmSoftware.container.driver'), cell: v => <Tech>{v.driver}</Tech> },
                       {
                         id: 'actions',
-                        header: bi(locale, 'Actions', 'إجراءات'),
+                        header: translate(locale, 'common.actions'),
                         align: 'end',
                         cell: v => (
                           <Button
                             size="sm"
                             variant="danger"
                             disabled={!scopeData?.actions.write}
-                            onClick={() => void runOp({ op: 'volume.remove', name: v.name }, bi(locale, 'Volume removed', 'تمت إزالة وحدة التخزين'))}
+                            onClick={() => void runOp({ op: 'volume.remove', name: v.name }, translate(locale, 'xwhmSoftware.container.volumeRemoved'))}
                           >
-                            {bi(locale, 'Remove', 'إزالة')}
+                            {translate(locale, 'xwhmSoftware.common.remove')}
                           </Button>
                         ),
                       },
@@ -1759,19 +1743,19 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             },
             {
               value: 'policy',
-              label: bi(locale, 'Policy & Catalog', 'السياسة والدليل'),
+              label: translate(locale, 'xwhmSoftware.container.policyCatalog'),
               content: policyData ? (
                 <div className="space-y-6">
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Container Trust Policy & Signed Catalog', 'سياسة الثقة والدليل الموقع')}
+                      title={translate(locale, 'xwhmSoftware.container.containerTrustPolicySignedCatalog')}
                       actions={
                         <div className="flex flex-wrap gap-2">
                           <Button size="sm" variant="secondary" disabled={!policyData?.actions.importCatalog} onClick={() => setCatalogEnvelopeOpen(true)}>
-                            {bi(locale, 'Import Signed Catalog', 'استيراد دليل موقع')}
+                            {translate(locale, 'xwhmSoftware.container.importSignedCatalog')}
                           </Button>
                           <Button size="sm" variant="primary" loading={savingPolicy} disabled={!policyData?.actions.save} onClick={() => void handleSavePolicy()}>
-                            {bi(locale, 'Save Policy', 'حفظ السياسة')}
+                            {translate(locale, 'xwhmSoftware.container.savePolicy')}
                           </Button>
                         </div>
                       }
@@ -1780,29 +1764,25 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                       <LiveFormNotice form={policyForm} />
                       {!policyData.actions.save && (
                         <p role="note" className="text-sm text-muted">
-                          {bi(
-                            locale,
-                            'This server reads containers but cannot change them, so the trust policy and catalog are shown only.',
-                            'يقرأ هذا الخادم الحاويات ولا يستطيع تغييرها، لذا تُعرض سياسة الثقة والدليل للاطلاع فقط.',
-                          )}
+                          {translate(locale, 'xwhmSoftware.container.serverReadsContainersButCannotChange')}
                         </p>
                       )}
                       <FactGrid
                         columns={3}
                         items={[
-                          { id: 'src', label: bi(locale, 'Catalog Source', 'مصدر الدليل'), value: stateLabel(locale, policyData.catalog.source) },
+                          { id: 'src', label: translate(locale, 'xwhmSoftware.container.catalogSource'), value: stateLabel(locale, policyData.catalog.source) },
                           {
                             id: 'seq',
-                            label: bi(locale, 'Sequence', 'التسلسل'),
+                            label: translate(locale, 'xwhmSoftware.container.sequence'),
                             value: policyData.catalog.sequence !== null ? formatNumber(policyData.catalog.sequence, locale) : '—',
                           },
-                          { id: 'exp', label: bi(locale, 'Expires At', 'تاريخ الانتهاء'), value: <TimestampCell value={policyData.catalog.expiresAt} locale={locale} /> },
-                          { id: 'cfg', label: bi(locale, 'Policy Path', 'مسار السياسة'), value: policyData.configPath, technical: true },
-                          { id: 'stk', label: bi(locale, 'Stack Root', 'مسار المكدسات'), value: policyData.stackPath, technical: true },
+                          { id: 'exp', label: translate(locale, 'xwhmSoftware.container.expires'), value: <TimestampCell value={policyData.catalog.expiresAt} locale={locale} /> },
+                          { id: 'cfg', label: translate(locale, 'xwhmSoftware.container.policyPath'), value: policyData.configPath, technical: true },
+                          { id: 'stk', label: translate(locale, 'xwhmSoftware.container.stackRoot'), value: policyData.stackPath, technical: true },
                         ]}
                       />
                       <div className="max-w-lg">
-                        <Field label={bi(locale, 'Signed Catalog Feed URL', 'رابط تغذية الدليل الموقع')}>
+                        <Field label={translate(locale, 'xwhmSoftware.container.signedCatalogFeedUrl')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -1823,16 +1803,16 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     getRowId={r => r.host}
                     getRowLabel={r => r.host}
                     searchable={false}
-                    emptyTitle={bi(locale, 'No trusted registries configured', 'لم يتم تكوين سجلات موثوقة')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.container.noTrustedRegistriesConfigured')}
                     columns={[
-                      { id: 'host', header: bi(locale, 'Registry Host', 'مضيف السجل'), mobileRole: 'primary', cell: r => <Tech>{r.host}</Tech> },
-                      { id: 'ns', header: bi(locale, 'Namespace', 'نطاق الأسماء'), cell: r => r.namespace ? <Tech>{r.namespace}</Tech> : '—' },
-                      { id: 'mirror', header: bi(locale, 'Mirror', 'المرآة'), cell: r => r.mirror ? <Tech>{r.mirror}</Tech> : '—' },
+                      { id: 'host', header: translate(locale, 'xwhmSoftware.container.registryHost'), mobileRole: 'primary', cell: r => <Tech>{r.host}</Tech> },
+                      { id: 'ns', header: translate(locale, 'xwhmSoftware.container.namespace'), cell: r => r.namespace ? <Tech>{r.namespace}</Tech> : '—' },
+                      { id: 'mirror', header: translate(locale, 'xwhmSoftware.container.mirror'), cell: r => r.mirror ? <Tech>{r.mirror}</Tech> : '—' },
                     ]}
                   />
                 </div>
               ) : (
-                <EmptyState title={bi(locale, 'Policy data unavailable', 'بيانات السياسة غير متاحة')} />
+                <EmptyState title={translate(locale, 'xwhmSoftware.container.policyDataUnavailable')} />
               ),
             },
           ]}
@@ -1842,25 +1822,25 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       <Dialog
         open={pullOpen}
         onOpenChange={setPullOpen}
-        title={bi(locale, 'Pull Container Image', 'سحب صورة حاوية')}
+        title={translate(locale, 'xwhmSoftware.container.pullContainerImage')}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setPullOpen(false)}>{bi(locale, 'Cancel', 'إلغاء')}</Button>
+            <Button variant="ghost" onClick={() => setPullOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
               disabled={!pullImageRef.trim()}
               onClick={async () => {
-                await runOp({ op: 'image.pull', image: pullImageRef.trim() }, bi(locale, 'Image pull queued', 'تمت جدولة سحب الصورة'), dialogRevision)
+                await runOp({ op: 'image.pull', image: pullImageRef.trim() }, translate(locale, 'xwhmSoftware.container.imagePullQueued'), dialogRevision)
                 setPullOpen(false)
                 setPullImageRef('')
               }}
             >
-              {bi(locale, 'Pull', 'سحب')}
+              {translate(locale, 'xwhmSoftware.container.pull')}
             </Button>
           </div>
         }
       >
-        <Field label={bi(locale, 'Image Reference', 'مرجع الصورة')} required>
+        <Field label={translate(locale, 'xwhmSoftware.container.imageReference')} required>
           {({ id, describedBy }) => (
             <Input
               id={id}
@@ -1877,36 +1857,36 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       <Dialog
         open={loginOpen}
         onOpenChange={setLoginOpen}
-        title={bi(locale, 'Registry Login', 'تسجيل دخول السجل')}
+        title={translate(locale, 'xwhmSoftware.container.registryLogin')}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setLoginOpen(false)}>{bi(locale, 'Cancel', 'إلغاء')}</Button>
+            <Button variant="ghost" onClick={() => setLoginOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
               disabled={!loginHost.trim() || !loginUser.trim() || !loginPassword}
               onClick={async () => {
                 await runOp(
                   { op: 'registry.login', host: loginHost.trim(), username: loginUser.trim(), password: loginPassword },
-                  bi(locale, 'Registry credentials stored', 'تم حفظ بيانات دخول السجل'),
+                  translate(locale, 'xwhmSoftware.container.registryCredentialsStored'),
                   dialogRevision,
                 )
                 setLoginPassword('')
                 setLoginOpen(false)
               }}
             >
-              {bi(locale, 'Sign in', 'دخول')}
+              {translate(locale, 'xwhmSoftware.container.sign')}
             </Button>
           </div>
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Registry Host', 'مضيف السجل')} required>
+          <Field label={translate(locale, 'xwhmSoftware.container.registryHost')} required>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={loginHost} onChange={e => setLoginHost(e.target.value)} placeholder="ghcr.io" />}
           </Field>
-          <Field label={bi(locale, 'Username', 'اسم المستخدم')} required>
+          <Field label={translate(locale, 'xwhmSoftware.common.username')} required>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={loginUser} onChange={e => setLoginUser(e.target.value)} />}
           </Field>
-          <Field label={bi(locale, 'Password / Token', 'كلمة المرور أو الرمز')} required>
+          <Field label={translate(locale, 'xwhmSoftware.container.passwordToken')} required>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} type="password" allowPasswordToggle value={loginPassword} onChange={e => setLoginPassword(e.target.value)} />}
           </Field>
         </div>
@@ -1915,10 +1895,10 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       <Dialog
         open={networkOpen}
         onOpenChange={setNetworkOpen}
-        title={bi(locale, 'Create Account Network', 'إنشاء شبكة للحساب')}
+        title={translate(locale, 'xwhmSoftware.container.createAccountNetwork')}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setNetworkOpen(false)}>{bi(locale, 'Cancel', 'إلغاء')}</Button>
+            <Button variant="ghost" onClick={() => setNetworkOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
               disabled={!networkName.trim()}
@@ -1933,7 +1913,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     ipv6Subnet: null,
                     labels: [],
                   },
-                  bi(locale, 'Network created', 'تم إنشاء الشبكة'),
+                  translate(locale, 'xwhmSoftware.container.networkCreated'),
                   dialogRevision,
                 )
                 setNetworkOpen(false)
@@ -1941,16 +1921,16 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                 setNetworkSubnet('')
               }}
             >
-              {bi(locale, 'Create', 'إنشاء')}
+              {translate(locale, 'common.create')}
             </Button>
           </div>
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Network Name', 'اسم الشبكة')} required>
+          <Field label={translate(locale, 'xwhmSoftware.container.networkName')} required>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={networkName} onChange={e => setNetworkName(e.target.value)} placeholder="app-net" />}
           </Field>
-          <Field label={bi(locale, 'Subnet (CIDR, optional)', 'الشبكة الفرعية (CIDR اختياري)')}>
+          <Field label={translate(locale, 'xwhmSoftware.container.subnetCidrOptional')}>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={networkSubnet} onChange={e => setNetworkSubnet(e.target.value)} placeholder="10.89.10.0/24" />}
           </Field>
         </div>
@@ -1959,29 +1939,29 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       <Dialog
         open={volumeOpen}
         onOpenChange={setVolumeOpen}
-        title={bi(locale, 'Create Account Volume', 'إنشاء وحدة تخزين للحساب')}
+        title={translate(locale, 'xwhmSoftware.container.createAccountVolume')}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setVolumeOpen(false)}>{bi(locale, 'Cancel', 'إلغاء')}</Button>
+            <Button variant="ghost" onClick={() => setVolumeOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
               disabled={!volumeName.trim()}
               onClick={async () => {
                 await runOp(
                   { op: 'volume.create', name: volumeName.trim(), options: [], labels: [] },
-                  bi(locale, 'Volume created', 'تم إنشاء وحدة التخزين'),
+                  translate(locale, 'xwhmSoftware.container.volumeCreated'),
                   dialogRevision,
                 )
                 setVolumeOpen(false)
                 setVolumeName('')
               }}
             >
-              {bi(locale, 'Create', 'إنشاء')}
+              {translate(locale, 'common.create')}
             </Button>
           </div>
         }
       >
-        <Field label={bi(locale, 'Volume Name', 'اسم وحدة التخزين')} required>
+        <Field label={translate(locale, 'xwhmSoftware.container.volumeName')} required>
           {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={volumeName} onChange={e => setVolumeName(e.target.value)} placeholder="app-data" />}
         </Field>
       </Dialog>
@@ -1989,25 +1969,25 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       <Dialog
         open={catalogEnvelopeOpen}
         onOpenChange={setCatalogEnvelopeOpen}
-        title={bi(locale, 'Import Signed Catalog', 'استيراد دليل موقع')}
+        title={translate(locale, 'xwhmSoftware.container.importSignedCatalog')}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setCatalogEnvelopeOpen(false)}>{bi(locale, 'Cancel', 'إلغاء')}</Button>
+            <Button variant="ghost" onClick={() => setCatalogEnvelopeOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
               disabled={!policyData?.actions.importCatalog || (!catalogUrlInput.trim() && !catalogEnvelopeInput.trim())}
               onClick={() => void handleImportCatalog()}
             >
-              {bi(locale, 'Import', 'استيراد')}
+              {translate(locale, 'xwhmSoftware.container.import')}
             </Button>
           </div>
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Feed URL', 'رابط التغذية')}>
+          <Field label={translate(locale, 'xwhmSoftware.container.feedUrl')}>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={catalogUrlInput} onChange={e => setCatalogUrlInput(e.target.value)} placeholder="https://..." />}
           </Field>
-          <Field label={bi(locale, 'Signed Envelope JSON (optional)', 'غلاف JSON الموقع (اختياري)')}>
+          <Field label={translate(locale, 'xwhmSoftware.container.signedEnvelopeJsonOptional')}>
             {({ id, describedBy }) => (
               <textarea
                 id={id}

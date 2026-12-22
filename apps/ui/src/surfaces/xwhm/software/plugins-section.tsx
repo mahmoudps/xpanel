@@ -19,9 +19,10 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { bi, parseApiFailure } from './shared.tsx'
+import { parseApiFailure } from './shared.tsx'
+import './messages.ts'
 
 interface InstalledPlugin {
   readonly name: string
@@ -73,7 +74,7 @@ export function PluginsSection() {
       const done = await work()
       if (done) pushToast({ tone: 'ok', title: done })
     } catch (err) {
-      setProblem({ at, message: err instanceof SyntaxError ? bi(locale, 'The file is not a plugin package.', 'الملف ليس حزمة إضافة.') : parseApiFailure(err, locale).message })
+      setProblem({ at, message: err instanceof SyntaxError ? translate(locale, 'xwhmSoftware.pluginsSection.fileNotPluginPackage') : parseApiFailure(err, locale).message })
     } finally {
       setBusy(false)
     }
@@ -83,7 +84,7 @@ export function PluginsSection() {
     await apiPost(route, { package: JSON.parse(await file.text()) as unknown, overwrite })
     setFile(null)
     await reload()
-    return bi(locale, 'Plugin installed', 'ثُبتت الإضافة')
+    return translate(locale, 'xwhmSoftware.pluginsSection.pluginInstalled')
   })
   const download = (name: string) => run('list', async () => {
     savePackage(await apiGet<PluginPackage>(`${route}/${encodeURIComponent(name)}/package`))
@@ -116,7 +117,7 @@ export function PluginsSection() {
       savePackage(pkg)
     }
     closeCreate()
-    return install ? bi(locale, 'Plugin installed', 'ثُبتت الإضافة') : bi(locale, 'Plugin package saved', 'حُفظت حزمة الإضافة')
+    return install ? translate(locale, 'xwhmSoftware.pluginsSection.pluginInstalled') : translate(locale, 'xwhmSoftware.pluginsSection.pluginPackageSaved')
   })
 
   if (!data) {
@@ -126,12 +127,12 @@ export function PluginsSection() {
   }
 
   const columns: readonly DataTableColumn<InstalledPlugin>[] = [
-    { id: 'name', header: bi(locale, 'Plugin', 'الإضافة'), mobileRole: 'primary', sortValue: row => row.name, cell: row => <Bdi className="font-medium">{row.name}</Bdi> },
-    { id: 'items', header: bi(locale, 'Links', 'الروابط'), mobileRole: 'secondary', cell: row => <span dir="auto">{row.items.map(item => item.name).join(', ')}</span> },
-    { id: 'count', header: bi(locale, 'Number of links', 'عدد الروابط'), align: 'end', numeric: true, sortValue: row => row.items.length, cell: row => formatNumber(row.items.length, locale) },
+    { id: 'name', header: translate(locale, 'xwhmSoftware.pluginsSection.plugin'), mobileRole: 'primary', sortValue: row => row.name, cell: row => <Bdi className="font-medium">{row.name}</Bdi> },
+    { id: 'items', header: translate(locale, 'xwhmSoftware.pluginsSection.links'), mobileRole: 'secondary', cell: row => <span dir="auto">{row.items.map(item => item.name).join(', ')}</span> },
+    { id: 'count', header: translate(locale, 'xwhmSoftware.pluginsSection.numberLinks'), align: 'end', numeric: true, sortValue: row => row.items.length, cell: row => formatNumber(row.items.length, locale) },
     {
       id: 'installed',
-      header: bi(locale, 'Installed', 'التثبيت'),
+      header: translate(locale, 'xwhmSoftware.pluginsSection.installed'),
       sortValue: row => row.installedAt ?? '',
       cell: row => <Bdi>{row.installedAt ? `${formatDateTime(row.installedAt, locale)} ${row.installedBy ?? ''}` : '-'}</Bdi>,
     },
@@ -142,7 +143,7 @@ export function PluginsSection() {
       mobileRole: 'actions',
       cell: row => (
         <div className="flex justify-end gap-2">
-          <Button size="sm" variant="secondary" iconOnly disabled={busy} aria-label={bi(locale, `Download ${row.name}`, `تنزيل ${row.name}`)} onClick={() => void download(row.name)}><Download className="size-4" aria-hidden="true" /></Button>
+          <Button size="sm" variant="secondary" iconOnly disabled={busy} aria-label={translate(locale, 'xwhmSoftware.pluginsSection.downloadName', { name: row.name })} onClick={() => void download(row.name)}><Download className="size-4" aria-hidden="true" /></Button>
           <Button size="sm" variant="danger" iconOnly disabled={busy} aria-label={`${t('common.delete')} ${row.name}`} onClick={() => setRemoving(row)}><Trash2 className="size-4" aria-hidden="true" /></Button>
         </div>
       ),
@@ -164,14 +165,14 @@ export function PluginsSection() {
         columns={columns}
         getRowId={row => row.name}
         getRowLabel={row => row.name}
-        toolbarExtra={<Button variant="secondary" leadingIcon={<Plus className="size-4" />} onClick={() => setCreating(true)}>{bi(locale, 'Create plugin', 'إنشاء إضافة')}</Button>}
-        emptyTitle={bi(locale, 'No plugins installed', 'لا توجد إضافات مثبتة')}
-        emptyDescription={bi(locale, 'Create a plugin or install a package below.', 'أنشئ إضافة أو ثبّت حزمة من الأسفل.')}
+        toolbarExtra={<Button variant="secondary" leadingIcon={<Plus className="size-4" />} onClick={() => setCreating(true)}>{translate(locale, 'xwhmSoftware.pluginsSection.createPlugin')}</Button>}
+        emptyTitle={translate(locale, 'xwhmSoftware.pluginsSection.noPluginsInstalled')}
+        emptyDescription={translate(locale, 'xwhmSoftware.pluginsSection.createPluginInstallPackageBelow')}
       />
       <Card>
         <CardHeader
-          title={bi(locale, 'Install a package', 'تثبيت حزمة')}
-          subtitle={bi(locale, 'A plugin adds links and icons to the account home. No third-party code runs.', 'تضيف الإضافة روابط وأيقونات إلى الصفحة الرئيسية للحساب، ولا تُنفَّذ أي شيفرة خارجية.')}
+          title={translate(locale, 'xwhmSoftware.pluginsSection.installPackage')}
+          subtitle={translate(locale, 'xwhmSoftware.pluginsSection.pluginAddsLinksIconsAccount')}
         />
         <CardBody className="space-y-4">
           <input
@@ -179,11 +180,11 @@ export function PluginsSection() {
             accept="application/json,.json"
             disabled={busy}
             onChange={event => setFile(event.target.files?.[0] ?? null)}
-            aria-label={bi(locale, 'Plugin package file', 'ملف حزمة الإضافة')}
+            aria-label={translate(locale, 'xwhmSoftware.pluginsSection.pluginPackageFile')}
             className="ds-input max-w-md"
           />
-          <Switch checked={overwrite} onCheckedChange={setOverwrite} disabled={busy} label={bi(locale, 'Replace existing plugin of the same name', 'استبدال الإضافة الموجودة بنفس الاسم')} />
-          <Button variant="primary" leadingIcon={<Upload className="size-4" />} disabled={busy || !file} onClick={() => void importFile()}>{bi(locale, 'Install', 'تثبيت')}</Button>
+          <Switch checked={overwrite} onCheckedChange={setOverwrite} disabled={busy} label={translate(locale, 'xwhmSoftware.pluginsSection.replaceExistingPluginSameName')} />
+          <Button variant="primary" leadingIcon={<Upload className="size-4" />} disabled={busy || !file} onClick={() => void importFile()}>{translate(locale, 'xwhmSoftware.common.install')}</Button>
         </CardBody>
       </Card>
 
@@ -191,28 +192,28 @@ export function PluginsSection() {
         open={creating}
         onOpenChange={(open) => { if (!open) closeCreate() }}
         busy={busy}
-        title={bi(locale, 'Create plugin', 'إنشاء إضافة')}
+        title={translate(locale, 'xwhmSoftware.pluginsSection.createPlugin')}
         footer={
           <>
-            <Button variant="secondary" disabled={busy || !icon} onClick={() => void create(false)}>{bi(locale, 'Save package file', 'حفظ ملف الحزمة')}</Button>
-            <Button type="submit" form="plugin-form" variant="primary" loading={busy} disabled={!icon}>{bi(locale, 'Install', 'تثبيت')}</Button>
+            <Button variant="secondary" disabled={busy || !icon} onClick={() => void create(false)}>{translate(locale, 'xwhmSoftware.pluginsSection.savePackageFile')}</Button>
+            <Button type="submit" form="plugin-form" variant="primary" loading={busy} disabled={!icon}>{translate(locale, 'xwhmSoftware.common.install')}</Button>
           </>
         }
       >
         <form id="plugin-form" className="ds-form" noValidate onSubmit={(event: FormEvent) => { event.preventDefault(); void create(true) }}>
           {problem?.at === 'create' && <ErrorState message={problem.message} />}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {text('plugin', bi(locale, 'Plugin name', 'اسم الإضافة'), bi(locale, 'Lowercase letters, digits, - and _.', 'أحرف إنجليزية صغيرة وأرقام و- و_.'), true)}
-            {text('id', bi(locale, 'Link id', 'معرّف الرابط'), bi(locale, 'Lowercase letters, digits, - and _.', 'أحرف إنجليزية صغيرة وأرقام و- و_.'), true)}
-            {text('name', bi(locale, 'Link name', 'اسم الرابط'))}
-            {text('group', bi(locale, 'Group', 'المجموعة'))}
+            {text('plugin', translate(locale, 'xwhmSoftware.pluginsSection.pluginName'), translate(locale, 'xwhmSoftware.pluginsSection.lowercaseLettersDigits'), true)}
+            {text('id', translate(locale, 'xwhmSoftware.pluginsSection.linkId'), translate(locale, 'xwhmSoftware.pluginsSection.lowercaseLettersDigits'), true)}
+            {text('name', translate(locale, 'xwhmSoftware.pluginsSection.linkName'))}
+            {text('group', translate(locale, 'xwhmSoftware.common.group'))}
           </div>
-          {text('uri', bi(locale, 'Address', 'العنوان'), bi(locale, 'A panel path or an https address.', 'مسار في اللوحة أو عنوان https.'), true)}
+          {text('uri', translate(locale, 'xwhmSoftware.pluginsSection.address'), translate(locale, 'xwhmSoftware.pluginsSection.panelPathHttpsAddress'), true)}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label={bi(locale, 'Order (1 to 99)', 'الترتيب (1 إلى 99)')}>
+            <Field label={translate(locale, 'xwhmSoftware.pluginsSection.order199')}>
               {({ id }) => <Input id={id} type="number" min={1} max={99} technicalLtr value={form.priority} onChange={event => setForm(current => ({ ...current, priority: event.target.value }))} />}
             </Field>
-            <Field label={bi(locale, 'Icon', 'الأيقونة')} hint={bi(locale, 'PNG or plain SVG, 48 by 48 pixels.', 'PNG أو SVG بسيط بحجم 48 في 48 بكسل.')} required>
+            <Field label={translate(locale, 'xwhmSoftware.pluginsSection.icon')} hint={translate(locale, 'xwhmSoftware.pluginsSection.pngPlainSvg4848')} required>
               {({ id, describedBy }) => (
                 <input id={id} aria-describedby={describedBy} type="file" accept="image/png,image/svg+xml" className="ds-input" onChange={event => setIcon(event.target.files?.[0] ?? null)} />
               )}
@@ -221,7 +222,7 @@ export function PluginsSection() {
           <Switch
             checked={form.limited}
             onCheckedChange={limited => setForm(current => ({ ...current, limited }))}
-            label={bi(locale, 'Let hosting plans turn this link off', 'السماح لخطط الاستضافة بإيقاف هذا الرابط')}
+            label={translate(locale, 'xwhmSoftware.pluginsSection.letHostingPlansTurnLink')}
           />
         </form>
       </Dialog>
@@ -229,15 +230,15 @@ export function PluginsSection() {
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
-        title={bi(locale, 'Remove plugin', 'إزالة الإضافة')}
-        description={bi(locale, 'Its links disappear from every account. This cannot be undone, but you can install it again.', 'تختفي روابطها من كل الحسابات. لا يمكن التراجع، لكن يمكنك تثبيتها من جديد.')}
+        title={translate(locale, 'xwhmSoftware.pluginsSection.removePlugin')}
+        description={translate(locale, 'xwhmSoftware.pluginsSection.linksDisappearEveryAccountCannot')}
         targetLabel={removing?.name}
         destructive
         onConfirm={async () => {
           if (!removing) return
           await apiDelete(`${route}/${encodeURIComponent(removing.name)}`)
           await reload()
-          pushToast({ tone: 'ok', title: bi(locale, 'Plugin removed', 'أُزيلت الإضافة') })
+          pushToast({ tone: 'ok', title: translate(locale, 'xwhmSoftware.pluginsSection.pluginRemoved') })
         }}
       />
     </div>

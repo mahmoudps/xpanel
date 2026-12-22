@@ -17,7 +17,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { formatBytes, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatBytes, formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
   ApiErrorBanner,
@@ -30,7 +30,8 @@ import {
   type FactEntry,
   type ParsedApiFailure,
 } from './shared.tsx'
-import { bi, biTpl } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export type DbServiceEngine = 'redis' | 'mongodb' | 'postgresql' | 'mysql'
 
@@ -310,7 +311,7 @@ export function DbServicePanel({
         if (rec?.job?.id) {
           setJobReceipt({
             id: rec.job.id,
-            message: bi(locale, 'Job submitted. Refresh after completion to verify state.', 'تم إرسال المهمة. حدّث الصفحة بعد الانتهاء للتحقق من الحالة.'),
+            message: translate(locale, 'xwhmSoftware.dbServicePanel.jobSubmittedRefreshAfterCompletion'),
           })
         }
         pushToast({ title: successTitle, tone: 'ok' })
@@ -331,18 +332,18 @@ export function DbServicePanel({
     const exec = async () => {
       await runAction(
         () => apiPost(`${base}/control`, { action }),
-        bi(locale, 'Service state updated.', 'تم تحديث حالة الخدمة.'),
+        translate(locale, 'xwhmSoftware.dbServicePanel.serviceStateUpdated'),
       )
     }
     if (action === 'stop' || action === 'restart') {
       setConfirmState({
-        title: action === 'stop' ? bi(locale, 'Stop the database service?', 'إيقاف خدمة قاعدة البيانات؟') : bi(locale, 'Restart the database service?', 'إعادة تشغيل خدمة قاعدة البيانات؟'),
+        title: action === 'stop' ? translate(locale, 'xwhmSoftware.dbServicePanel.stopDatabaseService') : translate(locale, 'xwhmSoftware.dbServicePanel.restartDatabaseService'),
         description:
           action === 'stop'
-            ? bi(locale, 'Sites and programs that use it stop working until you start it again.', 'تتوقف المواقع والبرامج التي تستخدمها حتى تشغّلها من جديد.')
-            : bi(locale, 'Connected clients lose their connection for a moment while it restarts.', 'يفقد العملاء المتصلون اتصالهم للحظات أثناء إعادة التشغيل.'),
+            ? translate(locale, 'xwhmSoftware.dbServicePanel.sitesProgramsUseStopWorking')
+            : translate(locale, 'xwhmSoftware.dbServicePanel.connectedClientsLoseTheirConnection'),
         destructive: action === 'stop',
-        confirmLabel: action === 'stop' ? bi(locale, 'Stop', 'إيقاف') : bi(locale, 'Restart', 'إعادة تشغيل'),
+        confirmLabel: action === 'stop' ? translate(locale, 'xwhmSoftware.common.stop') : translate(locale, 'xwhmSoftware.common.restart'),
         onConfirm: exec,
       })
       return
@@ -380,13 +381,9 @@ export function DbServicePanel({
               }
 
     setConfirmState({
-      title: bi(locale, 'Save settings and restart if required?', 'حفظ الإعدادات وإعادة التشغيل عند الحاجة؟'),
-      description: bi(
-        locale,
-        'The service may restart, and clients then lose their connection for a moment. The previous settings return by themselves if it does not answer.',
-        'قد يُعاد تشغيل الخدمة فيفقد العملاء اتصالهم للحظات. تعود الإعدادات السابقة تلقائيًا إذا لم تستجب.',
-      ),
-      confirmLabel: bi(locale, 'Save settings', 'حفظ الإعدادات'),
+      title: translate(locale, 'xwhmSoftware.dbServicePanel.saveSettingsRestartRequired'),
+      description: translate(locale, 'xwhmSoftware.dbServicePanel.serviceMayRestartClientsLose'),
+      confirmLabel: translate(locale, 'xwhmSoftware.common.saveSettings'),
       onConfirm: () =>
         runAction(
           async () => {
@@ -394,7 +391,7 @@ export function DbServicePanel({
             settingsForm.markSaved()
             return res
           },
-          bi(locale, 'Service settings saved and verified.', 'تم حفظ إعدادات الخدمة والتحقق منها.'),
+          translate(locale, 'xwhmSoftware.dbServicePanel.serviceSettingsSavedVerified'),
         ),
     })
   }
@@ -414,7 +411,7 @@ export function DbServicePanel({
         setHbaPath(res.path)
       }
       pushToast({
-        title: biTpl(locale, 'Loaded {path}', 'تم تحميل {path}', { path: res.path }),
+        title: translate(locale, 'xwhmSoftware.dbServicePanel.loadedPath', { path: res.path }),
         tone: 'info',
       })
     } catch (err) {
@@ -429,25 +426,21 @@ export function DbServicePanel({
     const text = kind === 'config' ? fileText : hbaText
     if (!revision) {
       pushToast({
-        title: bi(locale, 'Load the file before saving.', 'قم بتحميل الملف قبل الحفظ.'),
+        title: translate(locale, 'xwhmSoftware.dbServicePanel.loadFileBeforeSaving'),
         tone: 'warn',
       })
       return
     }
     setConfirmState({
-      title: bi(locale, 'Save configuration file?', 'حفظ ملف الإعدادات؟'),
-      description: bi(
-        locale,
-        'The file replaces the current one and the service may restart. The previous file returns by itself if the service refuses it.',
-        'يحل الملف محل الحالي وقد يُعاد تشغيل الخدمة. يعود الملف السابق تلقائيًا إذا رفضته الخدمة.',
-      ),
-      confirmLabel: bi(locale, 'Save file', 'حفظ الملف'),
+      title: translate(locale, 'xwhmSoftware.dbServicePanel.saveConfigurationFile'),
+      description: translate(locale, 'xwhmSoftware.dbServicePanel.fileReplacesCurrentOneService'),
+      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.saveFile'),
       onConfirm: () =>
         runAction(async () => {
           await apiPost(`${base}/${kind}`, { text, expectedRevision: revision })
           if (kind === 'config') setFileRevision('')
           else setHbaRevision('')
-        }, bi(locale, 'Configuration file saved.', 'تم حفظ ملف الإعدادات.')),
+        }, translate(locale, 'xwhmSoftware.dbServicePanel.configurationFileSaved')),
     })
   }
 
@@ -509,7 +502,7 @@ export function DbServicePanel({
       setUploadPercent(100)
       setImportFile(null)
       pushToast({
-        title: bi(locale, 'Archive uploaded. Restore it from the backups list.', 'تم رفع الأرشيف. يمكنك استعادته من قائمة النسخ الاحتياطية.'),
+        title: translate(locale, 'xwhmSoftware.dbServicePanel.archiveUploadedRestoreBackupsList'),
         tone: 'ok',
       })
       await load()
@@ -531,7 +524,7 @@ export function DbServicePanel({
     const items: FactEntry[] = [
       {
         id: 'state',
-        label: bi(locale, 'Service state', 'حالة الخدمة'),
+        label: translate(locale, 'xwhmSoftware.dbServicePanel.serviceState'),
         value: (
           <ServiceStateBadge
             state={data?.service?.active ?? (data?.installed === false ? 'not-installed' : 'unavailable')}
@@ -541,19 +534,19 @@ export function DbServicePanel({
       },
       {
         id: 'boot',
-        label: bi(locale, 'Starts at boot', 'البدء عند الإقلاع'),
+        label: translate(locale, 'xwhmSoftware.dbServicePanel.startsBoot'),
         value: data?.service?.enabled ?? '—',
         technical: Boolean(data?.service?.enabled),
       },
       {
         id: 'version',
-        label: bi(locale, 'Version', 'الإصدار'),
+        label: translate(locale, 'xwhmSoftware.common.version'),
         value: data?.runtime?.version ?? data?.version ?? '—',
         technical: Boolean(data?.runtime?.version ?? data?.version),
       },
       {
         id: 'data',
-        label: bi(locale, 'Data directory', 'مجلد البيانات'),
+        label: translate(locale, 'xwhmSoftware.dbServicePanel.dataDirectory'),
         value: String(data?.files?.data ?? data?.config?.facts?.dbPath ?? '—'),
         technical: true,
       },
@@ -563,23 +556,23 @@ export function DbServicePanel({
       items.push(
         {
           id: 'mem',
-          label: bi(locale, 'Used memory', 'الذاكرة المستخدمة'),
+          label: translate(locale, 'xwhmSoftware.dbServicePanel.usedMemory'),
           value: data?.runtime?.usedMemory !== undefined ? formatBytes(data.runtime.usedMemory, locale) : '—',
           technical: true,
         },
         {
           id: 'clients',
-          label: bi(locale, 'Connected clients', 'العملاء المتصلون'),
+          label: translate(locale, 'xwhmSoftware.dbServicePanel.connectedClients'),
           value: data?.runtime?.connectedClients !== undefined ? formatNumber(data.runtime.connectedClients, locale) : '—',
           technical: true,
         },
         {
           id: 'password',
-          label: bi(locale, 'Password', 'كلمة المرور'),
+          label: translate(locale, 'xwhmSoftware.common.password'),
           value: data?.passwordConfigured === true
-            ? bi(locale, 'Set', 'مضبوطة')
+            ? translate(locale, 'xwhmSoftware.dbServicePanel.set')
             : data?.passwordConfigured === false
-              ? bi(locale, 'Not set', 'غير مضبوطة')
+              ? translate(locale, 'xwhmSoftware.dbServicePanel.notSet')
               : '—',
         },
       )
@@ -587,20 +580,20 @@ export function DbServicePanel({
       items.push(
         {
           id: 'auth',
-          label: bi(locale, 'Access control', 'التحكم بالوصول'),
+          label: translate(locale, 'xwhmSoftware.dbServicePanel.accessControl'),
           value: data?.config?.facts?.authorization === 'enabled'
-            ? bi(locale, 'Enabled', 'مفعل')
+            ? translate(locale, 'xwhmSoftware.common.enabled')
             : data?.installed
-              ? bi(locale, 'Disabled', 'معطل')
+              ? translate(locale, 'xwhmSoftware.dbServicePanel.disabled')
               : '—',
         },
         {
           id: 'admin',
-          label: bi(locale, 'Admin user', 'المستخدم الإداري'),
+          label: translate(locale, 'xwhmSoftware.common.adminUser'),
           value: data?.admin === 'present'
-            ? bi(locale, 'Managed by xPanel', 'يدار بواسطة xPanel')
+            ? translate(locale, 'xwhmSoftware.dbServicePanel.managedXpanel')
             : data?.admin === 'absent'
-              ? bi(locale, 'Not created', 'غير منشأ')
+              ? translate(locale, 'xwhmSoftware.dbServicePanel.notCreated')
               : '—',
         },
       )
@@ -608,9 +601,9 @@ export function DbServicePanel({
       const listen = data?.listenCheck
       items.push({
         id: 'listen',
-        label: bi(locale, 'Listen endpoint', 'نقطة الاستماع'),
+        label: translate(locale, 'xwhmSoftware.dbServicePanel.listenEndpoint'),
         value: listen?.skipNetworking
-          ? bi(locale, 'Local socket only', 'مقبس محلي فقط')
+          ? translate(locale, 'xwhmSoftware.dbServicePanel.localSocketOnly')
           : listen?.bindAddress || listen?.port
             ? `${listen.bindAddress ?? '127.0.0.1'}:${listen.port ?? 3306}`
             : '—',
@@ -624,14 +617,14 @@ export function DbServicePanel({
   const backupColumns = useMemo<DataTableColumn<DbServiceBackupRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Backup archive', 'أرشيف النسخة الاحتياطية'),
+      header: translate(locale, 'xwhmSoftware.dbServicePanel.backupArchive'),
       cell: row => <Tech>{row.name}</Tech>,
       sortValue: row => row.name,
       mobileRole: 'primary',
     },
     {
       id: 'size',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xwhmSoftware.common.size'),
       numeric: true,
       cell: row => <Bdi className="tabular-nums">{formatBytes(row.sizeBytes, locale)}</Bdi>,
       sortValue: row => row.sizeBytes,
@@ -639,14 +632,14 @@ export function DbServicePanel({
     },
     {
       id: 'modified',
-      header: bi(locale, 'Created', 'تاريخ الإنشاء'),
+      header: translate(locale, 'xwhmSoftware.dbServicePanel.created'),
       cell: row => <TimestampCell value={row.modifiedAt} locale={locale} />,
       sortValue: row => row.modifiedAt,
       mobileRole: 'secondary',
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
@@ -657,20 +650,20 @@ export function DbServicePanel({
             disabled={locked}
             onClick={() =>
               setConfirmState({
-                title: bi(locale, 'Restore backup?', 'استعادة النسخة الاحتياطية؟'),
-                description: bi(locale, 'The backup replaces the current database contents. This cannot be undone.', 'تحل النسخة محل بيانات القاعدة الحالية، ولا يمكن التراجع.'),
+                title: translate(locale, 'xwhmSoftware.dbServicePanel.restoreBackup'),
+                description: translate(locale, 'xwhmSoftware.dbServicePanel.backupReplacesCurrentDatabaseContents'),
                 targetLabel: row.name,
                 destructive: true,
-                confirmLabel: bi(locale, 'Restore', 'استعادة'),
+                confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.restore'),
                 onConfirm: () =>
                   runAction(
                     () => apiPost(`${base}/restore`, { name: row.name }),
-                    bi(locale, 'Backup restored.', 'تمت استعادة النسخة الاحتياطية.'),
+                    translate(locale, 'xwhmSoftware.dbServicePanel.backupRestored'),
                   ),
               })
             }
           >
-            {bi(locale, 'Restore', 'استعادة')}
+            {translate(locale, 'xwhmSoftware.dbServicePanel.restore')}
           </Button>
           <Button
             size="sm"
@@ -678,15 +671,15 @@ export function DbServicePanel({
             disabled={locked}
             onClick={() =>
               setConfirmState({
-                title: bi(locale, 'Delete backup?', 'حذف النسخة الاحتياطية؟'),
-                description: bi(locale, 'The backup file is deleted. This cannot be undone.', 'يُحذف ملف النسخة، ولا يمكن التراجع.'),
+                title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteBackup'),
+                description: translate(locale, 'xwhmSoftware.dbServicePanel.backupFileDeletedCannotUndone'),
                 targetLabel: row.name,
                 destructive: true,
-                confirmLabel: bi(locale, 'Delete', 'حذف'),
+                confirmLabel: translate(locale, 'common.delete'),
                 onConfirm: () =>
                   runAction(
                     () => apiPost(`${base}/backup-delete`, { name: row.name }),
-                    bi(locale, 'Backup deleted.', 'تم حذف النسخة الاحتياطية.'),
+                    translate(locale, 'xwhmSoftware.dbServicePanel.backupDeleted'),
                   ),
               })
             }
@@ -701,14 +694,14 @@ export function DbServicePanel({
   const mongoDbColumns = useMemo<DataTableColumn<MongoDbRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Database', 'قاعدة البيانات'),
+      header: translate(locale, 'xwhmSoftware.common.database'),
       cell: row => <Tech>{row.name}</Tech>,
       sortValue: row => row.name,
       mobileRole: 'primary',
     },
     {
       id: 'size',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xwhmSoftware.common.size'),
       numeric: true,
       cell: row => <Bdi className="tabular-nums">{formatBytes(row.sizeBytes, locale)}</Bdi>,
       sortValue: row => row.sizeBytes,
@@ -716,13 +709,13 @@ export function DbServicePanel({
     },
     {
       id: 'users',
-      header: bi(locale, 'Users', 'المستخدمون'),
+      header: translate(locale, 'xwhmSoftware.common.users'),
       cell: row => (row.users?.length ? <Tech>{row.users.join(', ')}</Tech> : <span className="text-muted">—</span>),
       mobileRole: 'secondary',
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
@@ -734,11 +727,11 @@ export function DbServicePanel({
             onClick={() =>
               void runAction(
                 () => apiPost(`${base}/backup`, { database: row.name }),
-                bi(locale, 'Backup created.', 'تم إنشاء النسخة الاحتياطية.'),
+                translate(locale, 'xwhmSoftware.dbServicePanel.backupCreated'),
               )
             }
           >
-            {bi(locale, 'Back up', 'نسخ احتياطي')}
+            {translate(locale, 'xwhmSoftware.dbServicePanel.backUp')}
           </Button>
           <Button
             size="sm"
@@ -746,20 +739,20 @@ export function DbServicePanel({
             disabled={locked}
             onClick={() =>
               setConfirmState({
-                title: bi(locale, 'Delete MongoDB database?', 'حذف قاعدة بيانات MongoDB؟'),
-                description: bi(locale, 'The database data and its users are deleted. This cannot be undone.', 'تُحذف بيانات القاعدة ومستخدموها، ولا يمكن التراجع.'),
+                title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteMongodbDatabase'),
+                description: translate(locale, 'xwhmSoftware.dbServicePanel.databaseDataUsersDeletedCannot'),
                 targetLabel: row.name,
                 destructive: true,
-                confirmLabel: bi(locale, 'Delete', 'حذف'),
+                confirmLabel: translate(locale, 'common.delete'),
                 onConfirm: () =>
                   runAction(
                     () => apiPost(`${base}/database-delete`, { names: [row.name], confirmation: row.name }),
-                    bi(locale, 'Database deleted.', 'تم حذف قاعدة البيانات.'),
+                    translate(locale, 'xwhmSoftware.dbServicePanel.databaseDeleted'),
                   ),
               })
             }
           >
-            {bi(locale, 'Delete', 'حذف')}
+            {translate(locale, 'common.delete')}
           </Button>
         </div>
       ),
@@ -769,26 +762,26 @@ export function DbServicePanel({
   const redisKeyColumns = useMemo<DataTableColumn<RedisKeyRow>[]>(() => [
     {
       id: 'key',
-      header: bi(locale, 'Key', 'المفتاح'),
-      cell: row => (row.key === null ? <span className="text-muted">{bi(locale, '(binary)', '(ثنائي)')}</span> : <Tech>{row.key}</Tech>),
+      header: translate(locale, 'xwhmSoftware.dbServicePanel.key'),
+      cell: row => (row.key === null ? <span className="text-muted">{translate(locale, 'xwhmSoftware.dbServicePanel.binary')}</span> : <Tech>{row.key}</Tech>),
       mobileRole: 'primary',
     },
     {
       id: 'type',
-      header: bi(locale, 'Type', 'النوع'),
+      header: translate(locale, 'xwhmSoftware.dbServicePanel.type'),
       cell: row => <Tech>{row.type}</Tech>,
       mobileRole: 'secondary',
     },
     {
       id: 'ttl',
-      header: bi(locale, 'TTL', 'مدة الصلاحية'),
+      header: translate(locale, 'xwhmSoftware.dbServicePanel.ttl'),
       numeric: true,
-      cell: row => (row.ttlSeconds === null ? bi(locale, 'No expiry', 'بدون انتهاء') : <Bdi className="tabular-nums">{formatDuration(row.ttlSeconds, locale)}</Bdi>),
+      cell: row => (row.ttlSeconds === null ? translate(locale, 'xwhmSoftware.dbServicePanel.noExpiry') : <Bdi className="tabular-nums">{formatDuration(row.ttlSeconds, locale)}</Bdi>),
       mobileRole: 'metric',
     },
     {
       id: 'value',
-      header: bi(locale, 'Value preview', 'معاينة القيمة'),
+      header: translate(locale, 'xwhmSoftware.dbServicePanel.valuePreview'),
       cell: row => (
         <Bdi className="font-mono text-[13px] break-all">
           {row.value === null ? '—' : `${row.value}${row.truncated ? '…' : ''}`}
@@ -797,7 +790,7 @@ export function DbServicePanel({
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row =>
@@ -808,20 +801,20 @@ export function DbServicePanel({
             disabled={locked}
             onClick={() =>
               setConfirmState({
-                title: bi(locale, 'Delete key?', 'حذف المفتاح؟'),
-                description: bi(locale, 'The key and its value are deleted. This cannot be undone.', 'يُحذف المفتاح وقيمته، ولا يمكن التراجع.'),
+                title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteKey'),
+                description: translate(locale, 'xwhmSoftware.dbServicePanel.keyValueDeletedCannotUndone'),
                 targetLabel: row.key ?? undefined,
                 destructive: true,
-                confirmLabel: bi(locale, 'Delete', 'حذف'),
+                confirmLabel: translate(locale, 'common.delete'),
                 onConfirm: () =>
                   runAction(async () => {
                     await apiPost(`${base}/key-delete`, { db: Number(redisDb), key: row.key })
                     await fetchRedisKeys('0')
-                  }, bi(locale, 'Key deleted.', 'تم حذف المفتاح.'), false),
+                  }, translate(locale, 'xwhmSoftware.dbServicePanel.keyDeleted'), false),
               })
             }
           >
-            {bi(locale, 'Delete', 'حذف')}
+            {translate(locale, 'common.delete')}
           </Button>
         ) : null,
     },
@@ -855,11 +848,7 @@ export function DbServicePanel({
   const keyspaceMap = new Map((data?.runtime?.keyspace ?? []).map(k => [k.db, k.keys]))
   const redisDbOptions = Array.from({ length: dbCount }, (_, idx) => ({
     value: String(idx),
-    label: toAsciiDigits(
-      locale === 'ar'
-        ? `القاعدة ${idx} (${keyspaceMap.get(idx) ?? 0} مفاتيح)`
-        : `DB ${idx} (${keyspaceMap.get(idx) ?? 0} keys)`,
-    ),
+    label: translate(locale, 'xwhmSoftware.dbServicePanel.databaseKeys', { idx, keys: keyspaceMap.get(idx) ?? 0 }),
   }))
 
   const otherVersions = (versions?.available ?? []).filter(v => v !== versions?.current)
@@ -868,15 +857,15 @@ export function DbServicePanel({
   const tabItems = [
     {
       value: 'control',
-      label: bi(locale, 'Service & settings', 'الخدمة والإعدادات'),
+      label: translate(locale, 'xwhmSoftware.dbServicePanel.serviceSettings'),
       content: (
         <div className="space-y-6">
           <Card>
             <CardHeader
-              title={biTpl(locale, '{engine} service control', 'التحكم في خدمة {engine}', { engine: serviceTitle })}
+              title={translate(locale, 'xwhmSoftware.dbServicePanel.engineServiceControl', { engine: serviceTitle })}
               actions={
                 <Button size="sm" variant="secondary" leadingIcon={<RefreshCw className="size-4" />} onClick={() => void load()} disabled={busy}>
-                  {bi(locale, 'Refresh', 'تحديث')}
+                  {translate(locale, 'common.refresh')}
                 </Button>
               }
             />
@@ -885,60 +874,48 @@ export function DbServicePanel({
               {data && !manageable && (
                 <p role="note" className="text-sm text-muted">
                   {controllable && configurable
-                    ? bi(
-                        locale,
-                        'xPanel starts, stops and restarts this service and saves its settings form. Change its files, data and version on the server itself.',
-                        'يشغّل xPanel هذه الخدمة ويوقفها ويعيد تشغيلها ويحفظ نموذج إعداداتها. غيّر ملفاتها وبياناتها وإصدارها على الخادم نفسه.',
-                      )
+                    ? translate(locale, 'xwhmSoftware.dbServicePanel.xpanelStartsStopsRestartsService')
                     : controllable
-                    ? bi(
-                        locale,
-                        'xPanel starts, stops and restarts this service. Change its settings, files, data and version on the server itself.',
-                        'يشغّل xPanel هذه الخدمة ويوقفها ويعيد تشغيلها. غيّر إعداداتها وملفاتها وبياناتها وإصدارها على الخادم نفسه.',
-                      )
-                    : bi(
-                        locale,
-                        'xPanel shows this service but does not change it. Manage it on the server itself.',
-                        'يعرض xPanel هذه الخدمة ولا يغيّرها. أدِرها على الخادم نفسه.',
-                      )}
+                    ? translate(locale, 'xwhmSoftware.dbServicePanel.xpanelStartsStopsRestartsServiceChange')
+                    : translate(locale, 'xwhmSoftware.dbServicePanel.xpanelShowsServiceButDoes')}
                 </p>
               )}
               <div className="flex flex-wrap gap-2 pt-2">
                 <Button size="sm" variant="primary" leadingIcon={<Play className="size-4" />} disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('start')}>
-                  {bi(locale, 'Start', 'تشغيل')}
+                  {translate(locale, 'xwhmSoftware.common.start')}
                 </Button>
                 <Button size="sm" variant="secondary" leadingIcon={<RotateCw className="size-4" />} disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('restart')}>
-                  {bi(locale, 'Restart', 'إعادة تشغيل')}
+                  {translate(locale, 'xwhmSoftware.common.restart')}
                 </Button>
                 <Button size="sm" variant="danger" leadingIcon={<Square className="size-4" />} disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('stop')}>
-                  {bi(locale, 'Stop', 'إيقاف')}
+                  {translate(locale, 'xwhmSoftware.common.stop')}
                 </Button>
                 <Button size="sm" variant="secondary" disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('enable')}>
-                  {bi(locale, 'Start at boot', 'تفعيل عند الإقلاع')}
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.startBoot')}
                 </Button>
                 <Button size="sm" variant="ghost" disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('disable')}>
-                  {bi(locale, 'Disable boot start', 'تعطيل الإقلاع التلقائي')}
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.disableBootStart')}
                 </Button>
               </div>
             </CardBody>
           </Card>
 
           <Card>
-            <CardHeader title={bi(locale, 'Runtime settings', 'إعدادات التشغيل')} />
+            <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.runtimeSettings')} />
             <CardBody className="space-y-4">
               <LiveFormNotice form={settingsForm} />
               {engine === 'redis' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  <Field label={bi(locale, 'Port', 'المنفذ')}>
+                  <Field label={translate(locale, 'xwhmSoftware.common.port')}>
                     {({ id }) => <Input id={id} type="number" technicalLtr value={redisPort} onChange={e => setRedisPort(e.target.value)} disabled={settingsLocked} />}
                   </Field>
-                  <Field label={bi(locale, 'Max memory (MiB, 0 = unlimited)', 'الحد الأقصى للذاكرة (MiB، 0 = غير محدود)')}>
+                  <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.maxMemoryMib0Unlimited')}>
                     {({ id }) => <Input id={id} type="number" technicalLtr value={redisMaxMem} onChange={e => setRedisMaxMem(e.target.value)} disabled={settingsLocked} />}
                   </Field>
-                  <Field label={bi(locale, 'Max clients', 'أقصى عدد عملاء')}>
+                  <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.maxClients')}>
                     {({ id }) => <Input id={id} type="number" technicalLtr value={redisMaxClients} onChange={e => setRedisMaxClients(e.target.value)} disabled={settingsLocked} />}
                   </Field>
-                  <Field label={bi(locale, 'Eviction policy', 'سياسة الإخلاء')}>
+                  <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.evictionPolicy')}>
                     {({ id }) => (
                       <Select
                         id={id}
@@ -955,7 +932,7 @@ export function DbServicePanel({
                       />
                     )}
                   </Field>
-                  <Field label={bi(locale, 'Persistence mode', 'نمط الحفظ الدائم')}>
+                  <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.persistenceMode')}>
                     {({ id }) => (
                       <Select
                         id={id}
@@ -963,9 +940,9 @@ export function DbServicePanel({
                         onValueChange={setRedisPersistence}
                         disabled={settingsLocked}
                         options={[
-                          { value: 'rdb', label: bi(locale, 'Snapshots (RDB)', 'لقطات (RDB)') },
-                          { value: 'aof', label: bi(locale, 'Append-only file (AOF)', 'ملف الإلحاق (AOF)') },
-                          { value: 'none', label: bi(locale, 'Memory only (None)', 'الذاكرة فقط') },
+                          { value: 'rdb', label: translate(locale, 'xwhmSoftware.dbServicePanel.snapshotsRdb') },
+                          { value: 'aof', label: translate(locale, 'xwhmSoftware.dbServicePanel.appendonlyFileAof') },
+                          { value: 'none', label: translate(locale, 'xwhmSoftware.dbServicePanel.memoryOnlyNone') },
                         ]}
                       />
                     )}
@@ -975,7 +952,7 @@ export function DbServicePanel({
                       checked={redisRemote}
                       onCheckedChange={setRedisRemote}
                       disabled={settingsLocked}
-                      label={bi(locale, 'Allow remote access', 'السماح بالوصول البعيد')}
+                      label={translate(locale, 'xwhmSoftware.dbServicePanel.allowRemoteAccess')}
                     />
                   </div>
                 </div>
@@ -984,10 +961,10 @@ export function DbServicePanel({
               {engine === 'mongodb' && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <Field label={bi(locale, 'Port', 'المنفذ')}>
+                    <Field label={translate(locale, 'xwhmSoftware.common.port')}>
                       {({ id }) => <Input id={id} type="number" technicalLtr value={mongoPort} onChange={e => setMongoPort(e.target.value)} disabled={settingsLocked} />}
                     </Field>
-                    <Field label={bi(locale, 'Bind IP addresses', 'عناوين IP للاستماع')}>
+                    <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.bindIpAddresses')}>
                       {({ id }) => <Input id={id} technicalLtr value={mongoBindIp} onChange={e => setMongoBindIp(e.target.value)} disabled={settingsLocked} />}
                     </Field>
                   </div>
@@ -998,14 +975,14 @@ export function DbServicePanel({
                       disabled={locked}
                       onClick={() =>
                         setConfirmState({
-                          title: bi(locale, 'Enable MongoDB access control?', 'تفعيل التحكم بالوصول في MongoDB؟'),
-                          description: bi(locale, 'MongoDB restarts, and programs without a user name and password can no longer connect. You can turn it off again.', 'يُعاد تشغيل MongoDB، ولا تتصل به البرامج التي لا تستخدم اسم مستخدم وكلمة مرور. يمكنك تعطيله من جديد.'),
-                          confirmLabel: bi(locale, 'Enable', 'تفعيل'),
-                          onConfirm: () => runAction(() => apiPost(`${base}/auth`, { enabled: true }), bi(locale, 'Access control enabled.', 'تم تفعيل التحكم بالوصول.')),
+                          title: translate(locale, 'xwhmSoftware.dbServicePanel.enableMongodbAccessControl'),
+                          description: translate(locale, 'xwhmSoftware.dbServicePanel.mongodbRestartsProgramsWithoutUser'),
+                          confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.enable'),
+                          onConfirm: () => runAction(() => apiPost(`${base}/auth`, { enabled: true }), translate(locale, 'xwhmSoftware.dbServicePanel.accessControlEnabled')),
                         })
                       }
                     >
-                      {bi(locale, 'Enable access control', 'تفعيل التحكم بالوصول')}
+                      {translate(locale, 'xwhmSoftware.dbServicePanel.enableAccessControl')}
                     </Button>
                     <Button
                       size="sm"
@@ -1013,15 +990,15 @@ export function DbServicePanel({
                       disabled={locked}
                       onClick={() =>
                         setConfirmState({
-                          title: bi(locale, 'Disable MongoDB access control?', 'تعطيل التحكم بالوصول في MongoDB؟'),
-                          description: bi(locale, 'MongoDB restarts, and any program on this server can connect without a password. You can turn it on again.', 'يُعاد تشغيل MongoDB، ويستطيع أي برنامج على هذا الخادم الاتصال بلا كلمة مرور. يمكنك تفعيله من جديد.'),
+                          title: translate(locale, 'xwhmSoftware.dbServicePanel.disableMongodbAccessControl'),
+                          description: translate(locale, 'xwhmSoftware.dbServicePanel.mongodbRestartsAnyProgramServer'),
                           destructive: true,
-                          confirmLabel: bi(locale, 'Disable', 'تعطيل'),
-                          onConfirm: () => runAction(() => apiPost(`${base}/auth`, { enabled: false }), bi(locale, 'Access control disabled.', 'تم تعطيل التحكم بالوصول.')),
+                          confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.disable'),
+                          onConfirm: () => runAction(() => apiPost(`${base}/auth`, { enabled: false }), translate(locale, 'xwhmSoftware.dbServicePanel.accessControlDisabled')),
                         })
                       }
                     >
-                      {bi(locale, 'Disable access control', 'تعطيل التحكم بالوصول')}
+                      {translate(locale, 'xwhmSoftware.dbServicePanel.disableAccessControl')}
                     </Button>
                   </div>
                 </div>
@@ -1030,15 +1007,15 @@ export function DbServicePanel({
               {engine === 'mysql' && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <Field label={bi(locale, 'Port', 'المنفذ')}>
+                    <Field label={translate(locale, 'xwhmSoftware.common.port')}>
                       {({ id }) => <Input id={id} type="number" technicalLtr value={mysqlPort} onChange={e => setMysqlPort(e.target.value)} disabled={settingsLocked} />}
                     </Field>
-                    <Field label={bi(locale, 'Bind address', 'عنوان الاستماع')}>
+                    <Field label={translate(locale, 'xwhmSoftware.common.bindAddress')}>
                       {({ id }) => <Input id={id} technicalLtr value={mysqlBind} onChange={e => setMysqlBind(e.target.value)} disabled={settingsLocked} />}
                     </Field>
                     <Field
-                      label={bi(locale, 'Maximum connections', 'الحد الأقصى للاتصالات')}
-                      hint={bi(locale, 'Set on the Database tuning page.', 'يُضبط من صفحة ضبط قاعدة البيانات.')}
+                      label={translate(locale, 'xwhmSoftware.dbServicePanel.maximumConnections')}
+                      hint={translate(locale, 'xwhmSoftware.dbServicePanel.setDatabaseTuningPage')}
                     >
                       {({ id }) => <Input id={id} type="number" technicalLtr value={mysqlMaxConn} readOnly />}
                     </Field>
@@ -1047,22 +1024,22 @@ export function DbServicePanel({
                     checked={mysqlSkipNet}
                     onCheckedChange={setMysqlSkipNet}
                     disabled={settingsLocked}
-                    label={bi(locale, 'Disable TCP/IP networking (skip_networking)', 'تعطيل شبكات TCP/IP (skip_networking)')}
+                    label={translate(locale, 'xwhmSoftware.dbServicePanel.disableTcpIpNetworkingSkip')}
                   />
                   {mysqlPreviewDiff ? (
-                    <CodeBlock title={bi(locale, 'Drop-in preview', 'معاينة الملف')} language="Diff" code={mysqlPreviewDiff} copyable={false} />
+                    <CodeBlock title={translate(locale, 'xwhmSoftware.common.dropinPreview')} language="Diff" code={mysqlPreviewDiff} copyable={false} />
                   ) : mysqlPreviewDiff === '' ? (
-                    <p role="status" className="text-[13px] text-text-2">{bi(locale, 'No changes to preview.', 'لا توجد تغييرات للمعاينة.')}</p>
+                    <p role="status" className="text-[13px] text-text-2">{translate(locale, 'xwhmSoftware.dbServicePanel.noChangesPreview')}</p>
                   ) : null}
                 </div>
               )}
 
               {engine === 'postgresql' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  <Field label={bi(locale, 'Port', 'المنفذ')}>
+                  <Field label={translate(locale, 'xwhmSoftware.common.port')}>
                     {({ id }) => <Input id={id} type="number" technicalLtr value={pgPort} onChange={e => setPgPort(e.target.value)} disabled={settingsLocked} />}
                   </Field>
-                  <Field label={bi(locale, 'Maximum connections', 'الحد الأقصى للاتصالات')}>
+                  <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.maximumConnections')}>
                     {({ id }) => <Input id={id} type="number" technicalLtr value={pgMaxConn} onChange={e => setPgMaxConn(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label="shared_buffers">
@@ -1106,11 +1083,11 @@ export function DbServicePanel({
                       }
                     }}
                   >
-                    {bi(locale, 'Preview drop-in', 'معاينة الإعدادات')}
+                    {translate(locale, 'xwhmSoftware.common.previewDropin')}
                   </Button>
                 )}
                 <Button size="sm" variant="primary" disabled={settingsLocked} onClick={handleSaveSettings}>
-                  {bi(locale, 'Save settings', 'حفظ الإعدادات')}
+                  {translate(locale, 'xwhmSoftware.common.saveSettings')}
                 </Button>
               </div>
             </CardBody>
@@ -1118,10 +1095,10 @@ export function DbServicePanel({
 
           {engine === 'redis' && (
             <Card>
-              <CardHeader title={bi(locale, 'Redis authentication', 'مصادقة Redis')} />
+              <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.redisAuthentication')} />
               <CardBody className="space-y-4">
                 <div className="flex flex-wrap items-end gap-4">
-                  <Field label={bi(locale, 'New password', 'كلمة المرور الجديدة')} className="flex-1 min-w-[240px]">
+                  <Field label={translate(locale, 'xwhmSoftware.common.newPassword')} className="flex-1 min-w-[240px]">
                     {({ id }) => (
                       <Input
                         id={id}
@@ -1144,10 +1121,10 @@ export function DbServicePanel({
                       void runAction(async () => {
                         await apiPost(`${base}/password`, { password: redisPassword })
                         setRedisPassword('')
-                      }, bi(locale, 'Redis password updated.', 'تم تحديث كلمة مرور Redis.'))
+                      }, translate(locale, 'xwhmSoftware.dbServicePanel.redisPasswordUpdated'))
                     }
                   >
-                    {bi(locale, 'Set password', 'تعيين كلمة المرور')}
+                    {translate(locale, 'xwhmSoftware.dbServicePanel.setPassword')}
                   </Button>
                   <Button
                     size="sm"
@@ -1155,19 +1132,19 @@ export function DbServicePanel({
                     disabled={locked || data?.passwordConfigured === false}
                     onClick={() =>
                       setConfirmState({
-                        title: bi(locale, 'Remove Redis password?', 'إزالة كلمة مرور Redis؟'),
-                        description: bi(locale, 'Any program on this server can connect without a password. You can set a password again.', 'يستطيع أي برنامج على هذا الخادم الاتصال بلا كلمة مرور. يمكنك تعيين كلمة مرور من جديد.'),
+                        title: translate(locale, 'xwhmSoftware.dbServicePanel.removeRedisPassword'),
+                        description: translate(locale, 'xwhmSoftware.dbServicePanel.anyProgramServerConnectWithout'),
                         destructive: true,
-                        confirmLabel: bi(locale, 'Remove password', 'إزالة كلمة المرور'),
+                        confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.removePassword'),
                         onConfirm: () =>
                           runAction(
                             () => apiPost(`${base}/password`, { password: null }),
-                            bi(locale, 'Redis password removed.', 'تمت إزالة كلمة مرور Redis.'),
+                            translate(locale, 'xwhmSoftware.dbServicePanel.redisPasswordRemoved'),
                           ),
                       })
                     }
                   >
-                    {bi(locale, 'Clear password', 'مسح كلمة المرور')}
+                    {translate(locale, 'xwhmSoftware.dbServicePanel.clearPassword')}
                   </Button>
                 </div>
               </CardBody>
@@ -1176,9 +1153,9 @@ export function DbServicePanel({
 
           {(engine === 'redis' || engine === 'postgresql') && otherVersions.length > 0 && (
             <Card>
-              <CardHeader title={bi(locale, 'Switch version', 'تبديل الإصدار')} />
+              <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion')} />
               <CardBody className="flex flex-wrap items-end gap-4">
-                <Field label={bi(locale, 'Target version', 'الإصدار المستهدف')} className="min-w-[200px]">
+                <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.targetVersion')} className="min-w-[200px]">
                   {({ id }) => (
                     <Select
                       id={id}
@@ -1195,14 +1172,10 @@ export function DbServicePanel({
                   disabled={locked || !targetVersion}
                   onClick={() =>
                     setConfirmState({
-                      title: biTpl(locale, 'Switch to {version}?', 'التبديل إلى {version}؟', { version: targetVersion }),
-                      description: bi(
-                        locale,
-                        'A backup runs first, then the service stops during the switch. The current version returns by itself only if the switch fails.',
-                        'تُنفذ نسخة احتياطية أولًا، ثم تتوقف الخدمة أثناء التبديل. يعود الإصدار الحالي تلقائيًا فقط إذا فشل التبديل.',
-                      ),
+                      title: translate(locale, 'xwhmSoftware.dbServicePanel.switchVersionTitle', { version: targetVersion }),
+                      description: translate(locale, 'xwhmSoftware.dbServicePanel.backupRunsFirstServiceStops'),
                       targetLabel: targetVersion,
-                      confirmLabel: bi(locale, 'Switch version', 'تبديل الإصدار'),
+                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion'),
                       onConfirm: () =>
                         runAction(
                           () =>
@@ -1212,12 +1185,12 @@ export function DbServicePanel({
                                 ? { version: targetVersion }
                                 : { major: Number(targetVersion), confirmation: targetVersion },
                             ),
-                          bi(locale, 'Version switch submitted.', 'تم إرسال طلب تبديل الإصدار.'),
+                          translate(locale, 'xwhmSoftware.dbServicePanel.versionSwitchSubmitted'),
                         ),
                     })
                   }
                 >
-                  {bi(locale, 'Switch version', 'تبديل الإصدار')}
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion')}
                 </Button>
               </CardBody>
             </Card>
@@ -1225,9 +1198,9 @@ export function DbServicePanel({
 
           {engine === 'postgresql' && (
             <Card>
-              <CardHeader title={bi(locale, 'Move data directory', 'نقل مجلد البيانات')} />
+              <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.moveDataDirectory')} />
               <CardBody className="flex flex-wrap items-end gap-4">
-                <Field label={bi(locale, 'New data directory path', 'مسار مجلد البيانات الجديد')} className="flex-1 min-w-[260px]">
+                <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.newDataDirectoryPath')} className="flex-1 min-w-[260px]">
                   {({ id }) => (
                     <Input
                       id={id}
@@ -1245,20 +1218,20 @@ export function DbServicePanel({
                   disabled={locked || !pgDataTarget.trim()}
                   onClick={() =>
                     setConfirmState({
-                      title: bi(locale, 'Move PostgreSQL data directory?', 'نقل مجلد بيانات PostgreSQL؟'),
-                      description: bi(locale, 'PostgreSQL stops until the copy finishes and passes its check, and sites lose it meanwhile. The old directory stays until you delete it.', 'تتوقف PostgreSQL حتى يكتمل النسخ والتحقق، وتفقدها المواقع خلال ذلك. يبقى المجلد القديم حتى تحذفه.'),
+                      title: translate(locale, 'xwhmSoftware.dbServicePanel.movePostgresqlDataDirectory'),
+                      description: translate(locale, 'xwhmSoftware.dbServicePanel.postgresqlStopsUntilCopyFinishes'),
                       targetLabel: pgDataTarget.trim(),
                       destructive: true,
-                      confirmLabel: bi(locale, 'Move data directory', 'نقل المجلد'),
+                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.moveDataDirectoryConfirmlabel'),
                       onConfirm: () =>
                         runAction(
                           () => apiPost(`${base}/data-directory`, { target: pgDataTarget.trim(), confirmation: pgDataTarget.trim() }),
-                          bi(locale, 'Data directory move submitted.', 'تم إرسال مهمة نقل مجلد البيانات.'),
+                          translate(locale, 'xwhmSoftware.dbServicePanel.dataDirectoryMoveSubmitted'),
                         ),
                     })
                   }
                 >
-                  {bi(locale, 'Move directory', 'نقل المجلد')}
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.moveDirectory')}
                 </Button>
               </CardBody>
             </Card>
@@ -1271,23 +1244,23 @@ export function DbServicePanel({
   if (engine === 'redis') {
     tabItems.push({
       value: 'keys',
-      label: bi(locale, 'Key explorer', 'مستكشف المفاتيح'),
+      label: translate(locale, 'xwhmSoftware.dbServicePanel.keyExplorer'),
       content: (
         <div className="space-y-6">
           <Card>
-            <CardHeader title={bi(locale, 'Set or update key', 'إضافة أو تحديث مفتاح')} />
+            <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.setUpdateKey')} />
             <CardBody className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <Field label={bi(locale, 'Database', 'قاعدة البيانات')}>
+                <Field label={translate(locale, 'xwhmSoftware.common.database')}>
                   {({ id }) => <Select id={id} value={redisDb} onValueChange={setRedisDb} options={redisDbOptions} />}
                 </Field>
-                <Field label={bi(locale, 'Key name', 'اسم المفتاح')}>
+                <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.keyName')}>
                   {({ id }) => <Input id={id} technicalLtr value={keyName} onChange={e => setKeyName(e.target.value)} disabled={locked} />}
                 </Field>
-                <Field label={bi(locale, 'Value', 'القيمة')}>
+                <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.value')}>
                   {({ id }) => <Input id={id} technicalLtr value={keyValue} onChange={e => setKeyValue(e.target.value)} disabled={locked} />}
                 </Field>
-                <Field label={bi(locale, 'TTL (seconds, optional)', 'المدة (بالثواني، اختياري)')}>
+                <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.ttlSecondsOptional')}>
                   {({ id }) => <Input id={id} type="number" technicalLtr value={keyTtl} onChange={e => setKeyTtl(e.target.value)} disabled={locked} />}
                 </Field>
               </div>
@@ -1308,10 +1281,10 @@ export function DbServicePanel({
                       setKeyValue('')
                       setKeyTtl('')
                       await fetchRedisKeys('0')
-                    }, bi(locale, 'Key saved.', 'تم حفظ المفتاح.'), false)
+                    }, translate(locale, 'xwhmSoftware.dbServicePanel.keySaved'), false)
                   }
                 >
-                  {bi(locale, 'Save key', 'حفظ المفتاح')}
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.saveKey')}
                 </Button>
                 <Button
                   size="sm"
@@ -1319,20 +1292,20 @@ export function DbServicePanel({
                   disabled={locked}
                   onClick={() =>
                     setConfirmState({
-                      title: biTpl(locale, 'Flush Redis database {db}?', 'مسح قاعدة بيانات Redis رقم {db}؟', { db: redisDb }),
-                      description: bi(locale, 'Every key in this database is deleted. This cannot be undone.', 'تُحذف جميع المفاتيح في هذه القاعدة، ولا يمكن التراجع.'),
+                      title: translate(locale, 'xwhmSoftware.dbServicePanel.flushRedisDatabaseDb', { db: redisDb }),
+                      description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyDatabaseDeletedCannot'),
                       targetLabel: redisDb,
                       destructive: true,
-                      confirmLabel: bi(locale, 'Flush DB', 'مسح القاعدة'),
+                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushDb'),
                       onConfirm: () =>
                         runAction(async () => {
                           await apiPost(`${base}/flush`, { db: Number(redisDb), confirmation: redisDb })
                           setRedisKeys([])
-                        }, bi(locale, 'Database flushed.', 'تم مسح قاعدة البيانات.')),
+                        }, translate(locale, 'xwhmSoftware.dbServicePanel.databaseFlushed')),
                     })
                   }
                 >
-                  {bi(locale, 'Flush selected DB', 'مسح القاعدة المحددة')}
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.flushSelectedDb')}
                 </Button>
                 <Button
                   size="sm"
@@ -1340,20 +1313,20 @@ export function DbServicePanel({
                   disabled={locked}
                   onClick={() =>
                     setConfirmState({
-                      title: bi(locale, 'Flush all Redis databases?', 'مسح جميع قواعد بيانات Redis؟'),
-                      description: bi(locale, 'Every key in every Redis database is deleted. This cannot be undone.', 'تُحذف جميع المفاتيح في كل قواعد بيانات Redis، ولا يمكن التراجع.'),
-                      targetLabel: bi(locale, 'All databases', 'كل قواعد البيانات'),
+                      title: translate(locale, 'xwhmSoftware.dbServicePanel.flushAllRedisDatabases'),
+                      description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyEveryRedisDatabase'),
+                      targetLabel: translate(locale, 'xwhmSoftware.common.allDatabases'),
                       destructive: true,
-                      confirmLabel: bi(locale, 'Flush all', 'مسح الكل'),
+                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushAll'),
                       onConfirm: () =>
                         runAction(async () => {
                           await apiPost(`${base}/flush`, { db: null, confirmation: 'all' })
                           setRedisKeys([])
-                        }, bi(locale, 'All Redis databases flushed.', 'تم مسح جميع قواعد البيانات.')),
+                        }, translate(locale, 'xwhmSoftware.dbServicePanel.allRedisDatabasesFlushed')),
                     })
                   }
                 >
-                  {bi(locale, 'Flush all DBs', 'مسح جميع القواعد')}
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.flushAllDbs')}
                 </Button>
               </div>
             </CardBody>
@@ -1364,23 +1337,23 @@ export function DbServicePanel({
             columns={redisKeyColumns}
             getRowId={(r, ) => r.key ?? `bin-${r.type}-${r.length ?? 0}`}
             searchable={false}
-            emptyTitle={bi(locale, 'No keys loaded', 'لم يتم تحميل أي مفاتيح')}
-            emptyDescription={bi(locale, 'Choose a database and scan keys to inspect values.', 'اختر قاعدة بيانات وابدأ فحص المفاتيح لعرض القيم.')}
+            emptyTitle={translate(locale, 'xwhmSoftware.dbServicePanel.noKeysLoaded')}
+            emptyDescription={translate(locale, 'xwhmSoftware.dbServicePanel.chooseDatabaseScanKeysInspect')}
             toolbarExtra={
               <div className="flex flex-wrap items-center gap-2">
                 <Input
                   technicalLtr
-                  placeholder={bi(locale, 'Pattern (e.g. session:*)', 'النمط (مثل session:*)')}
+                  placeholder={translate(locale, 'xwhmSoftware.dbServicePanel.patternEGSession')}
                   value={redisMatch}
                   onChange={e => setRedisMatch(e.target.value)}
                   className="w-48"
                 />
                 <Button size="sm" variant="secondary" disabled={locked} onClick={() => void fetchRedisKeys('0')}>
-                  {bi(locale, 'Scan keys', 'فحص المفاتيح')}
+                  {translate(locale, 'xwhmSoftware.dbServicePanel.scanKeys')}
                 </Button>
                 {redisCursor !== '0' && (
                   <Button size="sm" variant="secondary" disabled={locked} onClick={() => void fetchRedisKeys(redisCursor)}>
-                    {bi(locale, 'Load more', 'تحميل المزيد')}
+                    {translate(locale, 'xwhmSoftware.dbServicePanel.loadMore')}
                   </Button>
                 )}
               </div>
@@ -1394,20 +1367,20 @@ export function DbServicePanel({
   if (engine === 'mongodb') {
     tabItems.push({
       value: 'databases',
-      label: bi(locale, 'Databases & import', 'قواعد البيانات والاستيراد'),
+      label: translate(locale, 'xwhmSoftware.dbServicePanel.databasesImport'),
       content: (
         <div className="space-y-6">
           <Card>
-            <CardHeader title={bi(locale, 'Create MongoDB database & user', 'إنشاء قاعدة بيانات ومستخدم MongoDB')} />
+            <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.createMongodbDatabaseUser')} />
             <CardBody className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <Field label={bi(locale, 'Database name', 'اسم قاعدة البيانات')}>
+                <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.databaseName')}>
                   {({ id }) => <Input id={id} technicalLtr value={newDbName} onChange={e => setNewDbName(e.target.value)} disabled={locked} />}
                 </Field>
-                <Field label={bi(locale, 'Username', 'اسم المستخدم')}>
+                <Field label={translate(locale, 'xwhmSoftware.common.username')}>
                   {({ id }) => <Input id={id} technicalLtr value={newDbUser} onChange={e => setNewDbUser(e.target.value)} disabled={locked} />}
                 </Field>
-                <Field label={bi(locale, 'Password', 'كلمة المرور')}>
+                <Field label={translate(locale, 'xwhmSoftware.common.password')}>
                   {({ id }) => <Input id={id} type="password" technicalLtr autoComplete="new-password" value={newDbPass} onChange={e => setNewDbPass(e.target.value)} disabled={locked} onGenerate={setNewDbPass} />}
                 </Field>
               </div>
@@ -1426,10 +1399,10 @@ export function DbServicePanel({
                     setNewDbName('')
                     setNewDbUser('')
                     setNewDbPass('')
-                  }, bi(locale, 'MongoDB database created.', 'تم إنشاء قاعدة بيانات MongoDB.'))
+                  }, translate(locale, 'xwhmSoftware.dbServicePanel.mongodbDatabaseCreated'))
                 }
               >
-                {bi(locale, 'Create database', 'إنشاء قاعدة البيانات')}
+                {translate(locale, 'xwhmSoftware.dbServicePanel.createDatabase')}
               </Button>
             </CardBody>
           </Card>
@@ -1439,19 +1412,19 @@ export function DbServicePanel({
             columns={mongoDbColumns}
             getRowId={r => r.name}
             getRowLabel={r => r.name}
-            emptyTitle={bi(locale, 'No databases yet', 'لا توجد قواعد بيانات بعد')}
-            emptyDescription={bi(locale, 'Create a MongoDB database above or import an archive.', 'أنشئ قاعدة بيانات أعلاه أو استورد أرشيفاً.')}
+            emptyTitle={translate(locale, 'xwhmSoftware.dbServicePanel.noDatabasesYet')}
+            emptyDescription={translate(locale, 'xwhmSoftware.dbServicePanel.createMongodbDatabaseAboveImport')}
           />
 
           <Card>
-            <CardHeader title={bi(locale, 'Import mongodump archive (.gz)', 'استيراد أرشيف mongodump (.gz)')} />
+            <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.importMongodumpArchiveGz')} />
             <CardBody className="flex flex-wrap items-center gap-4">
               <input
                 type="file"
                 accept=".gz"
                 disabled={locked}
                 onChange={e => setImportFile(e.target.files?.[0] ?? null)}
-                aria-label={bi(locale, 'Archive file', 'ملف الأرشيف')}
+                aria-label={translate(locale, 'xwhmSoftware.dbServicePanel.archiveFile')}
                 className="ds-input max-w-md"
               />
               <Button
@@ -1462,8 +1435,8 @@ export function DbServicePanel({
                 onClick={() => void handleMongoUpload()}
               >
                 {uploadPercent !== null
-                  ? biTpl(locale, 'Uploading {pct}%', 'جارٍ الرفع {pct}%', { pct: uploadPercent })
-                  : bi(locale, 'Upload archive', 'رفع الأرشيف')}
+                  ? translate(locale, 'xwhmSoftware.common.uploadingPct', { pct: uploadPercent })
+                  : translate(locale, 'xwhmSoftware.dbServicePanel.uploadArchive')}
               </Button>
             </CardBody>
           </Card>
@@ -1475,15 +1448,15 @@ export function DbServicePanel({
   if (engine === 'redis' || engine === 'mongodb') {
     tabItems.push({
       value: 'backups',
-      label: bi(locale, 'Backups', 'النسخ الاحتياطية'),
+      label: translate(locale, 'xwhmSoftware.dbServicePanel.backups'),
       content: (
         <DataTable
           rows={data?.backups ?? []}
           columns={backupColumns}
           getRowId={r => r.name}
           getRowLabel={r => r.name}
-          emptyTitle={bi(locale, 'No backups yet', 'لا توجد نسخ احتياطية بعد')}
-          emptyDescription={bi(locale, 'Create a snapshot to enable point-in-time restore.', 'أنشئ نسخة احتياطية لتمكين الاستعادة.')}
+          emptyTitle={translate(locale, 'xwhmSoftware.dbServicePanel.noBackupsYet')}
+          emptyDescription={translate(locale, 'xwhmSoftware.dbServicePanel.createSnapshotEnablePointintimeRestore')}
           toolbarExtra={
             <Button
               size="sm"
@@ -1492,11 +1465,11 @@ export function DbServicePanel({
               onClick={() =>
                 void runAction(
                   () => apiPost(`${base}/backup`, engine === 'mongodb' ? { database: null } : {}),
-                  bi(locale, 'Backup job submitted.', 'تم إرسال مهمة النسخ الاحتياطي.'),
+                  translate(locale, 'xwhmSoftware.dbServicePanel.backupJobSubmitted'),
                 )
               }
             >
-              {bi(locale, 'Create backup', 'إنشاء نسخة احتياطية')}
+              {translate(locale, 'xwhmSoftware.dbServicePanel.createBackup')}
             </Button>
           }
         />
@@ -1507,19 +1480,19 @@ export function DbServicePanel({
   tabItems.push(
     {
       value: 'config',
-      label: bi(locale, 'Configuration file', 'ملف الإعدادات'),
+      label: translate(locale, 'xwhmSoftware.dbServicePanel.configurationFile'),
       content: (
         <div className="space-y-6">
           <Card>
             <CardHeader
-              title={filePath ? <Tech>{filePath}</Tech> : bi(locale, 'Configuration file', 'ملف الإعدادات')}
+              title={filePath ? <Tech>{filePath}</Tech> : translate(locale, 'xwhmSoftware.dbServicePanel.configurationFile')}
               actions={
                 <div className="flex gap-2">
                   <Button size="sm" variant="secondary" disabled={busy || !installed} onClick={() => void loadConfigFile('config')}>
-                    {bi(locale, 'Load file', 'تحميل الملف')}
+                    {translate(locale, 'xwhmSoftware.dbServicePanel.loadFile')}
                   </Button>
                   <Button size="sm" variant="primary" disabled={locked || !fileRevision} onClick={() => saveConfigFile('config')}>
-                    {bi(locale, 'Save file', 'حفظ الملف')}
+                    {translate(locale, 'xwhmSoftware.dbServicePanel.saveFile')}
                   </Button>
                 </div>
               }
@@ -1531,7 +1504,7 @@ export function DbServicePanel({
                 value={fileText}
                 onChange={e => setFileText(e.target.value)}
                 disabled={locked || !fileRevision}
-                aria-label={bi(locale, 'Configuration file contents', 'محتوى ملف الإعدادات')}
+                aria-label={translate(locale, 'xwhmSoftware.dbServicePanel.configurationFileContents')}
                 className="ds-input font-mono text-[13px] leading-[20px] min-h-[240px]"
               />
             </CardBody>
@@ -1544,10 +1517,10 @@ export function DbServicePanel({
                 actions={
                   <div className="flex gap-2">
                     <Button size="sm" variant="secondary" disabled={busy || !installed} onClick={() => void loadConfigFile('hba')}>
-                      {bi(locale, 'Load pg_hba.conf', 'تحميل pg_hba.conf')}
+                      {translate(locale, 'xwhmSoftware.dbServicePanel.loadPgHbaConf')}
                     </Button>
                     <Button size="sm" variant="primary" disabled={locked || !hbaRevision} onClick={() => saveConfigFile('hba')}>
-                      {bi(locale, 'Save pg_hba.conf', 'حفظ pg_hba.conf')}
+                      {translate(locale, 'xwhmSoftware.dbServicePanel.savePgHbaConf')}
                     </Button>
                   </div>
                 }
@@ -1570,22 +1543,22 @@ export function DbServicePanel({
     },
     {
       value: 'logs',
-      label: bi(locale, 'Logs', 'السجلات'),
+      label: translate(locale, 'xwhmSoftware.common.logs'),
       content: (
         <Card>
           <CardHeader
-            title={logPath ? <Tech>{logPath}</Tech> : bi(locale, 'Service log', 'سجل الخدمة')}
+            title={logPath ? <Tech>{logPath}</Tech> : translate(locale, 'xwhmSoftware.dbServicePanel.serviceLog')}
             actions={
               <Button size="sm" variant="secondary" disabled={locked} onClick={() => void loadLogs()}>
-                {bi(locale, 'Read log', 'قراءة السجل')}
+                {translate(locale, 'xwhmSoftware.dbServicePanel.readLog')}
               </Button>
             }
           />
           <CardBody>
             {logLines === null ? (
               <EmptyState
-                title={bi(locale, 'Log not loaded', 'لم يتم تحميل السجل')}
-                description={bi(locale, 'Click Read log to fetch the latest lines from the server.', 'اضغط على قراءة السجل لجلب أحدث السطور من الخادم.')}
+                title={translate(locale, 'xwhmSoftware.dbServicePanel.logNotLoaded')}
+                description={translate(locale, 'xwhmSoftware.dbServicePanel.clickReadLogFetchLatest')}
               />
             ) : (
               <pre
@@ -1593,7 +1566,7 @@ export function DbServicePanel({
                 tabIndex={0}
                 className="max-h-80 overflow-auto rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono whitespace-pre-wrap"
               >
-                {logLines.length > 0 ? logLines.join('\n') : bi(locale, 'The log is empty.', 'السجل فارغ.')}
+                {logLines.length > 0 ? logLines.join('\n') : translate(locale, 'xwhmSoftware.dbServicePanel.logEmpty')}
               </pre>
             )}
           </CardBody>

@@ -29,12 +29,12 @@ import {
   ServiceStateBadge,
   Tech,
   TimestampCell,
-  bi,
-  biTpl,
   parseApiFailure,
   useWhmPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 /* -------------------------------------------------------------------------- */
 /* Application Deployments (Git repositories per account)                     */
@@ -105,7 +105,7 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
       setInspection(updated)
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Inspection failed', 'فشل الفحص'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.project.inspectionFailed'), description: parsed.message })
     } finally {
       setInspectingPath(null)
     }
@@ -123,10 +123,10 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
       })
       setInspection(updated)
       void load()
-      pushToast({ tone: 'ok', title: bi(locale, 'Repository pulled', 'تم سحب المستودع') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmSoftware.project.repositoryPulled') })
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Pull failed', 'فشل السحب'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.project.pullFailed'), description: parsed.message })
     } finally {
       setPulling(false)
     }
@@ -140,24 +140,20 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Inspect per-account Git repositories, branch status, commit history, and pull remote updates.',
-          'فحص مستودعات Git لكل حساب وحالة الفروع وسجل الإيداعات وسحب التحديثات البعيدة.',
-        )}
+        subtitle={translate(locale, 'xwhmSoftware.project.inspectPeraccountGitRepositoriesBranch')}
         breadcrumbs={breadcrumbs}
         statusPill={
           <LiveReadState
             state={capability}
             detail={
               data && !data.nativeAvailable
-                ? bi(locale, 'Host Git deployment capability is gated', 'قدرة النشر عبر Git مقيدة على الخادم')
+                ? translate(locale, 'xwhmSoftware.project.hostGitDeploymentCapabilityGated')
                 : undefined
             }
           />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onClick: () => void load(),
         }}
@@ -174,29 +170,25 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
             toolbarExtra={
               <div className="w-56">
                 <Select
-                  ariaLabel={bi(locale, 'Account', 'الحساب')}
+                  ariaLabel={translate(locale, 'xwhmSoftware.common.account')}
                   value={selectedAccount}
                   onValueChange={setSelectedAccount}
-                  placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
+                  placeholder={translate(locale, 'xwhmSoftware.common.selectAccount')}
                   options={data.accounts.map(acc => ({
                     value: acc.username,
-                    label: acc.gitAllowed ? acc.username : `${acc.username} (${bi(locale, 'Git restricted', 'Git مقيد')})`,
+                    label: acc.gitAllowed ? acc.username : `${acc.username} (${translate(locale, 'xwhmSoftware.project.gitRestricted')})`,
                   }))}
                 />
               </div>
             }
             getRowId={r => r.path}
             getRowLabel={r => r.path}
-            emptyTitle={bi(locale, 'No Git repositories discovered', 'لم يتم اكتشاف مستودعات Git')}
-            emptyDescription={bi(
-              locale,
-              'No working tree repositories were found under the selected account.',
-              'لم يتم العثور على مستودعات عمل ضمن الحساب المحدد.',
-            )}
+            emptyTitle={translate(locale, 'xwhmSoftware.project.noGitRepositoriesDiscovered')}
+            emptyDescription={translate(locale, 'xwhmSoftware.project.noWorkingTreeRepositoriesFound')}
             columns={[
               {
                 id: 'path',
-                header: bi(locale, 'Repository Path', 'مسار المستودع'),
+                header: translate(locale, 'xwhmSoftware.project.repositoryPath'),
                 mobileRole: 'primary',
                 sortValue: r => r.path,
                 cell: r => (
@@ -208,7 +200,7 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
               },
               {
                 id: 'actions',
-                header: bi(locale, 'Actions', 'إجراءات'),
+                header: translate(locale, 'common.actions'),
                 align: 'end',
                 mobileRole: 'actions',
                 cell: r => (
@@ -218,7 +210,7 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
                     loading={inspectingPath === r.path}
                     onClick={() => void handleInspect(r.path)}
                   >
-                    {bi(locale, 'Inspect', 'فحص')}
+                    {translate(locale, 'xwhmSoftware.project.inspect')}
                   </Button>
                 ),
               },
@@ -229,7 +221,7 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
             <Card>
               <CardHeader
                 title={<Tech>{inspected.path}</Tech>}
-                subtitle={inspected.remote ?? bi(locale, 'No remote URL configured', 'لم يتم تكوين عنوان مستودع بعيد')}
+                subtitle={inspected.remote ?? translate(locale, 'xwhmSoftware.project.noRemoteUrlConfigured')}
                 actions={
                   <Button
                     size="sm"
@@ -239,7 +231,7 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
                     onClick={() => void handlePull(inspected)}
                     leadingIcon={<GitBranch className="size-4" aria-hidden="true" />}
                   >
-                    {bi(locale, 'Pull Latest', 'سحب آخر تحديث')}
+                    {translate(locale, 'xwhmSoftware.project.pullLatest')}
                   </Button>
                 }
               />
@@ -247,21 +239,21 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
                 <FactGrid
                   columns={4}
                   items={[
-                    { id: 'branch', label: bi(locale, 'Branch', 'الفرع'), value: inspected.branch, technical: true },
-                    { id: 'head', label: bi(locale, 'HEAD Commit', 'إيداع HEAD'), value: inspected.head ? inspected.head.slice(0, 12) : '—', technical: true },
+                    { id: 'branch', label: translate(locale, 'xwhmSoftware.project.branch'), value: inspected.branch, technical: true },
+                    { id: 'head', label: translate(locale, 'xwhmSoftware.project.headCommit'), value: inspected.head ? inspected.head.slice(0, 12) : '—', technical: true },
                     {
                       id: 'dirty',
-                      label: bi(locale, 'Working Tree', 'شجرة العمل'),
+                      label: translate(locale, 'xwhmSoftware.project.workingTree'),
                       value: (
                         <StatusBadge
                           tone={inspected.dirty ? 'warn' : 'ok'}
-                          label={inspected.dirty ? bi(locale, 'Dirty', 'معدل') : bi(locale, 'Clean', 'نظيف')}
+                          label={inspected.dirty ? translate(locale, 'xwhmSoftware.project.dirty') : translate(locale, 'xwhmSoftware.project.clean')}
                         />
                       ),
                     },
                     {
                       id: 'changed',
-                      label: bi(locale, 'Changed Files', 'الملفات المعدلة'),
+                      label: translate(locale, 'xwhmSoftware.project.changedFiles'),
                       value: formatNumber(inspected.changedFiles, locale),
                     },
                   ]}
@@ -273,11 +265,11 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
                   getRowLabel={c => c.subject}
                   searchable={false}
                   pageSize={10}
-                  emptyTitle={bi(locale, 'No commits recorded', 'لا توجد إيداعات مسجلة')}
+                  emptyTitle={translate(locale, 'xwhmSoftware.project.noCommitsRecorded')}
                   columns={[
-                    { id: 'hash', header: bi(locale, 'Commit', 'الإيداع'), cell: c => <Tech>{c.hash.slice(0, 10)}</Tech> },
-                    { id: 'subject', header: bi(locale, 'Message', 'الرسالة'), mobileRole: 'primary', cell: c => <span>{c.subject}</span> },
-                    { id: 'at', header: bi(locale, 'Timestamp', 'الوقت'), cell: c => <TimestampCell value={c.at} locale={locale} /> },
+                    { id: 'hash', header: translate(locale, 'xwhmSoftware.project.commit'), cell: c => <Tech>{c.hash.slice(0, 10)}</Tech> },
+                    { id: 'subject', header: translate(locale, 'xwhmSoftware.common.message'), mobileRole: 'primary', cell: c => <span>{c.subject}</span> },
+                    { id: 'at', header: translate(locale, 'xwhmSoftware.project.timestamp'), cell: c => <TimestampCell value={c.at} locale={locale} /> },
                   ]}
                 />
               </CardBody>
@@ -288,30 +280,30 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
             items={[
               {
                 id: 'accounts',
-                label: bi(locale, 'Accounts', 'الحسابات'),
+                label: translate(locale, 'xwhmSoftware.project.accounts'),
                 value: formatNumber(data.accounts.length, locale),
               },
               {
                 id: 'repos',
-                label: bi(locale, 'Repositories', 'المستودعات'),
+                label: translate(locale, 'xwhmSoftware.project.repositories'),
                 value: formatNumber(repoPaths.length, locale),
               },
               {
                 id: 'files',
-                label: bi(locale, 'File Inspection', 'فحص الملفات'),
-                value: data.filesAvailable ? bi(locale, 'Available', 'متاح') : bi(locale, 'Unavailable', 'غير متاح'),
+                label: translate(locale, 'xwhmSoftware.project.fileInspection'),
+                value: data.filesAvailable ? translate(locale, 'xwhmSoftware.project.available') : translate(locale, 'common.unavailable'),
                 badge: {
                   tone: data.filesAvailable ? 'ok' : 'warn',
-                  label: data.filesAvailable ? bi(locale, 'Ready', 'جاهز') : bi(locale, 'Gated', 'مقيد'),
+                  label: data.filesAvailable ? translate(locale, 'xwhmSoftware.common.ready') : translate(locale, 'xwhmSoftware.project.gated'),
                 },
               },
               {
                 id: 'native',
-                label: bi(locale, 'Native Git Agent', 'وكيل Git الأصلي'),
-                value: data.nativeAvailable ? bi(locale, 'Available', 'متاح') : bi(locale, 'Unavailable', 'غير متاح'),
+                label: translate(locale, 'xwhmSoftware.project.nativeGitAgent'),
+                value: data.nativeAvailable ? translate(locale, 'xwhmSoftware.project.available') : translate(locale, 'common.unavailable'),
                 badge: {
                   tone: data.nativeAvailable ? 'ok' : 'warn',
-                  label: data.nativeAvailable ? bi(locale, 'Verified', 'موثق') : bi(locale, 'Gated', 'مقيد'),
+                  label: data.nativeAvailable ? translate(locale, 'xwhmSoftware.project.verified') : translate(locale, 'xwhmSoftware.project.gated'),
                 },
               },
             ]}
@@ -427,7 +419,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
       pushToast({ tone: 'ok', title: successMsg })
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Operation failed', 'فشلت العملية'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.project.operationFailed'), description: parsed.message })
     }
   }
 
@@ -462,7 +454,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
             command: projCommand.trim() ? projCommand.trim() : null,
           },
         },
-        biTpl(locale, 'Project {name} saved.', 'تم حفظ المشروع {name}.', { name: projName.trim() }),
+        translate(locale, 'xwhmSoftware.project.projectNameSaved', { name: projName.trim() }),
       )
       setCreateOpen(false)
     } finally {
@@ -479,21 +471,21 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
       setLogDrawer({ name: appName, lines: res.lines })
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Unable to read logs', 'تعذر قراءة السجلات'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.project.unableReadLogs'), description: parsed.message })
     }
   }
 
   const projectColumns: readonly DataTableColumn<AppProjectRow>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Project', 'المشروع'),
+      header: translate(locale, 'xwhmSoftware.project.project'),
       mobileRole: 'primary',
       sortValue: r => r.name,
       cell: r => <Tech>{r.name}</Tech>,
     },
     {
       id: 'runtime',
-      header: bi(locale, 'Runtime', 'بيئة التشغيل'),
+      header: translate(locale, 'xwhmSoftware.project.runtime'),
       mobileRole: 'secondary',
       cell: r => (
         <div className="flex items-center gap-1.5">
@@ -504,7 +496,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
     },
     {
       id: 'route',
-      header: bi(locale, 'Domain & Path', 'النطاق والمسار'),
+      header: translate(locale, 'xwhmSoftware.project.domainPath'),
       cell: r => (
         <span>
           {r.domain ? <Tech>{`${r.domain}${r.path}`}</Tech> : <Tech>{r.path}</Tech>}
@@ -513,26 +505,26 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
     },
     {
       id: 'port',
-      header: bi(locale, 'Port', 'المنفذ'),
+      header: translate(locale, 'xwhmSoftware.common.port'),
       align: 'end',
       numeric: true,
       cell: r => <Tech>{r.port}</Tech>,
     },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmSoftware.common.state'),
       mobileRole: 'metric',
       cell: r => <ServiceStateBadge state={r.state} locale={locale} />,
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'إجراءات'),
+      header: translate(locale, 'common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => (
         <div className="flex flex-wrap justify-end gap-1">
           <Button size="sm" variant="ghost" onClick={() => void handleOpenLogs(r.name)}>
-            {bi(locale, 'Logs', 'السجلات')}
+            {translate(locale, 'xwhmSoftware.common.logs')}
           </Button>
           {r.state !== 'running' && r.state !== 'active' ? (
             <Button
@@ -545,12 +537,12 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 setStartingApp(r.name)
                 void runAppOp(
                   { op: 'app.start', expectedRevision: activeAccount.revision, name: r.name },
-                  biTpl(locale, 'Started {name}', 'تم تشغيل {name}', { name: r.name }),
+                  translate(locale, 'xwhmSoftware.project.startedName', { name: r.name }),
                 ).finally(() => setStartingApp(null))
               }}
               leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
             >
-              {bi(locale, 'Start', 'تشغيل')}
+              {translate(locale, 'xwhmSoftware.common.start')}
             </Button>
           ) : (
             <>
@@ -560,7 +552,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 onClick={() => setPendingAppOp({ name: r.name, op: 'app.restart' })}
                 leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
               >
-                {bi(locale, 'Restart', 'إعادة تشغيل')}
+                {translate(locale, 'xwhmSoftware.common.restart')}
               </Button>
               <Button
                 size="sm"
@@ -568,7 +560,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 onClick={() => setPendingAppOp({ name: r.name, op: 'app.stop' })}
                 leadingIcon={<Square className="size-3.5" aria-hidden="true" />}
               >
-                {bi(locale, 'Stop', 'إيقاف')}
+                {translate(locale, 'xwhmSoftware.common.stop')}
               </Button>
             </>
           )}
@@ -578,7 +570,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
             onClick={() => setPendingAppOp({ name: r.name, op: 'app.remove' })}
             leadingIcon={<Trash2 className="size-3.5" aria-hidden="true" />}
           >
-            {bi(locale, 'Remove', 'إزالة')}
+            {translate(locale, 'xwhmSoftware.common.remove')}
           </Button>
         </div>
       ),
@@ -591,15 +583,11 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Configure and supervise managed Go, Java, and Python application services per hosting account.',
-          'تهيئة ومراقبة خدمات تطبيقات Go وJava وPython المدارة لكل حساب استضافة.',
-        )}
+        subtitle={translate(locale, 'xwhmSoftware.project.configureSuperviseManagedGoJava')}
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capability} />}
         primaryAction={{
-          label: bi(locale, 'New Project', 'مشروع جديد'),
+          label: translate(locale, 'xwhmSoftware.project.newProject'),
           icon: <Plus className="size-4" aria-hidden="true" />,
           disabled: !activeAccount || !data?.available,
           onClick: () => {
@@ -619,7 +607,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'refresh',
-            label: bi(locale, 'Refresh', 'تحديث'),
+            label: translate(locale, 'common.refresh'),
             icon: <RefreshCw className="size-4" aria-hidden="true" />,
             onSelect: () => void loadAll(),
           },
@@ -641,7 +629,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 getRowLabel={p => p.name}
                 toolbarExtra={
                   <Select
-                    ariaLabel={bi(locale, 'Hosting Account', 'حساب الاستضافة')}
+                    ariaLabel={translate(locale, 'xwhmSoftware.project.hostingAccount')}
                     value={activeAccount.account}
                     onValueChange={setSelectedAccount}
                     options={(data.accounts ?? []).map(a => ({
@@ -651,12 +639,8 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                     }))}
                   />
                 }
-                emptyTitle={bi(locale, 'No application projects configured', 'لا توجد مشاريع تطبيقات مهيأة')}
-                emptyDescription={bi(
-                  locale,
-                  'Create a Go or Java application service for this account using New Project.',
-                  'أنشئ خدمة تطبيق Go أو Java لهذا الحساب عبر زر مشروع جديد.',
-                )}
+                emptyTitle={translate(locale, 'xwhmSoftware.project.noApplicationProjectsConfigured')}
+                emptyDescription={translate(locale, 'xwhmSoftware.project.createGoJavaApplicationService')}
               />
 
               {(activeAccount.environments ?? []).length > 0 && (
@@ -666,19 +650,19 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                   getRowLabel={e => e.name}
                   searchable={false}
                   columns={[
-                    { id: 'name', header: bi(locale, 'Environment', 'البيئة'), mobileRole: 'primary', cell: e => <Tech>{e.name}</Tech> },
-                    { id: 'ver', header: bi(locale, 'Version', 'الإصدار'), cell: e => <Tech>{e.version}</Tech> },
-                    { id: 'state', header: bi(locale, 'State', 'الحالة'), cell: e => <ServiceStateBadge state={e.state} locale={locale} /> },
+                    { id: 'name', header: translate(locale, 'xwhmSoftware.common.environment'), mobileRole: 'primary', cell: e => <Tech>{e.name}</Tech> },
+                    { id: 'ver', header: translate(locale, 'xwhmSoftware.common.version'), cell: e => <Tech>{e.version}</Tech> },
+                    { id: 'state', header: translate(locale, 'xwhmSoftware.common.state'), cell: e => <ServiceStateBadge state={e.state} locale={locale} /> },
                   ]}
                 />
               )}
             </>
           ) : (
-            <EmptyState title={bi(locale, 'No accounts returned', 'لم يتم إرجاع حسابات')} />
+            <EmptyState title={translate(locale, 'xwhmSoftware.project.noAccountsReturned')} />
           )}
 
           <Card>
-            <CardHeader title={bi(locale, 'Host Application Toolchains', 'أدوات تشغيل التطبيقات على الخادم')} />
+            <CardHeader title={translate(locale, 'xwhmSoftware.project.hostApplicationToolchains')} />
             <CardBody className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {toolchainComponents.map(comp => (
@@ -711,27 +695,27 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
       <Dialog
         open={createOpen}
         onOpenChange={setCreateOpen}
-        title={bi(locale, 'Save Application Project', 'حفظ مشروع تطبيق')}
+        title={translate(locale, 'xwhmSoftware.project.saveApplicationProject')}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setCreateOpen(false)}>{bi(locale, 'Cancel', 'إلغاء')}</Button>
+            <Button variant="ghost" onClick={() => setCreateOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
               loading={savingProj}
               disabled={!projName.trim() || !projRoot.trim() || !projStartup.trim()}
               onClick={() => void handleSaveProject()}
             >
-              {bi(locale, 'Save Project', 'حفظ المشروع')}
+              {translate(locale, 'xwhmSoftware.project.saveProject')}
             </Button>
           </div>
         }
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Project Name', 'اسم المشروع')} required>
+            <Field label={translate(locale, 'xwhmSoftware.project.projectName')} required>
               {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projName} onChange={e => setProjName(e.target.value)} placeholder="api-service" />}
             </Field>
-            <Field label={bi(locale, 'Runtime', 'بيئة التشغيل')} required>
+            <Field label={translate(locale, 'xwhmSoftware.project.runtime')} required>
               {({ id, describedBy }) => (
                 <Select
                   id={id}
@@ -745,13 +729,13 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Application Root', 'المجلد الجذري للتطبيق')} required>
+            <Field label={translate(locale, 'xwhmSoftware.project.applicationRoot')} required>
               {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projRoot} onChange={e => setProjRoot(e.target.value)} placeholder="apps/api" />}
             </Field>
-            <Field label={bi(locale, 'Startup Binary / JAR', 'ملف البدء')} required>
+            <Field label={translate(locale, 'xwhmSoftware.project.startupBinaryJar')} required>
               {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projStartup} onChange={e => setProjStartup(e.target.value)} placeholder="server" />}
             </Field>
-            <Field label={bi(locale, 'Domain Binding', 'ربط النطاق')}>
+            <Field label={translate(locale, 'xwhmSoftware.project.domainBinding')}>
               {({ id, describedBy }) => (
                 <Select
                   id={id}
@@ -759,20 +743,20 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                   value={projDomainId}
                   onValueChange={setProjDomainId}
                   options={[
-                    { value: '__none__', label: bi(locale, 'None (internal only)', 'بدون (داخلي فقط)') },
+                    { value: '__none__', label: translate(locale, 'xwhmSoftware.project.noneInternalOnly') },
                     ...(activeAccount?.domains ?? []).map(d => ({ value: d.id, label: d.name })),
                   ]}
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Mount Path', 'مسار التوجيه')}>
+            <Field label={translate(locale, 'xwhmSoftware.project.mountPath')}>
               {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projPath} onChange={e => setProjPath(e.target.value)} placeholder="/" />}
             </Field>
-            <Field label={bi(locale, 'Port', 'المنفذ')}>
+            <Field label={translate(locale, 'xwhmSoftware.common.port')}>
               {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr type="number" min={20000} max={29999} value={projPort} onChange={e => setProjPort(e.target.value)} />}
             </Field>
             {projRuntime === 'java' && (
-              <Field label={bi(locale, 'JDK Version', 'إصدار JDK')}>
+              <Field label={translate(locale, 'xwhmSoftware.project.jdkVersion')}>
                 {({ id, describedBy }) => (
                   <Select
                     id={id}
@@ -788,10 +772,10 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
               </Field>
             )}
           </div>
-          <Field label={bi(locale, 'Custom Command Arguments (optional)', 'وسائط أمر مخصصة (اختياري)')}>
+          <Field label={translate(locale, 'xwhmSoftware.project.customCommandArgumentsOptional')}>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projCommand} onChange={e => setProjCommand(e.target.value)} />}
           </Field>
-          <Field label={bi(locale, 'Environment Variables (KEY=VALUE per line)', 'متغيرات البيئة (KEY=VALUE لكل سطر)')}>
+          <Field label={translate(locale, 'xwhmSoftware.project.environmentVariablesKeyValuePer')}>
             {({ id, describedBy }) => (
               <textarea
                 id={id}
@@ -807,7 +791,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
           <Switch
             checked={projOpenPort}
             onCheckedChange={setProjOpenPort}
-            label={bi(locale, 'Expose listener port beyond loopback', 'فتح منفذ الاستماع خارج العنوان المحلي')}
+            label={translate(locale, 'xwhmSoftware.project.exposeListenerPortBeyondLoopback')}
           />
         </div>
       </Dialog>
@@ -819,24 +803,24 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
         }}
         title={
           pendingAppOp?.op === 'app.remove'
-            ? bi(locale, 'Remove this application?', 'إزالة هذا التطبيق؟')
+            ? translate(locale, 'xwhmSoftware.project.removeApplication')
             : pendingAppOp?.op === 'app.stop'
-              ? bi(locale, 'Stop this application?', 'إيقاف هذا التطبيق؟')
-              : bi(locale, 'Restart this application?', 'إعادة تشغيل هذا التطبيق؟')
+              ? translate(locale, 'xwhmSoftware.project.stopApplication')
+              : translate(locale, 'xwhmSoftware.project.restartApplication')
         }
         description={
           pendingAppOp?.op === 'app.remove'
-            ? bi(locale, 'The application stops and its settings are deleted. Its files stay in the account. This cannot be undone.', 'يتوقف التطبيق وتُحذف إعداداته، وتبقى ملفاته في الحساب. لا يمكن التراجع.')
+            ? translate(locale, 'xwhmSoftware.project.applicationStopsSettingsDeletedFiles')
             : pendingAppOp?.op === 'app.stop'
-              ? bi(locale, 'Its visitors cannot reach it until you start it again.', 'لا يصل إليه الزوار حتى تشغّله من جديد.')
-              : bi(locale, 'It is offline for a moment while it restarts.', 'يتوقف للحظات أثناء إعادة التشغيل.')
+              ? translate(locale, 'xwhmSoftware.project.visitorsCannotReachUntilStart')
+              : translate(locale, 'xwhmSoftware.project.offlineMomentWhileRestarts')
         }
         confirmLabel={
           pendingAppOp?.op === 'app.remove'
-            ? bi(locale, 'Remove', 'إزالة')
+            ? translate(locale, 'xwhmSoftware.common.remove')
             : pendingAppOp?.op === 'app.stop'
-              ? bi(locale, 'Stop', 'إيقاف')
-              : bi(locale, 'Restart', 'إعادة تشغيل')
+              ? translate(locale, 'xwhmSoftware.common.stop')
+              : translate(locale, 'xwhmSoftware.common.restart')
         }
         targetLabel={pendingAppOp?.name}
         destructive={pendingAppOp?.op === 'app.remove' || pendingAppOp?.op === 'app.stop'}
@@ -844,7 +828,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
           if (!pendingAppOp || !activeAccount) return
           await runAppOp(
             { op: pendingAppOp.op, expectedRevision: activeAccount.revision, name: pendingAppOp.name },
-            biTpl(locale, 'Executed {op} on {name}', 'تم تنفيذ {op} على {name}', {
+            translate(locale, 'xwhmSoftware.project.executedOpName', {
               op: pendingAppOp.op,
               name: pendingAppOp.name,
             }),
@@ -858,16 +842,16 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setLogDrawer(null)
         }}
-        title={logDrawer ? logDrawer.name : bi(locale, 'Project Logs', 'سجلات المشروع')}
+        title={logDrawer ? logDrawer.name : translate(locale, 'xwhmSoftware.project.projectLogs')}
       >
         {logDrawer && (
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-[13px] text-muted">
               <Terminal className="size-4" aria-hidden="true" />
-              <span>{bi(locale, 'Service output', 'مخرجات الخدمة')}</span>
+              <span>{translate(locale, 'xwhmSoftware.project.serviceOutput')}</span>
             </div>
             <pre dir="ltr" className="rounded-card border border-line bg-sunken p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-[420px]">
-              {logDrawer.lines.length > 0 ? logDrawer.lines.join('\n') : bi(locale, 'No log lines returned.', 'لم يتم إرجاع أسطر سجل.')}
+              {logDrawer.lines.length > 0 ? logDrawer.lines.join('\n') : translate(locale, 'xwhmSoftware.common.noLogLinesReturned')}
             </pre>
           </div>
         )}
@@ -986,7 +970,7 @@ export function ComposerPage(props: WorkspacePageProps) {
       setPreviewReview(res.review)
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Preview refused', 'تم رفض المعاينة'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.project.previewRefused'), description: parsed.message })
     } finally {
       setPreviewingAction(null)
     }
@@ -1006,17 +990,17 @@ export function ComposerPage(props: WorkspacePageProps) {
       })
       setReceipt({
         id: res.job.id,
-        message: biTpl(locale, 'Composer {action} queued for {domain}.', 'تمت جدولة أمر Composer {action} للنطاق {domain}.', {
+        message: translate(locale, 'xwhmSoftware.project.composerActionQueuedDomain', {
           action: previewReview.action,
           domain: previewReview.domain,
         }),
       })
-      pushToast({ tone: 'ok', title: bi(locale, 'Composer job queued', 'تمت جدولة مهمة Composer') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmSoftware.project.composerJobQueued') })
       setPreviewReview(null)
       await load()
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Apply refused', 'تم رفض التنفيذ'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.project.applyRefused'), description: parsed.message })
     } finally {
       setApplying(false)
     }
@@ -1028,14 +1012,14 @@ export function ComposerPage(props: WorkspacePageProps) {
       setJobLogText(logRes.content ?? logRes.log ?? '')
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: bi(locale, 'Unable to read job log', 'تعذر قراءة سجل المهمة'), description: parsed.message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.project.unableReadJobLog'), description: parsed.message })
     }
   }
 
   const packageColumns: readonly DataTableColumn<ComposerPackageRow>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Package', 'الحزمة'),
+      header: translate(locale, 'xwhmSoftware.common.package'),
       mobileRole: 'primary',
       sortValue: p => p.name,
       cell: p => (
@@ -1047,17 +1031,17 @@ export function ComposerPage(props: WorkspacePageProps) {
     },
     {
       id: 'req',
-      header: bi(locale, 'Constraint', 'القيد'),
+      header: translate(locale, 'xwhmSoftware.project.constraint'),
       cell: p => p.requirement ? <Tech>{p.requirement}</Tech> : '—',
     },
     {
       id: 'locked',
-      header: bi(locale, 'Locked', 'المقفل'),
+      header: translate(locale, 'xwhmSoftware.project.locked'),
       cell: p => p.locked ? <Tech>{p.locked}</Tech> : '—',
     },
     {
       id: 'installed',
-      header: bi(locale, 'Installed', 'المثبت'),
+      header: translate(locale, 'xwhmSoftware.common.installed'),
       mobileRole: 'metric',
       cell: p => p.installed ? <Tech>{p.installed}</Tech> : <span className="text-muted">—</span>,
     },
@@ -1084,20 +1068,20 @@ export function ComposerPage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: bi(locale, 'Preview Update', 'معاينة التحديث'),
+          label: translate(locale, 'xwhmSoftware.project.previewUpdate'),
           onClick: () => void handlePreview('update'),
           disabled: !canPreview('update'),
         }}
         secondaryActions={[
           {
             id: 'preview-install',
-            label: bi(locale, 'Preview Install', 'معاينة التثبيت'),
+            label: translate(locale, 'xwhmSoftware.project.previewInstall'),
             disabled: !canPreview('install'),
             onSelect: () => void handlePreview('install'),
           },
           {
             id: 'refresh',
-            label: bi(locale, 'Refresh', 'تحديث'),
+            label: translate(locale, 'common.refresh'),
             icon: <RefreshCw className="size-4" aria-hidden="true" />,
             onSelect: () => void load(),
           },
@@ -1109,7 +1093,7 @@ export function ComposerPage(props: WorkspacePageProps) {
         <div className="space-y-2">
           <JobReceiptBanner jobId={receipt.id} message={receipt.message} locale={locale} />
           <Button size="sm" variant="ghost" onClick={() => void inspectJobLog(receipt.id)}>
-            {bi(locale, 'Inspect Job Log', 'فحص سجل المهمة')}
+            {translate(locale, 'xwhmSoftware.project.inspectJobLog')}
           </Button>
         </div>
       )}
@@ -1120,7 +1104,7 @@ export function ComposerPage(props: WorkspacePageProps) {
         <div className="space-y-6">
           <Card>
             <CardHeader
-              title={bi(locale, 'Target Site Document Root', 'جذر الموقع المستهدف')}
+              title={translate(locale, 'xwhmSoftware.project.targetSiteDocumentRoot')}
               subtitle={selectedProject ? <Bdi className="block font-mono">{`${selectedProject.account} · ${selectedProject.directory}`}</Bdi> : undefined}
             />
             <CardBody className="space-y-6">
@@ -1129,12 +1113,12 @@ export function ComposerPage(props: WorkspacePageProps) {
                 items={[
                   {
                     id: 'bin',
-                    label: bi(locale, 'Composer Binary', 'تنفيذي Composer'),
+                    label: translate(locale, 'xwhmSoftware.project.composerBinary'),
                     value: (
                       <div className="space-y-2">
                         <StatusBadge
                           tone={data.binary.state === 'read' ? 'ok' : 'bad'}
-                          label={data.binary.state === 'read' ? bi(locale, 'Ready', 'جاهز') : bi(locale, 'Missing', 'مفقود')}
+                          label={data.binary.state === 'read' ? translate(locale, 'xwhmSoftware.common.ready') : translate(locale, 'xwhmSoftware.project.missing')}
                         />
                         <div>
                           {data.binary.version
@@ -1147,17 +1131,17 @@ export function ComposerPage(props: WorkspacePageProps) {
                   },
                   {
                     id: 'sites',
-                    label: bi(locale, 'Composer Sites', 'مواقع Composer'),
+                    label: translate(locale, 'xwhmSoftware.project.composerSites'),
                     value: formatNumber(data.projects.length, locale),
                   },
                   {
                     id: 'lock',
-                    label: bi(locale, 'Manifest & Lock', 'الملف والقفل'),
+                    label: translate(locale, 'xwhmSoftware.project.manifestLock'),
                     value: data.selected ? (
                       <div className="space-y-2">
                         <StatusBadge
                           tone={data.selected.lockMatch ? 'ok' : 'warn'}
-                          label={data.selected.lockMatch ? bi(locale, 'In sync', 'متطابق') : bi(locale, 'Drift', 'تفاوت')}
+                          label={data.selected.lockMatch ? translate(locale, 'xwhmSoftware.project.sync') : translate(locale, 'xwhmSoftware.project.drift')}
                         />
                         <div><Tech>{`${data.selected.manifest ? 'json' : '—'} / ${data.selected.lock ? 'lock' : '—'}`}</Tech></div>
                       </div>
@@ -1165,24 +1149,24 @@ export function ComposerPage(props: WorkspacePageProps) {
                   },
                   {
                     id: 'vendor',
-                    label: bi(locale, 'Vendor Directory', 'مجلد vendor'),
+                    label: translate(locale, 'xwhmSoftware.project.vendorDirectory'),
                     value: data.selected
                       ? data.selected.vendor
-                        ? bi(locale, 'Present', 'موجود')
-                        : bi(locale, 'Absent', 'غير موجود')
+                        ? translate(locale, 'xwhmSoftware.project.present')
+                        : translate(locale, 'xwhmSoftware.project.absent')
                       : '—',
                   },
                 ]}
               />
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-                <Field label={bi(locale, 'Site', 'الموقع')}>
+                <Field label={translate(locale, 'xwhmSoftware.common.site')}>
                   {({ id, describedBy }) => (
                     <Select
                       id={id}
                       ariaDescribedBy={describedBy}
                       value={data.selected?.selector ?? selectedSelector}
                       onValueChange={setSelectedSelector}
-                      placeholder={bi(locale, 'Select a site', 'اختر موقعاً')}
+                      placeholder={translate(locale, 'xwhmSoftware.project.selectSite')}
                       options={data.projects.map(p => ({
                         value: p.selector,
                         label: `${p.domain} (${p.account})`,
@@ -1191,7 +1175,7 @@ export function ComposerPage(props: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'PHP Version Override (optional)', 'تجاوز إصدار PHP (اختياري)')}>
+                <Field label={translate(locale, 'xwhmSoftware.project.phpVersionOverrideOptional')}>
                   {({ id, describedBy }) => (
                     <Input
                       id={id}
@@ -1203,7 +1187,7 @@ export function ComposerPage(props: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'Repository Mirror URL (optional)', 'رابط مرآة المستودع (اختياري)')}>
+                <Field label={translate(locale, 'xwhmSoftware.project.repositoryMirrorUrlOptional')}>
                   {({ id, describedBy }) => (
                     <Input
                       id={id}
@@ -1227,21 +1211,17 @@ export function ComposerPage(props: WorkspacePageProps) {
                 columns={packageColumns}
                 getRowId={p => p.name}
                 getRowLabel={p => p.name}
-                searchPlaceholder={bi(locale, 'Filter Composer packages…', 'تصفية حزم Composer…')}
+                searchPlaceholder={translate(locale, 'xwhmSoftware.project.filterComposerPackages')}
                 searchMatcher={(p, q) => p.name.toLowerCase().includes(q)}
-                emptyTitle={bi(locale, 'No packages listed', 'لا توجد حزم مدرجة')}
+                emptyTitle={translate(locale, 'xwhmSoftware.project.noPackagesListed')}
                 emptyDescription={reasonLabel(locale, data.selected.reason)}
               />
             ) : (
               <EmptyState
-                title={bi(locale, 'No Composer site selected', 'لم يتم تحديد موقع Composer')}
+                title={translate(locale, 'xwhmSoftware.project.noComposerSiteSelected')}
                 description={
                   <IsolatedText
-                    text={bi(
-                      locale,
-                      'Add a composer.json manifest inside a saved site document root to inspect packages.',
-                      'أضف ملف composer.json داخل جذر موقع محفوظ لفحص الحزم.',
-                    )}
+                    text={translate(locale, 'xwhmSoftware.project.addComposerJsonManifestInside')}
                     tokens={['composer.json']}
                   />
                 }
@@ -1256,13 +1236,13 @@ export function ComposerPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setPreviewReview(null)
         }}
-        title={bi(locale, 'Review Composer Plan', 'مراجعة خطة Composer')}
+        title={translate(locale, 'xwhmSoftware.project.reviewComposerPlan')}
         description={previewReview ? `${previewReview.action} · ${previewReview.domain}` : undefined}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setPreviewReview(null)}>{bi(locale, 'Cancel', 'إلغاء')}</Button>
+            <Button variant="ghost" onClick={() => setPreviewReview(null)}>{translate(locale, 'common.cancel')}</Button>
             <Button variant="primary" loading={applying} onClick={() => void handleApply()}>
-              {bi(locale, 'Apply Job', 'تنفيذ المهمة')}
+              {translate(locale, 'xwhmSoftware.project.applyJob')}
             </Button>
           </div>
         }
@@ -1272,10 +1252,10 @@ export function ComposerPage(props: WorkspacePageProps) {
             <FactGrid
               columns={2}
               items={[
-                { id: 'action', label: bi(locale, 'Action', 'الإجراء'), value: previewReview.action, technical: true },
-                { id: 'php', label: bi(locale, 'PHP Version', 'إصدار PHP'), value: previewReview.phpVersion ?? '—', technical: true },
-                { id: 'fp', label: bi(locale, 'Review Fingerprint', 'بصمة المراجعة'), value: previewReview.reviewFingerprint.slice(0, 16), technical: true },
-                { id: 'graph', label: bi(locale, 'Graph Digest', 'ملخص الاعتماديات'), value: previewReview.graphDigest.slice(0, 16), technical: true },
+                { id: 'action', label: translate(locale, 'xwhmSoftware.project.action'), value: previewReview.action, technical: true },
+                { id: 'php', label: translate(locale, 'xwhmSoftware.project.phpVersion'), value: previewReview.phpVersion ?? '—', technical: true },
+                { id: 'fp', label: translate(locale, 'xwhmSoftware.project.reviewFingerprint'), value: previewReview.reviewFingerprint.slice(0, 16), technical: true },
+                { id: 'graph', label: translate(locale, 'xwhmSoftware.project.graphDigest'), value: previewReview.graphDigest.slice(0, 16), technical: true },
               ]}
             />
             <DataTable
@@ -1285,9 +1265,9 @@ export function ComposerPage(props: WorkspacePageProps) {
               searchable={false}
               pageSize={10}
               columns={[
-                { id: 'name', header: bi(locale, 'Package', 'الحزمة'), mobileRole: 'primary', cell: p => <Tech>{p.name}</Tech> },
-                { id: 'version', header: bi(locale, 'Resolved Version', 'الإصدار المحدد'), cell: p => <Tech>{p.version}</Tech> },
-                { id: 'dev', header: bi(locale, 'Group', 'المجموعة'), cell: p => p.development ? 'dev' : 'prod' },
+                { id: 'name', header: translate(locale, 'xwhmSoftware.common.package'), mobileRole: 'primary', cell: p => <Tech>{p.name}</Tech> },
+                { id: 'version', header: translate(locale, 'xwhmSoftware.project.resolvedVersion'), cell: p => <Tech>{p.version}</Tech> },
+                { id: 'dev', header: translate(locale, 'xwhmSoftware.common.group'), cell: p => p.development ? 'dev' : 'prod' },
               ]}
             />
           </div>
@@ -1299,10 +1279,10 @@ export function ComposerPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setJobLogText(null)
         }}
-        title={bi(locale, 'Composer Job Log', 'سجل مهمة Composer')}
+        title={translate(locale, 'xwhmSoftware.project.composerJobLog')}
       >
         <pre dir="ltr" className="rounded-card border border-line bg-sunken p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-[460px]">
-          {jobLogText || bi(locale, 'No output recorded yet.', 'لم يتم تسجيل مخرجات بعد.')}
+          {jobLogText || translate(locale, 'xwhmSoftware.project.noOutputRecordedYet')}
         </pre>
       </Drawer>
     </div>

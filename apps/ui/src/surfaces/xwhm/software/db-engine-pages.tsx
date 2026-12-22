@@ -25,7 +25,8 @@ import {
   type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { bi, biTpl } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface UpgradePackageRow {
   readonly name: string
@@ -86,7 +87,7 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
       )
       setJobReceipt(res.job)
       pushToast({
-        title: bi(locale, 'MariaDB upgrade job submitted.', 'تم إرسال مهمة ترقية MariaDB.'),
+        title: translate(locale, 'xwhmSoftware.dbEngine.mariadbUpgradeJobSubmitted'),
         tone: 'ok',
       })
     } catch (err) {
@@ -99,36 +100,36 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<UpgradePackageRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Package', 'الحزمة'),
+      header: translate(locale, 'xwhmSoftware.common.package'),
       cell: r => <Tech>{r.name}</Tech>,
       sortValue: r => r.name,
       mobileRole: 'primary',
     },
     {
       id: 'current',
-      header: bi(locale, 'Installed', 'المثبت'),
+      header: translate(locale, 'xwhmSoftware.common.installed'),
       cell: r => (r.current ? <Tech>{r.current}</Tech> : <span className="text-muted">—</span>),
       mobileRole: 'secondary',
     },
     {
       id: 'candidate',
-      header: bi(locale, 'Available', 'المتاح'),
+      header: translate(locale, 'xwhmSoftware.dbEngine.available'),
       cell: r => <Tech>{r.candidate}</Tech>,
       mobileRole: 'metric',
     },
     {
       id: 'origin',
-      header: bi(locale, 'Origin', 'المصدر'),
+      header: translate(locale, 'xwhmSoftware.common.origin'),
       cell: r => r.origin || <span className="text-muted">—</span>,
     },
     {
       id: 'security',
-      header: bi(locale, 'Security', 'أمني'),
+      header: translate(locale, 'xwhmSoftware.common.security'),
       cell: r =>
         r.security ? (
-          <StatusBadge tone="warn" label={bi(locale, 'Security', 'أمني')} />
+          <StatusBadge tone="warn" label={translate(locale, 'xwhmSoftware.common.security')} />
         ) : (
-          <span className="text-muted">{bi(locale, 'Regular', 'عادي')}</span>
+          <span className="text-muted">{translate(locale, 'xwhmSoftware.common.regular')}</span>
         ),
     },
   ], [locale])
@@ -144,7 +145,7 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
           <LiveReadState state={data?.state === 'read' ? 'verified' : 'host-gated'} />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh plan', 'تحديث الخطة'),
+          label: translate(locale, 'xwhmSoftware.dbEngine.refreshPlan'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading || busy,
           onClick: () => void load(),
@@ -156,7 +157,7 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
         <JobReceiptBanner
           jobId={jobReceipt.id}
           referenceCode={jobReceipt.referenceCode}
-          message={bi(locale, 'Upgrade job submitted. Completion requires version verification.', 'تم إرسال مهمة الترقية. يكتمل التحقق بعد تأكيد الإصدار الجديد.')}
+          message={translate(locale, 'xwhmSoftware.dbEngine.upgradeJobSubmittedCompletionRequires')}
           locale={locale}
         />
       )}
@@ -167,37 +168,37 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
         </Card>
       ) : (
         <Wizard
-          submitLabel={bi(locale, 'Start upgrade', 'بدء الترقية')}
+          submitLabel={translate(locale, 'xwhmSoftware.dbEngine.startUpgrade')}
           submitting={busy}
           submitDisabled={!ready}
           onSubmit={() => setConfirmOpen(true)}
           summaryItems={[
             {
-              label: bi(locale, 'Installed package', 'الحزمة المثبتة'),
+              label: translate(locale, 'xwhmSoftware.dbEngine.installedPackage'),
               value: data?.installed ? <Tech>{`${data.installed.name} ${data.installed.version}`}</Tech> : '—',
             },
             {
-              label: bi(locale, 'Running version', 'الإصدار العامل'),
+              label: translate(locale, 'xwhmSoftware.dbEngine.runningVersion'),
               value: data?.running ? <Tech>{data.running}</Tech> : '—',
             },
             {
-              label: bi(locale, 'Pending packages', 'الحزم المعلقة'),
+              label: translate(locale, 'xwhmSoftware.dbEngine.pendingPackages'),
               value: formatNumber(data?.packages.length ?? 0, locale),
             },
             {
-              label: bi(locale, 'Backup path', 'مسار النسخ الاحتياطي'),
+              label: translate(locale, 'xwhmSoftware.dbEngine.backupPath'),
               value: <Tech>{data?.backupDirectory ?? '/var/backups/xpanel/mariadb-upgrade'}</Tech>,
             },
           ]}
           dryRunPlan={[
-            bi(locale, 'Run a full logical backup before changing packages.', 'تشغيل نسخ احتياطي منطقي كامل قبل تغيير الحزم.'),
-            bi(locale, 'Apply reviewed MariaDB repository package updates.', 'تطبيق تحديثات حزم مستودع MariaDB المعتمدة.'),
-            bi(locale, 'Verify service restart and database responsiveness.', 'التحقق من إعادة تشغيل الخدمة واستجابة قاعدة البيانات.'),
+            translate(locale, 'xwhmSoftware.dbEngine.runFullLogicalBackupBefore'),
+            translate(locale, 'xwhmSoftware.dbEngine.applyReviewedMariadbRepositoryPackage'),
+            translate(locale, 'xwhmSoftware.dbEngine.verifyServiceRestartDatabaseResponsiveness'),
           ]}
           steps={[
             {
               id: 'review',
-              title: bi(locale, 'Review installed server', 'مراجعة الخادم المثبت'),
+              title: translate(locale, 'xwhmSoftware.dbEngine.reviewInstalledServer'),
               content: (
                 <div className="space-y-4">
                   <FactGrid
@@ -205,25 +206,25 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
                     items={[
                       {
                         id: 'installed',
-                        label: bi(locale, 'Installed package', 'الحزمة المثبتة'),
+                        label: translate(locale, 'xwhmSoftware.dbEngine.installedPackage'),
                         value: data?.installed ? `${data.installed.name} ${data.installed.version}` : '—',
                         technical: Boolean(data?.installed),
                       },
                       {
                         id: 'unit',
-                        label: bi(locale, 'Service unit', 'وحدة الخدمة'),
+                        label: translate(locale, 'xwhmSoftware.dbEngine.serviceUnit'),
                         value: data?.unit ? <ServiceStateBadge state={data.unit.active} locale={locale} /> : '—',
                       },
                       {
                         id: 'observedAt',
-                        label: bi(locale, 'Observed at', 'وقت الرصد'),
+                        label: translate(locale, 'xwhmSoftware.common.observed'),
                         value: <TimestampCell value={data?.observedAt} locale={locale} />,
                       },
                     ]}
                   />
                   {data && data.blocked.length > 0 && (
                     <div className="rounded-control border border-warn-line bg-warn-soft p-3 text-[13px] text-text">
-                      {biTpl(locale, 'Blocked by held packages: {names}', 'محجوب بسبب حزم محتجزة: {names}', {
+                      {translate(locale, 'xwhmSoftware.dbEngine.blockedHeldPackagesNames', {
                         names: data.blocked.join(', '),
                       })}
                     </div>
@@ -234,36 +235,32 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
                     getRowId={r => r.name}
                     getRowLabel={r => r.name}
                     searchable={false}
-                    emptyTitle={bi(locale, 'No pending upgrades', 'لا توجد ترقيات معلقة')}
-                    emptyDescription={bi(locale, 'MariaDB is up to date for the configured repositories.', 'MariaDB محدثة وفق المستودعات المهيأة.')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.dbEngine.noPendingUpgrades')}
+                    emptyDescription={translate(locale, 'xwhmSoftware.dbEngine.mariadbUpDateConfiguredRepositories')}
                   />
                 </div>
               ),
             },
             {
               id: 'backup',
-              title: bi(locale, 'Backup policy', 'سياسة النسخ الاحتياطي'),
+              title: translate(locale, 'xwhmSoftware.dbEngine.backupPolicy'),
               content: (
                 <div className="space-y-4">
                   <p className="text-[14px] leading-[22px] text-text-2">
-                    {bi(
-                      locale,
-                      'A complete logical backup is captured before package upgrades begin. If backup fails, the upgrade halts automatically.',
-                      'يُؤخذ نسخ احتياطي منطقي كامل قبل بدء ترقية الحزم. إذا فشل النسخ الاحتياطي، تتوقف الترقية تلقائياً.',
-                    )}
+                    {translate(locale, 'xwhmSoftware.dbEngine.completeLogicalBackupCapturedBefore')}
                   </p>
                   <FactGrid
                     columns={2}
                     items={[
                       {
                         id: 'dir',
-                        label: bi(locale, 'Backup directory', 'مجلد النسخ الاحتياطي'),
+                        label: translate(locale, 'xwhmSoftware.dbEngine.backupDirectory'),
                         value: data?.backupDirectory ?? '/var/backups/xpanel/mariadb-upgrade',
                         technical: true,
                       },
                       {
                         id: 'family',
-                        label: bi(locale, 'Package manager', 'مدير الحزم'),
+                        label: translate(locale, 'xwhmSoftware.dbEngine.packageManager'),
                         value: data?.family === 'debian' ? 'apt' : data?.family === 'rhel' ? 'dnf' : '—',
                         technical: Boolean(data?.family),
                       },
@@ -279,14 +276,10 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
-        title={bi(locale, 'Start MariaDB upgrade?', 'بدء ترقية MariaDB؟')}
-        description={bi(
-          locale,
-          'All databases are backed up first. MariaDB then restarts and sites lose their database for a short time. The old version does not come back automatically.',
-          'تُنسخ جميع قواعد البيانات أولًا، ثم يُعاد تشغيل MariaDB وتفقد المواقع قواعد بياناتها لوقت قصير. لا يعود الإصدار القديم تلقائيًا.',
-        )}
+        title={translate(locale, 'xwhmSoftware.dbEngine.startMariadbUpgrade')}
+        description={translate(locale, 'xwhmSoftware.dbEngine.allDatabasesBackedUpFirst')}
         destructive
-        confirmLabel={bi(locale, 'Start upgrade', 'بدء الترقية')}
+        confirmLabel={translate(locale, 'xwhmSoftware.dbEngine.startUpgrade')}
         onConfirm={submitUpgrade}
       />
     </div>
@@ -343,7 +336,7 @@ function EngineSummaryPage({
           />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading,
           onClick: () => void load(),
@@ -354,31 +347,31 @@ function EngineSummaryPage({
 
       {/* The card keeps its shape while loading (a skeleton per value), so the panel below never moves. */}
       <Card aria-busy={pending || undefined}>
-        <CardHeader title={bi(locale, 'Package & configuration summary', 'ملخص الحزمة والإعدادات')} />
+        <CardHeader title={translate(locale, 'xwhmSoftware.dbEngine.packageConfigurationSummary')} />
         <CardBody>
           <FactGrid
             columns={4}
             items={[
               {
                 id: 'pkg',
-                label: bi(locale, 'Package', 'الحزمة'),
-                value: pending ? valueSkeleton : product?.package ? `${product.package.name} (${product.package.version})` : bi(locale, 'Not installed', 'غير مثبت'),
+                label: translate(locale, 'xwhmSoftware.common.package'),
+                value: pending ? valueSkeleton : product?.package ? `${product.package.name} (${product.package.version})` : translate(locale, 'xwhmSoftware.common.notInstalled'),
                 technical: Boolean(product?.package),
               },
               {
                 id: 'svc',
-                label: bi(locale, 'Service', 'الخدمة'),
+                label: translate(locale, 'xwhmSoftware.common.service'),
                 value: pending ? valueSkeleton : <ServiceStateBadge state={svc?.active ?? (product?.installed ? 'unavailable' : 'not-installed')} locale={locale} />,
               },
               {
                 id: 'cfg',
-                label: bi(locale, 'Config file', 'ملف الإعدادات'),
+                label: translate(locale, 'xwhmSoftware.dbEngine.configFile'),
                 value: pending ? valueSkeleton : (cfg?.path ?? '—'),
                 technical: Boolean(cfg?.path),
               },
               {
                 id: 'observedAt',
-                label: bi(locale, 'Observed at', 'وقت الرصد'),
+                label: translate(locale, 'xwhmSoftware.common.observed'),
                 value: pending ? valueSkeleton : <TimestampCell value={enginesData?.observedAt} locale={locale} />,
               },
             ]}

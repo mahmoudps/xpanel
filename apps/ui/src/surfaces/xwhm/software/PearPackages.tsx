@@ -2,10 +2,11 @@ import { ArrowUpCircle, Download, Search, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { ActionMenu, Bdi, Button, ConfirmDialog, DataTable, EmptyState, ErrorState, Input, Select, Skeleton, StatusBadge, useToast } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { bi, extractErrorInfo } from '../server/shared.tsx'
+import { extractErrorInfo } from '../server/shared.tsx'
 import { PackageLogs, PackageResult } from './package-jobs.tsx'
+import './messages.ts'
 
 interface PearView {
   readonly version: string | null
@@ -45,7 +46,7 @@ export function PearPackages() {
   if (!data) return <Skeleton heightClass="h-60" />
   const { version } = data
   if (!version) {
-    return <EmptyState title={bi(locale, 'No PHP version is installed', 'لا يوجد إصدار PHP مثبّت')} />
+    return <EmptyState title={translate(locale, 'xwhmSoftware.pearPackages.noPhpVersionInstalled')} />
   }
 
   const start = async (operation: Operation, name?: string) => {
@@ -55,7 +56,7 @@ export function PearPackages() {
       setJob(answer.job.id)
       setResults(null)
     } catch (err) {
-      pushToast({ tone: 'bad', title: bi(locale, 'PEAR was not changed', 'لم يتغيّر PEAR'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.pearPackages.pearNotChanged'), description: extractErrorInfo(err, locale).message })
     } finally {
       setBusy(false)
     }
@@ -65,7 +66,7 @@ export function PearPackages() {
     try {
       setResults((await apiPost<{ results: PearPackage[] }>(`${BASE}/search`, { version, name: term.trim() })).results)
     } catch (err) {
-      pushToast({ tone: 'bad', title: bi(locale, 'The search failed', 'فشل البحث'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.pearPackages.searchFailed'), description: extractErrorInfo(err, locale).message })
     } finally {
       setBusy(false)
     }
@@ -76,7 +77,7 @@ export function PearPackages() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <Select
-          ariaLabel={bi(locale, 'PHP version', 'إصدار PHP')}
+          ariaLabel={translate(locale, 'xwhmSoftware.common.phpVersion')}
           value={version}
           onValueChange={(next) => { setChosen(next); setResults(null) }}
           options={data.versions.map(value => ({ value, label: `PHP ${value}`, technical: true }))}
@@ -84,7 +85,7 @@ export function PearPackages() {
         {data.state === 'read' && (
           <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void search() }}>
             <Input
-              aria-label={bi(locale, 'Package name on the PEAR channel', 'اسم الحزمة في قناة PEAR')}
+              aria-label={translate(locale, 'xwhmSoftware.pearPackages.packageNamePearChannel')}
               placeholder="Mail_Mime"
               technicalLtr
               value={term}
@@ -101,15 +102,15 @@ export function PearPackages() {
           rows={results}
           getRowId={(row) => row.name}
           getRowLabel={(row) => row.name}
-          emptyTitle={bi(locale, 'No package matches', 'لا توجد حزمة مطابقة')}
+          emptyTitle={translate(locale, 'xwhmSoftware.pearPackages.noPackageMatches')}
           columns={[
-            { id: 'name', header: bi(locale, 'Search result', 'نتيجة البحث'), mobileRole: 'primary', cell: (row) => <div><Bdi className="font-mono font-medium text-text">{row.name}</Bdi><div className="text-[12px] text-text-2" dir="ltr">{row.summary}</div></div> },
-            { id: 'version', header: bi(locale, 'Version', 'الإصدار'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono">{row.version}</Bdi> },
+            { id: 'name', header: translate(locale, 'xwhmSoftware.pearPackages.searchResult'), mobileRole: 'primary', cell: (row) => <div><Bdi className="font-mono font-medium text-text">{row.name}</Bdi><div className="text-[12px] text-text-2" dir="ltr">{row.summary}</div></div> },
+            { id: 'version', header: translate(locale, 'xwhmSoftware.common.version'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono">{row.version}</Bdi> },
             {
               id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
               cell: (row) => have.has(row.name.toLowerCase())
-                ? <StatusBadge tone="ok" label={bi(locale, 'Installed', 'مثبّتة')} />
-                : <Button size="sm" variant="primary" disabled={busy} leadingIcon={<Download className="size-4" />} onClick={() => void start('install', row.name)}>{bi(locale, 'Install', 'تثبيت')}</Button>,
+                ? <StatusBadge tone="ok" label={translate(locale, 'xwhmSoftware.pearPackages.installed')} />
+                : <Button size="sm" variant="primary" disabled={busy} leadingIcon={<Download className="size-4" />} onClick={() => void start('install', row.name)}>{translate(locale, 'xwhmSoftware.common.install')}</Button>,
             },
           ]}
         />
@@ -117,29 +118,29 @@ export function PearPackages() {
 
       {data.state === 'not_installed' ? (
         <EmptyState
-          title={bi(locale, `PEAR is not installed for PHP ${version}`, `لم يُثبَّت PEAR لإصدار PHP ${version}`)}
-          description={data.requiredPackage && bi(locale, `The server installs the package ${data.requiredPackage}.`, `يثبّت الخادم الحزمة ${data.requiredPackage}.`)}
-          action={<Button variant="primary" loading={busy} leadingIcon={<Download className="size-4" />} onClick={() => void start('setup')}>{bi(locale, 'Install PEAR', 'تثبيت PEAR')}</Button>}
+          title={translate(locale, 'xwhmSoftware.pearPackages.pearNotInstalledPhpVersion', { version })}
+          description={data.requiredPackage && translate(locale, 'xwhmSoftware.pearPackages.serverInstallsPackageRequiredpackage', { requiredPackage: data.requiredPackage })}
+          action={<Button variant="primary" loading={busy} leadingIcon={<Download className="size-4" />} onClick={() => void start('setup')}>{translate(locale, 'xwhmSoftware.pearPackages.installPear')}</Button>}
         />
       ) : data.state === 'unavailable' ? (
-        <ErrorState message={bi(locale, 'The PEAR packages of this PHP version could not be read.', 'تعذّرت قراءة حزم PEAR لهذا الإصدار من PHP.')} onRetry={() => void reload()} />
+        <ErrorState message={translate(locale, 'xwhmSoftware.pearPackages.pearPackagesPhpVersionCould')} onRetry={() => void reload()} />
       ) : (
         <DataTable
           rows={data.packages}
           getRowId={(row) => row.name}
           getRowLabel={(row) => row.name}
           searchable
-          emptyTitle={bi(locale, 'No PEAR packages', 'لا توجد حزم PEAR')}
+          emptyTitle={translate(locale, 'xwhmSoftware.pearPackages.noPearPackages')}
           columns={[
-            { id: 'name', header: bi(locale, 'Installed package', 'الحزمة المثبّتة'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono font-medium text-text">{row.name}</Bdi> },
-            { id: 'version', header: bi(locale, 'Version', 'الإصدار'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono">{row.version}</Bdi> },
+            { id: 'name', header: translate(locale, 'xwhmSoftware.pearPackages.installedPackage'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono font-medium text-text">{row.name}</Bdi> },
+            { id: 'version', header: translate(locale, 'xwhmSoftware.common.version'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono">{row.version}</Bdi> },
             {
               id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
               cell: (row) => (
                 <ActionMenu
                   label={`${t('common.actions')}: ${row.name}`}
                   items={[
-                    { id: 'upgrade', label: bi(locale, 'Upgrade', 'ترقية'), icon: <ArrowUpCircle className="size-4" />, disabled: busy, onSelect: () => void start('upgrade', row.name) },
+                    { id: 'upgrade', label: translate(locale, 'xwhmSoftware.pearPackages.upgrade'), icon: <ArrowUpCircle className="size-4" />, disabled: busy, onSelect: () => void start('upgrade', row.name) },
                     { id: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" />, destructive: true, disabled: busy, onSelect: () => setRemoving(row.name) },
                   ]}
                 />
@@ -152,8 +153,8 @@ export function PearPackages() {
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
-        title={bi(locale, 'Remove this PEAR package?', 'إزالة حزمة PEAR هذه؟')}
-        description={bi(locale, 'Sites that load it from the server library stop finding it. You can install it again.', 'لن تجدها المواقع التي تحمّلها من مكتبة الخادم. يمكنك تثبيتها من جديد.')}
+        title={translate(locale, 'xwhmSoftware.pearPackages.removePearPackage')}
+        description={translate(locale, 'xwhmSoftware.pearPackages.sitesLoadServerLibraryStop')}
         targetLabel={removing ?? ''}
         confirmLabel={t('common.delete')}
         destructive
