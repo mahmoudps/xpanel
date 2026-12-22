@@ -1000,10 +1000,9 @@ export function FileManagerPage(props: WorkspacePageProps) {
       align: 'end',
       numeric: true,
       mobileRole: 'metric',
-      cell: row => (
-        <Bdi className="text-[13px] leading-[20px] text-text-2 tabular-nums">
-          {row.kind === 'directory' ? '—' : formatBytes(row.sizeBytes, locale)}
-        </Bdi>
+      phone: 'opposite',
+      cell: row => row.kind === 'directory' ? null : (
+        <Bdi className="text-[13px] leading-[20px] text-text-2 tabular-nums">{formatBytes(row.sizeBytes, locale)}</Bdi>
       ),
     },
     {
@@ -1011,6 +1010,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       header: translate(locale, 'xpanelFiles.fileManager.modified'),
       sortValue: row => row.mtime,
       mobileRole: 'secondary',
+      phone: 'under',
       cell: row => (
         <span className="text-[13px] leading-[20px] text-muted">
           <DateCell>{formatDateTime(row.mtime, locale)}</DateCell>
@@ -1021,6 +1021,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       id: 'mode',
       header: translate(locale, 'xpanelFiles.fileManager.permissions'),
       sortValue: row => row.mode,
+      phone: 'under',
       cell: row => (
         <Bdi className="font-mono text-[12px] leading-[18px] text-text-2 tabular-nums">
           {formatOctalMode(row.mode)}
@@ -1032,6 +1033,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const rowActions = useMemo<readonly RowAction<FileEntry>[]>(() => [
     {
       id: 'edit',
+      // The name and the menu open the editor too.
+      phone: 'none',
       action: row => row.kind === 'file' && row.sizeBytes <= FILE_MAX_EDIT_BYTES && detectEditorLanguage(row.name).editable && (
         <Button
           variant="ghost"
