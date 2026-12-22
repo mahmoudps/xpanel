@@ -223,7 +223,7 @@ function sortEntries(entries: readonly FileEntry[]): FileEntry[] {
 }
 
 export function FileManagerPage(props: WorkspacePageProps) {
-  const { locale, t, pageTitle, sectionTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
+  const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
   const { principal, me } = useAuth()
   const imagesVisible = me?.disabledFeatures?.includes('images') === false
   const { pushToast } = useToast()

@@ -23,7 +23,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { JobProgress } from '../../../components/ProgressMeter.tsx'
 import { useJobRun } from '../../../lib/jobs.ts'
 import { RecordList, type RecordsView } from './RecordList.tsx'
-import { extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
+import { extractErrorInfo, formatCount } from './shared.tsx'
 import './messages.ts'
 
 const MB = 1024 * 1024

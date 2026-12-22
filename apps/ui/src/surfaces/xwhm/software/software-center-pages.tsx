@@ -1,4 +1,4 @@
-import { PackageCheck, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { PackageCheck, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -463,7 +463,6 @@ function PreviewChangeDialog({
 
 export function SoftwareCatalogPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
-  const { pushToast } = useToast()
   const sc = useSoftwareCenter('catalog', locale)
   const [categoryFilter, setCategoryFilter] = useState('')
 
