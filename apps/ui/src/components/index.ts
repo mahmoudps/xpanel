@@ -15,6 +15,7 @@ export {
   type DataTableColumn,
   type DataTableProps,
   type SortDirection,
+  type RowAction,
 } from './DataTable.tsx'
 export { RunningBadge, runningState, runningTone, type RunningState } from './RunningBadge.tsx'
 export { Dialog, type DialogProps } from './Dialog.tsx'
@@ -29,6 +30,7 @@ export { LiveReadState, type LiveReadStateProps } from './LiveReadState.tsx'
 export { PageHeader, type BreadcrumbItem, type PageHeaderProps } from './PageHeader.tsx'
 export { Pagination, type PaginationProps } from './Pagination.tsx'
 export { ScrollRegion, type ScrollRegionProps } from './ScrollRegion.tsx'
+export { SearchField, type SearchFieldProps } from './SearchField.tsx'
 export { Select, type SelectOption, type SelectProps } from './Select.tsx'
 export { Skeleton, TableSkeleton, type SkeletonProps } from './Skeleton.tsx'
 export { Sparkline, type SparklineProps } from './Sparkline.tsx'

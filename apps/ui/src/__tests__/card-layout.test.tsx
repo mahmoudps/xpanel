@@ -1,9 +1,12 @@
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Bdi } from '../components/Bdi.tsx'
 import { ScrollRegion } from '../components/ScrollRegion.tsx'
+import { I18nProvider } from '../lib/i18n.tsx'
 import { StatStrip } from '../components/StatStrip.tsx'
+
+const render = (node: ReactNode) => renderToStaticMarkup(<I18nProvider>{node}</I18nProvider>)
 
 describe('StatStrip', () => {
   const strip = (count: number) => renderToStaticMarkup(
@@ -31,9 +34,32 @@ describe('StatStrip', () => {
 
 describe('ScrollRegion', () => {
   it('is a named region the keyboard can reach and scroll', () => {
-    const html = renderToStaticMarkup(<ScrollRegion label="Recent activity"><ul /></ScrollRegion>)
+    const html = render(<ScrollRegion label="Recent activity"><ul /></ScrollRegion>)
     expect(html).toContain('role="region"')
     expect(html).toContain('aria-label="Recent activity"')
     expect(html).toContain('tabindex="0"')
+    expect(html).not.toContain('type="search"')
+  })
+
+  const list = (count: number, query = '') => render(
+    <ScrollRegion label="Addresses" count={count} query={query} onQuery={vi.fn()}><ul>{count > 0 && <li>item</li>}</ul></ScrollRegion>,
+  )
+
+  it('offers a search from ten items on', () => {
+    expect(list(9)).not.toContain('type="search"')
+    expect(list(10)).toContain('type="search"')
+    expect(list(10)).toContain('aria-label="Search — Addresses"')
+  })
+
+  it('keeps the search while it leaves fewer items and says how many', () => {
+    expect(list(3, 'shop')).toMatch(/type="search"[^>]*value="shop"/)
+    expect(list(3, 'shop')).toContain('role="status" class="sr-only">Showing 1-3 of 3<')
+    expect(list(3, 'shop')).toContain('role="region"')
+  })
+
+  it('says that nothing matches in place of the list', () => {
+    const html = list(0, 'shop')
+    expect(html).toMatch(/role="status" class="(?!sr-only)[^"]*">No matching records</)
+    expect(html).not.toContain('role="region"')
   })
 })
