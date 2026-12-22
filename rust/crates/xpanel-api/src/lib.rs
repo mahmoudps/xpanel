@@ -5,6 +5,7 @@ mod account_git;
 pub(crate) mod account_health;
 mod account_mailx;
 mod account_moves;
+mod account_provision;
 mod account_skeleton;
 mod account_templates;
 pub(crate) mod admin_home;
@@ -122,7 +123,10 @@ use xpanel_db::repos::{
     },
     audit::{AuditQuery, AuditWriteOptions, append_audit, list_audit, verify_audit_log_status},
     generations::{latest_active_generation, list_generations, previous_generation},
-    jobs::{JobStatus, get_job, list_jobs},
+    jobs::{
+        JobQuery, JobSearch, JobStatus, count_jobs, get_job, job_summary_messages, list_jobs,
+        recorded_log,
+    },
     mailbox_sessions::get_mailbox_session,
     principals::{
         CreatePrincipalInput, PrincipalKind, consume_totp_step, create_reseller_principal,
@@ -2414,6 +2418,11 @@ impl AppState {
             // The saved state is only half the change: apply it to the host before answering.
             let transition = matches!(op, "accounts.trash" | "accounts.restore");
             let account_id = res["account"]["id"].as_str().unwrap_or_default().to_owned();
+            let creation = if op == "accounts.create" {
+                account_provision::begin(self, caller, &res["account"]).await
+            } else {
+                None
+            };
             let sessions_closed = if transition {
                 let db = self.require_db()?;
                 let aid = account_id.clone();
@@ -2519,7 +2528,15 @@ impl AppState {
                 }
                 err.detail
                     .insert("stateChanged".to_owned(), Value::Bool(!restored));
+                if let Some(job) = creation {
+                    account_provision::step_done(self, &job, "host", Some(&err)).await;
+                    err.detail.insert("operationId".to_owned(), json!(job));
+                }
                 return Err(err);
+            }
+            if let Some(job) = creation {
+                account_provision::step_done(self, &job, "host", None).await;
+                res["operationId"] = json!(job);
             }
             if matches!(op, "accounts.trash" | "accounts.restore") {
                 res["reconcile"] = json!("applied");
@@ -4025,7 +4042,11 @@ fn job_view(job: &xpanel_db::repos::jobs::JobRecord, locale: Locale) -> Value {
         }
     }
     view["steps"] = steps;
-    view["logBytes"] = detail.get("logBytes").cloned().unwrap_or_else(|| json!(0));
+    // A job that captured no output has the log its record makes: its steps and its error.
+    view["logBytes"] = match detail.get("logBytes").and_then(Value::as_u64) {
+        Some(bytes) if bytes > 0 => json!(bytes),
+        _ => json!(recorded_log(&json!(detail), job.error.as_deref()).len()),
+    };
     view["failureClass"] = detail.get("failureClass").cloned().unwrap_or(Value::Null);
     view["verification"] = detail.get("verification").cloned().unwrap_or(Value::Null);
     view["cancelRequested"] = json!(
@@ -10911,27 +10932,87 @@ fn dispatch_db_op(
         }
         "jobs.list" => {
             let qmap = parse_query_map(params.get("query").and_then(Value::as_str).unwrap_or(""));
-            let aid = qmap.get("accountId").map(String::as_str);
-            let status = qmap.get("status").and_then(|s| match s.as_str() {
-                "queued" => Some(JobStatus::Queued),
-                "running" => Some(JobStatus::Running),
-                "succeeded" => Some(JobStatus::Succeeded),
-                "failed" => Some(JobStatus::Failed),
-                "cancelled" => Some(JobStatus::Cancelled),
-                _ => None,
-            });
-            let limit = qmap.get("limit").and_then(|s| s.parse::<usize>().ok());
-            let kind_prefix = qmap.get("kindPrefix");
-            let jobs: Vec<Value> = list_jobs(db, aid, status, limit)?
+            let status = match qmap.get("status").map(String::as_str) {
+                None | Some("") => None,
+                Some("queued") => Some(JobStatus::Queued),
+                Some("running") => Some(JobStatus::Running),
+                Some("succeeded") => Some(JobStatus::Succeeded),
+                Some("failed") => Some(JobStatus::Failed),
+                Some("cancelled") => Some(JobStatus::Cancelled),
+                Some(_) => {
+                    return Err(XpanelError::new(
+                        ErrorCode::Validation,
+                        "status must be queued, running, succeeded, failed or cancelled",
+                    ));
+                }
+            };
+            let number = |key: &str| {
+                qmap.get(key)
+                    .map(|v| {
+                        v.parse::<usize>().map_err(|_| {
+                            XpanelError::new(
+                                ErrorCode::Validation,
+                                format!("{key} must be a whole number"),
+                            )
+                        })
+                    })
+                    .transpose()
+            };
+            let search = match qmap.get("q").filter(|text| !text.trim().is_empty()) {
+                Some(text) => {
+                    let needle = text.trim().to_lowercase();
+                    let ar = xpanel_core::translator(Locale::Ar);
+                    Some(JobSearch {
+                        text: text.clone(),
+                        named_summaries: job_summary_messages(db)?
+                            .into_iter()
+                            .filter(|id| {
+                                ar.translation(id)
+                                    .is_some_and(|name| name.to_lowercase().contains(&needle))
+                            })
+                            .collect(),
+                    })
+                }
+                None => None,
+            };
+            let query = JobQuery {
+                account_id: qmap.get("accountId").cloned(),
+                // Set by the route for a reseller, never from the query string.
+                account_ids: params["accountIds"].as_array().map(|ids| {
+                    ids.iter()
+                        .filter_map(|id| id.as_str().map(str::to_owned))
+                        .collect()
+                }),
+                status,
+                kind_prefix: qmap.get("kindPrefix").cloned(),
+                search,
+                limit: number("limit")?,
+                offset: match number("cursor")? {
+                    Some(offset) => offset,
+                    None => number("offset")?.unwrap_or(0),
+                },
+            };
+            let total = count_jobs(db, &query)?;
+            let jobs: Vec<Value> = list_jobs(db, &query)?
                 .iter()
-                .filter(|j| kind_prefix.is_none_or(|p| j.kind.starts_with(p.as_str())))
                 .map(|j| job_view(j, reader_locale_param(params)))
                 .collect();
-            Ok(json!({ "jobs": jobs }))
+            let read = query.offset + jobs.len();
+            let next = (!jobs.is_empty() && (read as u64) < total).then(|| read.to_string());
+            Ok(json!({ "jobs": jobs, "total": total, "nextCursor": next }))
         }
         "jobs.get" | "accounts.operation.get" => {
             let id = req_str_param(params, "id", "job id is required")?;
             let job = get_job(db, id)?
+                // Root reads every job here, a reseller the accounts it created.
+                .filter(|job| {
+                    op == "jobs.get"
+                        || caller.is_some_and(|c| {
+                            c.is_root()
+                                || (job.kind == account_provision::KIND
+                                    && job.actor == c.username())
+                        })
+                })
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "job not found"))?;
             let view = job_view(&job, reader_locale_param(params));
             Ok(json!({ "job": view, "operation": view }))
@@ -11817,6 +11898,8 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         .spawn_event_subscriber(base_state.hub.clone(), shutdown_rx.clone());
     spawn_job_watch(base_state.clone(), shutdown_rx.clone());
     tokio::spawn(transfer_runs::resume_interrupted(base_state.clone()));
+    // Before the listeners open, so a creation of this process is never taken for a stopped one.
+    account_provision::settle_interrupted(base_state.clone()).await;
     ops_assistant::spawn(base_state.clone(), shutdown_rx.clone()).await;
     server_nodes::spawn_pin_watch(base_state.clone(), shutdown_rx.clone());
     firewall_workspace::resume_pending(&base_state);

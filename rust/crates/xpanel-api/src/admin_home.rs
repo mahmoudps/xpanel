@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use xpanel_core::{AuditOutcome, ErrorCode, Locale, XpanelError, audit::audit_action_label};
 use xpanel_db::Db;
 use xpanel_db::repos::audit::{AuditQuery, list_audit};
-use xpanel_db::repos::jobs::{JobStatus, list_jobs};
+use xpanel_db::repos::jobs::{JobQuery, JobStatus, list_jobs};
 
 type Result<T> = xpanel_core::Result<T>;
 
@@ -110,13 +110,18 @@ pub(crate) fn inbox(db: &Db, saved: Option<&Value>, locale: Locale) -> Result<Va
         });
         items.insert((at, id), item);
     };
-    for job in list_jobs(db, None, Some(JobStatus::Failed), Some(MAX_INBOX))? {
+    let failed_jobs = JobQuery {
+        status: Some(JobStatus::Failed),
+        limit: Some(MAX_INBOX),
+        ..JobQuery::default()
+    };
+    for job in list_jobs(db, &failed_jobs)? {
         let at = job.finished_at.clone().unwrap_or(job.updated_at.clone());
         add(
             format!("job:{}", job.id),
             at,
             job.summary_in(locale).0,
-            None,
+            job.reference_code,
         );
     }
     let failed = AuditQuery {

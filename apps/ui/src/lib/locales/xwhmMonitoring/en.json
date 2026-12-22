@@ -492,7 +492,6 @@
     "reference": "Reference",
     "created": "Created",
     "log": "Log",
-    "backgroundHostJobLogsContain": "Background host job logs contain system-wide execution state accessible only to root administrators.",
     "searchJobsReferenceKindSummary": "Search jobs by reference, kind, or summary...",
     "filterStatus": "Filter by status",
     "queued": "Queued",

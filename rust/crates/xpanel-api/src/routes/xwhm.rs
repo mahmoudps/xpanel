@@ -2,11 +2,12 @@
 //! transfer, upgrade, branding, panel, audit, and job routes.
 
 use crate::AppState;
+use crate::account_provision;
 use crate::measured_usage;
 use crate::routes::{
     ApiError, AuditScope, CallerContext, agent_reply, ensure_allowed_single_query, ensure_no_query,
-    forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
-    normalize_domain_name, parse_json_object, reader_locale, reject_unknown_keys,
+    forbid_mailbox_principal, is_canonical_uuid, is_valid_username, job_log_query, json_response,
+    json_status, normalize_domain_name, parse_json_object, reader_locale, reject_unknown_keys,
     require_any_entry_point, require_entry_point, started_job, translate_items, translate_texts,
 };
 use crate::session::RequestMeta;
@@ -2505,26 +2506,53 @@ async fn audit_export(
     .await
 }
 
+/// One job the caller may read, and for a reseller the account it ran for: a job of another
+/// owner's account or of the server is missing.
+async fn readable_job(
+    state: &AppState,
+    caller: &CallerContext,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(Value, Option<Account>), ApiError> {
+    let res = state
+        .db_op(
+            Some(caller),
+            "jobs.get",
+            json!({ "id": id, "locale": reader_locale(headers) }),
+        )
+        .await?;
+    if caller.is_root() {
+        return Ok((res, None));
+    }
+    let missing = || ApiError::unchanged(ErrorCode::NotFound, "job not found");
+    let account = res["job"]["accountId"].as_str().ok_or_else(missing)?;
+    let account = state
+        .assert_can_access_account(caller, account, "account.jobs.read", false)
+        .await
+        .map_err(|_| missing())?;
+    Ok((res, Some(account)))
+}
+
 async fn jobs_list(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/jobs",
-        "jobs.list",
-    )
-    .await?;
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let accounts = if caller.is_root() {
+        None
+    } else {
+        Some(reseller_owned_account_ids(&state, &caller).await?)
+    };
     let res = state
         .db_op(
             Some(&caller),
             "jobs.list",
-            json!({ "query": q.unwrap_or_default(), "locale": reader_locale(&headers) }),
+            json!({
+                "query": q.unwrap_or_default(), "locale": reader_locale(&headers),
+                "accountIds": accounts,
+            }),
         )
         .await?;
     Ok(json_response(res))
@@ -2536,42 +2564,29 @@ async fn jobs_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &format!("/api/jobs/{id}"),
-        "jobs.read",
-    )
-    .await?;
-    let res = state
-        .db_op(
-            Some(&caller),
-            "jobs.get",
-            json!({ "id": id, "locale": reader_locale(&headers) }),
-        )
-        .await?;
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let (res, _) = readable_job(&state, &caller, &headers, &id).await?;
     Ok(json_response(res))
 }
 
+/// The log of one job, from `offset` up to `limit` bytes.
 async fn jobs_log(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &format!("/api/jobs/{id}/log"),
-        "jobs.read",
-    )
-    .await?;
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let query = job_log_query(q.as_deref())?;
+    let (_, account) = readable_job(&state, &caller, &headers, &id).await?;
+    // The agent checks a reseller against the account the job ran for.
+    let path = match account {
+        Some(account) => format!("/accounts/{}/jobs/{id}/log{query}", account.username),
+        None => format!("/jobs/{id}/log{query}"),
+    };
     let res = state
-        .forward_agent_json(Some(&caller), Method::GET, &format!("/jobs/{id}/log"), None)
+        .forward_agent_json(Some(&caller), Method::GET, &path, None)
         .await?;
     Ok(json_response(res))
 }
@@ -2688,9 +2703,16 @@ pub(crate) async fn change_account_trash(
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "account not found"))?
         .username;
     tokio::task::spawn_blocking(move || {
-        use xpanel_db::repos::jobs::{JobStatus, list_jobs};
+        use xpanel_db::repos::jobs::{JobQuery, JobStatus, list_jobs};
         for status in [JobStatus::Queued, JobStatus::Running] {
-            let jobs = list_jobs(&db, None, Some(status), Some(500))?;
+            let jobs = list_jobs(
+                &db,
+                &JobQuery {
+                    status: Some(status),
+                    limit: Some(500),
+                    ..JobQuery::default()
+                },
+            )?;
             if jobs.len() == 500
                 || jobs.iter().any(|job| {
                     job.account_id.as_ref() == Some(&id)
@@ -2811,25 +2833,57 @@ async fn accounts_create(
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let mut res = state
-        .store_mutate(
-            &caller,
-            "accounts.create",
-            json!({ "caller": caller, "body": parsed, "idempotencyKey": idempotency_key }),
-        )
-        .await?;
-    if let Some(account) = res.get("account").cloned() {
-        let skeleton = copy_skeleton(&state, &caller, &account).await;
-        if let Some(obj) = res.as_object_mut() {
-            obj.insert("skeleton".to_owned(), skeleton);
+    // The creation runs to its recorded end whether or not the client stays connected.
+    let res = tokio::spawn(async move {
+        let mut res = state
+            .store_mutate(
+                &caller,
+                "accounts.create",
+                json!({ "caller": caller, "body": parsed, "idempotencyKey": idempotency_key }),
+            )
+            .await?;
+        if let Some(account) = res.get("account").cloned() {
+            res["skeleton"] = copy_skeleton(&state, &caller, &account).await;
+            if let Some(job) = res["operationId"].as_str() {
+                let left_out = skeleton_error(&res["skeleton"]);
+                account_provision::step_done(&state, job, "files", left_out.as_ref()).await;
+            }
         }
-    }
+        Ok::<_, ApiError>(res)
+    })
+    .await
+    .map_err(|_| {
+        ApiError::with_detail(
+            ErrorCode::ServiceUnavailable,
+            "the account creation stopped; check the account before you create it again",
+            [("unknownOutcome".to_owned(), Value::Bool(true))].into(),
+        )
+    })??;
     let status = if res.get("status").and_then(Value::as_str) == Some("accepted") {
         StatusCode::ACCEPTED
     } else {
         StatusCode::CREATED
     };
     Ok(json_status(res, status))
+}
+
+/// What the copy of the skeleton left out, when it did.
+fn skeleton_error(skeleton: &Value) -> Option<ApiError> {
+    let failed: Vec<&str> = skeleton["failed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let reason = match skeleton["error"].as_str() {
+        Some(error) => error.to_owned(),
+        None if failed.is_empty() => return None,
+        None => format!("not copied: {}", failed.join(", ")),
+    };
+    Some(ApiError::new(
+        ErrorCode::PreconditionFailed,
+        format!("The account was created without all of its skeleton files: {reason}"),
+    ))
 }
 
 /// cPanel copies the skeleton at creation only: each folder and file is written as the new

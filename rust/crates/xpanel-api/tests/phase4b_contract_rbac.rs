@@ -406,6 +406,13 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
                     return;
                 }
+                if head.starts_with("POST /state/apply ")
+                    && drop_log.with_file_name("apply-fails").exists()
+                {
+                    let body = r#"{"code":"SERVICE_UNAVAILABLE","detail":"the web server refused its configuration"}"#;
+                    let _ = stream.write_all(format!("HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/problem+json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    return;
+                }
                 let answer = match ssl_agent_answer(&drop_log, &head).await {
                     Some(a) => Some(a),
                     None => notifications_agent_answer(&drop_log, &head)
@@ -581,7 +588,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.starts_with("GET /accounts/alice/traffic-monitor")
                     || head.contains(" /host/nodes/")
                     || head.starts_with("POST /host/mail/queue/drain ")
-                    || head.starts_with("POST /generations/7/resolve-failed ");
+                    || head.starts_with("POST /generations/7/resolve-failed ")
+                    || head.starts_with("GET /accounts/rbmail/jobs/");
                 if host_db {
                     let mut log = std::fs::OpenOptions::new()
                         .create(true)
@@ -5084,6 +5092,149 @@ async fn the_audit_log_is_searched_exported_and_verified_on_the_server() {
     assert_eq!(
         res["chain"]["entriesVerified"],
         res["chain"]["totalEntries"]
+    );
+}
+
+#[tokio::test]
+async fn an_account_creation_leaves_a_job_with_its_steps_and_its_error() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let create = |username: &str| {
+        root(
+            Method::POST,
+            "/api/accounts".into(),
+            Some(json!({
+                "username": username, "primaryDomain": format!("{username}.example.test"),
+                "planId": fix.global_plan_id, "contactEmail": "new@example.test",
+                "password": TEST_PASSWORD,
+            })),
+        )
+    };
+    let jobs = async |query: &str| {
+        let (st, res) = root(Method::GET, format!("/api/jobs?{query}"), None).await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        res
+    };
+    let states = |job: &Value| -> Vec<String> {
+        let steps = job["steps"].as_array().unwrap();
+        steps
+            .iter()
+            .map(|s| s["state"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let (st, res) = create("carol").await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+    let done = jobs("kindPrefix=account.provision").await;
+    assert_eq!(done["total"], 1);
+    let job = &done["jobs"][0];
+    assert_eq!(
+        (&job["id"], &job["status"]),
+        (&res["operationId"], &json!("succeeded")),
+        "{job}"
+    );
+    assert_eq!(states(job), ["succeeded", "succeeded", "succeeded"]);
+    assert!(job["summary"].as_str().unwrap().contains("carol"));
+
+    // A refusal saves nothing and leaves no job.
+    let (st, res) = create("carol").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{res}");
+    assert_eq!(jobs("").await["total"], 1);
+
+    std::fs::write(fix._sandbox.root.join("apply-fails"), b"1").unwrap();
+    let (st, res) = create("dave").await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{res}");
+    let failed = jobs("status=failed").await;
+    let job = &failed["jobs"][0];
+    assert_eq!(job["id"], res["details"]["operationId"], "{res}");
+    assert_eq!(states(job), ["succeeded", "failed", "skipped"]);
+    let error = job["error"].as_str().unwrap();
+    assert!(
+        error.contains("the web server refused its configuration"),
+        "{error}"
+    );
+    assert!(
+        job["logBytes"].as_u64().unwrap() > error.len() as u64,
+        "{job}"
+    );
+
+    // The list is paged and searched on the server.
+    let first = jobs("limit=1").await;
+    assert_eq!(
+        (&first["total"], first["jobs"].as_array().unwrap().len()),
+        (&json!(2), 1)
+    );
+    let next = jobs(&format!(
+        "limit=1&cursor={}",
+        first["nextCursor"].as_str().unwrap()
+    ))
+    .await;
+    assert_eq!(next["nextCursor"], Value::Null);
+    assert_ne!(next["jobs"][0]["id"], first["jobs"][0]["id"]);
+    for (q, total) in [
+        ("carol", 1),
+        ("refused%20its", 1),
+        ("%D8%AD%D8%B3%D8%A7%D8%A8", 2),
+        ("nothing", 0),
+    ] {
+        assert_eq!(jobs(&format!("q={q}")).await["total"], total, "{q}");
+    }
+
+    // A reseller reads the creation it started and no other job.
+    let ep = EntryPoint::Xwhm;
+    let whm = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, _, _) = sign_in(&fix, ep, "resellerb");
+    let path = format!("/api/accounts/operations/{}", job["id"].as_str().unwrap());
+    let (st, res) =
+        authed_request(&whm, ep, Method::GET, &path, &cookie.unwrap(), None, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
+    let (st, _) = root(Method::GET, path, None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // The failed creation is a failed operation by its own name; a waiting upgrade is not one.
+    let db = fix.base_state.db.clone().unwrap();
+    for (action, outcome) in [
+        (
+            "upgrade.retirement_pending",
+            xpanel_core::AuditOutcome::Failed,
+        ),
+        ("accounts.trash", xpanel_core::AuditOutcome::Failed),
+    ] {
+        xpanel_db::repos::audit::append_audit(
+            &db,
+            &xpanel_db::NewAuditEntry {
+                actor: "root".into(),
+                action: action.into(),
+                target: "server".into(),
+                detail: BTreeMap::new(),
+                outcome,
+                principal_id: None,
+                ip: None,
+            },
+            &Default::default(),
+        )
+        .unwrap();
+    }
+    let (_, inbox) = root(Method::GET, "/api/admin/notifications".into(), None).await;
+    let titles: Vec<&str> = inbox["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert!(
+        titles.contains(&"Create the hosting account dave"),
+        "{titles:?}"
+    );
+    assert!(
+        titles.contains(&"Moved an account to the trash"),
+        "{titles:?}"
+    );
+    assert!(
+        titles
+            .iter()
+            .all(|t| !t.contains("retirement") && *t != "Recorded event"),
+        "{titles:?}"
     );
 }
 
@@ -9678,6 +9829,87 @@ async fn host_jobs_read_back_with_their_steps_for_root_only() {
         matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
         "{st}"
     );
+}
+
+/// A reseller follows the jobs of its own accounts: another owner's and the server's are missing.
+#[tokio::test]
+async fn a_reseller_follows_the_jobs_of_its_own_accounts_only() {
+    use xpanel_db::repos::jobs::{EnqueueDurableJobInput, enqueue_durable_job};
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let db = fix.base_state.db.as_ref().unwrap().clone();
+    let alice = test_store(&fix).get_account("alice").unwrap().unwrap().id;
+    let job = |account_id: Option<String>| {
+        let input = EnqueueDurableJobInput {
+            id: None,
+            kind: "backup.create".into(),
+            account_id,
+            actor: "root".into(),
+            summary: Some("Back up an account".into()),
+            detail: BTreeMap::new(),
+            log_path: None,
+            idempotency_key: None,
+            request_fingerprint: None,
+            target_revision: None,
+            max_attempts: Some(1),
+        };
+        enqueue_durable_job(&db, &input).unwrap().job.id
+    };
+    let own = job(Some(seed_reseller_account(&fix)));
+    let refused = [job(Some(alice)), job(None)];
+
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let session = |username: &str| {
+        let (_, cookie, csrf, _) = sign_in(&fix, ep, username);
+        (cookie.unwrap(), csrf.unwrap())
+    };
+    let (owner, other, root) = (session("resellerb"), session("resellera"), session("root"));
+    let call = async |(cookie, csrf): &(String, String), method: Method, path: &str| {
+        let body = (method == Method::POST).then(|| json!({}));
+        authed_request(&router, ep, method, path, cookie, Some(csrf), body).await
+    };
+
+    let (st, list) = call(&owner, Method::GET, "/api/jobs?limit=1").await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    assert_eq!(
+        (&list["total"], &list["jobs"][0]["id"]),
+        (&json!(1), &json!(own))
+    );
+    assert_eq!(list["nextCursor"], Value::Null);
+    // The query string cannot widen the list.
+    for query in ["accountIds=", &format!("accountIds={}", refused[0])] {
+        let (_, list) = call(&owner, Method::GET, &format!("/api/jobs?{query}")).await;
+        assert!(list["total"].is_null() || list["total"] == 1, "{list}");
+    }
+    let (_, none) = call(&other, Method::GET, "/api/jobs").await;
+    assert_eq!(none["total"], 0, "{none}");
+    let (_, all) = call(&root, Method::GET, "/api/jobs").await;
+    assert_eq!(all["total"], 3, "{all}");
+
+    let path = format!("/api/jobs/{own}");
+    let (st, got) = call(&owner, Method::GET, &path).await;
+    assert_eq!((st, &got["job"]["id"]), (StatusCode::OK, &json!(own)));
+    let log = format!("{path}/log?offset=0&limit=64");
+    assert_eq!(call(&owner, Method::GET, &log).await.0, StatusCode::OK);
+    assert!(
+        agent_log(&fix).contains(&format!(
+            "GET /accounts/rbmail/jobs/{own}/log?limit=64&offset=0 "
+        )),
+        "{}",
+        agent_log(&fix)
+    );
+    for id in &refused {
+        for path in [format!("/api/jobs/{id}"), format!("/api/jobs/{id}/log")] {
+            let (st, res) = call(&owner, Method::GET, &path).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{path}: {res}");
+        }
+    }
+    assert_eq!(
+        call(&other, Method::GET, &log).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (st, res) = call(&owner, Method::POST, &format!("{path}/cancel")).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{res}");
 }
 
 #[tokio::test]

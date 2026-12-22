@@ -23,7 +23,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use xpanel_core::progress::{Progress, ProgressStep, StepState};
 use xpanel_core::{ErrorCode, Locale, Result, StoredMessage};
-use xpanel_db::repos::jobs::{SUMMARY_MESSAGE_KEY, UPGRADE_JOB_KIND};
+use xpanel_db::repos::jobs::{SUMMARY_MESSAGE_KEY, UPGRADE_JOB_KIND, recorded_log};
 
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
@@ -518,11 +518,16 @@ impl HostJobRunner {
         if let Some(entry) = self.live.lock().expect("job map").get(&job.id) {
             return tail(&entry.log).to_owned();
         }
-        job.detail
-            .get("log")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned()
+        let output = job.detail["log"].as_str().unwrap_or_default();
+        let error = job.error.as_deref();
+        if output.is_empty() {
+            recorded_log(&job.detail, error)
+        } else if error.is_some_and(|e| !output.contains(e)) {
+            let end = if output.ends_with('\n') { "" } else { "\n" };
+            format!("{output}{end}{}", recorded_log(&Value::Null, error))
+        } else {
+            output.to_owned()
+        }
     }
 
     fn step_rows(steps: &[JobStep]) -> Vec<Value> {

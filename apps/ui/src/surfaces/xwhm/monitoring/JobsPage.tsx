@@ -2,10 +2,8 @@ import { FileText, RefreshCw, XOctagon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
-import { Card } from '../../../components/Card.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
-import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -31,36 +29,42 @@ export default function JobsPage(props: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { principal } = useAuth()
   const { pushToast } = useToast()
-  const isRoot = principal?.kind === 'root'
+  // A reseller follows the jobs of its accounts; only root stops one from here.
+  const mayStop = principal?.kind === 'root'
 
   const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState({ page: 1, pageSize: 25 })
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
   const [cancelingId, setCancelingId] = useState<string | null>(null)
 
-  const jobsResource = useLiveResource<{ readonly jobs: readonly JobView[] } | null>(
+  const jobsResource = useLiveResource<{ readonly jobs: readonly JobView[]; readonly total: number }>(
     async (signal) => {
-      if (!isRoot) return null
-      const params = new URLSearchParams({ limit: '100' })
+      const params = new URLSearchParams({
+        limit: String(page.pageSize),
+        offset: String((page.page - 1) * page.pageSize),
+      })
       if (statusFilter !== 'all') params.set('status', statusFilter)
-      return apiGet<{ readonly jobs: readonly JobView[] }>(`/api/jobs?${params.toString()}`, { signal })
+      if (query) params.set('q', query)
+      return apiGet<{ readonly jobs: readonly JobView[]; readonly total: number }>(`/api/jobs?${params.toString()}`, { signal })
     },
-    { deps: [isRoot, statusFilter, locale], topics: ['state', 'job'] },
+    { deps: [statusFilter, query, page, locale], topics: ['state', 'job'] },
   )
 
   const detailResource = useLiveResource<{ readonly job: JobView } | null>(
     async (signal) => {
-      if (!isRoot || !selectedJobId) return null
+      if (!selectedJobId) return null
       return apiGet<{ readonly job: JobView }>(`/api/jobs/${selectedJobId}`, { signal })
     },
-    { deps: [isRoot, selectedJobId, locale], topics: ['state', 'job'] },
+    { deps: [selectedJobId, locale], topics: ['state', 'job'] },
   )
 
   const logResource = useLiveResource<HostJobLogPayload | null>(
     async (signal) => {
-      if (!isRoot || !selectedJobId) return null
+      if (!selectedJobId) return null
       return apiGet<HostJobLogPayload>(`/api/jobs/${selectedJobId}/log?offset=0&limit=65536`, { signal })
     },
-    { deps: [isRoot, selectedJobId], topics: ['state', 'job'] },
+    { deps: [selectedJobId], topics: ['state', 'job'] },
   )
 
   const activeJob = detailResource.data?.job ?? null
@@ -113,14 +117,12 @@ export default function JobsPage(props: WorkspacePageProps) {
           </div>
         </div>
       ),
-      sortValue: (row) => row.referenceCode ?? row.id,
       mobileRole: 'primary',
     },
     {
       id: 'summary',
       header: translate(locale, 'xwhmMonitoring.common.summary'),
       cell: (row) => <span className="text-text-2"><IsolatedText text={row.summary} tokens={row.summaryValues} /></span>,
-      sortValue: (row) => row.summary,
       mobileRole: 'secondary',
     },
     {
@@ -141,7 +143,6 @@ export default function JobsPage(props: WorkspacePageProps) {
           </div>
         )
       },
-      sortValue: (row) => row.status,
       mobileRole: 'metric',
     },
     {
@@ -152,7 +153,6 @@ export default function JobsPage(props: WorkspacePageProps) {
           <Bdi>{formatDateTime(row.createdAt, locale)}</Bdi>
         </span>
       ),
-      sortValue: (row) => row.createdAt,
     },
     {
       id: 'actions',
@@ -169,7 +169,7 @@ export default function JobsPage(props: WorkspacePageProps) {
           >
             {translate(locale, 'xwhmMonitoring.jobs.log')}
           </Button>
-          {(row.status === 'queued' || row.status === 'running') && !row.cancelRequested && (
+          {mayStop && (row.status === 'queued' || row.status === 'running') && !row.cancelRequested && (
             <Button
               variant="danger"
               size="sm"
@@ -183,7 +183,7 @@ export default function JobsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [cancelingId, handleCancelJob, locale, t])
+  ], [cancelingId, handleCancelJob, locale, mayStop, t])
 
   const logText = logResource.data?.text ?? logResource.data?.content ?? ''
 
@@ -203,52 +203,53 @@ export default function JobsPage(props: WorkspacePageProps) {
         ]}
       />
 
-      {!isRoot ? (
-        <Card>
-          <EmptyState
-            title={translate(locale, 'xwhmMonitoring.common.rootAdministratorScopeRequired')}
-            description={translate(locale, 'xwhmMonitoring.jobs.backgroundHostJobLogsContain')}
-          />
-        </Card>
-      ) : (
-        <>
-          {jobsResource.error && (
-            <ErrorState
-              message={jobsResource.error.message}
-              unknownOutcome={jobsResource.error instanceof ApiError ? jobsResource.error.unknownOutcome : false}
-              onRetry={jobsResource.reload}
-            />
-          )}
+      {jobsResource.error && (
+        <ErrorState
+          message={jobsResource.error.message}
+          unknownOutcome={jobsResource.error instanceof ApiError ? jobsResource.error.unknownOutcome : false}
+          onRetry={jobsResource.reload}
+        />
+      )}
 
-          {jobsResource.loading && !jobsResource.data ? (
-            <TableSkeleton rows={6} columns={5} />
-          ) : (
-            <DataTable
-              rows={jobsResource.data?.jobs ?? []}
-              columns={columns}
-              getRowId={(row) => row.id}
-              getRowLabel={(row) => `${row.referenceCode ?? row.id} ${row.kind} ${row.summary}`}
-              searchPlaceholder={translate(locale, 'xwhmMonitoring.jobs.searchJobsReferenceKindSummary')}
-              toolbarExtra={
-                <Select
-                  ariaLabel={translate(locale, 'xwhmMonitoring.jobs.filterStatus')}
-                  value={statusFilter}
-                  onValueChange={setStatusFilter}
-                  options={[
-                    { value: 'all', label: t('common.all') },
-                    { value: 'running', label: translate(locale, 'xwhmMonitoring.common.running') },
-                    { value: 'queued', label: translate(locale, 'xwhmMonitoring.jobs.queued') },
-                    { value: 'succeeded', label: translate(locale, 'xwhmMonitoring.jobs.succeeded') },
-                    { value: 'failed', label: translate(locale, 'xwhmMonitoring.jobs.failed') },
-                    { value: 'cancelled', label: translate(locale, 'xwhmMonitoring.jobs.cancelled') },
-                  ]}
-                />
-              }
-              emptyTitle={translate(locale, 'xwhmMonitoring.jobs.noBackgroundJobsRecorded')}
-              emptyDescription={translate(locale, 'xwhmMonitoring.jobs.systemRepairsUpdatesBenchmarksAppear')}
+      {jobsResource.loading && !jobsResource.data ? (
+        <TableSkeleton rows={6} columns={5} />
+      ) : (
+        <DataTable
+          rows={jobsResource.data?.jobs ?? []}
+          serverPage={{
+            ...page,
+            total: jobsResource.data?.total ?? 0,
+            query,
+            onChange: ({ query: asked, ...next }) => {
+              setPage(next)
+              setQuery(asked)
+            },
+          }}
+          columns={columns}
+          getRowId={(row) => row.id}
+          getRowLabel={(row) => `${row.referenceCode ?? row.id} ${row.kind} ${row.summary}`}
+          searchPlaceholder={translate(locale, 'xwhmMonitoring.jobs.searchJobsReferenceKindSummary')}
+          toolbarExtra={
+            <Select
+              ariaLabel={translate(locale, 'xwhmMonitoring.jobs.filterStatus')}
+              value={statusFilter}
+              onValueChange={(status) => {
+                setStatusFilter(status)
+                setPage(prev => ({ ...prev, page: 1 }))
+              }}
+              options={[
+                { value: 'all', label: t('common.all') },
+                { value: 'running', label: translate(locale, 'xwhmMonitoring.common.running') },
+                { value: 'queued', label: translate(locale, 'xwhmMonitoring.jobs.queued') },
+                { value: 'succeeded', label: translate(locale, 'xwhmMonitoring.jobs.succeeded') },
+                { value: 'failed', label: translate(locale, 'xwhmMonitoring.jobs.failed') },
+                { value: 'cancelled', label: translate(locale, 'xwhmMonitoring.jobs.cancelled') },
+              ]}
             />
-          )}
-        </>
+          }
+          emptyTitle={translate(locale, 'xwhmMonitoring.jobs.noBackgroundJobsRecorded')}
+          emptyDescription={translate(locale, 'xwhmMonitoring.jobs.systemRepairsUpdatesBenchmarksAppear')}
+        />
       )}
 
       <Drawer
@@ -260,7 +261,7 @@ export default function JobsPage(props: WorkspacePageProps) {
         description={activeJob ? <><Bdi>{activeJob.kind}</Bdi> · <IsolatedText text={activeJob.summary} tokens={activeJob.summaryValues} /></> : undefined}
         footer={
           <>
-            {activeJob && (activeJob.status === 'queued' || activeJob.status === 'running') && !activeJob.cancelRequested && (
+            {mayStop && activeJob && (activeJob.status === 'queued' || activeJob.status === 'running') && !activeJob.cancelRequested && (
               <Button variant="danger" loading={cancelingId === activeJob.id} onClick={() => { void handleCancelJob(activeJob) }}>
                 {translate(locale, 'xwhmMonitoring.jobs.cancelJob')}
               </Button>

@@ -492,7 +492,6 @@
     "reference": "المرجع",
     "created": "تاريخ الإنشاء",
     "log": "السجل",
-    "backgroundHostJobLogsContain": "تحتوي سجلات مهام الخادم على حالة تنفيذ على مستوى النظام متاحة فقط لمديري الجذر.",
     "searchJobsReferenceKindSummary": "ابحث في المهام بالمرجع أو النوع أو الملخص...",
     "filterStatus": "تصفية حسب الحالة",
     "queued": "في الانتظار",

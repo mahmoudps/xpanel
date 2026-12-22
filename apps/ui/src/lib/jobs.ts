@@ -104,7 +104,8 @@ export function jobError(job: JobView): ApiError {
   return new ApiError(500, job.error ?? 'The job failed', { code: 'JOB_FAILED' })
 }
 
-// Every route is written out per surface: xWHM reads every job, xPanel the account's own, and
+// Every route is written out per surface: xWHM reads the server's jobs (a reseller those of
+// its accounts), xPanel the account's own, and
 // the contract reads each literal path.
 
 /** One job, refetched whenever a job changes. */

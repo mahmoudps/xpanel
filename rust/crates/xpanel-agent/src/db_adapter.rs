@@ -571,19 +571,16 @@ impl AgentDbPort for SqliteAgentDb {
             .transpose()
             .map_err(|e| xpanel_err(ErrorCode::Validation, format!("invalid job status: {e}")));
         run_blocking(move || {
+            let query = jobs::JobQuery {
+                status: status?,
+                kind_prefix,
+                limit: Some(limit),
+                ..jobs::JobQuery::default()
+            };
             let mut out = Vec::new();
-            let list = jobs::list_jobs(&db, None, status?, Some(limit.max(50)))?;
-            for j in list {
-                if let Some(ref kp) = kind_prefix
-                    && !j.kind.starts_with(kp)
-                {
-                    continue;
-                }
+            for j in jobs::list_jobs(&db, &query)? {
                 if let Some(full) = jobs::get_durable_job(&db, &j.id)? {
                     out.push(map_durable_job(full));
-                    if out.len() >= limit {
-                        break;
-                    }
                 }
             }
             Ok(out)

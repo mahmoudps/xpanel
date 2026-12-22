@@ -5017,7 +5017,10 @@ async fn account_jobs_list(
         .split('&')
         .filter(|pair| {
             let key = pair.split_once('=').map_or(*pair, |(k, _)| k);
-            matches!(key, "status" | "kindPrefix" | "limit")
+            matches!(
+                key,
+                "status" | "kindPrefix" | "limit" | "offset" | "cursor" | "q"
+            )
         })
         .map(str::to_owned)
         .collect();
@@ -5081,20 +5084,7 @@ async fn account_job_log(
         "jobs.read",
     )
     .await?;
-    let query: String = ensure_allowed_single_query(
-        q.as_deref(),
-        &["offset", "limit"],
-        "the job log takes offset and limit",
-    )?
-    .iter()
-    .map(|(k, v)| format!("{k}={}", crate::session::urlencoding_encode(v)))
-    .collect::<Vec<_>>()
-    .join("&");
-    let query = if query.is_empty() {
-        query
-    } else {
-        format!("?{query}")
-    };
+    let query = super::job_log_query(q.as_deref())?;
     let res = state
         .forward_agent_json(
             Some(&caller),

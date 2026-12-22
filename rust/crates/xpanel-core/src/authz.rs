@@ -2017,8 +2017,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     if pathname == "/api/accounts/repair/run" {
         return Ok(p("accounts", None, None, true, &[]));
     }
+    // Every reseller follows the jobs of its own accounts; stopping one stays with root.
     if pathname == "/api/jobs" || pathname.starts_with("/api/jobs/") {
-        return Ok(p("jobs", None, None, true, &[]));
+        return Ok(p("jobs", None, None, !read, &[]));
     }
     if pathname == "/api/server/mail-log/delivery" {
         return Ok(p(
