@@ -446,8 +446,8 @@ fn route_timeout(path: &str) -> Option<Duration> {
     if clean == "/host/assistant/complete" {
         return Some(Duration::from_secs(255));
     }
-    // Reading a whole account archive and restoring its home and databases runs as long as
-    // the archive is large; the API must not give up while the host still writes the account.
+    // Reading or fetching a whole account archive runs as long as the archive is large; the API
+    // must not give up while the host still reads it. Its restore runs as a job.
     if clean.starts_with("/transfers/cpanel-imports/") {
         return Some(Duration::from_secs(4 * 3600));
     }
@@ -461,7 +461,6 @@ fn route_timeout(path: &str) -> Option<Duration> {
         || clean.starts_with("/host/upgrade")
         || clean.contains("/backup")
         || clean.starts_with("/transfers/")
-        || clean.ends_with("/certificates/issue")
         || clean == "/host/domain-forwards/certificate"
         // Hooks that may stop a service restart run before it.
         || (clean.starts_with("/host/services/") && clean.ends_with("/restart"))
@@ -504,12 +503,9 @@ fn route_timeout(path: &str) -> Option<Duration> {
     if clean == "/host/mail/queue/drain" {
         return Some(Duration::from_secs(90));
     }
-    // A site application change streams up to 128 MiB into the account and reads it back in
-    // up to six worker stages (110 s for the apply, 50 s for each read).
-    if (clean.starts_with("/accounts/")
-        && (clean.ends_with("/applications/jobs") || clean.ends_with("/applications/recover")))
-        || clean == "/host/site-software/jobs"
-    {
+    // A site application recovery waits for a running change, then restores each interrupted
+    // transaction (110 s each) and reads the target back.
+    if clean.starts_with("/accounts/") && clean.ends_with("/applications/recover") {
         return Some(Duration::from_secs(300));
     }
     // A Git clone (120 s) or a deployment with its 240 s task limit, each with its read-backs.

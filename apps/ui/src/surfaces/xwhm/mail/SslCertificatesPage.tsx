@@ -214,6 +214,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
   const [savingAutoSsl, setSavingAutoSsl] = useState(false)
   const [runningAutoSsl, setRunningAutoSsl] = useState(false)
   const autoSslJob = useJobRun()
+  const issueJob = useJobRun()
 
   const issueDomains = useMemo(() => {
     if (!workspace || !issueAccount) return []
@@ -252,17 +253,19 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     if (!workspace || issuing) return
     setIssuing(true)
     try {
-      await apiPost(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
+      // A refusal answers at once; the order itself runs as a job.
+      const started = await apiPost<JobStarted>(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
         domain,
         expectedRevision: expectedRevision ?? workspace.revision,
         ...(certificateId ? { certificateId } : {}),
       })
+      setIssueOpen(false)
+      await issueJob.follow(Promise.resolve(started))
       pushToast({
         title: certificateId ? translate(locale, 'xwhmMail.sslCertificates.certificateRenewed') : translate(locale, 'xwhmMail.sslCertificates.certificateIssued'),
         description: domain,
         tone: 'ok',
       })
-      setIssueOpen(false)
       await loadWorkspace()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -659,6 +662,8 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       />
       {autoSslJob.job && <JobProgress job={autoSslJob.job} />}
       {isRoot && <RunningJobs kindPrefix="ssl.autossl" except={autoSslJob.job?.id} />}
+      {issueJob.job && <JobProgress job={issueJob.job} />}
+      <RunningJobs kindPrefix="ssl.issue" except={issueJob.job?.id} />
 
       {isRoot ? (
         <Tabs

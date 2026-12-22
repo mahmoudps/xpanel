@@ -41,6 +41,8 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { ApiAccessPanel } from '../../ApiAccess.tsx'
 import { certExpiryTone, useSslStore, type SslCertificateItem, type SslStoreView } from '../../SslStore.tsx'
 import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from '../../SignInSecurity.tsx'
@@ -123,16 +125,18 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
     }
   }, [data, installDomain, storeCertId, storeCerts])
 
+  // A renewal waits on the certificate authority, so it runs as a job with its own meter.
+  const renewJob = useJobRun()
   const handleRenew = async (cert: CertificateRow) => {
     if (!data || !username) return
     const targetDomain = cert.assignedDomains[0] ?? cert.names[0]
     if (!targetDomain) return
     try {
-      await apiPost(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
+      await renewJob.follow(apiPost<JobStarted>(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
         domain: targetDomain,
         certificateId: cert.id,
         expectedRevision: data.revision,
-      })
+      }))
       pushToast({ title: translate(locale, 'xpanelOps.security.certificateRenewed'), description: targetDomain, tone: 'ok' })
       await load()
     } catch (err) {
@@ -262,6 +266,8 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
         },
       ]}
     >
+      {renewJob.job && <JobProgress job={renewJob.job} />}
+      <RunningJobs kindPrefix="ssl.issue" except={renewJob.job?.id} />
       {data && (
         <DataTable
           rows={data.certificates}
@@ -449,6 +455,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
 
   const [selectedDomain, setSelectedDomain] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const issueJob = useJobRun()
   const [submitError, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
   // The revision the wizard's choice is based on; reset after a retry so the next read applies.
   const [targetRevision, setTargetRevision] = useState<number | null>(null)
@@ -562,11 +569,12 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             setSubmitting(true)
             setError(null)
             try {
-              await apiPost(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
+              // The order runs as a job: its meter shows each step until the certificate is installed.
+              await issueJob.follow(apiPost<JobStarted>(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
                 domain: selectedDomain,
                 expectedRevision: targetRevision,
                 ...(existingCert?.source === 'acme' ? { certificateId: existingCert.id } : {}),
-              })
+              }))
               pushToast({ title: translate(locale, 'xpanelOps.security.certificateIssued'), description: selectedDomain, tone: 'ok' })
               void navigate('/security/ssl')
             } catch (err) {
@@ -577,6 +585,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
           }}
         />
       )}
+      {issueJob.job && <JobProgress job={issueJob.job} />}
     </OpsPageShell>
   )
 }

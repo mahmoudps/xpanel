@@ -4480,7 +4480,8 @@ async fn account_files_exec(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    // A compress or extract answers `202` with its job once the helper's checks pass.
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn owner_files_op(
@@ -4518,7 +4519,7 @@ async fn owner_files_op(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn account_web_disk_get(
@@ -9444,6 +9445,7 @@ async fn account_certificates_create(
         .assert_account_features(&caller, &acc, &["ssl-install"])
         .await?;
     let parsed = parse_json_object(&body)?;
+    // The request waits on the CA's validation, so the host runs it as an `ssl.issue` job.
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -9452,7 +9454,7 @@ async fn account_certificates_create(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_status(res, StatusCode::CREATED))
+    agent_reply(&state, &caller, &headers, res, StatusCode::CREATED).await
 }
 
 async fn account_certificates_install(
@@ -12155,7 +12157,7 @@ async fn account_applications_jobs(
         Value::Object(parsed),
     )
     .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn account_applications_recover(

@@ -15,7 +15,7 @@
 //! ends the run after the current account. A live session adds the freeze, final sync and cutover
 //! of `live_transfer` after the first copy.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -23,8 +23,13 @@ use axum::http::Method;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use xpanel_core::progress::{self, Outcome, Tracker};
 use xpanel_core::rules::{DB_NAME_MAX, DB_USER_MAX};
-use xpanel_core::{Account, ErrorCode, XpanelError};
+use xpanel_core::{Account, ErrorCode, Locale, StoredMessage, XpanelError};
+use xpanel_db::Db;
+use xpanel_db::repos::jobs::{self, JobStatus};
 use xpanel_state::{
     DatabaseGrant, DomainPatch, MutationOptions, NewAccount, NewDatabaseUser, NewDomain, NewPlan,
     NewServiceUser, PhpSettings, StateStore,
@@ -72,6 +77,241 @@ fn set_running(id: &str, on: bool) -> bool {
     } else {
         r.remove(id)
     }
+}
+
+// ---- The run's job ----------------------------------------------------------------------------
+//
+// A run keeps a row in the shared jobs table, which `/api/jobs/{id}`, the jobs list and the CLI
+// follow. Its meter is read from the session the run saves, never measured twice: the meter of
+// the account that moved last and how many of the run's accounts are moved. This process runs
+// the work, so a stop of the job is the run's own stop, and this process settles a row that a
+// restart left running.
+
+/// The kind of a run's job row.
+pub(crate) const JOB_KIND: &str = "transfer.run";
+
+/// The run's progress as its job shows it, read from session `s`; `started_at` is the job's start.
+fn job_meter(s: &Session, started_at: &str) -> progress::Progress {
+    let now = OffsetDateTime::now_utc();
+    let newest = s
+        .progress
+        .iter()
+        .filter(|(_, p)| !matches!(p.phase.as_str(), "pending" | "done" | "failed"))
+        .filter_map(|(name, p)| Some((name, p.meter.as_ref()?)))
+        .max_by_key(|(_, m)| OffsetDateTime::parse(&m.updated_at, &Rfc3339).ok());
+    let mut tracker = match newest {
+        Some((name, m)) => {
+            let mut t = Tracker::resume(m.clone());
+            t.item(Some(name), now);
+            t
+        }
+        None => Tracker::new(&[], now),
+    };
+    let moved = s.progress.values().filter(|p| p.phase == "done").count();
+    tracker.units(moved as u64, Some(s.progress.len() as u64), "accounts", now);
+    let mut out = tracker.progress().clone();
+    started_at.clone_into(&mut out.started_at);
+    out
+}
+
+/// Saves the run of session `s`, started by `actor`, as a running job and answers its id.
+fn open_job(db: &Db, actor: &str, s: &Session) -> Result<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let source: String = s.auth.url.chars().take(400).collect();
+    let summary = StoredMessage::new("Server transfer from {source}", json!({ "source": source }));
+    let started = crate::session::now_iso_utc();
+    jobs::enqueue_durable_job(
+        db,
+        &jobs::EnqueueDurableJobInput {
+            id: Some(id.clone()),
+            kind: JOB_KIND.to_owned(),
+            actor: actor.to_owned(),
+            summary: Some(summary.render(Locale::En)),
+            detail: BTreeMap::from([
+                (jobs::SUMMARY_MESSAGE_KEY.to_owned(), json!(summary)),
+                ("session".to_owned(), json!(s.id)),
+                ("meter".to_owned(), json!(job_meter(s, &started))),
+                ("progress".to_owned(), json!(0)),
+                // The run stops between two accounts, never inside one.
+                ("cancellable".to_owned(), json!(true)),
+                ("cancelRequested".to_owned(), json!(false)),
+            ]),
+            max_attempts: Some(1),
+            ..Default::default()
+        },
+    )?;
+    jobs::update_job_progress(db, &id, 0, None)?;
+    Ok(id)
+}
+
+/// Saves the job meter of run `id` from its session, while the job runs.
+fn save_meter(db: &Db, store: &StateStore, id: &str) -> Result<()> {
+    let s = sessions::get(store, id)?;
+    let Some(row) = s
+        .job
+        .as_deref()
+        .map(|j| jobs::get_job(db, j))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(());
+    };
+    if !matches!(row.status, JobStatus::Queued | JobStatus::Running) {
+        return Ok(());
+    }
+    let meter = job_meter(&s, row.started_at.as_deref().unwrap_or(&row.created_at));
+    let percent = meter.percent.unwrap_or(0);
+    let mut detail = row.detail;
+    detail.insert("meter".to_owned(), json!(meter));
+    detail.insert("progress".to_owned(), json!(percent));
+    detail.insert(
+        "cancelRequested".to_owned(),
+        json!(s.stop_requested_at.is_some()),
+    );
+    jobs::update_job_progress(db, &row.id, i64::from(percent.min(99)), None)?;
+    jobs::update_job_detail(db, &row.id, &detail)
+}
+
+fn save_job(state: &AppState, id: &str) {
+    if let Some(db) = state.db.as_deref()
+        && let Err(e) = save_meter(db, &state.store, id)
+    {
+        tracing::warn!(session = %id, "the transfer's job progress was not saved: {}", e.message);
+    }
+}
+
+/// Tells every open page that run `id` moved, and saves its job meter.
+fn progressed(state: &AppState, caller: &CallerContext, id: &str) {
+    state.publish_state_change(caller, "transfers.sessions.progress", &[]);
+    save_job(state, id);
+}
+
+/// Ends job row `job` with `outcome`: its last meter is `last` (the saved one when `None`), and
+/// `extra` goes into its detail.
+fn end_job(
+    db: &Db,
+    job: &str,
+    last: Option<progress::Progress>,
+    outcome: Outcome,
+    error: Option<&str>,
+    extra: &[(&str, Value)],
+) -> Result<()> {
+    let Some(row) = jobs::get_job(db, job)? else {
+        return Ok(());
+    };
+    let mut detail = row.detail;
+    let last = last
+        .or_else(|| serde_json::from_value(detail.get("meter")?.clone()).ok())
+        .unwrap_or_default();
+    let mut tracker = Tracker::resume(last);
+    tracker.finish(outcome, OffsetDateTime::now_utc());
+    detail.insert("meter".to_owned(), json!(tracker.progress()));
+    for (key, value) in extra {
+        detail.insert((*key).to_owned(), value.clone());
+    }
+    let status = match outcome {
+        Outcome::Succeeded => JobStatus::Succeeded,
+        Outcome::Failed => JobStatus::Failed,
+        Outcome::Cancelled => JobStatus::Cancelled,
+    };
+    jobs::finish_job(db, job, status, error, None, Some(&detail))?;
+    Ok(())
+}
+
+/// Ends the job of finished run `s` as the run ended, with what it moved.
+fn finish_run_job(db: &Db, s: &Session) -> Result<()> {
+    let Some(job) = s.job.as_deref() else {
+        return Ok(());
+    };
+    let Some(row) = jobs::get_job(db, job)? else {
+        return Ok(());
+    };
+    let outcome = match s.state.as_str() {
+        "completed" => Outcome::Succeeded,
+        "cancelled" => Outcome::Cancelled,
+        _ => Outcome::Failed,
+    };
+    let count = |phase: &str| s.progress.values().filter(|p| p.phase == phase).count();
+    let result = json!({
+        "state": s.state,
+        "moved": count("done"),
+        "failed": count("failed"),
+        "accounts": s.progress.len(),
+    });
+    let meter = job_meter(s, row.started_at.as_deref().unwrap_or(&row.created_at));
+    let error =
+        (outcome == Outcome::Failed).then(|| s.error.as_deref().unwrap_or("the transfer failed"));
+    end_job(
+        db,
+        job,
+        Some(meter),
+        outcome,
+        error,
+        &[
+            ("result", result),
+            ("cancelRequested", json!(s.stop_requested_at.is_some())),
+        ],
+    )
+}
+
+/// A job of a run this process does not drive was left running by a restart: it ends failed with
+/// an unknown outcome and the reason its session gives.
+fn settle_jobs(db: &Db, store: &StateStore) {
+    let running = jobs::JobQuery {
+        status: Some(JobStatus::Running),
+        kind_prefix: Some(JOB_KIND.to_owned()),
+        limit: Some(500),
+        ..jobs::JobQuery::default()
+    };
+    let rows = match jobs::list_jobs(db, &running) {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("the interrupted transfer jobs were not read: {}", e.message);
+            return;
+        }
+    };
+    for row in rows.iter().filter(|r| r.kind == JOB_KIND) {
+        let session = row.detail.get("session").and_then(Value::as_str);
+        if session.is_some_and(is_running) {
+            continue;
+        }
+        let why = session
+            .and_then(|id| sessions::get(store, id).ok())
+            .and_then(|s| s.error)
+            .unwrap_or_else(|| sessions::INTERRUPTED.to_owned());
+        let extra = [("failureClass", json!("unknown_outcome"))];
+        if let Err(e) = end_job(db, &row.id, None, Outcome::Failed, Some(&why), &extra) {
+            tracing::warn!(job = %row.id, "an interrupted transfer job was not settled: {}", e.message);
+        }
+    }
+}
+
+/// A stop of job `id`: `Ok(false)` when it is no run's job, else the run's stop after its current
+/// account.
+pub(crate) async fn stop_job(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+) -> std::result::Result<bool, ApiError> {
+    let Some(db) = state.db.as_deref() else {
+        return Ok(false);
+    };
+    let Some(row) = jobs::get_job(db, id)
+        .map_err(api)?
+        .filter(|r| r.kind == JOB_KIND)
+    else {
+        return Ok(false);
+    };
+    // A finished job's session may run again under another job.
+    let session = row.detail.get("session").and_then(Value::as_str);
+    let (Some(session), JobStatus::Queued | JobStatus::Running) = (session, row.status) else {
+        return Err(api(fail(
+            ErrorCode::Conflict,
+            "only a running transfer can be stopped",
+        )));
+    };
+    request_stop(state, caller, session, None).await?;
+    Ok(true)
 }
 
 // ---- Source -----------------------------------------------------------------------------------
@@ -736,9 +976,9 @@ fn log(s: &mut Session, event: &str, detail: impl Into<String>) {
     });
 }
 
-/// `run`: a current reviewed transfer starts in the background; 202 with the applying session.
-/// `retry` runs a failed or stopped transfer again for the accounts it did not move; the moved
-/// ones stay as they are.
+/// `run`: a current reviewed transfer starts in the background; 202 with the applying session and
+/// the run's job. `retry` runs a failed or stopped transfer again for the accounts it did not
+/// move; the moved ones stay as they are.
 pub(crate) async fn start(
     state: &AppState,
     caller: &CallerContext,
@@ -763,7 +1003,8 @@ pub(crate) async fn start(
     }
     let store = state.store.clone();
     let mut claimed = false;
-    let out = change(&store, id, |s| {
+    let mut opened = None;
+    let mut out = change(&store, id, |s| {
         if sessions::revision(s) != expected {
             return Err(fail(
                 ErrorCode::Conflict,
@@ -847,6 +1088,15 @@ pub(crate) async fn start(
                 );
             }
         }
+        let db = state.db.as_deref().ok_or_else(|| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                "operational database is unavailable",
+            )
+        })?;
+        let job = open_job(db, caller.username(), s)?;
+        s.job = Some(job.clone());
+        opened = Some(job);
         log(s, if retry { "retry" } else { "confirm" }, digest);
         Ok(())
     })
@@ -855,8 +1105,12 @@ pub(crate) async fn start(
         if claimed {
             set_running(id, false);
         }
+        if let (Some(db), Some(job)) = (state.db.as_deref(), &opened) {
+            let _ = end_job(db, job, None, Outcome::Failed, Some(&e.message), &[]);
+        }
         api(e)
     })?;
+    out["job"] = json!({ "id": opened });
     let accounts = out["summary"]["readyCount"].clone();
     audit(
         state.clone(),
@@ -867,7 +1121,7 @@ pub(crate) async fn start(
         true,
     )
     .await;
-    state.publish_state_change(caller, "transfers.sessions.progress", &[]);
+    progressed(state, caller, id);
     let (state, caller, id) = (state.clone(), caller.clone(), id.to_owned());
     tokio::spawn(async move {
         run(&state, &caller, &id).await;
@@ -883,6 +1137,9 @@ pub(crate) async fn resume_interrupted(state: AppState) {
     let Ok(ids) = sessions::settle_interrupted(store) else {
         return;
     };
+    if let Some(db) = state.db.as_deref() {
+        settle_jobs(db, store);
+    }
     for id in ids {
         let Some((session, caller)) = resume_caller(&state, &id).await else {
             continue;
@@ -954,11 +1211,27 @@ async fn resume_caller(state: &AppState, id: &str) -> Option<(sessions::Session,
 }
 
 /// `stop`: the running transfer ends after its current account.
-pub(crate) fn stop(store: &StateStore, id: &str, body: &Value) -> Result<Value> {
-    only_keys(body, &["expectedRevision", "action"])?;
-    let expected = sessions::expected_revision(body)?.to_owned();
-    change(store, id, |s| {
-        if sessions::revision(s) != expected {
+pub(crate) async fn stop(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    body: &Value,
+) -> std::result::Result<Value, ApiError> {
+    only_keys(body, &["expectedRevision", "action"]).map_err(api)?;
+    let expected = sessions::expected_revision(body).map_err(api)?;
+    request_stop(state, caller, id, Some(expected)).await
+}
+
+/// Asks the running transfer `id` to end after its current account; `expected` is the revision
+/// the page read, and a stop of the run's job has none.
+async fn request_stop(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    expected: Option<&str>,
+) -> std::result::Result<Value, ApiError> {
+    let out = change(&state.store, id, |s| {
+        if expected.is_some_and(|e| sessions::revision(s) != e) {
             return Err(fail(
                 ErrorCode::Conflict,
                 "transfer session changed; read it again",
@@ -974,6 +1247,18 @@ pub(crate) fn stop(store: &StateStore, id: &str, body: &Value) -> Result<Value> 
         log(s, "stop", "requested");
         Ok(())
     })
+    .map_err(api)?;
+    audit(
+        state.clone(),
+        caller.clone(),
+        "transfer.run.stop_requested".to_owned(),
+        format!("transfer:{id}"),
+        json!({ "session": id }),
+        true,
+    )
+    .await;
+    progressed(state, caller, id);
+    Ok(out)
 }
 
 /// Claim or finish a reviewed revert under the session lock. A second confirmation
@@ -1285,7 +1570,7 @@ async fn set_phase(
         log(s, "progress", format!("{source} {phase}"));
         Ok(())
     })?;
-    state.publish_state_change(caller, "transfers.sessions.progress", &[]);
+    progressed(state, caller, id);
     if matches!(phase, "done" | "failed") {
         let target = format!("transfer:{id}:{source}");
         let detail = json!({ "session": id, "account": source, "error": error });
@@ -1466,6 +1751,11 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
             s.state == "completed",
         )
         .await;
+        if let Some(db) = state.db.as_deref()
+            && let Err(e) = finish_run_job(db, &s)
+        {
+            tracing::warn!(session = %id, "the transfer's job was not ended: {}", e.message);
+        }
     }
     state.publish_state_change(caller, "transfers.sessions.progress", &[]);
 }
@@ -1803,7 +2093,7 @@ async fn fetch_package(
 ) -> std::result::Result<String, ApiError> {
     let mut last = None;
     // The copy's own meter, so its rate spans the whole copy.
-    let mut copy: Option<xpanel_core::progress::Tracker> = None;
+    let mut copy: Option<Tracker> = None;
     let (fid, _) = host_task_watched(
         state,
         caller,
@@ -1822,15 +2112,16 @@ async fn fetch_package(
                 if let Some(p) = s.progress.get_mut(&account.source) {
                     p.copied = Some(received);
                     let meter = copy.get_or_insert_with(|| {
-                        xpanel_core::progress::Tracker::resume(p.meter.clone().unwrap_or_default())
+                        Tracker::resume(p.meter.clone().unwrap_or_default())
                     });
-                    meter.bytes(received, p.bytes, time::OffsetDateTime::now_utc());
+                    meter.bytes(received, p.bytes, OffsetDateTime::now_utc());
                     p.meter = Some(meter.progress().clone());
                 }
                 Ok(())
             });
+            // The bytes reach the pages through the run's job; the session view has no use for them.
             if saved.is_ok() {
-                state.publish_state_change(caller, "transfers.sessions.progress", &[]);
+                save_job(state, run);
             }
         },
     )
@@ -1983,6 +2274,197 @@ mod tests {
         assert!(
             verify_manifest(&signed(&m, TOKEN), TOKEN, "old.example.net", "carol", PKG).is_err()
         );
+    }
+
+    /// A run of two accounts as the worker saved it: dave moved, carol halfway through her copy.
+    fn running_session(store: &StateStore) -> Session {
+        let now = OffsetDateTime::now_utc();
+        let mut carol = Progress {
+            target_username: "carol".to_owned(),
+            phase: "pending".to_owned(),
+            ..Progress::default()
+        };
+        carol.enter("exporting", None, false);
+        carol.enter("copying", None, false);
+        let mut copy = Tracker::resume(carol.meter.clone().unwrap());
+        copy.bytes(0, Some(2048), now - time::Duration::seconds(4));
+        copy.bytes(1024, Some(2048), now);
+        carol.meter = Some(copy.progress().clone());
+        let mut dave = Progress {
+            target_username: "dave".to_owned(),
+            phase: "pending".to_owned(),
+            ..Progress::default()
+        };
+        for phase in [
+            "exporting",
+            "copying",
+            "importing",
+            "reconciling",
+            "verifying",
+            "done",
+        ] {
+            dave.enter(phase, None, false);
+        }
+        let s: Session = serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4().to_string(), "actor": "root",
+            "createdAt": "2026-12-22T00:00:00.000Z", "updatedAt": "2026-12-22T00:00:00.000Z",
+            "state": "applying",
+            "auth": { "kind": "api-token", "url": "https://old.example.net:2087",
+                      "tokenId": uuid::Uuid::new_v4().to_string(), "tlsFingerprint": null },
+            "source": null, "inventory": null, "local": null,
+            "selection": { "accounts": ["carol", "dave"], "plans": [] },
+            "conflicts": [], "resolutions": {}, "reviewDigest": null, "log": [], "error": null,
+            "progress": { "carol": carol, "dave": dave },
+        }))
+        .unwrap();
+        save(store, &s);
+        s
+    }
+
+    fn save(store: &StateStore, s: &Session) {
+        sessions::write_all(store, std::slice::from_ref(s)).unwrap();
+    }
+
+    fn scratch() -> (crate::test_dir::TestDir, StateStore, Db) {
+        let dir = crate::test_dir::TestDir::new("xpanel-transfer-job");
+        let store = StateStore::new(xpanel_state::StateStoreConfig {
+            root: dir.to_path_buf(),
+            state_gid: None,
+        });
+        (dir, store, Db::open_test().unwrap())
+    }
+
+    #[test]
+    fn the_run_job_carries_the_worker_meter_and_ends_as_the_run_ended() {
+        let (_dir, store, db) = scratch();
+        let mut s = running_session(&store);
+        s.job = Some(open_job(&db, "root", &s).unwrap());
+        save(&store, &s);
+        let id = s.job.clone().unwrap();
+        save_meter(&db, &store, &s.id).unwrap();
+        let row = jobs::get_job(&db, &id).unwrap().unwrap();
+        assert_eq!(
+            (row.kind.as_str(), row.status),
+            (JOB_KIND, JobStatus::Running)
+        );
+        assert_eq!(row.detail["cancellable"], json!(true));
+        assert_eq!(row.detail["session"], json!(s.id));
+        assert_eq!(
+            row.summary_in(Locale::Ar).0,
+            "نقل الحسابات من https://old.example.net:2087"
+        );
+        // The account copying now leads the meter with its own bytes, rate and steps, beside the
+        // run's count; the elapsed time is the run's.
+        let carol = s.progress["carol"].meter.clone().unwrap();
+        let meter: progress::Progress =
+            serde_json::from_value(row.detail["meter"].clone()).unwrap();
+        assert_eq!(meter.item.as_deref(), Some("carol"));
+        assert_eq!(meter.phase.as_deref(), Some("copying"));
+        assert_eq!((meter.bytes, meter.bytes_total), (Some(1024), Some(2048)));
+        assert_eq!(
+            (meter.rate, meter.eta_seconds),
+            (carol.rate, carol.eta_seconds)
+        );
+        assert!(carol.rate.is_some());
+        assert_eq!(meter.steps, carol.steps);
+        assert_eq!(
+            (meter.done, meter.total, meter.unit.as_deref()),
+            (Some(1), Some(2), Some("accounts"))
+        );
+        assert_eq!((meter.percent, row.progress), (Some(50), 50));
+        assert_eq!(Some(meter.started_at.as_str()), row.started_at.as_deref());
+        assert_eq!(row.detail["cancelRequested"], json!(false));
+
+        s.stop_requested_at = Some(crate::session::now_iso_utc());
+        save(&store, &s);
+        save_meter(&db, &store, &s.id).unwrap();
+        let row = jobs::get_job(&db, &id).unwrap().unwrap();
+        assert_eq!(row.detail["cancelRequested"], json!(true));
+
+        // The job ends with the run's own state and reason, and with what was moved.
+        for (state, error, status) in [
+            ("completed", None, JobStatus::Succeeded),
+            ("cancelled", None, JobStatus::Cancelled),
+            (
+                "failed",
+                Some("1 of 2 accounts were not moved; each one names why"),
+                JobStatus::Failed,
+            ),
+        ] {
+            let mut ended = s.clone();
+            ended.job = Some(open_job(&db, "root", &ended).unwrap());
+            ended
+                .progress
+                .get_mut("carol")
+                .unwrap()
+                .enter("failed", None, false);
+            ended.state = state.to_owned();
+            ended.error = error.map(str::to_owned);
+            save(&store, &ended);
+            finish_run_job(&db, &ended).unwrap();
+            // A late save leaves a finished job as it ended.
+            save_meter(&db, &store, &ended.id).unwrap();
+            let row = jobs::get_job(&db, ended.job.as_deref().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, status, "{state}");
+            assert_eq!(row.error.as_deref(), error, "{state}");
+            assert_eq!(
+                row.detail["result"],
+                json!({ "state": state, "moved": 1, "failed": 1, "accounts": 2 })
+            );
+            let meter: progress::Progress =
+                serde_json::from_value(row.detail["meter"].clone()).unwrap();
+            assert_eq!(
+                (meter.done, meter.total, meter.item),
+                (Some(1), Some(2), None)
+            );
+        }
+        // The first job saw the stop and keeps it.
+        finish_run_job(&db, &{
+            let mut c = s.clone();
+            c.state = "cancelled".into();
+            c
+        })
+        .unwrap();
+        let row = jobs::get_job(&db, &id).unwrap().unwrap();
+        assert_eq!(
+            (row.status, &row.detail["cancelRequested"]),
+            (JobStatus::Cancelled, &json!(true))
+        );
+    }
+
+    #[test]
+    fn a_restart_settles_the_jobs_of_runs_it_stopped_and_leaves_a_running_one() {
+        let (_dir, store, db) = scratch();
+        let mut stopped = running_session(&store);
+        stopped.job = Some(open_job(&db, "root", &stopped).unwrap());
+        stopped.state = "failed".to_owned();
+        stopped.error = Some(sessions::INTERRUPTED.to_owned());
+        let mut running = running_session(&store);
+        running.job = Some(open_job(&db, "root", &running).unwrap());
+        sessions::write_all(&store, &[stopped.clone(), running.clone()]).unwrap();
+        assert!(set_running(&running.id, true));
+        settle_jobs(&db, &store);
+        set_running(&running.id, false);
+        let settled = jobs::get_job(&db, stopped.job.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.status, JobStatus::Failed);
+        assert_eq!(settled.error.as_deref(), Some(sessions::INTERRUPTED));
+        assert_eq!(settled.detail["failureClass"], json!("unknown_outcome"));
+        let meter: progress::Progress =
+            serde_json::from_value(settled.detail["meter"].clone()).unwrap();
+        assert!(
+            meter
+                .steps
+                .iter()
+                .all(|s| s.state != progress::StepState::Running)
+        );
+        let kept = jobs::get_job(&db, running.job.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.status, JobStatus::Running);
     }
 
     #[test]

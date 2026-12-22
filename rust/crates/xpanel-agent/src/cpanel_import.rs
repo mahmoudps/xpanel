@@ -3990,6 +3990,7 @@ fn sha256_of(f: &mut std::fs::File) -> Result<(u64, String)> {
     let mut hash = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
+    let size = f.metadata().ok().map(|m| m.len());
     loop {
         let n = f.read(&mut buf).map_err(io_err)?;
         if n == 0 {
@@ -3997,6 +3998,7 @@ fn sha256_of(f: &mut std::fs::File) -> Result<(u64, String)> {
         }
         total += n as u64;
         hash.update(&buf[..n]);
+        crate::job_progress::bytes(total, size);
     }
     Ok((total, hex_lower(&hash.finalize())))
 }
@@ -4269,31 +4271,69 @@ fn before_restore(mut error: xpanel_core::XpanelError) -> xpanel_core::XpanelErr
     error
 }
 
-/// Restores the reviewed archive into the account: the home as the account user, each dump by a
-/// MariaDB user confined to its database, and the chosen certificates through the SSL store.
-pub(crate) async fn restore(
+/// The steps of a restore job (`restore.cpanel-import`), in the order [`restore`] enters them.
+pub const RESTORE_STEPS: &[&str] = &[
+    "check-archive",
+    "unpack",
+    "files",
+    "verify",
+    "databases",
+    "certificates",
+    "dkim",
+];
+
+/// A restore request checked before its job starts, with the archive it reads.
+pub struct PreparedRestore {
+    req: RestoreRequest,
+    path: PathBuf,
+    archive: std::fs::File,
+}
+
+fn files_helper_missing() -> xpanel_core::XpanelError {
+    crate::error::host_gated("the confined account file helper is not installed on this server")
+}
+
+/// Refuses at once what a restore cannot do: a request that does not match the account, a main
+/// inbox that is not the account's, a cleanup without the file helper, an archive that is gone.
+/// Every refusal here certifies that nothing was restored.
+pub(crate) async fn prepare_restore(
     executor: &LinuxHostExecutor,
     store: &crate::state_store::FileDesiredStateStore,
     id: &str,
     account: &AccountRecord,
-    databases: &[DatabaseRecord],
     body: &Value,
-    files: Option<&crate::staging::ConfinedStagingFiles<'_>>,
-) -> Result<Value> {
-    use crate::staging::StagingFiles;
-    let acc = &account.account;
-    let state_root = store.root_dir();
-    let mut req = parse_restore(body, &acc.id).map_err(before_restore)?;
+    has_files: bool,
+) -> Result<PreparedRestore> {
+    let mut req = parse_restore(body, &account.account.id).map_err(before_restore)?;
     req.inbox = inbox::Inbox::resolve(store, executor, account, body)
         .await
         .map_err(before_restore)?;
-    let unavailable = || {
-        crate::error::host_gated("the confined account file helper is not installed on this server")
-    };
-    if !req.cleanup.empty() && files.is_none() {
-        return Err(before_restore(unavailable()));
+    if !req.cleanup.empty() && !has_files {
+        return Err(before_restore(files_helper_missing()));
     }
-    let (path, mut f) = open_archive(state_root, id).map_err(before_restore)?;
+    let (path, archive) = open_archive(store.root_dir(), id).map_err(before_restore)?;
+    Ok(PreparedRestore { req, path, archive })
+}
+
+/// Restores the reviewed archive into the account: the home as the account user, each dump by a
+/// MariaDB user confined to its database, and the chosen certificates through the SSL store.
+/// Runs as a job, which it tells each step of [`RESTORE_STEPS`].
+pub(crate) async fn restore(
+    executor: &LinuxHostExecutor,
+    id: &str,
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    prepared: PreparedRestore,
+    store: &crate::state_store::FileDesiredStateStore,
+    files: Option<&crate::staging::ConfinedStagingFiles<'_>>,
+) -> Result<Value> {
+    use crate::staging::StagingFiles;
+    let PreparedRestore {
+        req,
+        path,
+        archive: mut f,
+    } = prepared;
+    crate::job_progress::phase("check-archive");
     if sha256_of(&mut f).map_err(before_restore)?.1 != req.sha256 {
         return Err(before_restore(xpanel_err(
             ErrorCode::Conflict,
@@ -4319,7 +4359,11 @@ pub(crate) async fn restore(
         .await;
     let (mut value, trash) = result?;
     if let Some(folder) = trash {
-        let trash_id = files.ok_or_else(unavailable)?.trash(&folder).await?;
+        crate::job_progress::phase("cleanup");
+        let trash_id = files
+            .ok_or_else(files_helper_missing)?
+            .trash(&folder)
+            .await?;
         value["cleanupTrashId"] = json!(trash_id);
     }
     Ok(value)
@@ -4407,9 +4451,15 @@ async fn restore_in(
 ) -> Result<(Value, Option<String>)> {
     let acc = &account.account;
     let user = acc.username.clone();
-    let (read, trash) = stage_restore(executor, archive, stage, &user, req)
-        .await
-        .map_err(before_restore)?;
+    crate::job_progress::phase("unpack");
+    // The bytes are the home's tarball as the reader writes it into the staging folder.
+    let (read, trash) = crate::job_progress::watch_size(
+        &stage.join("home.tar.gz"),
+        None,
+        stage_restore(executor, archive, stage, &user, req),
+    )
+    .await
+    .map_err(before_restore)?;
     // Staging can take time. Recheck the username immediately before extraction
     // so a replacement account cannot inherit the original account's archive.
     let current = store
@@ -4418,6 +4468,7 @@ async fn restore_in(
     verify_restore_account(&acc.id, current.as_ref().map(|a| a.account.id.as_str()))
         .map_err(before_restore)?;
     let home_s = stage.join("home.tar.gz").to_string_lossy().into_owned();
+    crate::job_progress::phase("files");
     run(
         executor,
         vec![
@@ -4434,6 +4485,7 @@ async fn restore_in(
     )
     .await?;
     // tar names every file whose owner is not the archive's, which is every file here.
+    crate::job_progress::phase("verify");
     let (mut problems, mut modes) = (Vec::new(), Vec::new());
     let compared = executor
         .run_command_lines_as(
@@ -4475,7 +4527,11 @@ async fn restore_in(
     let settle = crate::transfer_tasks::folders_to_settle(Path::new(&acc.home), &modes);
     crate::transfer_tasks::settle_folders(executor, &home_s, &acc.home, &user, &settle).await?;
     let mut loaded = Vec::new();
-    for (source, target) in &req.databases {
+    crate::job_progress::phase("databases");
+    let count = req.databases.len() as u64;
+    for (done, (source, target)) in req.databases.iter().enumerate() {
+        crate::job_progress::units(done as u64, Some(count), "databases");
+        crate::job_progress::item(Some(target));
         let dump = stage.join("sql").join(format!("{source}.sql"));
         if !dump.is_file() {
             return Err(xpanel_err(
@@ -4492,8 +4548,12 @@ async fn restore_in(
             .await?;
         loaded.push(json!({ "name": target }));
     }
+    crate::job_progress::units(count, Some(count), "databases");
+    crate::job_progress::phase("certificates");
+    crate::job_progress::item(None);
     let mut certificates = Vec::new();
     for (index, domain) in &req.certificates {
+        crate::job_progress::item(Some(domain));
         let chosen = read.certificates.get(*index);
         let (Some(c), Some(key)) = (chosen, chosen.and_then(|c| c.key_pem.clone())) else {
             return Err(xpanel_err(
@@ -4524,8 +4584,10 @@ async fn restore_in(
         })??;
         certificates.push(json!({ "domain": domain, "certificate": ack["certificate"] }));
     }
+    crate::job_progress::phase("dkim");
     let mut dkim = Vec::new();
     for (domain, (selector, pem)) in &read.dkim {
+        crate::job_progress::item(Some(domain));
         if crate::opendkim::offer_moved_key(executor, domain, selector, pem).await? {
             dkim.push(domain.clone());
         }
@@ -4545,6 +4607,48 @@ async fn restore_in(
 mod tests {
     use super::*;
     use flate2::write::GzEncoder;
+
+    #[tokio::test]
+    async fn the_archive_check_of_a_restore_job_reports_the_bytes_it_has_read() {
+        use crate::job_progress::{JobSpec, TrackedJobs, phase};
+        let dir = std::env::temp_dir().join(format!("xpanel-restore-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db: std::sync::Arc<dyn crate::ports::AgentDbPort> = std::sync::Arc::new(
+            crate::state_store::LocalAgentDb::new(Path::new(":memory:"), &dir),
+        );
+        let archive = dir.join("cpmove-bob.tar.gz");
+        std::fs::write(&archive, vec![7u8; 600 * 1024]).unwrap();
+        let spec = JobSpec {
+            kind: "restore.cpanel-import",
+            account_id: None,
+            actor: "root".to_owned(),
+            summary: "Restore the imported archive into bob".to_owned(),
+            steps: RESTORE_STEPS,
+            cancellable: false,
+        };
+        let path = archive.clone();
+        let out = TrackedJobs::new(db.clone())
+            .run(spec, async move {
+                phase("check-archive");
+                let (size, digest) = sha256_of(&mut std::fs::File::open(&path).unwrap())?;
+                Ok(json!({ "size": size, "sha256": digest }))
+            })
+            .await
+            .unwrap();
+        assert_eq!(out["size"], 600 * 1024);
+        let row = db
+            .list_durable_jobs(Some("restore.cpanel-import"), None, 1)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(row.status, "succeeded");
+        let meter = &row.detail["meter"];
+        assert_eq!(meter["phase"], "check-archive");
+        assert_eq!(meter["bytes"], 600 * 1024);
+        assert_eq!(meter["bytesTotal"], 600 * 1024);
+        assert_eq!(meter["steps"][0]["state"], "done");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn restore_rejects_reuse_of_an_imported_username_for_another_account() {
