@@ -433,7 +433,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       mobileRole: 'primary',
       cell: row => (
         <div className="min-w-0 space-y-1">
-          <div className="font-medium text-text break-all">
+          <div className="font-medium text-text wrap-anywhere">
             <LtrCode>{row.login}</LtrCode>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
