@@ -15,6 +15,7 @@ import {
   TableSkeleton,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
@@ -113,37 +114,40 @@ export function CloudflarePage(props: WorkspacePageProps) {
           : <span className="text-[13px] text-muted">{t('xpanelDomains.cloudflare.notLinkedHint')}</span>
       ),
     },
+  ], [t])
+
+  const domainActions = useMemo<readonly RowAction<CloudflareDomainItem>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: d => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Search className="size-3.5" />}
-            disabled={!d.linked}
-            onClick={() => {
-              void inspectZone(d.domain)
-            }}
-          >
-            {t('xpanelDomains.cloudflare.inspectZone')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Flame className="size-3.5" />}
-            loading={purging === d.domain}
-            disabled={!d.linked || purging !== null}
-            onClick={() => {
-              void handlePurge(d.domain)
-            }}
-          >
-            {t('xpanelDomains.cloudflare.purgeCache')}
-          </Button>
-        </div>
+      id: 'inspect',
+      action: d => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Search className="size-3.5" />}
+          disabled={!d.linked}
+          onClick={() => {
+            void inspectZone(d.domain)
+          }}
+        >
+          {t('xpanelDomains.cloudflare.inspectZone')}
+        </Button>
+      ),
+    },
+    {
+      id: 'purge',
+      action: d => (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<Flame className="size-3.5" />}
+          loading={purging === d.domain}
+          disabled={!d.linked || purging !== null}
+          onClick={() => {
+            void handlePurge(d.domain)
+          }}
+        >
+          {t('xpanelDomains.cloudflare.purgeCache')}
+        </Button>
       ),
     },
   ], [t, handlePurge, inspectZone, purging])
@@ -249,6 +253,7 @@ export function CloudflarePage(props: WorkspacePageProps) {
           <DataTable
             rows={domains}
             columns={domainColumns}
+            rowActions={domainActions}
             getRowId={d => d.domain}
             getRowLabel={d => d.domain}
             searchable

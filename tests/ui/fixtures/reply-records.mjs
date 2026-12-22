@@ -337,6 +337,7 @@ const RECORDS = [
     },
   })],
   ['GET', /^\/api\/server\/services$/, () => ({ services: SERVICES })],
+  ['GET', /^\/api\/account\/server-information$/, reply => ({ hostname: HOST.hostname, os: { ...reply.os, kernel: HOST.kernel } })],
   ['GET', /^\/api\/server\/monitoring\/traffic$/, reply => ({
     interfaces: { ...reply.interfaces, skipped: 1, items: ['eth0', 'eth1', 'wg0'].map((name, i) => ({ name, state: 'read', receivedBps: 6_400_000 / 8 ** i, sentBps: 2_900_000 / 8 ** i })) },
   })],
@@ -358,6 +359,13 @@ const RECORDS = [
   ['GET', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)$/, senderVerification],
   ['POST', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)\/queue$/, heldQueue],
   ['GET', /^\/api\/domains$/, siteDomains],
+  // The publisher always answers with these three (INDEXES in site_publisher.rs).
+  ['GET', /^\/api\/domains\/[^/]+\/site-publisher$/, (_, { mode }) => ({
+    files: ['index.html', 'index.htm', 'index.php'].map((name, i) => {
+      const exists = i < { long: 2, short: 1, empty: 0 }[mode]
+      return { name, exists, hash: exists ? String(i).repeat(64) : null, sizeBytes: exists ? 18_432 : 0 }
+    }),
+  })],
   ['POST', /^\/api\/accounts\/[^/]+\/files$/, accountFiles],
 ]
 

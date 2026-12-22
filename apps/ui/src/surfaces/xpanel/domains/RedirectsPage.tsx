@@ -18,6 +18,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
   type TabItem,
 } from '../../../components/index.ts'
 import { ApiError, apiGet, apiPut } from '../../../lib/api-client.ts'
@@ -244,36 +245,39 @@ export function RedirectsPage(props: WorkspacePageProps) {
       header: t('xpanelDomains.redirects.toUrl'),
       sortValue: row => row.target,
       mobileRole: 'secondary',
-      cell: row => <span className="font-mono text-[13px] text-text-2 break-all"><Bdi>{row.target}</Bdi></span>,
+      cell: row => <span className="font-mono text-[13px] text-text-2 wrap-anywhere"><Bdi>{row.target}</Bdi></span>,
+    },
+  ], [t])
+
+  const ruleActions = useMemo<readonly RowAction<RedirectRuleEntry>[]>(() => [
+    {
+      id: 'edit',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={`${t('common.edit')} ${row.path}`}
+          disabled={!directiveView?.capabilities.canSave}
+          onClick={() => openEditRuleDrawer(row)}
+        >
+          <Pencil className="size-4" />
+        </Button>
+      ),
     },
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={`${t('common.edit')} ${row.path}`}
-            disabled={!directiveView?.capabilities.canSave}
-            onClick={() => openEditRuleDrawer(row)}
-          >
-            <Pencil className="size-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            iconOnly
-            aria-label={`${t('common.delete')} ${row.path}`}
-            disabled={!directiveView?.capabilities.canSave}
-            onClick={() => setDeleteTarget(row)}
-          >
-            <Trash2 className="size-4 text-bad" />
-          </Button>
-        </div>
+      id: 'delete',
+      action: row => (
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={`${t('common.delete')} ${row.path}`}
+          disabled={!directiveView?.capabilities.canSave}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-4 text-bad" />
+        </Button>
       ),
     },
   ], [t, directiveView?.capabilities.canSave, openEditRuleDrawer])
@@ -311,7 +315,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
         row.redirect
           ? (
               <span className="flex flex-col gap-1">
-                <span className="font-mono text-[13px] text-text-2 break-all"><Bdi>{row.redirect.to}</Bdi></span>
+                <span className="font-mono text-[13px] text-text-2 wrap-anywhere"><Bdi>{row.redirect.to}</Bdi></span>
                 <span className="text-[12px] text-muted">
                   {row.redirect.keepPath ? t('xpanelDomains.redirects.keepsPath') : t('xpanelDomains.redirects.dropsPath')}
                 </span>
@@ -322,12 +326,12 @@ export function RedirectsPage(props: WorkspacePageProps) {
             : <span className="text-muted">—</span>
       ),
     },
+  ], [t])
+
+  const domainActions = useMemo<readonly RowAction<DomainItem>[]>(() => [
     {
-      id: 'actions',
-      header: t('xpanelDomains.common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'edit',
+      action: row => (
         <Button
           variant="secondary"
           size="sm"
@@ -359,6 +363,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
             <DataTable
               rows={directiveView?.model.entries ?? []}
               columns={ruleColumns}
+              rowActions={ruleActions}
               getRowId={r => r.path}
               getRowLabel={r => r.path}
               searchable
@@ -396,6 +401,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
         <DataTable
           rows={workspace?.domains ?? []}
           columns={domainColumns}
+          rowActions={domainActions}
           getRowId={d => d.id}
           getRowLabel={d => d.name}
           searchable
@@ -411,11 +417,13 @@ export function RedirectsPage(props: WorkspacePageProps) {
     rulesLoading,
     directiveView,
     ruleColumns,
+    ruleActions,
     selectedDomainId,
     nonAliasDomains,
     locale,
     workspace?.domains,
     domainColumns,
+    domainActions,
     loadPathRedirects,
   ])
 

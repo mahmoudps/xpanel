@@ -207,16 +207,15 @@ export function SitePublisherPage(props: WorkspacePageProps) {
     }
   }, [t])
 
-  const preflightKey = `${selectedDomainId}|${template}|${pageLang}|${title}|${message}|${email}|${phone}`
-  const runPreflight = useCallback(async () => {
-    if (!selectedDomainId || !publisherView?.capabilities.canPublish) {
-      return { ok: false, message: t('wizard.preflightWarning') }
-    }
-    if (!title.trim() || !message.trim()) {
-      return { ok: false, message: t('wizard.preflightWarning') }
-    }
-    return { ok: true, message: t('wizard.preflightPassed') }
-  }, [selectedDomainId, publisherView?.capabilities.canPublish, title, message, t])
+  // What still keeps the page from being published: the badge above the steps names it.
+  const missing = !publisherView
+    ? (viewLoadError ? parseApiError(viewLoadError, t('states.errorDefaultBody')).message : t('wizard.preflightChecking'))
+    : !title.trim()
+        ? t('xpanelDomains.sitePublisher.enterHeading')
+        : !message.trim()
+            ? t('xpanelDomains.sitePublisher.enterMessage')
+            : null
+  const runPreflight = async () => ({ ok: !missing, message: missing ?? t('wizard.preflightPassed') })
 
   return (
     <div className="space-y-6">
@@ -265,7 +264,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
           <LiveFormNotice form={draft} />
 
           <Wizard
-            preflightKey={preflightKey}
+            preflightKey={missing ?? ''}
             onPreflight={runPreflight}
             submitLabel={t('xpanelDomains.sitePublisher.publishNow')}
             submitting={publishing}
@@ -286,7 +285,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                 title: t('xpanelDomains.sitePublisher.stepSite'),
                 validate: () => Boolean(selectedDomainId && publisherView),
                 content: (
-                  <div className="space-y-4">
+                  <div className="@container space-y-4">
                     <Field label={t('xpanelDomains.common.selectDomain')} required>
                       {({ id }) => (
                         <Select
@@ -302,10 +301,10 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                       <Skeleton heightClass="h-32" />
                     ) : publisherView ? (
                       <div className="space-y-4">
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-control border border-line bg-subtle p-4">
+                        <div className="grid grid-cols-1 gap-4 rounded-control border border-line bg-subtle p-4 @min-[36rem]:grid-cols-3">
                           <div>
                             <div className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.sitePublisher.docRootPath')}</div>
-                            <div className="mt-1 font-mono text-[13px] text-text break-all">
+                            <div className="mt-1 font-mono text-[13px] text-text wrap-anywhere">
                               <Bdi>{publisherView.context.path}</Bdi>
                             </div>
                           </div>
@@ -330,10 +329,10 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                           <div className="text-[13px] leading-[20px] font-semibold text-text">
                             {t('xpanelDomains.sitePublisher.indexFilesTitle')}
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="grid grid-cols-1 gap-3 @min-[36rem]:grid-cols-3">
                             {publisherView.files.map(file => (
                               <div key={file.name} className="rounded-control border border-line bg-surface p-3 space-y-1">
-                                <div className="flex items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="font-mono text-[13px] font-medium text-text"><Bdi>{file.name}</Bdi></span>
                                   <StatusBadge
                                     tone={file.exists ? 'info' : 'neutral'}
@@ -370,8 +369,8 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                 title: t('xpanelDomains.sitePublisher.stepTemplate'),
                 validate: () => Boolean(title.trim() && message.trim()),
                 content: (
-                  <div className="ds-form">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="ds-form @container">
+                    <div className="grid grid-cols-1 gap-4 @min-[30rem]:grid-cols-2">
                       <Field label={t('xpanelDomains.sitePublisher.templateLabel')} required>
                         {({ id }) => (
                           <Select
@@ -421,7 +420,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                       maxLength={2000}
                     />
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 gap-4 @min-[30rem]:grid-cols-2">
                       <Field label={t('xpanelDomains.sitePublisher.contactEmail')}>
                         {({ id }) => (
                           <Input
