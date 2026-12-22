@@ -20,9 +20,9 @@ const DEFAULT_ICONS: Record<StatusTone, ReactNode> = {
 
 export function StatusBadge({ tone = 'neutral', label, icon, className = '' }: StatusBadgeProps) {
   return (
-    <span className={`ds-badge ds-badge--${tone} min-w-0 max-w-full tabular-nums ${className}`.trim()}>
+    <span className={`ds-badge ds-badge--${tone} max-w-full tabular-nums ${className}`.trim()}>
       {icon ? <span className="shrink-0" aria-hidden="true">{icon}</span> : DEFAULT_ICONS[tone]}
-      <bdi className="min-w-0 whitespace-normal wrap-break-word">{label}</bdi>
+      <bdi className="whitespace-normal">{label}</bdi>
     </span>
   )
 }

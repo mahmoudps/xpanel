@@ -353,8 +353,13 @@ body {
 }
 
 /* Allow long tool names, error messages and hostnames to fit either direction. */
-:where(h1, h2, h3, legend, label, .ds-btn, .ds-badge, .ds-card, .ds-dialog, .ds-drawer) {
+:where(h1, h2, h3, legend, label, .ds-card, .ds-dialog, .ds-drawer) {
   overflow-wrap: anywhere;
+}
+
+/* A button or a badge never gets narrower than its longest word; only a word wider than its whole place breaks. */
+:where(.ds-btn, .ds-badge) {
+  overflow-wrap: break-word;
 }
 
 :where(h1, h2, h3, legend) {
@@ -1552,6 +1557,13 @@ body {
   line-height: var(--ds-lh-12);
   font-weight: 600;
   white-space: nowrap;
+}
+
+/* A state in half a row of the narrowest phone: with less room at its ends the longest one stays in one piece. */
+@media (width < 22.5rem) {
+  .ds-table-records .ds-badge {
+    padding-inline: var(--ds-space-4);
+  }
 }
 
 .ds-badge--ok {

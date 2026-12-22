@@ -32,7 +32,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   const variantClass = `ds-btn--${variant}`
   const sizeClass = size === 'md' ? '' : `ds-btn--${size}`
   const iconClass = iconOnly ? 'ds-btn--icon' : ''
-  const classes = ['ds-btn max-w-full wrap-anywhere', variantClass, sizeClass, iconClass, className].filter(Boolean).join(' ')
+  const classes = ['ds-btn max-w-full', variantClass, sizeClass, iconClass, className].filter(Boolean).join(' ')
 
   return (
     <button
