@@ -76,7 +76,8 @@ export function QuietHoursTab({ base, scope, policy, catalog, onChanged }: {
       <Columns>
         <Card>
           <CardHeader title={t('alerting.quiet.title')} subtitle={t('alerting.quiet.subtitle')} />
-          <CardBody className="flex flex-col gap-4">
+          {/* A switch brings 12px of its own above and below its words. */}
+          <CardBody className="flex flex-col gap-2">
             <Switch checked={quietOn} onCheckedChange={setQuietOn} label={t('alerting.quiet.enabled')} />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label={t('alerting.quiet.start')} hint={t('alerting.quiet.utc')} error={timeError}>
