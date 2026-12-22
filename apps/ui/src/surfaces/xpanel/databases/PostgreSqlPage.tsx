@@ -44,7 +44,7 @@ import type {
 function isLivePostgresDatabase(
   db: PostgresLiveDatabase | PostgresSavedDatabase,
 ): db is PostgresLiveDatabase {
-  return 'sizeBytes' in db && typeof db.sizeBytes === 'number' && !('id' in db)
+  return 'sizeBytes' in db && !('id' in db)
 }
 
 interface PostgresDbTableRow {
@@ -53,6 +53,8 @@ interface PostgresDbTableRow {
   readonly name: string
   readonly owner: string
   readonly sizeBytes: number | null
+  /** The server reported this database, so a missing size is unmeasured rather than not applicable. */
+  readonly onServer: boolean
   readonly statusKind: 'active' | 'trashed' | 'pending' | 'server-only'
 }
 
@@ -163,6 +165,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         name: saved.name,
         owner: saved.owner ?? '—',
         sizeBytes: live ? live.sizeBytes : null,
+        onServer: Boolean(live),
         statusKind,
       }
     })
@@ -174,6 +177,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           name: live.name,
           owner: live.owner,
           sizeBytes: live.sizeBytes,
+          onServer: true,
           statusKind: 'server-only',
         })
       }
@@ -349,7 +353,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => (
         <span className="tabular-nums text-text-2">
-          {row.sizeBytes === null ? '—' : formatBytes(row.sizeBytes, locale)}
+          {row.sizeBytes !== null ? formatBytes(row.sizeBytes, locale) : row.onServer ? t('states.notMeasured') : '—'}
         </span>
       ),
     },
@@ -420,7 +424,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         )
       },
     },
-  ], [canManage, handleRestore, locale, restoringId, td])
+  ], [canManage, handleRestore, locale, restoringId, t, td])
 
   const roleColumns = useMemo<DataTableColumn<PostgresRoleTableRow>[]>(() => [
     {

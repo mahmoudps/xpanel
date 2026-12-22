@@ -61,7 +61,8 @@ export interface MariaDbMaintenanceReport {
 export interface PostgresLiveDatabase {
   readonly name: string
   readonly owner: string
-  readonly sizeBytes: number
+  /** Null when PostgreSQL did not report a size. */
+  readonly sizeBytes: number | null
 }
 
 export interface PostgresLiveRole {
