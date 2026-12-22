@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
+use xpanel_core::protocol::AccountFileRequest;
 use xpanel_core::{AccountStatus, ErrorCode, Limit, XpanelError};
 use xpanel_os::SupportedOs;
 use xpanel_os::web::XP_SSL_DIR;
@@ -3202,7 +3203,7 @@ async fn account_files_handler(
     Path(username): Path<String>,
     body: Bytes,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
@@ -3214,7 +3215,7 @@ async fn account_files_handler(
     let raw_body: RawFileBody = parse_json_body(&body, &uri)?;
     let (file_req, _) = parse_file_request(raw_body).map_err(|e| RouteError::from_err(e, &uri))?;
     let envelope = list_envelope_key(&file_req);
-    let runner = state.file_runner.as_ref().ok_or_else(|| {
+    let runner = state.file_runner.clone().ok_or_else(|| {
         RouteError::from_err(
             xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -3231,15 +3232,108 @@ async fn account_files_handler(
     }
     let home_root = acc.account.home.clone();
     let disk_quota_mb = account_disk_limit(&state, &acc);
-    let outcome = runner
-        .execute_request(&acc, &home_root, disk_quota_mb, file_req)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    let outcome = match envelope {
-        Some(key) => serde_json::json!({ key: outcome }),
-        None => outcome,
+    let job: Option<(_, _, &'static [&'static str], _)> = match &file_req {
+        AccountFileRequest::Compress { .. } => Some((
+            "files.compress",
+            "Create an archive for",
+            &["archive"],
+            None,
+        )),
+        AccountFileRequest::Extract { destination, .. } => Some((
+            "files.extract",
+            "Extract an archive for",
+            &["extract"],
+            Some(destination.clone()),
+        )),
+        _ => None,
     };
-    Ok(json_no_store(StatusCode::OK, &outcome))
+    let Some((kind, summary, steps, extract_to)) = job else {
+        let outcome = runner
+            .execute_request(&acc, &home_root, disk_quota_mb, file_req)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        let outcome = match envelope {
+            Some(key) => serde_json::json!({ key: outcome }),
+            None => outcome,
+        };
+        return Ok(json_no_store(StatusCode::OK, &outcome));
+    };
+
+    // The helper's own checks (names, paths, the destination, the scan against the quota) answer
+    // this request; the work after its first progress line runs as the job.
+    let (progress_tx, mut progress) = tokio::sync::watch::channel(None);
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let feed = crate::account_files::ArchiveFeed {
+        progress: progress_tx,
+        stop: stop_rx,
+    };
+    let spec = account_job(kind, &acc, &caller.actor, summary, steps, true);
+    let mut run = tokio::spawn(async move {
+        runner
+            .execute_archive(&acc, &home_root, disk_quota_mb, file_req, feed)
+            .await
+    });
+    let ended = |joined: std::result::Result<xpanel_core::Result<serde_json::Value>, _>| {
+        joined.unwrap_or_else(|_| {
+            Err(xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the archive run stopped unexpectedly",
+            ))
+        })
+    };
+    if progress.changed().await.is_err() {
+        let outcome = ended((&mut run).await).map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_no_store(StatusCode::OK, &outcome));
+    }
+    let first = progress.borrow_and_update().clone();
+    let work = async move {
+        crate::job_progress::phase(steps[0]);
+        if let Some(first) = first {
+            crate::account_files::report_progress(&first);
+        }
+        let mut stop = Some(stop_tx);
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        loop {
+            tokio::select! {
+                changed = progress.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    if let Some(now) = progress.borrow_and_update().clone() {
+                        crate::account_files::report_progress(&now);
+                    }
+                }
+                _ = tick.tick(), if stop.is_some() => {
+                    if crate::job_progress::cancel_requested()
+                        && let Some(stop) = stop.take()
+                    {
+                        let _ = stop.send(());
+                    }
+                }
+            }
+        }
+        match ended(run.await) {
+            Ok(outcome) => {
+                // A stop asked after the helper's last stop point came too late: it finished.
+                crate::job_progress::finished_before_stop();
+                Ok(outcome)
+            }
+            // Stopped as asked: the staging entry is gone and nothing was published.
+            Err(e)
+                if crate::account_files::is_stopped(&e)
+                    && crate::job_progress::cancel_requested() =>
+            {
+                Ok(match extract_to {
+                    Some(destination) => {
+                        serde_json::json!({ "destination": destination, "entries": 0, "bytes": 0 })
+                    }
+                    None => serde_json::Value::Null,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    };
+    start_job(&state, permit, spec, &uri, work).await
 }
 
 async fn account_directory_privacy_handler(

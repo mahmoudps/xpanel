@@ -30,9 +30,10 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 /// The kinds whose work runs inside the agent's own process, outside the host job runner: a row
 /// of them left running by a stopped agent is settled at start.
-pub const KIND_PREFIXES: [&str; 8] = [
+pub const KIND_PREFIXES: [&str; 9] = [
     "backup.",
     "restore.",
+    "files.",
     "mail.maintenance.quota-recalc",
     "mail.maintenance.resync",
     "mail.maintenance.index",
@@ -109,6 +110,12 @@ pub fn cancel_requested() -> bool {
     CURRENT
         .try_with(|live| live.cancel.load(Ordering::Acquire))
         .unwrap_or(false)
+}
+
+/// The current job's work ran to its end although a stop was asked after its last stop point:
+/// the job ends by its outcome instead of as cancelled.
+pub fn finished_before_stop() {
+    let _ = CURRENT.try_with(|live| live.cancel.store(false, Ordering::Release));
 }
 
 /// Runs `work` while reporting the size of the file at `path` as the bytes of the current phase:
@@ -560,6 +567,30 @@ mod tests {
         assert!(done.error.is_none());
         assert_eq!(done.detail["result"]["backup"], Value::Null);
         assert_eq!(done.detail["meter"]["steps"][0]["state"], "skipped");
+        let _ = std::fs::remove_dir_all(_dir);
+    }
+
+    #[tokio::test]
+    async fn a_stop_the_work_could_no_longer_take_leaves_the_job_succeeded() {
+        let (_dir, db) = db().await;
+        let jobs = TrackedJobs::new(db.clone());
+        let gate = Arc::new(Notify::new());
+        let open = gate.clone();
+        let job = jobs
+            .start(spec(true), async move {
+                open.notified().await;
+                assert!(cancel_requested());
+                // The archive was published before the stop reached it.
+                finished_before_stop();
+                Ok(json!({ "backup": "made" }))
+            })
+            .await
+            .unwrap();
+        jobs.cancel(&job.id).unwrap().unwrap();
+        gate.notify_one();
+        let done = wait_final(&db, &job.id).await;
+        assert_eq!(done.status, "succeeded");
+        assert_eq!(done.detail["result"]["backup"], "made");
         let _ = std::fs::remove_dir_all(_dir);
     }
 

@@ -4479,7 +4479,8 @@ async fn account_files_exec(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    // A compress or extract answers `202` with its job once the helper's checks pass.
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn owner_files_op(
@@ -4517,7 +4518,7 @@ async fn owner_files_op(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn account_web_disk_get(

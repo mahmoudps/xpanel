@@ -624,6 +624,14 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"revision":"runs-rev","lastScheduledAt":"2026-12-16T02:00:00Z","scheduler":{"state":"running","tickSeconds":300},"runs":[{"id":"r1","trigger":"scheduled","state":"succeeded","startedAt":"2026-12-16T02:00:00Z","finishedAt":"2026-12-16T02:01:00Z","accounts":[{"username":"alice","archive":"xpanel-backup-alice-20261216T020000Z.tar.gz","outcome":"created"}]}]}"#
                     } else if head.starts_with("POST /host/backups/runs ") {
                         r#"{"job":{"id":"6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11"}}"#
+                    } else if head.starts_with("POST /accounts/alice/files ")
+                        && head.contains(r#""op":"compress""#)
+                    {
+                        r#"{"job":{"id":"5b0c2d4e-1f3a-4c5b-8d6e-7f8091a2b3c4"}}"#
+                    } else if head.starts_with("POST /accounts/alice/files ")
+                        && head.contains(r#""op":"extract""#)
+                    {
+                        r#"{"job":{"id":"6c1d3e5f-2a4b-4d6c-9e7f-8091a2b3c4d5"}}"#
                     } else if head.starts_with("GET /accounts/alice/backups/files/list ") {
                         r#"{"archives":[{"file":"xpanel-backup-alice-20261216T020000Z.tar.gz","bytes":10,"integrity":"unverified"}]}"#
                     } else if head.starts_with("GET /accounts/alice/backups ") {
@@ -24107,6 +24115,62 @@ async fn panel_snapshot_restore_and_delete_reach_their_agent_routes_and_never_sn
         !before.contains("POST /host/panel-backups HTTP"),
         "no snapshot was taken: {before}"
     );
+}
+
+#[tokio::test]
+async fn compress_and_extract_answer_their_jobs_and_other_file_operations_answer_at_once() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let alice = test_store(&fix).get_account("alice").unwrap().unwrap();
+    let compress = "5b0c2d4e-1f3a-4c5b-8d6e-7f8091a2b3c4";
+    let extract = "6c1d3e5f-2a4b-4d6c-9e7f-8091a2b3c4d5";
+    // The agent saves each archive run in the shared jobs table once the helper's checks pass.
+    seed_agent_job(&fix, compress, "files.compress", Some(alice.id.as_str()));
+    seed_agent_job(&fix, extract, "files.extract", Some(alice.id.as_str()));
+    let req = |path: &'static str, body: Value| {
+        let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
+        async move {
+            authed_request(
+                &router,
+                EntryPoint::Xpanel,
+                Method::POST,
+                path,
+                &cookie,
+                Some(&csrf),
+                Some(body),
+            )
+            .await
+        }
+    };
+
+    let (st, res) = req(
+        "/api/accounts/alice/files",
+        json!({ "op": "compress", "paths": ["public_html"], "destination": "site.tar.gz" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], json!(compress));
+    assert_eq!(res["job"]["kind"], json!("files.compress"));
+    assert_eq!(res["job"]["accountId"], json!(alice.id));
+
+    let (st, res) = req(
+        "/api/accounts/alice/files",
+        json!({ "op": "extract", "path": "site.tar.gz", "destination": "restored" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], json!(extract));
+    assert_eq!(res["job"]["kind"], json!("files.extract"));
+
+    let (st, res) = req(
+        "/api/accounts/alice/files",
+        json!({ "op": "list", "path": "public_html" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert!(res.get("job").is_none(), "{res}");
 }
 
 #[tokio::test]
