@@ -80,14 +80,14 @@ release the release host serves but no pinned key signed is refused, so a replac
 careful form adds a check of the script itself. The pinned key is `xpanel-publisher-2026`; a copy without a key refuses
 with "pins no publisher key". Rotating a key is a commit that adds the new key before the first release it signs.
 
-### 3.3 The archive key: a decision for the publisher
+### 3.3 The archive key: published with every release
 
 `install.sh` and every later upgrade need the archive key, which section 1 shows is a shared secret. A command anyone
-can run from GitHub cannot carry a secret, so one of these has to be chosen:
+can run from GitHub cannot carry a secret. The publisher chose A on 2026-12-22; B and C stay here as the alternatives:
 
 | Choice | Effect |
 |---|---|
-| **A. Publish it** as the release asset `xpanel-release-archive.key` (recommended now) | The one-line command works for everyone. The HMAC becomes an integrity check; authenticity rests on the Ed25519 signature alone, which every archive check verifies first. No code change. |
+| **A. Publish it** as the release asset `xpanel-release-archive.key` (chosen) | The one-line command works for everyone. The HMAC becomes an integrity check; authenticity rests on the Ed25519 signature alone, which every archive check verifies first. No code change. |
 | B. Keep it private | The operator receives the key file separately and adds `--archive-key=/root/...` to the command. Not one line for the public. |
 | C. A key per server | The installer generates the archive key on each server and seals the installed tree with it; publisher trust is Ed25519 only. Changes `release.rs`, `transition.rs` and `install.sh`; a separate change. |
 
@@ -149,10 +149,11 @@ checkout. Building it into the SPA was rejected: the generator is needed before 
    `openssl genpkey -algorithm ed25519 -out publisher.pem`, and keep a copy apart from the build host. Pin its public half,
    `openssl pkey -in publisher.pem -pubout -outform DER | base64 -w0`, as `"<key id> <base64>"` in `PUBLISHER_KEYS`
    of `scripts/xpanel-install.sh`, and commit it.
-2. Decide the archive key (section 3.3).
+2. Make the archive key once (`openssl rand -out archive.key 32`), use it for every release and publish it with each
+   (section 3.3).
 3. For each release, package with that key (`xpanel-ctl release package --publisher-key-file publisher.pem
    --publisher-key-id <key id> ...`), write `SHA256SUMS` (`sha256sum xpanel-release-X.Y.Z.tar.gz
    xpanel-release-X.Y.Z.manifest.json xpanel-install.sh > SHA256SUMS`), and publish a full (not pre-release) GitHub
-   release tagged `vX.Y.Z` with those four files, plus `xpanel-release-archive.key` under choice A.
+   release tagged `vX.Y.Z` with those four files and `xpanel-release-archive.key`.
 4. Turn on GitHub Pages: Settings, Pages, Deploy from a branch, `main`, `/docs`.
 5. The repository stays public: GitHub serves release assets and Pages of a private repository only to signed-in users.
