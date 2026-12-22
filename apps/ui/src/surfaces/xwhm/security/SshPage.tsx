@@ -395,12 +395,12 @@ export function SshPage(props: WorkspacePageProps) {
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
-      primaryAction={{
+      primaryAction={tab === 'policy' ? {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !sshData,
         onClick: () => void handleSavePolicy(),
-      }}
+      } : undefined}
       secondaryActions={[
         {
           id: 'add-key',

@@ -434,12 +434,12 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
-      primaryAction={{
+      primaryAction={(tab === 'allowlist' || tab === 'gate') ? {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving,
         onClick: () => void (tab === 'gate' ? handleSaveGate() : handleSaveAllowlists()),
-      }}
+      } : undefined}
       secondaryActions={[
         {
           id: 'temp-login',

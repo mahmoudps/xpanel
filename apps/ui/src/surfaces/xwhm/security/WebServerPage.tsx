@@ -422,7 +422,8 @@ export function WebServerPage(props: WorkspacePageProps) {
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
-      primaryAction={{
+      // The stack has its own buttons.
+      primaryAction={tab === 'stack' ? undefined : {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !s,

@@ -371,12 +371,12 @@ export function WafPage(props: WorkspacePageProps) {
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
-      primaryAction={{
+      primaryAction={tab === 'policy' ? {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !wafResp,
         onClick: () => void handleSaveWaf(),
-      }}
+      } : undefined}
       secondaryActions={[
         {
           id: 'refresh',

@@ -301,12 +301,12 @@ export function DnsServerPage(props: WorkspacePageProps) {
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
-      primaryAction={{
+      primaryAction={tab === 'settings' ? {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !serverSettings,
         onClick: () => void handleSaveSettings(),
-      }}
+      } : undefined}
       secondaryActions={[
         {
           id: 'refresh',

@@ -513,12 +513,12 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
-      primaryAction={{
+      primaryAction={(tab === 'boundaries' || tab === 'php') ? {
         label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving,
         onClick: () => void (tab === 'php' ? handleSavePhpFunctions() : handleSaveBoundaries()),
-      }}
+      } : undefined}
       secondaryActions={[
         {
           id: 'refresh',
