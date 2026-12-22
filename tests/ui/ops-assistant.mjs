@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { injectTestScript } from '../browser/csp-violations.mjs'
 import fixture from './fixtures/ops-assistant.json' with { type: 'json' }
+import { headerAlertReplies } from './fixtures/header-alerts.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const dist = resolve(root, 'apps/ui/dist')
@@ -27,6 +28,7 @@ async function openDemo(browser, {
   })
   const auth = { surface: 'xwhm', entryPoint: 'xwhm', mfaMode: 'disabled' }
   const responses = {
+    ...headerAlertReplies,
     '/api/auth/context': {
       ...auth, defaultLocale: language, externalProviders: [], offlineMode: false,
       branding: { productName: 'xWHM', defaultTheme: theme, defaultDensity: 'comfortable' },

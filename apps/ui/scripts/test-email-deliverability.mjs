@@ -12,11 +12,12 @@ const { chromium, expect } = await import('@playwright/test')
 const fixture = `
   import { createRoot } from 'react-dom/client'
   import { BrowserRouter } from 'react-router'
-  import { I18nProvider } from './lib/i18n.tsx'
+  import { I18nProvider, loadCatalog, resolveInitialLocale } from './lib/i18n.tsx'
   import { ToastProvider } from './components/Toast.tsx'
   import { DeliverabilityPage } from './surfaces/xpanel/email/DeliverabilityPage.tsx'
   import './tokens/tokens.css'
 
+  await loadCatalog(resolveInitialLocale())
   createRoot(document.querySelector('main')).render(<I18nProvider><ToastProvider><BrowserRouter>
     <DeliverabilityPage surface="xpanel" page={{ id: 'deliverability', name: 'Deliverability' }}
       section={{ id: 'email', name: 'Email' }} />
@@ -25,7 +26,7 @@ const fixture = `
 const [bundle] = await build({
   root, configFile: false, publicDir: false, logLevel: 'error', define: { 'process.env.NODE_ENV': '"production"' },
   plugins: [tailwindcss(), { name: 'mail-fixture', resolveId: id => id === entry ? id : null, load: id => id === entry ? fixture : null }],
-  build: { write: false, lib: { entry, formats: ['es'] } },
+  build: { write: false, lib: { entry, formats: ['es'] }, rolldownOptions: { output: { codeSplitting: false } } },
 })
 const script = bundle.output.find(asset => asset.type === 'chunk').code
 const styles = bundle.output.find(asset => asset.fileName.endsWith('.css')).source

@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { injectTestScript, recordCspViolations } from '../browser/csp-violations.mjs'
+import { headerAlertReplies } from './fixtures/header-alerts.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const DEFAULT_DIST_DIR = resolve(ROOT, 'apps/ui/dist')
@@ -626,7 +627,7 @@ export async function createSpaSmokeServer({ distDir = DEFAULT_DIST_DIR, surface
           '/api/account/home': fixtures.accountHome,
           '/api/account/plugins': { items: [] },
           '/api/admin/favorites': { routes: [] },
-          '/api/admin/notifications': { items: [], unread: 0 },
+          ...headerAlertReplies,
           '/api/domains': fixtures.domainsWorkspace,
           '/api/server/overview': fixtures.serverOverview,
           '/api/accounts': fixtures.accountsResponse,

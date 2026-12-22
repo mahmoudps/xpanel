@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { injectTestScript } from '../browser/csp-violations.mjs'
+import { headerAlertReplies } from './fixtures/header-alerts.mjs'
 import en from '../../apps/ui/src/lib/locales/en.json' with { type: 'json' }
 import ar from '../../apps/ui/src/lib/locales/ar.json' with { type: 'json' }
 
@@ -73,6 +74,7 @@ async function signIn(browser, product, port, language, theme) {
       }
       if (pathname === '/api/auth/context') return route.fulfill({ json: auth })
       if (pathname === '/api/auth/me') return route.fulfill(session ? { json: session } : { status: 401, json: {} })
+      if (session && Object.hasOwn(headerAlertReplies, pathname)) return route.fulfill({ json: headerAlertReplies[pathname] })
       if (session && pathname === '/api/auth/ui-preferences') return route.fulfill({ json: {
         state: 'default', uiTheme: 'tools-grid', stylesheet: null, revision: 'offline',
         choices: [{ id: 'tools-grid' }, { id: 'standard' }],
