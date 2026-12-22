@@ -657,7 +657,7 @@ export function ContainersPage(props: WorkspacePageProps) {
       cell: s => (
         <div className="flex flex-wrap gap-1.5">
           {s.services.map(svc => (
-            <span key={svc.name} className="inline-flex items-center gap-1 rounded-pill border border-line bg-subtle px-2 py-0.5 text-[12px]">
+            <span key={svc.name} className="inline-flex max-w-full items-center gap-1 *:last:shrink-0 rounded-pill border border-line bg-subtle px-2 py-0.5 text-[12px]">
               <Tech>{svc.name}</Tech>
               <ServiceStateBadge state={svc.state} locale={locale} />
             </span>
