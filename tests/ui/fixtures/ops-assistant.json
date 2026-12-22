@@ -1,9 +1,9 @@
 {
   "summary": {
     "measuredAt": 1797681600,
-    "xpanel": { "observedAt": 1797681600, "https": true, "expiresAt": 1802865600 },
-    "xwhm": { "observedAt": 1797681600, "https": true, "expiresAt": 1802865600 },
-    "xmail": { "observedAt": 1797681600, "https": true, "expiresAt": 1802865600 },
+    "xpanel": { "observedAt": 1797681600, "https": true, "trusted": true, "expiresAt": 1802865600 },
+    "xwhm": { "observedAt": 1797681600, "https": true, "trusted": true, "expiresAt": 1802865600 },
+    "xmail": { "observedAt": 1797681600, "https": true, "trusted": true, "expiresAt": 1802865600 },
     "resourcesAt": 1797681600,
     "diskPercent": 91,
     "memoryPercent": 48,

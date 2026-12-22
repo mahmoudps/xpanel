@@ -120,6 +120,7 @@ pub mod network_tools;
 mod nightly;
 pub mod opendkim;
 mod ops_health;
+mod ops_https;
 mod ops_maintenance;
 pub mod outbound_usage;
 pub mod panel_binding;

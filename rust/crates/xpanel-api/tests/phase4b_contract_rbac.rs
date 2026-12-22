@@ -589,6 +589,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("GET /host/security/ssh?")
                     || head.starts_with("GET /host/security/ssh/counters ")
                     || head.starts_with("GET /host/ops/health ")
+                    || head.starts_with("GET /host/ops/https ")
                     || head.starts_with("GET /host/ops/logs ")
                     || head.starts_with("GET /host/mail/queue ")
                     || head.starts_with("POST /host/mail/queue/action ")
@@ -938,6 +939,12 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("GET /host/ops/health ") {
                         linux_sample=json!({"observedAt":xpanel_api::session::now_iso_utc(),"logicalCpus":4,
                             "load1":1.5,"uptimeSeconds":300,"failedServices":1,"private":"fixture-omitted"}).to_string();
+                        &linux_sample
+                    } else if head.starts_with("GET /host/ops/https ") {
+                        let now = xpanel_api::session::now_ms() / 1000;
+                        let seen = |expires: i64| json!({ "observedAt": now, "https": true, "trusted": true, "expiresAt": now + expires });
+                        linux_sample = json!({ "xpanel": seen(31_536_000), "xwhm": seen(-60),
+                            "xmail": { "observedAt": now, "https": false, "trusted": null, "expiresAt": null } }).to_string();
                         &linux_sample
                     } else if head.starts_with("GET /host/ops/logs ") {
                         linux_sample = json!({"observedAt":xpanel_api::session::now_ms()/1000,
@@ -34678,11 +34685,13 @@ async fn ops_assistant_stage_grants_require_the_same_interactive_root_and_one_re
     let read_only = build_router(stage.clone());
     let (status, report) = read(&read_only, REPORT).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(report["overall"], "incomplete");
+    assert_eq!(report["overall"], "critical");
     assert_eq!(report["summary"]["apiResponding"], true);
+    // What the host's own request to each listener found.
     assert_eq!(report["summary"]["xwhm"]["https"], true);
-    assert_eq!(report["checks"]["xwhm"], "unknown");
-    assert_eq!(report["checks"]["xmail"], "unknown");
+    assert_eq!(report["checks"]["xpanel"], "ok");
+    assert_eq!(report["checks"]["xwhm"], "expired");
+    assert_eq!(report["checks"]["xmail"], "down");
     assert_eq!(report["actions"], json!([]));
     assert_eq!(
         read(&read_only, "/api/auth/me").await.1["opsAssistant"],

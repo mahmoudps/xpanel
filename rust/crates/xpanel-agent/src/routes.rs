@@ -614,6 +614,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(local_backup_handler).post(local_backup_handler),
         )
         .route("/host/ops/health", get(ops_health_handler))
+        .route("/host/ops/https", get(ops_https_handler))
         .route("/host/ops/logs", get(ops_logs_handler))
         .route("/host/ops/{kind}", post(maintenance_handler))
         .route("/host/upgrade", get(upgrade_observe_handler))
@@ -1821,6 +1822,20 @@ async fn ops_health_handler(
         Ok(json_no_store(StatusCode::OK, &report))
     })
     .await
+}
+
+async fn ops_https_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let report = crate::ops_https::observe()
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &report))
 }
 
 /// The alerting routes: every caller acts on its own scope, root alone on the rules and on an

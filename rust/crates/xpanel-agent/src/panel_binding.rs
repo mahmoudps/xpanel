@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ use time::format_description::well_known::Rfc3339;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_lifecycle::tls::{
     ManagementAccess, ManagementAccessHosts, ManagementAccessPorts, PATH_ACCESS, PATH_ACCESS_NEXT,
-    PATH_CONFIG, validate_management_access,
+    PATH_CONFIG, validate_management_access, validate_management_tls_config,
 };
 
 use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
@@ -273,13 +274,57 @@ fn conflict(message: impl Into<String>, reason: &str) -> XpanelError {
     refused(ErrorCode::Conflict, message, reason)
 }
 
-fn origins(binding: &ManagementAccess, hostname: &str) -> Value {
+/// An entry point, the name it answers to and its public port.
+type Listener = (&'static str, String, u16);
+
+fn named(binding: &ManagementAccess, hostname: &str) -> [Listener; 3] {
     let host = |own: &Option<String>, fallback: String| own.clone().unwrap_or(fallback);
-    json!({
-        "xpanel": format!("https://{}:{}", host(&binding.hosts.xpanel, hostname.to_owned()), binding.ports.xpanel),
-        "xwhm": format!("https://{}:{}", host(&binding.hosts.xwhm, format!("whm.{hostname}")), binding.ports.xwhm),
-        "xmail": format!("https://{}:{}", host(&binding.hosts.xmail, format!("mail.{hostname}")), binding.ports.xmail),
-    })
+    let ManagementAccess { ports, hosts } = binding;
+    [
+        (
+            "xpanel",
+            host(&hosts.xpanel, hostname.to_owned()),
+            ports.xpanel,
+        ),
+        (
+            "xwhm",
+            host(&hosts.xwhm, format!("whm.{hostname}")),
+            ports.xwhm,
+        ),
+        (
+            "xmail",
+            host(&hosts.xmail, format!("mail.{hostname}")),
+            ports.xmail,
+        ),
+    ]
+}
+
+fn origins(binding: &ManagementAccess, hostname: &str) -> Value {
+    named(binding, hostname)
+        .into_iter()
+        .map(|(id, host, port)| (id.to_owned(), json!(format!("https://{host}:{port}"))))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The saved panel listeners and the address of this server nginx answers for them on.
+pub fn listeners() -> Result<(IpAddr, [Listener; 3])> {
+    let config = std::fs::read_to_string(PATH_CONFIG)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|config| validate_management_tls_config(&config).ok());
+    let address = config
+        .as_ref()
+        .and_then(|c| c.addresses.first()?.parse().ok());
+    match (config, address) {
+        (Some(config), Some(address)) => {
+            Ok((address, named(&saved()?.binding(), &config.hostname)))
+        }
+        _ => Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "operation unavailable",
+        )),
+    }
 }
 
 /// The management hostname; without the management TLS config the panel cannot move.

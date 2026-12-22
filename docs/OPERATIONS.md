@@ -690,8 +690,13 @@ inverse. Reverting policy never restores a deleted archive or undoes a sent mess
 ### Measurement and interpretation
 
 Timestamps use UTC epoch seconds. The current request proves API responsiveness.
-Trusted ingress proves HTTPS only for the current xWHM connection. Configured certificate
-expiry is separate from public reachability. No health-page network probe runs.
+The host asks xPanel, xWHM and xMail for `/api/health` over HTTPS, one request each, on their
+saved names and ports and the panel's own address, so the requests stay on this server. The
+answer proves the listener; the certificate it presents gives the expiry and whether it verifies
+for that name. An answer of 5xx or none is an outage, a self-signed or wrong-name certificate
+calls for attention. The requests run only when the page or a Hermes review reads the summary,
+at most once a minute while all three answer, and no timer runs them. They do not prove that the
+names resolve or that the ports are reachable from outside.
 Missing, future or stale readings cannot pass. Host samples expire after five minutes.
 Disk or memory at 90% calls for attention. Disk at 98%, a confirmed outage or an expired
 certificate is critical. Agent readiness uses the listening Unix socket independently

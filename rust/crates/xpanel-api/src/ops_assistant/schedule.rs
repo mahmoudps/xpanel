@@ -122,7 +122,7 @@ pub(super) async fn condition(
                 return Ok(false);
             }
             Ok(needs_copy(
-                &super::collect::collect(state, false).await,
+                &super::collect::collect(state).await,
                 now(),
                 book.last_local_copy,
             ))
@@ -136,7 +136,7 @@ pub(super) async fn condition(
                     .is_some_and(|at| at <= now() + 14 * 86400))
         }
         "quarantine-temp" => {
-            let sample = super::collect::collect(state, false).await;
+            let sample = super::collect::collect(state).await;
             Ok(sample
                 .resources_at
                 .is_some_and(|at| (0..=300).contains(&(now() - at)))

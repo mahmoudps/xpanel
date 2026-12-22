@@ -293,6 +293,7 @@
     "outDate": "Out of date",
     "expired": "Expired",
     "expiresWithin14Days": "Expires within 14 days",
+    "certificateNotTrusted": "Certificate not trusted",
     "least90": "At least 90%",
     "measurementsReviewSteps": "Measurements and review steps",
     "rootDisk": "Root disk",
