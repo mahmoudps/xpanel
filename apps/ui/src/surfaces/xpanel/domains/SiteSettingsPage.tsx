@@ -681,9 +681,6 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                       />
                     )}
                   </Field>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <Field label={t('xpanelDomains.siteSettings.fpmMaxChildrenLabel')}>
                     {({ id }) => (
                       <Input
@@ -723,15 +720,14 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                       />
                     )}
                   </Field>
+                  <Switch
+                    label={t('xpanelDomains.siteSettings.openBasedirLabel')}
+                    description={t('xpanelDomains.siteSettings.openBasedirDesc')}
+                    checked={isolated}
+                    onCheckedChange={setIsolated}
+                    disabled={isAlias || saving || selectedDomain.siteType !== 'php'}
+                  />
                 </div>
-
-                <Switch
-                  label={t('xpanelDomains.siteSettings.openBasedirLabel')}
-                  description={t('xpanelDomains.siteSettings.openBasedirDesc')}
-                  checked={isolated}
-                  onCheckedChange={setIsolated}
-                  disabled={isAlias || saving || selectedDomain.siteType !== 'php'}
-                />
               </div>
             </CardBody>
             <CardFooter>
