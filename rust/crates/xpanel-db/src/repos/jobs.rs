@@ -360,7 +360,7 @@ fn query_durable_job_tx(conn: &Connection, id: &str) -> Result<Option<DurableJob
     .map_db()
 }
 
-fn ensure_lease_row_for_legacy_job_tx(conn: &Connection, job_id: &str) -> Result<()> {
+fn ensure_job_lease_row_tx(conn: &Connection, job_id: &str) -> Result<()> {
     let job = must_exist(query_durable_job_tx(conn, job_id)?, "job", job_id)?;
     assert_generic_job(&job.kind)?;
     let Some(ref ref_code) = job.reference_code else {
@@ -842,7 +842,7 @@ pub fn acquire_job_lease(
         let (now, lease_expiry) = lease_clock(input.now.as_deref(), lease_ms)?;
 
         let target_job_id: Id = if let Some(ref jid) = job_id_filter {
-            ensure_lease_row_for_legacy_job_tx(tx, jid)?;
+            ensure_job_lease_row_tx(tx, jid)?;
             let current = must_exist(query_durable_job_tx(tx, jid)?, "job", jid)?;
             if matches!(
                 current.status,
@@ -926,7 +926,7 @@ pub fn acquire_job_lease(
             let Some(cid) = cand else {
                 return Ok(Outcome::None);
             };
-            ensure_lease_row_for_legacy_job_tx(tx, &cid)?;
+            ensure_job_lease_row_tx(tx, &cid)?;
             cid
         };
 

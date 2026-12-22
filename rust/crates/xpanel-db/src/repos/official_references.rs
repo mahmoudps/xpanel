@@ -36,10 +36,13 @@ pub struct OperationalInitResult {
     pub imported: usize,
 }
 
+/// How a job reference entered the ledger; the stored values are fixed by migration 0003.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReferenceOrigin {
-    Legacy,
+    /// A reference the job held before the operational identity existed.
+    #[serde(rename = "legacy")]
+    Imported,
     New,
     Repair,
 }
@@ -47,7 +50,7 @@ pub enum ReferenceOrigin {
 impl ReferenceOrigin {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Legacy => "legacy",
+            Self::Imported => "legacy",
             Self::New => "new",
             Self::Repair => "repair",
         }
@@ -103,7 +106,7 @@ fn parsed_sequence(reference: &str) -> Option<(i64, i64)> {
     Some((year, seq))
 }
 
-fn legacy_review_reason(reference: &str) -> Option<&'static str> {
+fn imported_reference_review_reason(reference: &str) -> Option<&'static str> {
     if reference == "XP-JOB-000000" {
         return Some("unissued_sentinel");
     }
@@ -185,7 +188,7 @@ pub fn initialize_operational_metadata_tx(conn: &Connection) -> Result<Operation
         });
     }
 
-    let mut legacy_rows = Vec::new();
+    let mut imported_rows = Vec::new();
     {
         let mut stmt = conn
             .prepare(
@@ -202,11 +205,11 @@ pub fn initialize_operational_metadata_tx(conn: &Connection) -> Result<Operation
             })
             .map_db()?;
         for r in rows {
-            legacy_rows.push(r.map_db()?);
+            imported_rows.push(r.map_db()?);
         }
     }
 
-    let legacy_json_items: Vec<serde_json::Value> = legacy_rows
+    let imported_items: Vec<serde_json::Value> = imported_rows
         .iter()
         .map(|(job_id, reference_code, updated_at)| {
             serde_json::json!({
@@ -217,7 +220,7 @@ pub fn initialize_operational_metadata_tx(conn: &Connection) -> Result<Operation
         })
         .collect();
     let digest = sha256_hex(
-        serde_json::to_string(&legacy_json_items)
+        serde_json::to_string(&imported_items)
             .unwrap_or_else(|_| "[]".to_string())
             .as_bytes(),
     );
@@ -234,15 +237,15 @@ pub fn initialize_operational_metadata_tx(conn: &Connection) -> Result<Operation
             now,
             OPERATIONAL_SCHEMA_VERSION as i64,
             OPERATIONAL_IDENTITY_MIGRATIONS_JSON,
-            legacy_rows.len() as i64,
+            imported_rows.len() as i64,
             digest,
         ],
     )
     .map_db()?;
 
     let mut imported = 0usize;
-    for (job_id, reference_code, updated_at) in legacy_rows {
-        if let Some(reason) = legacy_review_reason(&reference_code) {
+    for (job_id, reference_code, updated_at) in imported_rows {
+        if let Some(reason) = imported_reference_review_reason(&reference_code) {
             conn.execute(
                 "INSERT INTO legacy_reference_reviews(job_id, raw_reference, reason, recorded_at) VALUES(?1, ?2, ?3, ?4)",
                 params![job_id, reference_code, reason, now],
@@ -259,8 +262,16 @@ pub fn initialize_operational_metadata_tx(conn: &Connection) -> Result<Operation
             "INSERT INTO official_reference_ledger(
                issuer_id, kind, entity_id, reference_code, issued_year, sequence,
                origin, publication_state, created_at, issued_at
-             ) VALUES(?1, 'job', ?2, ?3, ?4, ?5, 'legacy', 'issued', ?6, ?6)",
-            params![issuer_id, job_id, reference_code, year, seq, updated_at],
+             ) VALUES(?1, 'job', ?2, ?3, ?4, ?5, ?6, 'issued', ?7, ?7)",
+            params![
+                issuer_id,
+                job_id,
+                reference_code,
+                year,
+                seq,
+                ReferenceOrigin::Imported.as_str(),
+                updated_at
+            ],
         )
         .map_db()?;
         if let Some((y, s)) = parsed {

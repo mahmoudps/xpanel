@@ -17,7 +17,7 @@ use xpanel_contract::{AccessView, Effect, Operation};
 
 pub const PROTOCOL_VERSION: &str = "2026-07-28";
 /// Handshake versions answered with `initialize`, newest first.
-pub const LEGACY_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+pub const PRIOR_PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const PAGE: usize = 100;
 const MAX_REPLY_TEXT: usize = 200 * 1024;
@@ -424,8 +424,8 @@ impl<D: Dispatch> Server<'_, D> {
             "initialize" if !modern => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str);
                 let version = asked
-                    .filter(|v| LEGACY_VERSIONS.contains(v))
-                    .unwrap_or(LEGACY_VERSIONS[0]);
+                    .filter(|v| PRIOR_PROTOCOL_VERSIONS.contains(v))
+                    .unwrap_or(PRIOR_PROTOCOL_VERSIONS[0]);
                 Ok(json!({
                     "protocolVersion": version,
                     "capabilities": Self::capabilities(),
