@@ -14,7 +14,8 @@ export function CodeBlock({ title, language, code, copyable = true }: CodeBlockP
   const { dir, t } = useI18n()
   const heading = useId()
   const [state, setState] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle')
-  const lines = code.split('\n', 1001).length
+  // The line break that ends a file starts no line of its own.
+  const lines = code.replace(/\n$/, '').split('\n', 1001).length
   const request = useRef(0)
 
   useEffect(() => {
