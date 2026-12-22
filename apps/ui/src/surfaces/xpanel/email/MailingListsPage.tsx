@@ -333,7 +333,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
       mobileRole: 'primary',
       cell: row => (
         <div className="space-y-0.5">
-          <div className="font-medium text-text break-all"><LtrCode>{row.address}</LtrCode></div>
+          <div className="font-medium text-text wrap-anywhere"><LtrCode>{row.address}</LtrCode></div>
           <div className="text-[12px] text-muted">{row.name}</div>
         </div>
       ),

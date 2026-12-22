@@ -474,20 +474,20 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           <div className="space-y-1.5 text-[12px]">
             <div className="flex items-center gap-1.5">
               <span className="text-muted shrink-0">{t('xpanelEmail.calendarsContacts.principal')}</span>
-              <LtrCode className="break-all">{row.principal}</LtrCode>
+              <LtrCode className="wrap-anywhere">{row.principal}</LtrCode>
               <CopyButton value={row.principal} />
             </div>
             {row.calendar && (
               <div className="flex items-center gap-1.5">
                 <span className="text-muted shrink-0">CalDAV:</span>
-                <LtrCode className="break-all">{row.calendar}</LtrCode>
+                <LtrCode className="wrap-anywhere">{row.calendar}</LtrCode>
                 <CopyButton value={row.calendar} />
               </div>
             )}
             {row.addressBook && (
               <div className="flex items-center gap-1.5">
                 <span className="text-muted shrink-0">CardDAV:</span>
-                <LtrCode className="break-all">{row.addressBook}</LtrCode>
+                <LtrCode className="wrap-anywhere">{row.addressBook}</LtrCode>
                 <CopyButton value={row.addressBook} />
               </div>
             )}

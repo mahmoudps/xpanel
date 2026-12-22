@@ -250,7 +250,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'agent',
       header: translate(locale, 'xpanelOps.metrics.userAgent'),
-      cell: row => <TechnicalCode className="break-all">{row.agent}</TechnicalCode>,
+      cell: row => <TechnicalCode className="wrap-anywhere">{row.agent}</TechnicalCode>,
       sortValue: row => row.agent,
       mobileRole: 'primary',
     },

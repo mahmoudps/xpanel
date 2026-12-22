@@ -189,8 +189,8 @@ export function EncryptionPage(props: WorkspacePageProps) {
       mobileRole: 'primary',
       cell: row => (
         <div className="space-y-1 min-w-0">
-          <div className="font-medium text-text break-all">{row.uids.join(', ')}</div>
-          <div className="text-[12px] text-muted break-all">
+          <div className="font-medium text-text wrap-anywhere">{row.uids.join(', ')}</div>
+          <div className="text-[12px] text-muted wrap-anywhere">
             <LtrCode>{row.fingerprint}</LtrCode>
           </div>
         </div>

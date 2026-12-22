@@ -225,7 +225,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
       sortValue: row => row.sourceAddress,
       mobileRole: 'primary',
       cell: row => (
-        <span className="font-medium text-text break-all">
+        <span className="font-medium text-text wrap-anywhere">
           <LtrCode>{row.sourceAddress}</LtrCode>
         </span>
       ),
@@ -238,14 +238,14 @@ export function ForwardersPage(props: WorkspacePageProps) {
         row.action === 'reject' ? (
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge tone="bad" label={t('xpanelEmail.forwarders.reject')} />
-            <span className="text-[13px] text-text-2 break-all">
+            <span className="text-[13px] text-text-2 wrap-anywhere">
               <LtrCode>{row.rejectMessage ?? ''}</LtrCode>
             </span>
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-1.5">
             <ArrowRight className="size-3.5 text-muted shrink-0 rtl:-scale-x-100" aria-hidden="true" />
-            <span className="text-[13px] text-text break-all">
+            <span className="text-[13px] text-text wrap-anywhere">
               <LtrCode>{row.destinations.join(', ')}</LtrCode>
             </span>
           </div>
