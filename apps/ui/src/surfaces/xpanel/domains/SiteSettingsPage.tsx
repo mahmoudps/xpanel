@@ -77,7 +77,7 @@ function quotaHint(quota: SiteSettingsResponse['quota'], saved: LimitValue, loca
   if (quota.state !== 'ready') return translate(locale, 'xpanelDomains.siteSettings.quotaUnavailable')
   if ((quota.limitMb ?? 'unlimited') !== saved) return translate(locale, 'xpanelDomains.siteSettings.quotaNotApplied')
   if (quota.usedBytes == null) return translate(locale, 'xpanelDomains.siteSettings.quotaReady')
-  return `${translate(locale, 'xpanelDomains.siteSettings.quotaUsed')} \u2068${formatBytes(quota.usedBytes, locale)}\u2069`
+  return `${translate(locale, 'xpanelDomains.siteSettings.quotaUsed')} ${formatBytes(quota.usedBytes, locale)}`
 }
 
 /**

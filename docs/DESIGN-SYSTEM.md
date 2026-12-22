@@ -109,7 +109,7 @@ A page is read by someone with a task. What needs action comes first with its re
 
 | To arrange | Build it with |
 |---|---|
-| Number cards | `<StatStrip>`: the label with its badge, the large value with its curve beside it, a note under them. A name, a state or a date is set at `20px`, below a number's size. One width and one height; two in a row on a narrow strip, up to five on a wide one, and no card alone in a row. |
+| Number cards | `<StatStrip>`: the label with its badge, the large value with its curve beside it, a note under them. The label wraps when both are too long for one line; in narrow cards the badge stands under the number. A name, a state or a date is set at `20px`, below a number's size. One width and one height; two in a row on a narrow strip, up to five on a wide one, and no card alone in a row. |
 | Many small states of one kind | Tiles in a grid inside one card, what needs attention first with its reason. |
 | One line: pinned links, a short notice | A card with `ds-card--row`: title, content, action. |
 | Two components of similar height | `<Columns split="7:5">`: `6:6` (default), `7:5`, `8:4` and their reverse. A child without a neighbour takes the full width. |

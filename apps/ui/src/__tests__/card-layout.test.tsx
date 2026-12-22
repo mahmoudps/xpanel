@@ -3,8 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { Bdi } from '../components/Bdi.tsx'
 import { ScrollRegion } from '../components/ScrollRegion.tsx'
-import { I18nProvider } from '../lib/i18n.tsx'
 import { StatStrip } from '../components/StatStrip.tsx'
+import { formatBytes, formatDateTime } from '../lib/formatters.ts'
+import { I18nProvider } from '../lib/i18n.tsx'
 
 const render = (node: ReactNode) => renderToStaticMarkup(<I18nProvider>{node}</I18nProvider>)
 
@@ -23,8 +24,15 @@ describe('StatStrip', () => {
 
   it('sets a name, a state or a date smaller than a number', () => {
     const large = (value: ReactNode) => renderToStaticMarkup(<StatStrip items={[{ id: 'a', label: 'A', value }]} />).includes('text-[32px]')
-    for (const value of [12, '0', '—', '64.9%', '378.9 MiB', '16d 23h', '16 ي 23 س', '3 / 10', '-2.5', <Bdi>1,204</Bdi>]) expect(large(value), JSON.stringify(value)).toBe(true)
-    for (const value of ['Enabled', 'مفعّل', 'server1.example.com', 'Ubuntu 26.04', '2026-12-22 03:00 UTC', <Bdi>Business</Bdi>]) expect(large(value), JSON.stringify(value)).toBe(false)
+    for (const value of [12, '0', '—', '64.9%', '378.9 MiB', formatBytes(2 ** 30, 'ar'), '16d 23h', '16 ي 23 س', '3 / 10', '-2.5', <Bdi>1,204</Bdi>]) expect(large(value), JSON.stringify(value)).toBe(true)
+    for (const value of ['Enabled', 'مفعّل', 'server1.example.com', 'Ubuntu 26.04', '2026-12-22 03:00 UTC', formatDateTime('2026-12-22T03:00:00Z', 'ar'), <Bdi>Business</Bdi>]) expect(large(value), JSON.stringify(value)).toBe(false)
+  })
+
+  it('writes a badge once, between its label and the number', () => {
+    const html = render(<StatStrip items={[{ id: 'a', label: 'HTTP errors', value: 80, helper: '120 sites read', badge: { tone: 'warn', label: 'Errors seen' } }]} />)
+    expect(html.match(/Errors seen/g)).toHaveLength(1)
+    const order = ['HTTP errors', 'Errors seen', '>80<', '120 sites read'].map(text => html.indexOf(text))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
   it('keeps up to five cards in one row', () => {

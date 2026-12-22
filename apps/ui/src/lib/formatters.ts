@@ -33,15 +33,18 @@ export function formatPercent(value: number, locale: LocaleCode, fractionDigits 
   return `${normalized}%`
 }
 
+/**
+ * In a right-to-left line a Latin unit or zone changes places with the number before it (`KiB 18.0`), so the value
+ * is isolated there with U+2066 and U+2069. Text in a left-to-right language stays as it is.
+ */
+function isolate(value: string, locale: LocaleCode): string {
+  return locale === 'ar' ? `\u2066${value}\u2069` : value
+}
+
 const IEC_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] as const
 const SI_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const
 
-export function formatBytes(
-  bytes: number,
-  locale: LocaleCode,
-  mode: 'iec' | 'si' = 'iec',
-  fractionDigits = 1,
-): string {
+function bytesText(bytes: number, locale: LocaleCode, mode: 'iec' | 'si', fractionDigits: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const base = mode === 'iec' ? 1024 : 1000
   const units = mode === 'iec' ? IEC_UNITS : SI_UNITS
@@ -50,6 +53,15 @@ export function formatBytes(
   const decimals = exponent === 0 ? 0 : fractionDigits
   const unit = units[exponent] ?? 'B'
   return `${formatNumber(scaled, locale, { maximumFractionDigits: decimals, minimumFractionDigits: decimals })} ${unit}`
+}
+
+export function formatBytes(
+  bytes: number,
+  locale: LocaleCode,
+  mode: 'iec' | 'si' = 'iec',
+  fractionDigits = 1,
+): string {
+  return isolate(bytesText(bytes, locale, mode, fractionDigits), locale)
 }
 
 /**
@@ -67,7 +79,7 @@ export function diskReservedBytes(disk: { readonly totalBytes: number; readonly 
 }
 
 export function formatRate(bytesPerSec: number, locale: LocaleCode, mode: 'iec' | 'si' = 'iec'): string {
-  return `${formatBytes(bytesPerSec, locale, mode, 1)}/s`
+  return isolate(`${bytesText(bytesPerSec, locale, mode, 1)}/s`, locale)
 }
 
 export function formatDuration(totalSeconds: number, locale: LocaleCode): string {
@@ -86,7 +98,7 @@ export function formatDuration(totalSeconds: number, locale: LocaleCode): string
  * `local` is the browser's zone; an unknown zone falls back to UTC. */
 export function formatDateTime(
   value: string | number | Date | null | undefined,
-  _locale: LocaleCode,
+  locale: LocaleCode,
   timeZone?: string | null,
 ): string {
   if (value === null || value === undefined || value === '') return '—'
@@ -114,11 +126,11 @@ export function formatDateTime(
   }
   const p = Object.fromEntries(parts.map((part) => [part.type, part.value]))
   const label = zone === 'Etc/UTC' ? 'UTC' : zone
-  return toAsciiDigits(`${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${label}`)
+  return isolate(toAsciiDigits(`${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${label}`), locale)
 }
 
 /** Short approval windows need second precision in both languages. */
-export function formatDeadline(value: string | Date): string {
+export function formatDeadline(value: string | Date, locale: LocaleCode): string {
   const date = value instanceof Date ? value : new Date(value)
-  return Number.isNaN(date.getTime()) ? '—' : date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+  return Number.isNaN(date.getTime()) ? '—' : isolate(date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC', locale)
 }

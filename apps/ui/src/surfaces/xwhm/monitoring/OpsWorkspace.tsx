@@ -59,7 +59,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
   const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000))
   const now = Math.max(report.summary.measuredAt, clock)
   const time = (at: number) => formatDateTime(new Date(at * 1000), locale)
-  const deadline = (at: number) => formatDeadline(new Date(at * 1000))
+  const deadline = (at: number) => formatDeadline(new Date(at * 1000), locale)
   const inactive = (request: Request) => busy || !payload(report, request, now)
   const uncertain = t('xwhmMonitoring.opsWorkspace.outcomeUnconfirmedCheckHistoryJobs')
   const changed = t('xwhmMonitoring.opsWorkspace.actionNoLongerAvailableReview')

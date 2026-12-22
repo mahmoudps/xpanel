@@ -73,9 +73,9 @@ export function ToolsHome({ title, aside, asideHeight = 0, lead, waiting = false
 
   const visible = useMemo(() => filterToolGroups(groups, query), [groups, query])
   const isOpen = useCallback((group: ResolvedGroup) => searching || !collapsed.has(group.id), [searching, collapsed])
-  const columns = useColumnCount()
-  const shared = useMemo(() => shareColumns(visible.map(group => sectionHeight(group.tools.length, isOpen(group))), columns, asideHeight),
-    [visible, isOpen, columns, asideHeight])
+  const columns = useColumnCount(layout)
+  const shared = useMemo(() => shareColumns(visible.map(group => sectionHeight(group.tools.length, isOpen(group), layout)), columns, asideHeight),
+    [layout, visible, isOpen, columns, asideHeight])
   const groupsRef = useRef<HTMLDivElement>(null)
   // A toggled section can move to another column and remount; its heading button gets focus back.
   const focusedToggle = useRef<{ readonly id: string, readonly node: HTMLElement } | null>(null)
@@ -252,7 +252,7 @@ export function ToolsHome({ title, aside, asideHeight = 0, lead, waiting = false
 
         {lead && !searching ? <div className="tg-home__lead">{lead}</div> : null}
         <div ref={groupsRef} className="tg-groups" data-layout={layout} data-motion={motion}>
-          {layout === 'list' ? <>{noMatches}{visible.map(section)}</> : waiting && !searching ? placeholder : shared.map((indexes, column) => (
+          {waiting && !searching ? placeholder : shared.map((indexes, column) => (
             <div key={column} className="tg-groups__column">
               {columns > 1 && column === columns - 1 ? asidePanels : null}
               {column === 0 ? noMatches : null}

@@ -57,7 +57,19 @@ const NOTICES = [
     'صيانة مجدولة ليلة الجمعة', 'يُعاد تشغيل الخادم يوم الجمعة الساعة 02:00 بتوقيت UTC، وتتوقف المواقع والبريد نحو عشر دقائق.'],
   ['info', 'PHP 8.5 is available', 'Choose it per domain under Software, PHP.', 'أصبح PHP 8.5 متاحًا', 'اختره لكل نطاق من البرمجيات ثم PHP.'],
 ]
-const PLUGINS = ['Site builder', 'Image optimizer', 'Cookie banner', 'Uptime monitor', 'SEO checker']
+// Each plugin brings an icon of its own: its id, name, colour and drawing.
+const PLUGINS = [
+  ['builder', 'Site builder', '#6d28d9', '<rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/>'],
+  ['images', 'Image optimizer', '#047857', '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3-3a2 2 0 0 0-3 0l-9 9"/>'],
+  ['cookies', 'Cookie banner', '#b45309', '<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01M16 15.5v.01M12 12v.01M11 17v.01M7 14v.01"/>'],
+  ['uptime', 'Uptime monitor', '#b91c1c', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'],
+  ['seo', 'SEO checker', '#1d4ed8', '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>'],
+]
+/** The icon a plugin link asks for, or null for any other picture. */
+export function pluginIcon(path) {
+  const plugin = PLUGINS.find(([id]) => path.endsWith(`/${id}/icon`))
+  return plugin && `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${plugin[2]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${plugin[3]}</svg>`
+}
 
 // A plan has room for what its account holds; one meter is close to its limit.
 function accountHome(reply, { mode }) {
@@ -335,7 +347,7 @@ const RECORDS = [
   })],
   ['GET', /^\/api\/server\/server-health$/, serverHealth],
   ['GET', /^\/api\/account\/home$/, accountHome],
-  ['GET', /^\/api\/account\/plugins$/, reply => ({ items: reply.items.map((item, i) => ({ ...item, name: pick(PLUGINS, i) })) })],
+  ['GET', /^\/api\/account\/plugins$/, reply => ({ items: reply.items.map((item, i) => ({ ...item, id: pick(PLUGINS, i)[0], name: pick(PLUGINS, i)[1] })) })],
   ['GET', /^\/api\/domains\/[^/]+\/web-directives\/(?:indexes|error-pages|handlers|mime-types)$/, (_, { path }) => ({ model: DIRECTIVES[path.split('/').at(-1)]() })],
   ['GET', /^\/api\/account\/logs\/[^/]+\/(?:access|error)$/, siteLog],
   ['GET', /^\/api\/account\/web-stats$/, webStats],
