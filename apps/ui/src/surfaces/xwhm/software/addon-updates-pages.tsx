@@ -222,7 +222,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
     {
       id: 'load',
       header: translate(locale, 'xwhmSoftware.addonUpdates.unitState'),
-      cell: r => (r.load ? <Tech>{r.load}</Tech> : <span className="text-muted">—</span>),
+      cell: r => (r.load ? stateLabel(locale, r.load) : <span className="text-muted">—</span>),
       mobileRole: 'secondary',
     },
     {

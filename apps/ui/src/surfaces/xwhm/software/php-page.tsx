@@ -38,7 +38,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { PhpDomainAssignments, type PhpDomainRow } from './php-domain-assignments.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { phpVersionLabel, type PhpLifecycle, type PhpVersionChoice } from '../../../lib/php-versions.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
@@ -301,7 +301,7 @@ export function PhpPage(props: WorkspacePageProps) {
         if (preview.preview?.state !== 'ready') {
           throw new Error(
             translate(locale, 'xwhmSoftware.php.operationRefusedPreflightReason', {
-              reason: preview.preview?.reason ?? 'unavailable',
+              reason: reasonLabel(locale, preview.preview?.reason) ?? t('common.unavailable'),
             }),
           )
         }

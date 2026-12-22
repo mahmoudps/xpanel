@@ -23,7 +23,7 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
-import { reasonLabel } from '../../../lib/state-labels.ts';
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts';
 import { MailingListsSection } from './MailingListsSection.tsx';
 import { mailboxesToast, maintainMailboxes, type MaintenanceOp } from './bulk.ts';
 import {
@@ -372,7 +372,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                 <h3 className="text-[15px] font-semibold text-text">{translate(locale, 'xwhmMail.mailboxMaintenance.liveDovecotQuota')}</h3>
                 {report.quota.resources.map((res, idx) => (
                   <div key={`${res.root}-${res.type}-${idx}`} className="flex items-center justify-between gap-2">
-                    <span>{`${res.root || 'User'} (${res.type})`}</span>
+                    <span>{res.root ? `${res.root} (${stateLabel(locale, res.type)})` : stateLabel(locale, res.type)}</span>
                     <StatusBadge
                       className="shrink-0"
                       tone={res.percent !== null && res.percent >= 90 ? 'warn' : 'info'}

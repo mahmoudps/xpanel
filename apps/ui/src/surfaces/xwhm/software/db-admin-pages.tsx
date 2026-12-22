@@ -754,7 +754,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                   {(view?.plan.checks ?? []).map(check => (
                     <Card key={check.id}>
                       <CardHeader
-                        title={<Tech>{check.id}</Tech>}
+                        title={stateLabel(locale, check.id)}
                         actions={<StatusBadge tone={stateTone(check.state)} label={stateLabel(locale, check.state)} />}
                       />
                       <CardBody className="space-y-3">
@@ -766,7 +766,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                             </div>
                           ))}
                         </div>
-                        <p className="text-[13px] text-muted">{check.next}</p>
+                        <p className="text-[13px] text-muted">{stateLabel(locale, check.next)}</p>
                       </CardBody>
                     </Card>
                   ))}

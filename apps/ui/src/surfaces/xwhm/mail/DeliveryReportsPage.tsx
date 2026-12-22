@@ -37,7 +37,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 
 type DeliveryStatus = 'sent' | 'deferred' | 'bounced' | 'expired' | 'rejected' | 'queued';
@@ -280,7 +280,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <CardBody>
                   <EmptyState
                     title={translate(locale, 'xwhmMail.deliveryReports.deliveryLogTelemetryUnavailable')}
-                    description={data.reason ?? translate(locale, 'xwhmMail.deliveryReports.logObservationUnavailable')}
+                    description={reasonLabel(locale, data.reason) ?? translate(locale, 'xwhmMail.deliveryReports.logObservationUnavailable')}
                     action={<LiveReadState state="unavailable" detail={formatTimestamp(data.observedAt, locale)} />}
                   />
                 </CardBody>
@@ -419,7 +419,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                   <Card>
                     <CardHeader
                       title={<Bdi>{traceResult.address}</Bdi>}
-                      subtitle={translate(locale, 'xwhmMail.deliveryReports.routeRouteObservedObservedat', { route: traceResult.route, observedAt: formatTimestamp(traceResult.observedAt, locale) })}
+                      subtitle={translate(locale, 'xwhmMail.deliveryReports.routeRouteObservedObservedat', { route: stateLabel(locale, traceResult.route), observedAt: formatTimestamp(traceResult.observedAt, locale) })}
                       actions={
                         <StatusBadge
                           tone={traceResult.deliverable ? 'ok' : 'bad'}
@@ -436,9 +436,9 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                         {traceResult.steps.map((step, idx) => (
                           <div key={`${step.step}-${idx}`} className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                              <Bdi>{step.step}</Bdi>
+                              <span>{stateLabel(locale, step.step)}</span>
                               {step.reason ? (
-                                <span className="text-muted text-[12px]">{step.reason}</span>
+                                <span className="text-muted text-[12px]">{reasonLabel(locale, step.reason)}</span>
                               ) : null}
                             </div>
                             <StatusBadge

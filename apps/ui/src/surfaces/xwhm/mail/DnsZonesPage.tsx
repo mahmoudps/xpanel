@@ -725,7 +725,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
               <div className="flex flex-wrap items-center gap-3">
                 <StatusBadge
                   tone={dnssecData.view.signing === 'signed' ? 'ok' : dnssecData.view.signing === 'pending' ? 'warn' : 'neutral'}
-                  label={dnssecData.view.signing}
+                  label={stateLabel(locale, dnssecData.view.signing)}
                 />
                 <span className="text-[13px] text-muted">
                   {translate(locale, 'xwhmMail.dnsZones.observed')}{' '}
@@ -852,7 +852,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                   { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                   { id: 'saved', header: translate(locale, 'xwhmMail.dnsZones.savedSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
                   { id: 'live', header: translate(locale, 'xwhmMail.dnsZones.liveSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.live.serial ?? stateLabel(locale, r.live.state)}</Bdi>, mobileRole: 'secondary' },
-                  { id: 'drift', header: translate(locale, 'xwhmMail.dnsZones.drift'), cell: r => <StatusBadge tone={r.drift.length === 0 ? 'ok' : 'warn'} label={r.drift.length === 0 ? translate(locale, 'xwhmMail.dnsZones.sync') : r.drift.join(', ')} />, mobileRole: 'metric' },
+                  { id: 'drift', header: translate(locale, 'xwhmMail.dnsZones.drift'), cell: r => <StatusBadge tone={r.drift.length === 0 ? 'ok' : 'warn'} label={r.drift.length === 0 ? translate(locale, 'xwhmMail.dnsZones.sync') : r.drift.map(code => stateLabel(locale, code)).join(', ')} />, mobileRole: 'metric' },
                 ]}
               />
             )}
@@ -866,7 +866,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 columns={[
                   { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                   { id: 'soa', header: 'SOA', cell: r => <StatusBadge tone={r.soa === 'answered' ? 'ok' : 'warn'} label={stateLabel(locale, r.soa)} />, mobileRole: 'secondary' },
-                  { id: 'ns', header: translate(locale, 'xwhmMail.dnsZones.nameservers'), cell: r => <Bdi className="font-mono text-[12px]">{r.nameservers.map(n => `${n.host} (${n.result})`).join(', ')}</Bdi>, mobileRole: 'metric' },
+                  { id: 'ns', header: translate(locale, 'xwhmMail.dnsZones.nameservers'), cell: r => <Bdi className="font-mono text-[12px]">{r.nameservers.map(n => `${n.host} (${stateLabel(locale, n.result)})`).join(', ')}</Bdi>, mobileRole: 'metric' },
                 ]}
               />
             )}

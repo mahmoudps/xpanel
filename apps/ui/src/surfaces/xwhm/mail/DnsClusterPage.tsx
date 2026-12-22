@@ -339,6 +339,12 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     }
   }
 
+  const roles = [
+    { value: 'synchronize', label: translate(locale, 'xwhmMail.dnsCluster.synchronize') },
+    { value: 'write-only', label: translate(locale, 'xwhmMail.dnsCluster.writeonly') },
+    { value: 'standalone', label: translate(locale, 'xwhmMail.dnsCluster.standalone') },
+  ]
+
   const memberColumns = useMemo<DataTableColumn<ClusterMember>[]>(() => [
     {
       id: 'name',
@@ -356,7 +362,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     {
       id: 'role',
       header: translate(locale, 'xwhmMail.dnsCluster.role'),
-      cell: r => <StatusBadge tone="info" label={r.role} />,
+      cell: r => <StatusBadge tone="info" label={roles.find(role => role.value === r.role)?.label ?? r.role} />,
       sortValue: r => r.role,
     },
     {
@@ -692,11 +698,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
                   id={id}
                   value={mRole}
                   onValueChange={v => setMRole(v as typeof mRole)}
-                  options={[
-                    { value: 'synchronize', label: translate(locale, 'xwhmMail.dnsCluster.synchronize') },
-                    { value: 'write-only', label: translate(locale, 'xwhmMail.dnsCluster.writeonly') },
-                    { value: 'standalone', label: translate(locale, 'xwhmMail.dnsCluster.standalone') },
-                  ]}
+                  options={roles}
                 />
               )}
             </Field>

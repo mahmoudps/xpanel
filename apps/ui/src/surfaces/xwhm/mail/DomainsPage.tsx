@@ -26,6 +26,7 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { FolderPathField, withoutHome } from '../../xpanel/files/FolderPathField.tsx'
 import { changeDomains, domainsToast, type DomainAction } from './bulk.ts'
 import {
@@ -928,11 +929,11 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
             <dl className="grid grid-cols-2 gap-3 text-[13px] leading-[20px]">
               <div>
                 <dt className="text-muted">{translate(locale, 'xwhmMail.domains.kind')}</dt>
-                <dd className="font-medium text-text">{activeDomain.kind}</dd>
+                <dd className="font-medium text-text">{stateLabel(locale, activeDomain.kind)}</dd>
               </div>
               <div>
                 <dt className="text-muted">{translate(locale, 'xwhmMail.domains.siteType')}</dt>
-                <dd className="font-medium text-text">{activeDomain.siteType}</dd>
+                <dd className="font-medium text-text">{stateLabel(locale, activeDomain.siteType)}</dd>
               </div>
               <div>
                 <dt className="text-muted">PHP</dt>

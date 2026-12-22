@@ -40,7 +40,7 @@ import { BundlePackages, type ReviewChange } from './package-jobs.tsx'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useJobRun } from '../../../lib/jobs.ts'
 import { PluginsSection } from './plugins-section.tsx'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { PearPackages } from './PearPackages.tsx'
 import './messages.ts'
 
@@ -220,7 +220,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
     feedback: (
       <>
         {stale && <ErrorState message={t('xwhmSoftware.softwareCenter.stale')} onRetry={() => void reload()} />}
-        {view?.state === 'unavailable' && <ErrorState hostGated message={view.reason || t('common.unavailable')} />}
+        {view?.state === 'unavailable' && <ErrorState hostGated message={reasonLabel(locale, view.reason) ?? t('common.unavailable')} />}
         {run.job && <JobProgress job={run.job} />}
         <RunningJobs kindPrefix="packages." except={run.job?.id} />
       </>
@@ -368,7 +368,7 @@ function PreviewChangeDialog({
         preview?.state === 'ready'
           ? translate(locale, 'xwhmSoftware.softwareCenter.reviewPackageTransactionBeforeSubmitting')
           : translate(locale, 'xwhmSoftware.softwareCenter.transactionRefusedReason', {
-              reason: preview?.message ?? preview?.reason ?? 'unavailable',
+              reason: preview?.message ?? reasonLabel(locale, preview?.reason) ?? t('common.unavailable'),
             })
       }
       footer={
@@ -1058,7 +1058,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
           res.import?.outcome === 'imported'
             ? translate(locale, 'xwhmSoftware.softwareCenter.signedCatalogImported')
             : translate(locale, 'xwhmSoftware.softwareCenter.catalogImportRefusedReason', {
-                reason: res.import?.reason ?? 'invalid',
+                reason: reasonLabel(locale, res.import?.reason) ?? stateLabel(locale, 'invalid'),
               }),
         tone: res.import?.outcome === 'imported' ? 'ok' : 'bad',
       })

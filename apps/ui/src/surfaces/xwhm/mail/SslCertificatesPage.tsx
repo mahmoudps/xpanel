@@ -741,7 +741,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           if (!open) setDetailCert(null)
         }}
         title={detailCert?.names[0] ?? ''}
-        description={detailCert ? `${detailCert.source} · ${detailCert.username ?? translate(locale, 'xwhmMail.common.server')}` : undefined}
+        description={detailCert ? `${stateLabel(locale, detailCert.source)} · ${detailCert.username ?? translate(locale, 'xwhmMail.common.server')}` : undefined}
         footer={
           detailCert && (
             <>

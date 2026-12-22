@@ -210,7 +210,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
     {
       id: 'scope',
       header: translate(locale, 'xwhmMail.outboundSpam.scope'),
-      cell: (r) => <StatusBadge tone="warn" label={`${r.scope} (${r.window})`} />,
+      cell: (r) => <StatusBadge tone="warn" label={`${stateLabel(locale, r.scope)} (${stateLabel(locale, r.window)})`} />,
     },
     {
       id: 'count',

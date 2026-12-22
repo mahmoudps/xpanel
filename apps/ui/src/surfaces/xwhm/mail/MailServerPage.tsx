@@ -433,7 +433,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'reason',
       header: translate(locale, 'xwhmMail.mailServer.reason'),
-      cell: (r) => <StatusBadge tone="info" label={r.reason} />,
+      cell: (r) => <StatusBadge tone="info" label={stateLabel(locale, r.reason)} />,
     },
     {
       id: 'createdBy',
