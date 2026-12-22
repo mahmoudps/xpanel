@@ -997,7 +997,7 @@ fn state_facts(store: &StateStore, f: &mut Facts) -> Result<u64> {
             .is_some_and(|v| v["enabled"] == json!(true)),
     );
     f.backups_enabled = Some(store.server_settings().get_backup_schedule()?.enabled);
-    Ok(store.list_domains(None)?.len() as u64)
+    Ok(store.live().list_domains(None)?.len() as u64)
 }
 
 /// What the wizard reads: the agent's host profile, the desired state and the facts built from

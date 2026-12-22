@@ -172,7 +172,7 @@ fn present(accounts: &[AccountRecord]) -> Vec<&AccountRecord> {
 /// Whether the kernel holds the plan's limits for every account. An account with nothing running
 /// has no slice to compare, only its disk limit.
 pub async fn observe(executor: &LinuxHostExecutor, store: &FileDesiredStateStore) -> Value {
-    let snapshot = store.read_snapshot().ok();
+    let snapshot = store.live().read_snapshot().ok();
     let accounts = snapshot
         .as_ref()
         .map(|s| present(&s.accounts))
@@ -227,7 +227,7 @@ pub async fn report(
     metrics: &HostMetricsService,
     store: &FileDesiredStateStore,
 ) -> Result<Value> {
-    let snapshot = store.read_snapshot()?;
+    let snapshot = store.live().read_snapshot()?;
     let accounts = present(&snapshot.accounts);
     let quotas = disk_limits::read(executor, &accounts).await;
     let uids: Vec<u32> = accounts.iter().map(|a| a.account.uid).collect();

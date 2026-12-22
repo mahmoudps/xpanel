@@ -95,6 +95,8 @@ export interface PlanRecord {
   readonly shell: 'none' | 'jailed'
   readonly defaultMailboxQuotaMb: LimitValue
   readonly enforceBandwidth?: boolean
+  /** The accounts in the Trash that keep the plan from being deleted. */
+  readonly trashedAccounts: readonly string[]
   readonly updatedAt?: string
   readonly updatedBy?: string
 }

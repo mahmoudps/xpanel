@@ -23,7 +23,7 @@ use xpanel_state::types::{IpOwnerKind, IpRole, ServerIpEntry};
 use xpanel_state::update_policy;
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::validate::{validate_ip_pool, validate_server_ip_entry};
-use xpanel_state::{DesiredStateStore, StateStore, now_iso_utc};
+use xpanel_state::{StateStore, now_iso_utc};
 
 use crate::AppState;
 use crate::routes::{ApiError, CallerContext};
@@ -361,11 +361,15 @@ fn assert_roles_free(store: &StateStore, changes: &[(&str, &str)]) -> Result<(),
         .filter(|(r, c)| *c == "disable" && matches!(*r, "web" | "mail" | "mysql"))
         .map(|(r, _)| *r)
         .collect();
-    let accounts = store.list_accounts().map_err(xp)?.len();
-    if !blocked.is_empty() && accounts > 0 {
+    let accounts = store.list_stored_accounts(None).map_err(xp)?;
+    if !blocked.is_empty() && !accounts.is_empty() {
         let mut err = ApiError::unchanged(
             ErrorCode::PreconditionFailed,
-            "hosted accounts use these roles; move or remove them first",
+            if accounts.iter().all(|a| a.trash.is_some()) {
+                "accounts in the Trash use these roles; delete them permanently first"
+            } else {
+                "hosted accounts use these roles; move or remove them first"
+            },
         );
         err.detail.insert("reason".to_owned(), json!("role_in_use"));
         err.detail.insert("roles".to_owned(), json!(blocked));

@@ -184,7 +184,9 @@
     "noMariadbClientThreadsReported": "لم يتم رصد أي جلسات عملاء MariaDB.",
     "terminateRunningQuery": "إنهاء الاستعلام النشط؟",
     "terminateDatabaseConnection": "قطع اتصال قاعدة البيانات؟",
-    "programUsingGetsErrorUnfinished": "يتلقى البرنامج الذي يستخدمها خطأً ويُفقد عمله غير المكتمل."
+    "programUsingGetsErrorUnfinished": "يتلقى البرنامج الذي يستخدمها خطأً ويُفقد عمله غير المكتمل.",
+    "trashedAndHeldTrash": "{trashed} في السلة، و{held} لحسابات في السلة",
+    "usersHeldTrash": "غير معروضين: مستخدمو الحسابات التي في السلة ({count})."
   },
   "dbAdmin": {
     "1": "مفعل (1)",

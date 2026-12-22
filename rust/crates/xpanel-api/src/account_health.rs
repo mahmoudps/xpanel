@@ -228,7 +228,6 @@ pub fn state_report(
         ..Default::default()
     });
     let mut accounts = store.list_stored_accounts(filter.as_ref())?;
-    accounts.retain(|a| a.trash.is_none());
     accounts.sort_by(|a, b| a.username.cmp(&b.username));
     if let Some(names) = usernames {
         accounts.retain(|a| names.contains(&a.username));

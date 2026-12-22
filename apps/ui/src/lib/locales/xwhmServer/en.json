@@ -1024,7 +1024,8 @@
     "ipAddressDeleted": "IP address deleted",
     "removeIpv6Range": "Remove IPv6 range",
     "newAddressesNoLongerTaken": "New addresses are no longer taken from this range. Addresses already assigned stay in the pool. You can add the range again.",
-    "ipv6RangeRemoved": "IPv6 range removed"
+    "ipv6RangeRemoved": "IPv6 range removed",
+    "trashedAccounts": "in the Trash: {count}"
   },
   "backupDestinations": {
     "localDisk": "Local disk",

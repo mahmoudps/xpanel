@@ -184,7 +184,9 @@
     "noMariadbClientThreadsReported": "No MariaDB client threads were reported.",
     "terminateRunningQuery": "Terminate running query?",
     "terminateDatabaseConnection": "Terminate database connection?",
-    "programUsingGetsErrorUnfinished": "The program using it gets an error and its unfinished work is lost."
+    "programUsingGetsErrorUnfinished": "The program using it gets an error and its unfinished work is lost.",
+    "trashedAndHeldTrash": "{trashed} in trash, {held} of accounts in the Trash",
+    "usersHeldTrash": "Not listed: users of accounts in the Trash ({count})."
   },
   "dbAdmin": {
     "1": "On (1)",

@@ -107,6 +107,7 @@ fn shown(op: &HostCall, all: &Providers) -> Result<Value> {
     let mut domains: Vec<String> = op
         .state
         .store
+        .live()
         .list_domains(None)?
         .into_iter()
         .map(|d| d.name)

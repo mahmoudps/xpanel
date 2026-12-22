@@ -178,7 +178,7 @@ fn report(
 
 /// `GET /host/databases/quota`.
 pub async fn view(st: &AgentAppState) -> Result<Value> {
-    let snapshot = st.store.read_snapshot()?;
+    let snapshot = st.store.live().read_snapshot()?;
     let root = st.store.root_dir();
     let names: Vec<&str> = live_databases(&snapshot)
         .into_iter()

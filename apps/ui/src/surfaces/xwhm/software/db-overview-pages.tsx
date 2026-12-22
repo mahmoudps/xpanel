@@ -72,6 +72,8 @@ interface OverviewPayload {
       readonly accounts: number
       readonly databases: number
       readonly trashedDatabases: number
+      /** Databases of the accounts in the Trash, which the rows leave out. */
+      readonly trashedAccountDatabases: number
       readonly users: number
       readonly grants: number
     }
@@ -174,7 +176,12 @@ export function DatabasesPage(props: WorkspacePageProps) {
         label: translate(locale, 'xwhmSoftware.dbOverview.savedDatabases'),
         value: totals ? formatNumber(totals.databases, locale) : '—',
         helper: totals
-          ? translate(locale, 'xwhmSoftware.dbOverview.trashedTrash', { trashed: formatNumber(totals.trashedDatabases, locale) })
+          ? totals.trashedAccountDatabases > 0
+            ? translate(locale, 'xwhmSoftware.dbOverview.trashedAndHeldTrash', {
+                trashed: formatNumber(totals.trashedDatabases, locale),
+                held: formatNumber(totals.trashedAccountDatabases, locale),
+              })
+            : translate(locale, 'xwhmSoftware.dbOverview.trashedTrash', { trashed: formatNumber(totals.trashedDatabases, locale) })
           : undefined,
       },
       {
@@ -723,6 +730,8 @@ interface DbUserRow {
 interface DbUsersPayload {
   readonly observed: { readonly state: 'read' | 'partial' | 'unavailable'; readonly observedAt: string | null }
   readonly users: readonly DbUserRow[]
+  /** Users of the accounts in the Trash, which the rows leave out. */
+  readonly trashedAccountUsers: number
 }
 
 interface AccessHostsPayload {
@@ -904,34 +913,41 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
               value: 'users',
               label: translate(locale, 'xwhmSoftware.dbOverview.databaseUsers'),
               content: (
-                <DataTable
-                  rows={filteredUsers}
-                  columns={columns}
-                  getRowId={r => `${r.user}@${r.host}`}
-                  getRowLabel={r => `${r.user}@${r.host}`}
-                  searchMatcher={(r, q) =>
-                    r.user.toLowerCase().includes(q) ||
-                    r.host.toLowerCase().includes(q) ||
-                    (r.account?.toLowerCase().includes(q) ?? false)
-                  }
-                  toolbarExtra={
-                    <Select
-                      ariaLabel={translate(locale, 'xwhmSoftware.dbOverview.filterDrift')}
-                      value={driftFilter}
-                      onValueChange={setDriftFilter}
-                      className="w-44"
-                      options={[
-                        { value: '', label: translate(locale, 'xwhmSoftware.dbOverview.allStates') },
-                        { value: 'in-sync', label: translate(locale, 'xwhmSoftware.common.sync') },
-                        { value: 'grants-differ', label: translate(locale, 'xwhmSoftware.common.grantsDiffer') },
-                        { value: 'saved-only', label: translate(locale, 'xwhmSoftware.common.savedOnly') },
-                        { value: 'server-only', label: translate(locale, 'xwhmSoftware.common.serverOnly') },
-                        { value: 'system', label: translate(locale, 'xwhmSoftware.common.system') },
-                        { value: 'unverified', label: translate(locale, 'xwhmSoftware.common.unverified') },
-                      ]}
-                    />
-                  }
-                />
+                <div className="grid gap-4">
+                  {data && data.trashedAccountUsers > 0 && (
+                    <p className="text-[13px] leading-[20px] text-muted">
+                      {translate(locale, 'xwhmSoftware.dbOverview.usersHeldTrash', { count: formatNumber(data.trashedAccountUsers, locale) })}
+                    </p>
+                  )}
+                  <DataTable
+                    rows={filteredUsers}
+                    columns={columns}
+                    getRowId={r => `${r.user}@${r.host}`}
+                    getRowLabel={r => `${r.user}@${r.host}`}
+                    searchMatcher={(r, q) =>
+                      r.user.toLowerCase().includes(q) ||
+                      r.host.toLowerCase().includes(q) ||
+                      (r.account?.toLowerCase().includes(q) ?? false)
+                    }
+                    toolbarExtra={
+                      <Select
+                        ariaLabel={translate(locale, 'xwhmSoftware.dbOverview.filterDrift')}
+                        value={driftFilter}
+                        onValueChange={setDriftFilter}
+                        className="w-44"
+                        options={[
+                          { value: '', label: translate(locale, 'xwhmSoftware.dbOverview.allStates') },
+                          { value: 'in-sync', label: translate(locale, 'xwhmSoftware.common.sync') },
+                          { value: 'grants-differ', label: translate(locale, 'xwhmSoftware.common.grantsDiffer') },
+                          { value: 'saved-only', label: translate(locale, 'xwhmSoftware.common.savedOnly') },
+                          { value: 'server-only', label: translate(locale, 'xwhmSoftware.common.serverOnly') },
+                          { value: 'system', label: translate(locale, 'xwhmSoftware.common.system') },
+                          { value: 'unverified', label: translate(locale, 'xwhmSoftware.common.unverified') },
+                        ]}
+                      />
+                    }
+                  />
+                </div>
               ),
             },
             {

@@ -964,7 +964,7 @@ pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
         .await
         .ok();
     let drift = st.reconciler.check_drift().await.ok();
-    let certificates = st.store.read_snapshot().map(|s| s.certificates).ok();
+    let certificates = st.store.live().read_snapshot().map(|s| s.certificates).ok();
     let bandwidth = st.bandwidth.report().await.ok();
     let reboot = crate::system_updates::reboot_required(&st.executor, st.os.family).await;
     let [memory, swap] = memory_checks(meminfo.as_deref());

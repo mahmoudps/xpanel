@@ -393,6 +393,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
                 .delete(host_account_rearrange_handler),
         )
         .route(
+            "/host/accounts/cleanup",
+            post(host_accounts_cleanup_handler),
+        )
+        .route(
             "/host/accounts/{username}/cleanup",
             post(host_account_cleanup_handler),
         )
@@ -1398,9 +1402,9 @@ fn resolve_account_by_username(
     }
     state
         .store
+        .live()
         .get_account_by_username(username)
         .map_err(|e| RouteError::from_err(e, uri))?
-        .filter(|a| a.extra.trash.is_none())
         .ok_or_else(|| {
             RouteError::from_err(
                 xpanel_err(
@@ -2134,16 +2138,18 @@ async fn host_services_sub_get_handler(
                 .as_ref()
                 .and_then(|s| s.ftp.clone())
                 .and_then(|v| serde_json::from_value(v).ok());
-            let ftp_accounts = state
-                .store
-                .list_account_records()
-                .ok()
-                .and_then(|accounts| {
-                    accounts.iter().try_fold(0usize, |n, acc| {
-                        let users = state.store.list_service_users(&acc.account.id).ok()?;
-                        Some(n + users.iter().filter(|u| u.services.ftp).count())
-                    })
-                });
+            let ftp_accounts =
+                state
+                    .store
+                    .live()
+                    .list_account_records()
+                    .ok()
+                    .and_then(|accounts| {
+                        accounts.iter().try_fold(0usize, |n, acc| {
+                            let users = state.store.list_service_users(&acc.account.id).ok()?;
+                            Some(n + users.iter().filter(|u| u.services.ftp).count())
+                        })
+                    });
             crate::service_detail::ftp(
                 run,
                 service_row_by_id(run, "pure-ftpd").await,
@@ -2782,6 +2788,7 @@ async fn host_account_usage_handler(
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let accounts = state
             .store
+            .live()
             .list_account_records()
             .map_err(|e| RouteError::from_err(e, &uri))?;
         let mut rows = Vec::with_capacity(accounts.len());
@@ -2982,6 +2989,7 @@ async fn host_workspace_account_folders_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let accounts = state
         .store
+        .live()
         .list_account_records()
         .map_err(|e| RouteError::from_err(e, &uri))?;
     let mut folders = Vec::with_capacity(accounts.len());
@@ -5973,11 +5981,10 @@ fn repair_targets(
         .map(|name| {
             let acc = state
                 .store
+                .live()
                 .get_account_by_username(name)
                 .map_err(|e| RouteError::from_err(e, uri))?
-                .filter(|a| {
-                    a.extra.trash.is_none() && a.account.status != AccountStatus::Terminating
-                })
+                .filter(|a| a.account.status != AccountStatus::Terminating)
                 .ok_or_else(|| {
                     RouteError::from_err(xpanel_err(ErrorCode::NotFound, "account not found"), uri)
                 })?;
@@ -6065,45 +6072,6 @@ async fn host_account_rearrange_handler(
         .map_err(|e| RouteError::from_err(e, &uri))
 }
 
-/// What a removed account leaves in MariaDB, as `DROP` statements and user names. Its own
-/// records are gone by then, so the names are the caller's list of them (`databases`,
-/// `dbUsers`), less any name another account's state holds.
-fn account_leftovers<'a>(
-    listed: &'a serde_json::Value,
-    held_databases: &BTreeSet<String>,
-    held_users: &BTreeSet<String>,
-) -> (Vec<String>, Vec<&'a str>) {
-    let names = |key: &str| {
-        listed
-            .get(key)
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-    };
-    let statements = names("databases")
-        .filter(|name| !held_databases.contains(*name))
-        .filter_map(|name| xpanel_os::db::drop_database(name).ok())
-        .flatten()
-        .collect();
-    let users = names("dbUsers")
-        .filter(|name| !held_users.contains(*name) && xpanel_os::db::assert_db_user(name).is_ok())
-        .collect();
-    (statements, users)
-}
-
-fn validate_cleanup_id(id: u32, kind: &str) -> xpanel_core::Result<()> {
-    if id < MIN_MANAGED_ACCOUNT_UID || id == 65_534 {
-        return Err(xpanel_err(
-            ErrorCode::Forbidden,
-            format!(
-                "refusing host cleanup for non-account Linux {kind} {id} (< {MIN_MANAGED_ACCOUNT_UID})"
-            ),
-        ));
-    }
-    Ok(())
-}
-
 async fn host_account_cleanup_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -6121,241 +6089,49 @@ async fn host_account_cleanup_handler(
     } else {
         let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     }
-    xpanel_core::validation::validate_username(&username)
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    if state
-        .store
-        .get_account_by_username(&username)
-        .map_err(|e| RouteError::from_err(e, &uri))?
-        .is_some()
-    {
-        return Err(RouteError::from_err(
-            xpanel_err(
-                ErrorCode::Conflict,
-                "refusing host cleanup while account remains in desired state",
-            ),
-            &uri,
-        ));
-    }
-
-    let parsed = parse_json_value(&body, &uri)?;
-    let requested_uid = parsed
-        .get("uid")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0) as u32;
-    if requested_uid != 0 {
-        validate_cleanup_id(requested_uid, "uid").map_err(|e| RouteError::from_err(e, &uri))?;
-    }
-    let resolved_user = nix::unistd::User::from_name(&username).map_err(|e| {
-        RouteError::from_err(
-            xpanel_err(ErrorCode::PreconditionFailed, e.to_string()),
-            &uri,
-        )
-    })?;
-    let resolved_uid = if let Some(ref user) = resolved_user {
-        let raw_uid = user.uid.as_raw();
-        validate_cleanup_id(raw_uid, "uid").map_err(|e| RouteError::from_err(e, &uri))?;
-        Some(raw_uid)
-    } else {
-        None
-    };
-    let resolved_group = nix::unistd::Group::from_name(&username).map_err(|e| {
-        RouteError::from_err(
-            xpanel_err(ErrorCode::PreconditionFailed, e.to_string()),
-            &uri,
-        )
-    })?;
-    let resolved_gid = if let Some(ref grp) = resolved_group {
-        let raw_gid = grp.gid.as_raw();
-        validate_cleanup_id(raw_gid, "gid").map_err(|e| RouteError::from_err(e, &uri))?;
-        Some(raw_gid)
-    } else {
-        None
-    };
-    let effective_uid = resolved_uid.unwrap_or(requested_uid);
-
-    let home = parsed
-        .get("home")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if !home.is_empty() && !crate::ports::is_account_home(&home, &username) {
-        return Err(RouteError::from_err(
-            xpanel_err(ErrorCode::Validation, "invalid account home"),
-            &uri,
-        ));
-    }
-
-    // 1. Stop any account-owned systemd units & slices
-    let mut stop_units: Vec<String> = Vec::new();
-    if effective_uid >= MIN_MANAGED_ACCOUNT_UID {
-        stop_units.push(format!("xpanel-{effective_uid}.slice"));
-        stop_units.push(format!("user-{effective_uid}.slice"));
-    }
-    if let Ok(rd) = std::fs::read_dir("/etc/systemd/system") {
-        let prefixes = [
-            format!("xpanel-php-fpm-{username}-"),
-            format!("xpanel-cron-{username}-"),
-            format!("xpanel-caldav-{username}."),
-            format!("xpanel-webdisk-{username}-"),
-            format!("xpanel-webdiskd-{username}-"),
-        ];
-        for entry in rd.flatten() {
-            if let Some(name) = entry.file_name().to_str()
-                && prefixes.iter().any(|p| name.starts_with(p))
-            {
-                stop_units.push(name.to_string());
-            }
-        }
-    }
-    for u in &stop_units {
-        let _ = state
-            .executor
-            .run_command(&[
-                "/usr/bin/systemctl".to_string(),
-                "stop".to_string(),
-                "--".to_string(),
-                u.clone(),
-            ])
-            .await;
-        let _ = state
-            .executor
-            .run_command(&[
-                "/usr/bin/systemctl".to_string(),
-                "disable".to_string(),
-                "--".to_string(),
-                u.clone(),
-            ])
-            .await;
-    }
-
-    // 2. Drop account MariaDB databases & users.
-    // Every step below is idempotent, so a failed cleanup is reported and can be run again.
-    let mut failures: Vec<String> = Vec::new();
-    let (sql_stmts, db_users) = match state.store.read_snapshot() {
-        Ok(snap) => account_leftovers(
-            &parsed,
-            &snap.databases.into_iter().map(|d| d.name).collect(),
-            &snap.database_users.into_iter().map(|u| u.name).collect(),
-        ),
-        Err(e) => {
-            failures.push(format!("databases: {}", e.message));
-            Default::default()
-        }
-    };
-    if !sql_stmts.is_empty()
-        && let Err(e) = state.executor.run_mariadb(&sql_stmts.join("\n")).await
-    {
-        failures.push(format!("databases: {}", e.message));
-    }
-    if let Err(e) = state.executor.drop_mariadb_users(&db_users).await {
-        failures.push(format!("database users: {}", e.message));
-    }
-    if let Err(e) = crate::postgres::drop_account(&state.executor, &username).await {
-        failures.push(format!("postgresql: {}", e.message));
-    }
-
-    // 3. Clear disk quota, remove Linux user & group, and remove home directory
-    // the quota sits on the filesystem holding the home, which need not be /
-    let mut quota_fs = None;
-    if resolved_uid.is_some() && std::path::Path::new("/usr/sbin/setquota").exists() {
-        let base = if home.is_empty() {
-            "/home"
-        } else {
-            home.as_str()
-        };
-        match resolve_home_quota_filesystem(&state.executor, base).await {
-            Ok(fs) => quota_fs = Some(fs),
-            Err(e) => failures.push(format!("disk quota: {}", e.message)),
-        }
-    }
-    let mut run_step =
-        async |label: &str, argv: Vec<String>| match state.executor.run_command(&argv).await {
-            Ok(res) if res.ok => {}
-            Ok(res) => failures.push(format!("{label}: {}", res.stderr.trim())),
-            Err(e) => failures.push(format!("{label}: {}", e.message)),
-        };
-    if let Some(fs) = quota_fs {
-        run_step(
-            "disk quota",
-            [
-                "/usr/sbin/setquota",
-                "-u",
-                &username,
-                "0",
-                "0",
-                "0",
-                "0",
-                &fs,
-            ]
-            .map(str::to_string)
-            .to_vec(),
-        )
-        .await;
-    }
-    if resolved_uid.is_some() {
-        run_step(
-            "linux user",
-            vec!["/usr/sbin/userdel".to_string(), username.clone()],
-        )
-        .await;
-    }
-    // userdel usually removes the private group too; only a group left behind is deleted.
-    let group_left = std::fs::read_to_string("/etc/group").is_ok_and(|g| {
-        g.lines()
-            .any(|l| l.split(':').next() == Some(username.as_str()))
-    });
-    if resolved_gid.is_some() && group_left {
-        run_step(
-            "linux group",
-            vec!["/usr/sbin/groupdel".to_string(), username.clone()],
-        )
-        .await;
-    }
-    if !home.is_empty()
-        && crate::ports::is_account_home(&home, &username)
-        && let Err(e) = state.executor.remove_path(&home).await
-    {
-        failures.push(format!("home directory: {}", e.message));
-    }
-    // A later account that reuses the name or uid must not inherit this one's logs.
-    for (label, dir) in account_log_dirs(&username) {
-        if let Err(e) = state.executor.remove_path(&dir).await {
-            failures.push(format!("{label}: {}", e.message));
-        }
-    }
-
-    if !failures.is_empty() {
-        return Err(RouteError::from_err(
-            xpanel_err(
-                ErrorCode::ServiceUnavailable,
-                format!(
-                    "account {username} was only partly removed from the server: {}",
-                    failures.join("; ")
-                ),
-            ),
-            &uri,
-        ));
-    }
+    let fail = |e| RouteError::from_err(e, &uri);
+    let listed = parse_json_value(&body, &uri)?;
+    let account =
+        crate::account_cleanup::removed_account(&state, &username, &listed).map_err(fail)?;
+    crate::account_cleanup::run(&state, vec![account])
+        .await
+        .map_err(fail)?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({ "cleaned": true, "username": username }),
     ))
 }
 
-/// The log folders the host keeps per account name, outside its home: the account's log folder
-/// (site and PHP-FPM logs, held archives) and its archive staging.
-fn account_log_dirs(username: &str) -> [(&'static str, String); 2] {
-    [
-        ("logs", xpanel_os::account_logs::account_dir(username)),
-        (
-            "staged site log archives",
-            format!(
-                "{}/{username}",
-                crate::log_rotation::LOG_ARCHIVE_STAGING_DIR
-            ),
-        ),
-    ]
+/// Accounts deleted from the Trash: what they left on the host is removed as one job.
+async fn host_accounts_cleanup_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    use crate::account_cleanup::{JOB_KIND, JOB_STEPS, removed_accounts, run};
+    let permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let accounts = removed_accounts(&state, &parse_json_value(&body, &uri)?)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let names: Vec<&str> = accounts.iter().map(|a| a.username.as_str()).collect();
+    let spec = crate::job_progress::JobSpec {
+        kind: JOB_KIND,
+        account_id: None,
+        actor: caller.actor.clone(),
+        summary: format!("Permanently delete {}", names.join(", ")),
+        steps: JOB_STEPS,
+        cancellable: false,
+    };
+    let bg = state.clone();
+    start_job(&state, permit, spec, &uri, async move {
+        run(&bg, accounts).await
+    })
+    .await
 }
 
 async fn host_default_site_requests_handler(
@@ -6809,10 +6585,11 @@ async fn host_mail_maintenance_repair_handler(
     };
     let saved: Vec<AccountRecord> = state
         .store
+        .live()
         .list_account_records()
         .map_err(|e| RouteError::from_err(e, &uri))?
         .into_iter()
-        .filter(|a| a.extra.trash.is_none() && a.account.status != AccountStatus::Terminating)
+        .filter(|a| a.account.status != AccountStatus::Terminating)
         .filter(|a| {
             std::fs::symlink_metadata(format!("{}/mail", a.account.home)).is_ok_and(|m| m.is_dir())
         })
@@ -7801,7 +7578,14 @@ async fn host_dns_tools_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let page = query.get("page").map(String::as_str);
     let fail = |e| RouteError::from_err(e, &uri);
-    let zones = dns_host::saved_zones(&state.store.list_dns_zones(None).map_err(fail)?);
+    // The host still publishes the zones of an account in the Trash, so only the comparison with
+    // what it publishes reads them.
+    let zones = if tool == "compare" {
+        state.store.list_dns_zones(None)
+    } else {
+        state.store.live().list_dns_zones(None)
+    };
+    let zones = dns_host::saved_zones(&zones.map_err(fail)?);
     let run = state.executor.as_ref();
     let out = match tool.as_str() {
         "compare" => dns_host::compare_zones(run, &zones, page, crate::compiler::ZONE_DIR).await,
@@ -9952,9 +9736,10 @@ async fn host_site_software_instances_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let st = state.clone();
     let out = run_blocking(&uri, move || {
+        let store = st.store.live();
         Ok(crate::site_applications::all_instances(
-            &st.store.list_account_records()?,
-            &st.store.list_domains(None)?,
+            &store.list_account_records()?,
+            &store.list_domains(None)?,
         ))
     })
     .await?;
@@ -12189,31 +11974,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_removed_account_leaves_the_names_its_state_held_whatever_their_prefix() {
-        let listed = serde_json::json!({
-            "databases": ["psrc1_shop", "alice_wp", "wordpress", "mysql", "bad-name"],
-            "dbUsers": ["psrc1_shopuser", "alice_wp", "shared", "root"],
-        });
-        // Another account's state holds `wordpress` and `shared`: they stay.
-        let held_databases = ["wordpress".to_owned()].into();
-        let held_users = ["shared".to_owned()].into();
-        let (statements, users) = super::account_leftovers(&listed, &held_databases, &held_users);
-        let dropped: Vec<&str> = statements
-            .iter()
-            .filter(|s| s.starts_with("DROP DATABASE"))
-            .map(String::as_str)
-            .collect();
-        assert_eq!(
-            dropped,
-            [
-                "DROP DATABASE IF EXISTS `psrc1_shop`;",
-                "DROP DATABASE IF EXISTS `alice_wp`;"
-            ]
-        );
-        assert_eq!(users, ["psrc1_shopuser", "alice_wp"]);
-    }
-
-    #[test]
     fn bandwidth_collection_routes_take_writer_admission_and_the_fence() {
         use axum::http::Method;
         // The ledger write on /metrics/collect is refused while fenced, for a GET as well.
@@ -12248,8 +12008,8 @@ pub(crate) mod tests {
         AccountUsageQuery, AgentAppState, MAX_AGENT_INFLIGHT_REQUESTS, database_dump_handler,
         host_account_cleanup_handler, host_account_usage_handler, host_watchdog_put_handler,
         host_workspace_account_folders_handler, require_account_or_mailbox_scope,
-        validate_cleanup_id,
     };
+    use crate::account_cleanup::validate_cleanup_id;
     use crate::backups::BackupRunController;
     use crate::bandwidth::BandwidthMeterService;
     use crate::db_adapter::SqliteAgentDb;
@@ -12481,6 +12241,149 @@ pub(crate) mod tests {
             panic!("cross-account database dump must fail closed");
         };
         assert_eq!(dump_err.err.code, ErrorCode::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn the_host_views_leave_out_an_account_in_the_trash_and_the_host_keeps_it() {
+        use tower::ServiceExt;
+        // Every view that lists accounts or what they own. One line each.
+        const VIEWS: &[&str] = &[
+            "/host/server-limits",
+            "/host/account-usage",
+            "/host/workspace/account-folders",
+            "/host/logs/retention",
+            "/host/security-tools/isolation",
+            "/host/security-tools/antivirus",
+            "/host/security-tools/process-killer",
+            "/host/software/deployments",
+            "/host/software/one-click",
+            "/host/databases/overview",
+            "/host/databases/users",
+        ];
+        const ALICE: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = crate::test_dir::TestDir::new("xpanel-trash-views-test");
+        let (state, raw_db) = test_state(&dir);
+        raw_db
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO principals (
+                        id, kind, username, password_hash, force_password_change,
+                        password_changed_at, account_id, disabled, created_at, updated_at
+                    ) VALUES (
+                        '66666666-6666-4666-8666-666666666666', 'root', 'root',
+                        '$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g',
+                        0, '2026-01-01T00:00:00.000Z', NULL, 0,
+                        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+                    );",
+                )
+                .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, format!("{e}")))
+            })
+            .unwrap();
+        for (id, name) in [
+            (ALICE, "alice"),
+            ("44444444-4444-4444-8444-444444444444", "bob"),
+        ] {
+            let site = serde_json::json!({
+                "id": format!("d-{name}"), "accountId": id, "name": format!("{name}.example.test"),
+                "kind": "primary", "docRoot": format!("/home/{name}/public_html"), "siteType": "php",
+            });
+            let user = serde_json::json!({
+                "id": format!("u-{name}"), "accountId": id, "name": format!("{name}_app"),
+                "engine": "mariadb", "authString": "*A", "grants": [],
+            });
+            for (rel, record) in [
+                (
+                    xpanel_state::paths::account_domain(name, &format!("{name}.example.test")),
+                    site,
+                ),
+                (
+                    format!(
+                        "{}/{name}_app.json",
+                        xpanel_state::paths::account_database_users_dir(
+                            name,
+                            xpanel_state::paths::DatabaseEngine::Mariadb
+                        )
+                    ),
+                    user,
+                ),
+            ] {
+                let path = dir.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, record.to_string()).unwrap();
+            }
+        }
+        let uid = unsafe { libc::geteuid() };
+        let peer = VerifiedRequestPeer {
+            peer: KernelPeerCredentials {
+                pid: 1,
+                uid,
+                gid: unsafe { libc::getegid() },
+            },
+            allowed_uids: BTreeSet::from([uid]),
+        };
+        let app = super::build_router(state.clone()).layer(Extension(peer));
+        let get = |path: &'static str| {
+            let request = axum::http::Request::builder()
+                .uri(path)
+                .header("x-xpanel-agent-token", "test-svc-token")
+                .header(
+                    "x-xpanel-principal-id",
+                    "66666666-6666-4666-8666-666666666666",
+                )
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let app = app.clone();
+            async move {
+                let reply = app.oneshot(request).await.unwrap();
+                let status = reply.status();
+                let body = axum::body::to_bytes(reply.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                let body = String::from_utf8(body.to_vec()).unwrap();
+                assert_eq!(status, StatusCode::OK, "{path}: {body}");
+                body
+            }
+        };
+        for path in VIEWS {
+            assert!(
+                get(path).await.contains("alice"),
+                "{path} lists a live account"
+            );
+        }
+        let account = dir.join(xpanel_state::paths::account_file("alice"));
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&account).unwrap()).unwrap();
+        record["status"] = "suspended".into();
+        record["trash"] =
+            serde_json::json!({ "movedAt": "2026-01-02T00:00:00.000Z", "wasSuspended": false });
+        std::fs::write(&account, record.to_string()).unwrap();
+        for path in VIEWS {
+            let body = get(path).await;
+            assert!(
+                !body.contains("alice"),
+                "{path} lists an account in the Trash: {body}"
+            );
+            assert!(
+                body.contains("bob"),
+                "{path} still lists the live account: {body}"
+            );
+        }
+        // The totals say what the rows leave out, and the state the host renders still has it.
+        let overview: serde_json::Value =
+            serde_json::from_str(&get("/host/databases/overview").await).unwrap();
+        assert_eq!(overview["saved"]["totals"]["trashedAccountDatabases"], 1);
+        let users: serde_json::Value =
+            serde_json::from_str(&get("/host/databases/users").await).unwrap();
+        assert_eq!(users["trashedAccountUsers"], 1);
+        let whole = state.store.read_snapshot().unwrap();
+        assert!(whole.accounts.iter().any(|a| a.account.id == ALICE));
+        assert!(whole.domains.iter().any(|d| d.account_id == ALICE));
+        let live = whole.live();
+        assert_eq!(live, {
+            let mut read = state.store.live().read_snapshot().unwrap();
+            read.checksum.clone_from(&live.checksum);
+            read
+        });
     }
 
     #[tokio::test]
@@ -13072,6 +12975,25 @@ pub(crate) mod tests {
         .unwrap_err();
         assert_eq!(non_root_err.err.code, ErrorCode::Forbidden);
 
+        // The deletion of several accounts refuses the whole list before it touches one of them.
+        let removed = |names: &[&str]| {
+            let accounts: Vec<_> = names
+                .iter()
+                .map(|n| serde_json::json!({ "username": n, "uid": 20050, "home": format!("/home/{n}") }))
+                .collect();
+            crate::account_cleanup::removed_accounts(
+                &state,
+                &serde_json::json!({ "accounts": accounts }),
+            )
+            .map_err(|e| e.code)
+        };
+        assert_eq!(removed(&[]).unwrap_err(), ErrorCode::Validation);
+        assert_eq!(
+            removed(&["charlie", "alice"]).unwrap_err(),
+            ErrorCode::Conflict
+        );
+        assert_eq!(removed(&["charlie", "delta"]).unwrap().len(), 2);
+
         // Account still present in desired state (alice) is refused with Conflict
         let conflict_err = host_account_cleanup_handler(
             State(state.clone()),
@@ -13086,21 +13008,6 @@ pub(crate) mod tests {
         assert_eq!(conflict_err.err.code, ErrorCode::Conflict);
         // A cleanup that passes the guards runs systemctl, psql, userdel and rm on the real host, so
         // it is proven by the native account deletion journey, not here.
-    }
-
-    #[test]
-    fn account_cleanup_removes_the_logs_kept_under_the_account_name() {
-        let dirs: Vec<String> = super::account_log_dirs("charlie")
-            .into_iter()
-            .map(|(_, d)| d)
-            .collect();
-        assert_eq!(
-            dirs,
-            [
-                "/var/log/xpanel/accounts/charlie",
-                "/var/lib/xpanel-log-archive/charlie",
-            ]
-        );
     }
 
     #[tokio::test]
