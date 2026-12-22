@@ -1311,6 +1311,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ack.path, "/api/account/alerting/alerts/al_1/acknowledge");
+        let update = parse_call(
+            CliApiCommand::Xuapi,
+            &["alert-channel", "update", "ch_1", "name=Ops"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (update.method, update.path.as_str()),
+            (CliApiMethod::Put, "/api/account/alerting/channels/ch_1")
+        );
+        let policy = parse_call(CliApiCommand::Xwhmapi, &["alert-policy", "save"], None).unwrap();
+        assert_eq!(
+            (policy.method, policy.path.as_str()),
+            (CliApiMethod::Put, "/api/alerting/policy")
+        );
+        let rules = parse_call(CliApiCommand::Xwhmapi, &["alert-rule", "save"], None).unwrap();
+        assert_eq!(rules.path, "/api/alerting/rules");
+        assert!(parse_call(CliApiCommand::Xuapi, &["alert-rule", "save"], None).is_err());
     }
 
     #[test]

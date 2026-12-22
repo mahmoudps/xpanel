@@ -828,7 +828,9 @@
                           },
                           "channelType": {
                             "examples": [
+                              "discord",
                               "email",
+                              "slack",
                               "sms",
                               "telegram",
                               "webhook"
@@ -855,6 +857,12 @@
                           },
                           "noticeId": {
                             "type": "string"
+                          },
+                          "providerMessage": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "result": {
                             "examples": [

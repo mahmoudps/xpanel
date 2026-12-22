@@ -1833,8 +1833,18 @@ async fn host_alerting_handler(
     } else {
         parse_json_value(&body, &uri)?
     };
+    // A test or an evaluation waits for providers: up to `SENDS_PER_PASS` sends, a few at a time.
+    let sends = matches!(
+        (&method, rest.split('/').collect::<Vec<_>>().as_slice()),
+        (&Method::POST, ["evaluate"]) | (&Method::POST, ["channels", _, "test"])
+    );
+    let wait = if sends {
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS)
+    } else {
+        state.route_timeout_ms
+    };
     let instance = uri.path().to_string();
-    with_route_timeout(state.route_timeout_ms, instance, async move {
+    with_route_timeout(wait, instance, async move {
         let st = state.as_ref();
         let parts: Vec<&str> = rest.split('/').collect();
         let out = match (&method, parts.as_slice()) {

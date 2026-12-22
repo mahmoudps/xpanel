@@ -38,7 +38,7 @@ const fn c(
     }
 }
 
-use CliApiMethod::{Delete, Get, Post};
+use CliApiMethod::{Delete, Get, Post, Put};
 
 pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     c(
@@ -285,6 +285,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "List the alert rules, their thresholds and severities",
     ),
     c(
+        "alert-rule",
+        "save",
+        Put,
+        "/api/alerting/rules",
+        None,
+        &[],
+        "Save which rules run, their thresholds and severities; give rules:=<json>",
+    ),
+    c(
         "alert-channel",
         "list",
         Get,
@@ -304,6 +313,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     ),
     c(
         "alert-channel",
+        "update",
+        Put,
+        "/api/alerting/channels/{id}",
+        Some("id"),
+        &[],
+        "Change a channel; give every field as on create, and secret=@- only to replace it",
+    ),
+    c(
+        "alert-channel",
         "delete",
         Delete,
         "/api/alerting/channels/{id}",
@@ -319,6 +337,24 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         Some("id"),
         &[],
         "Send a test message on a channel and show each result",
+    ),
+    c(
+        "alert-policy",
+        "show",
+        Get,
+        "/api/alerting/policy",
+        None,
+        &[],
+        "Show the quiet hours, the escalation delay and the muted rules",
+    ),
+    c(
+        "alert-policy",
+        "save",
+        Put,
+        "/api/alerting/policy",
+        None,
+        &[],
+        "Save quiet:=<json or null>, escalateAfterMinutes:=<minutes or null> and muted:=<json>",
     ),
     c(
         "alert-delivery",
@@ -389,6 +425,15 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
     ),
     c(
         "alert-channel",
+        "update",
+        Put,
+        "/api/account/alerting/channels/{id}",
+        Some("id"),
+        &[],
+        "Change a channel; give every field as on create, and secret=@- only to replace it",
+    ),
+    c(
+        "alert-channel",
         "delete",
         Delete,
         "/api/account/alerting/channels/{id}",
@@ -404,6 +449,24 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         Some("id"),
         &[],
         "Send a test message on a channel and show each result",
+    ),
+    c(
+        "alert-policy",
+        "show",
+        Get,
+        "/api/account/alerting/policy",
+        None,
+        &[],
+        "Show the quiet hours, the escalation delay and the muted rules",
+    ),
+    c(
+        "alert-policy",
+        "save",
+        Put,
+        "/api/account/alerting/policy",
+        None,
+        &[],
+        "Save quiet:=<json or null>, escalateAfterMinutes:=<minutes or null> and muted:=<json>",
     ),
     c(
         "alert-delivery",

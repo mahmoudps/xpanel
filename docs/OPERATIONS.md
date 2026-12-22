@@ -384,13 +384,15 @@ jobs and upgrades, account disk and bandwidth). The design is in [the alerting n
   switch on the SSH page. Turning off a security rule asks for confirmation; nothing else does.
 - **Channels.** Each owner keeps up to 10 in `<scope>/alerting/channels.json`: email (through the panel's own mail
   server), Telegram (bot token and chat id), SMS (Twilio account SID, sender and auth token, or an HTTPS gateway that
-  takes `{ "to", "text" }` with a bearer token) and webhooks. A channel without its token is saved and shows **Not
-  configured**; nothing is sent to it and the log says so. Every channel has **Send test**, which reports what the
-  receiver answered.
+  takes `{ "to", "text" }` with a bearer token), Slack and Discord (the channel's incoming-webhook address) and
+  webhooks. A channel without its token is saved and shows **Not configured**; nothing is sent to it and the log
+  says so. Every channel has **Send test**, which reports what the receiver answered.
 - **Secrets.** Tokens are written once, stored by the agent in `<scope>/alerting/secrets.json` (root, `0600`) and
   never returned by the API, written to the audit log or put on a command line: the agent passes them to `curl` on
-  standard input. The page shows only whether a token is set. A webhook's signing key is made by the server and shown
-  once, on create and on **New signing key**; the page then shows its fingerprint.
+  standard input. The page shows only whether a token is set; a Slack or Discord address is a token too. A webhook's
+  signing key is made by the server and shown once, on create, on **New signing key** and when its address moves to
+  another host; the page then shows its fingerprint. Changing the SMS provider, the Twilio account or the host of a
+  gateway removes the saved token unless a new one is given, so a token never reaches another receiver.
 - **Webhook verification.** Each request is `POST`ed as JSON with `X-Xpanel-Event: alert.<kind>` and
   `X-Xpanel-Signature: t=<unix>,v1=<hex>`, where the hex is the HMAC-SHA256 of `<unix>.<body>` under the signing
   key. Reject a request whose time is more than 5 minutes off. Only HTTPS addresses on public hosts are accepted, for
@@ -401,7 +403,9 @@ jobs and upgrades, account disk and bandwidth). The design is in [the alerting n
   summary.
 - **Delivery log.** `<scope>/alerting/deliveries.json` keeps the last 500 sends. A send is `sent` only when the
   provider answered 2xx or the local mail server accepted it. A timeout is logged as failed with an unknown outcome
-  and retried with backoff; after the last attempt it is `gave_up`. `sent` does not prove that a person read it.
+  and retried with backoff; after the last attempt it is `gave_up`. An answer of 400, 401, 403, 404, 410 or 422 is
+  `gave_up` at once, as a retry cannot change it. A refusal shows the provider's own words (such as Telegram's *chat
+  not found*), at most 200 characters, never the token. `sent` does not prove that a person read it.
 - **Files.** `server/alerting/alerts.json` holds open alerts and recent resolved ones; `cursors.json` the source
   positions. All of them are plain files the agent writes; deleting `alerts.json` and `cursors.json` starts the
   inbox empty and reads new events only.
@@ -414,9 +418,17 @@ jobs and upgrades, account disk and bandwidth). The design is in [the alerting n
     'categories:=["security","monitoring"]' escalation:=false accounts:=false \
     'settings:={"chatId":"-1001234567890"}' secret:=@- <<< '{"botToken":"<token>"}'
   xwhmapi alert-channel test <id>
+  xwhmapi alert-channel update <id> type=telegram name=Ops enabled:=true minSeverity=critical \
+    'categories:=["security"]' 'settings:={"chatId":"-1001234567890"}'
+  xwhmapi alert-policy save 'quiet:={"start":"22:00","end":"06:00","allowCritical":true}' \
+    escalateAfterMinutes:=30 'muted:=[]'
   xwhmapi alert-delivery list
   xuapi alert list
   ```
+
+  `alert-channel update` takes every field again and keeps the saved token when `secret` is left out and the
+  receiver stays the same. `alert-rule
+  save rules:=<json>` saves the rules for root; `alert-policy show` reads the quiet hours.
 
   `xwhmapi alerting <function>` and `xuapi alerting <function>` reach the same routes (`policy_update`,
   `channel_update`, `channel_signing_key`, `rules_update` for root).

@@ -83,7 +83,7 @@ pub async fn test_webhook<T: AlertTransport>(
     ];
     let url = endpoint["url"].as_str().unwrap_or_default();
     let (status, error) = match transport.post(url, &body, &headers).await {
-        Ok(s) => (Some(s), None),
+        Ok((s, _)) => (Some(s), None),
         Err((code, s)) => (s, Some(code)),
     };
     let ok = status.is_some_and(delivered);
@@ -164,10 +164,10 @@ pub async fn test_error_reporting<T: AlertTransport>(
         ),
     ];
     match transport.post(&envelope_url, &body, &headers).await {
-        Ok(status) if delivered(status) => {
+        Ok((status, _)) if delivered(status) => {
             Ok(json!({ "delivered": true, "status": status, "eventId": event_id }))
         }
-        Ok(status) => Err(refused(
+        Ok((status, _)) => Err(refused(
             "the DSN host did not accept the test event",
             "delivery_failed",
             Some(status),
@@ -196,25 +196,20 @@ mod tests {
     }
 
     impl AlertTransport for Recorder {
-        async fn email(
-            &self,
-            _: &[String],
-            _: &str,
-            _: &str,
-        ) -> std::result::Result<(), SendError> {
-            Err(("refused", None))
+        async fn email(&self, _: &str, _: &str, _: &str) -> std::result::Result<(), SendError> {
+            Err(("mail_refused", None))
         }
         async fn post(
             &self,
             url: &str,
             body: &str,
             headers: &[(String, String)],
-        ) -> std::result::Result<u16, SendError> {
+        ) -> std::result::Result<(u16, String), SendError> {
             self.sent
                 .lock()
                 .unwrap()
                 .push((url.to_owned(), body.to_owned(), headers.to_vec()));
-            Ok(self.status)
+            Ok((self.status, String::new()))
         }
     }
 

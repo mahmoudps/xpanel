@@ -57,6 +57,7 @@ export function DeliveriesTab({ view }: { readonly view: DeliveriesView }) {
         <div className="flex flex-col items-end gap-1">
           <StatusBadge tone={resultTone[e.result]} label={t(`alerting.result.${e.result}`)} />
           {e.error ? <span className="text-sm text-muted">{deliveryError(t, e.error, e.status)}</span> : null}
+          {e.providerMessage ? <span className="text-sm text-muted">{t('alerting.deliveries.providerSaid')} <Bdi>{e.providerMessage}</Bdi></span> : null}
           {e.attempt > 1 ? (
             <span className="text-sm text-muted">{t('alerting.deliveries.attempt', { count: formatNumber(e.attempt, locale) })}</span>
           ) : null}

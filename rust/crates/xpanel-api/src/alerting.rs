@@ -2,7 +2,8 @@
 //! for the account owner. Each request goes to the agent's `/host/alerting/*` with the caller,
 //! and the agent takes the scope from the caller alone: a reseller acts on its own channels and
 //! sees its accounts' alerts, an owner its own. Root alone saves rules and evaluates now. Every
-//! change leaves an audit entry; a channel's settings, secret or signing key never enters one.
+//! change leaves an audit entry, also when the host refused it or its outcome is unknown; a
+//! channel's settings, secret or signing key never enters one.
 
 use axum::body::Bytes;
 use axum::http::Method;
@@ -95,7 +96,8 @@ fn audit_detail(action: &str, body: &Value, reply: &Value) -> (Map<String, Value
             detail.insert("name".into(), c["name"].clone());
             detail.insert("type".into(), c["type"].clone());
             detail.insert("enabled".into(), c["enabled"].clone());
-            if body.get("secret").is_some() {
+            detail.insert("configured".into(), c["configured"].clone());
+            if body.get("secret").is_some() || reply["signingKey"].is_string() {
                 detail.insert("secretChanged".into(), json!(true));
             }
         }
@@ -164,16 +166,22 @@ pub async fn forward(
     let agent_path = format!("/host/alerting/{rest}");
     let reply = state
         .forward_agent_json(Some(caller), method, &agent_path, sent.clone())
-        .await?;
+        .await;
     if let Some(action) = route.audit {
-        let (detail, ok) = audit_detail(action, sent.as_ref().unwrap_or(&Value::Null), &reply);
-        let target = if action == "alerting.channel_created" {
-            format!(
-                "alert-channel:{}",
-                reply["channel"]["id"].as_str().unwrap_or_default()
-            )
-        } else {
-            route.target
+        let (mut detail, ok) = match &reply {
+            Ok(reply) => audit_detail(action, sent.as_ref().unwrap_or(&Value::Null), reply),
+            Err(_) => (Map::new(), false),
+        };
+        let mut failure = std::collections::BTreeMap::new();
+        crate::audit_outcome(&reply, &mut failure);
+        detail.extend(failure);
+        let created = reply
+            .as_ref()
+            .ok()
+            .and_then(|r| r["channel"]["id"].as_str());
+        let target = match created {
+            Some(id) if action == "alerting.channel_created" => format!("alert-channel:{id}"),
+            _ => route.target,
         };
         state
             .emit_audit(
@@ -194,7 +202,7 @@ pub async fn forward(
             )
             .await?;
     }
-    Ok(json_response(reply))
+    Ok(json_response(reply?))
 }
 
 #[cfg(test)]
@@ -253,5 +261,11 @@ mod tests {
         let (detail, ok) = audit_detail("alerting.channel_tested", &Value::Null, &reply);
         assert!(!ok);
         assert!(!Value::Object(detail).to_string().contains("+1555"));
+        let reply =
+            json!({ "channel": { "id": "ch_1", "configured": false }, "signingKey": "whsec_x" });
+        let (detail, _) = audit_detail("alerting.channel_updated", &json!({}), &reply);
+        assert_eq!(detail["secretChanged"], true);
+        assert_eq!(detail["configured"], false);
+        assert!(!Value::Object(detail).to_string().contains("whsec_x"));
     }
 }

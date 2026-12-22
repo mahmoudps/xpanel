@@ -53,6 +53,8 @@ function draftOf(c: AlertChannel | null): Draft {
     case 'email': return { ...base, addresses: c.settings.addresses.join('\n') }
     case 'telegram': return { ...base, chatId: c.settings.chatId }
     case 'webhook': return { ...base, url: c.settings.url }
+    case 'slack':
+    case 'discord': return base
     case 'sms': {
       const p = c.settings.provider
       return {
@@ -72,6 +74,8 @@ function settingsOf(d: Draft): Record<string, unknown> {
     case 'email': return { addresses: lines(d.addresses) }
     case 'telegram': return { chatId: d.chatId.trim() }
     case 'webhook': return { url: d.url.trim() }
+    case 'slack':
+    case 'discord': return {}
     case 'sms': return {
       provider: d.provider === 'twilio'
         ? { name: 'twilio', accountSid: d.accountSid.trim(), from: d.from.trim() }
@@ -85,7 +89,22 @@ function settingsOf(d: Draft): Record<string, unknown> {
 function secretField(d: Draft): string | null {
   if (d.type === 'telegram') return 'botToken'
   if (d.type === 'sms') return d.provider === 'twilio' ? 'authToken' : 'token'
+  if (d.type === 'slack' || d.type === 'discord') return 'webhookUrl'
   return null
+}
+
+/** What a saved secret belongs to, as the server compares it: an edit that changes it drops the saved secret. */
+function secretBinding(d: Draft): string {
+  const host = (raw: string) => {
+    try {
+      return new URL(raw.trim()).host
+    } catch {
+      return raw.trim().toLowerCase()
+    }
+  }
+  if (d.type === 'webhook') return host(d.url)
+  if (d.type !== 'sms') return ''
+  return d.provider === 'twilio' ? `twilio|${d.accountSid.trim()}` : `http|${host(d.gatewayUrl)}`
 }
 
 export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved }: {
@@ -111,7 +130,10 @@ export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved 
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setD(prev => ({ ...prev, [key]: value }))
   const field = secretField(d)
-  const secretSet = channel?.secret?.set ?? false
+  const rebound = channel !== null && secretBinding(draftOf(channel)) !== secretBinding(d)
+  const saved = channel?.secret?.set ?? false
+  const secretSet = saved && !rebound
+  const dropsSecret = saved && rebound
   const needsSecret = field !== null && !secretSet && d.secret.trim() === ''
 
   const save = async () => {
@@ -132,11 +154,11 @@ export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved 
       else if (d.clearSecret) body.secret = null
     }
     try {
-      const res: { channel: AlertChannel; signingKey?: string | null } = channel
-        ? await apiPut<{ channel: AlertChannel }>(`${base}/channels/${encodeURIComponent(channel.id)}`, body)
+      const res = channel
+        ? await apiPut<{ channel: AlertChannel; signingKey: string | null }>(`${base}/channels/${encodeURIComponent(channel.id)}`, body)
         : await apiPost<{ channel: AlertChannel; signingKey: string | null }>(`${base}/channels`, body)
       pushToast({ tone: 'ok', title: t('alerting.form.saved', { name: res.channel.name }) })
-      onSaved(res.channel.name, res.signingKey ?? null)
+      onSaved(res.channel.name, res.signingKey)
     } catch (err) {
       const message = err instanceof ApiError ? err.message : t('states.errorDefaultBody')
       setError(message)
@@ -202,7 +224,7 @@ export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved 
             <Field label={t('alerting.form.chatId')} hint={t('alerting.form.chatIdHint')} required>
               {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={d.chatId} onChange={e => set('chatId', e.target.value)} />}
             </Field>
-            <SecretInput label={t('alerting.secretField.botToken')} value={d.secret} saved={secretSet}
+            <SecretInput label={t('alerting.secretField.botToken')} value={d.secret} saved={secretSet} rebound={dropsSecret}
               onChange={v => set('secret', v)} />
           </div>
         ) : null}
@@ -221,7 +243,7 @@ export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved 
                 <Field label={t('alerting.form.from')} hint={t('alerting.form.fromHint')} required>
                   {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={d.from} onChange={e => set('from', e.target.value)} />}
                 </Field>
-                <SecretInput label={t('alerting.secretField.authToken')} value={d.secret} saved={secretSet}
+                <SecretInput label={t('alerting.secretField.authToken')} value={d.secret} saved={secretSet} rebound={dropsSecret}
                   onChange={v => set('secret', v)} />
               </div>
             ) : (
@@ -229,7 +251,7 @@ export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved 
                 <Field label={t('alerting.form.gatewayUrl')} hint={t('alerting.form.gatewayHint')} required>
                   {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr type="url" value={d.gatewayUrl} onChange={e => set('gatewayUrl', e.target.value)} />}
                 </Field>
-                <SecretInput label={t('alerting.secretField.token')} value={d.secret} saved={secretSet}
+                <SecretInput label={t('alerting.secretField.token')} value={d.secret} saved={secretSet} rebound={dropsSecret}
                   onChange={v => set('secret', v)} />
               </div>
             )}
@@ -243,9 +265,14 @@ export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved 
         ) : null}
 
         {d.type === 'webhook' ? (
-          <Field label={t('alerting.form.webhookUrl')} hint={t('alerting.form.webhookHint')} required>
+          <Field label={t('alerting.form.webhookUrl')} hint={t(rebound ? 'alerting.form.keyRebound' : 'alerting.form.webhookHint')} required>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr type="url" value={d.url} onChange={e => set('url', e.target.value)} />}
           </Field>
+        ) : null}
+
+        {d.type === 'slack' || d.type === 'discord' ? (
+          <SecretInput label={t('alerting.secretField.webhookUrl')} value={d.secret} saved={secretSet} rebound={false}
+            onChange={v => set('secret', v)} />
         ) : null}
 
         {field && secretSet ? (
@@ -277,15 +304,18 @@ export function ChannelForm({ base, scope, channel, open, onOpenChange, onSaved 
   )
 }
 
-function SecretInput({ label, value, saved, onChange }: {
+/** A write-only secret; `rebound` says the receiver changed, so the saved one is not kept. */
+function SecretInput({ label, value, saved, rebound, onChange }: {
   readonly label: string
   readonly value: string
   readonly saved: boolean
+  readonly rebound: boolean
   readonly onChange: (value: string) => void
 }) {
   const { t } = useI18n()
+  const hint = rebound ? 'alerting.form.secretRebound' : saved ? 'alerting.form.secretKeep' : 'alerting.form.secretWriteOnly'
   return (
-    <Field label={label} required={!saved} hint={t(saved ? 'alerting.form.secretKeep' : 'alerting.form.secretWriteOnly')}>
+    <Field label={label} required={!saved} hint={t(hint)}>
       {({ id, describedBy }) => (
         <Input id={id} aria-describedby={describedBy} type="password" autoComplete="off" technicalLtr
           allowPasswordToggle value={value} onChange={e => onChange(e.target.value)} />
