@@ -337,7 +337,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
           </ul>
         )}
         {recovery ? (
-          <ErrorState message={translate(locale, 'xwhmServer.transferRunPanel.retryBlockedDnsMailMay')} />
+          <ErrorState title={translate(locale, 'xwhmServer.transferRunPanel.retryBlockedDnsMailMay')} />
         ) : session.error && TRANSFER_FINAL_STATES.includes(session.state) && <ErrorState message={session.error} />}
         {rows.filter(row => moving(row.progress)).map(row => (
           <ProgressMeter

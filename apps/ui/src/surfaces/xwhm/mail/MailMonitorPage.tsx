@@ -19,6 +19,7 @@ import {
   StatStrip,
   StatusBadge,
   Tabs,
+  useForm,
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts';
@@ -181,27 +182,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
   const setDeferPercentDraft = (value: string) => limitsForm.set('deferPercent', value);
   const setDeferMinDraft = (value: string) => limitsForm.set('deferMin', value);
   const [savingLimits, setSavingLimits] = useState(false);
+  const limitsCheck = useForm();
 
   const handleSaveLimits = async () => {
-    const domainHourlyLimit = Number.parseInt(hourlyDraft, 10);
-    const deferFailPercent = Number.parseInt(deferPercentDraft, 10);
-    const deferFailMinimum = Number.parseInt(deferMinDraft, 10);
-    if (
-      !Number.isFinite(domainHourlyLimit) ||
-      domainHourlyLimit < 0 ||
-      !Number.isFinite(deferFailPercent) ||
-      deferFailPercent < 0 ||
-      deferFailPercent > 100 ||
-      !Number.isFinite(deferFailMinimum) ||
-      deferFailMinimum < 0
-    ) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.mailMonitor.invalidThresholdValues'),
-        description: translate(locale, 'xwhmMail.mailMonitor.enterNonnegativeIntegersPercentageBetween'),
-      });
-      return;
-    }
+    if (!limitsCheck.check()) return;
+    const domainHourlyLimit = Number(hourlyDraft);
+    const deferFailPercent = Number(deferPercentDraft);
+    const deferFailMinimum = Number(deferMinDraft);
 
     setSavingLimits(true);
     try {
@@ -591,7 +578,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
               value: 'limits',
               label: translate(locale, 'xwhmMail.mailMonitor.reportAlerts'),
               content: (
-                <Card>
+                <Card form={limitsCheck}>
                   <CardHeader
                     title={translate(locale, 'xwhmMail.mailMonitor.mailReportThresholdAlerts')}
                     subtitle={translate(locale, 'xwhmMail.mailMonitor.currentHourlyLimitDomainhourlylimit', { domainHourlyLimit: formatNumber(limits.domainHourlyLimit, locale) })}
@@ -599,7 +586,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                   <CardBody>
                     <LiveFormNotice form={limitsForm} className="mb-4" />
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <Field label={translate(locale, 'xwhmMail.mailMonitor.domainHourlySendThreshold')}>
+                      <Field label={translate(locale, 'xwhmMail.mailMonitor.domainHourlySendThreshold')} required>
                         {({ id, describedBy, invalid }) => (
                           <Input
                             id={id}
@@ -608,12 +595,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                             technicalLtr
                             type="number"
                             min={0}
+                            step={1}
                             value={hourlyDraft}
                             onChange={(e) => setHourlyDraft(e.target.value)}
                           />
                         )}
                       </Field>
-                      <Field label={translate(locale, 'xwhmMail.mailMonitor.deferFailAlertPercentage')}>
+                      <Field label={translate(locale, 'xwhmMail.mailMonitor.deferFailAlertPercentage')} required>
                         {({ id, describedBy, invalid }) => (
                           <Input
                             id={id}
@@ -623,12 +611,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                             type="number"
                             min={0}
                             max={100}
+                            step={1}
                             value={deferPercentDraft}
                             onChange={(e) => setDeferPercentDraft(e.target.value)}
                           />
                         )}
                       </Field>
-                      <Field label={translate(locale, 'xwhmMail.mailMonitor.minimumMessagesBeforeAlert')}>
+                      <Field label={translate(locale, 'xwhmMail.mailMonitor.minimumMessagesBeforeAlert')} required>
                         {({ id, describedBy, invalid }) => (
                           <Input
                             id={id}
@@ -637,6 +626,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                             technicalLtr
                             type="number"
                             min={0}
+                            step={1}
                             value={deferMinDraft}
                             onChange={(e) => setDeferMinDraft(e.target.value)}
                           />

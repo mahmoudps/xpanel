@@ -8,6 +8,7 @@ import {
   Dialog,
   ErrorState,
   Field,
+  Form,
   Input,
   StatusBadge,
   TableSkeleton,
@@ -130,14 +131,14 @@ export function MailingListsSection() {
           </>
         }
       >
-        <form id="list-password-form" className="ds-form" noValidate onSubmit={(event) => void savePassword(event)}>
+        <Form id="list-password-form" className="ds-form" onSubmit={(event) => void savePassword(event)}>
           {problem && <ErrorState message={problem.message} />}
           <Field label={translate(locale, 'xwhmMail.mailingListsSection.newPassword')} hint={translate(locale, 'xwhmMail.mailingListsSection.least8Characters')} required>
             {({ id, describedBy }) => (
               <Input id={id} aria-describedby={describedBy} type="password" autoComplete="new-password" minLength={8} technicalLtr value={password} onChange={(event) => setPassword(event.target.value)} onGenerate={setPassword} />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
       <ConfirmDialog
         targetLabel={t('mailingLists.delivery')}

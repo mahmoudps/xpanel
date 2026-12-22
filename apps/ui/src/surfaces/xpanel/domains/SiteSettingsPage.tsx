@@ -1091,7 +1091,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             )}
           </Card>
 
-          {shownError && <ErrorState message={shownError} />}
+          {shownError && <ErrorState title={actionError ? undefined : t('states.errorDefaultTitle')} message={shownError} />}
 
           {detailLoading ? (
             <Skeleton heightClass="h-80" />

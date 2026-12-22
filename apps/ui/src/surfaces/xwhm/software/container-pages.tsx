@@ -10,6 +10,7 @@ import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { useForm, type FormHandle } from '../../../components/Form.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -22,6 +23,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { containerReasonLabel } from '../../../lib/container-reasons.ts'
+import { isContainerName, isEnvText, isNetwork } from '../../../lib/form-rules.ts'
 import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
@@ -38,6 +40,9 @@ import {
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
+
+/** The one section the server refuses a compose file without, in block or flow style. */
+const COMPOSE_SERVICES = /(?:^|[{,]\s*)["']?services["']?\s*:/m
 
 interface HostContainerRow {
   readonly id: string
@@ -275,6 +280,7 @@ export function ContainersPage(props: WorkspacePageProps) {
   const [stackEnv, setStackEnv] = useState('')
   const [stackNotes, setStackNotes] = useState('')
   const [savingStack, setSavingStack] = useState(false)
+  const stackForm = useForm()
 
   const [installAppOpen, setInstallAppOpen] = useState(false)
   const [installAppId, setInstallAppId] = useState('')
@@ -391,8 +397,9 @@ export function ContainersPage(props: WorkspacePageProps) {
   }
 
   // Dialogs pass the revision they opened with, so a concurrent change is refused instead of overwritten.
-  const runAccountOp = async (action: Record<string, unknown>, okTitle: string, revision?: string) => {
-    if (!scopeData || !selectedAccount) return
+  // Answers whether the change was accepted: a dialog closes only then, so a refused one keeps what was typed.
+  const runAccountOp = async (action: Record<string, unknown>, okTitle: string, revision?: string, form?: FormHandle): Promise<boolean> => {
+    if (!scopeData || !selectedAccount) return false
     try {
       const res = await apiPost<JobResult>('/api/server/software/containers/op', {
         account: selectedAccount,
@@ -404,9 +411,12 @@ export function ContainersPage(props: WorkspacePageProps) {
       }
       pushToast({ tone: 'ok', title: okTitle })
       await scope.reload()
+      return true
     } catch (err) {
+      if (form?.refuse(err)) return false
       const parsed = parseApiFailure(err, locale)
       pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.operationRefused'), description: parsed.message })
+      return false
     }
   }
 
@@ -455,7 +465,7 @@ export function ContainersPage(props: WorkspacePageProps) {
     if (!scopeData || !selectedAccount) return
     setSavingStack(true)
     try {
-      await runAccountOp(
+      const saved = await runAccountOp(
         {
           op: 'stack.save',
           name: stackName.trim(),
@@ -466,8 +476,9 @@ export function ContainersPage(props: WorkspacePageProps) {
         },
         translate(locale, 'xwhmSoftware.container.stackNameSaved', { name: stackName.trim() }),
         dialogRevision,
+        stackForm,
       )
-      setStackEditorOpen(false)
+      if (saved) setStackEditorOpen(false)
     } finally {
       setSavingStack(false)
     }
@@ -488,21 +499,21 @@ export function ContainersPage(props: WorkspacePageProps) {
     if (!scopeData || !selectedAccount || !installAppId) return
     setInstallingApp(true)
     try {
-      await runAccountOp(
+      const installed = await runAccountOp(
         {
           op: 'app.install',
           app: installAppId,
           name: installReleaseName.trim(),
           version: installVersion.trim(),
           bind: installBind,
-          port: Number.parseInt(installPort, 10) || 8080,
+          port: Number(installPort),
           memoryMb: null,
           cpuPercent: null,
         },
         translate(locale, 'xwhmSoftware.container.applicationNameInstalled', { name: installReleaseName.trim() }),
         dialogRevision,
       )
-      setInstallAppOpen(false)
+      if (installed) setInstallAppOpen(false)
     } finally {
       setInstallingApp(false)
     }
@@ -977,6 +988,7 @@ export function ContainersPage(props: WorkspacePageProps) {
 
       <Dialog
         open={stackEditorOpen}
+        form={stackForm}
         onOpenChange={setStackEditorOpen}
         title={translate(locale, 'xwhmSoftware.container.saveComposeStack')}
         description={translate(locale, 'xwhmSoftware.container.defineComposeYamlOptionalEnvironment')}
@@ -988,7 +1000,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             <Button
               variant="primary"
               loading={savingStack}
-              disabled={!scopeData?.actions.write || !stackName.trim() || !stackYaml.trim()}
+              disabled={!scopeData?.actions.write}
               onClick={() => void handleSaveStack()}
             >
               {translate(locale, 'xwhmSoftware.container.saveStack')}
@@ -998,7 +1010,12 @@ export function ContainersPage(props: WorkspacePageProps) {
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={translate(locale, 'xwhmSoftware.container.stackName')} required>
+            <Field
+              label={translate(locale, 'xwhmSoftware.container.stackName')}
+              name="name"
+              required
+              problem={isContainerName(stackName.trim()) ? null : translate(locale, 'xwhmSoftware.container.nameRule')}
+            >
               {({ id, describedBy, invalid }) => (
                 <Input
                   id={id}
@@ -1027,7 +1044,12 @@ export function ContainersPage(props: WorkspacePageProps) {
               )}
             </Field>
           </div>
-          <Field label={translate(locale, 'xwhmSoftware.container.composeYaml')} required>
+          <Field
+            label={translate(locale, 'xwhmSoftware.container.composeYaml')}
+            name="yaml"
+            required
+            problem={COMPOSE_SERVICES.test(stackYaml) ? null : translate(locale, 'xwhmSoftware.container.composeNeedsServices')}
+          >
             {({ id, describedBy }) => (
               <textarea
                 id={id}
@@ -1040,7 +1062,11 @@ export function ContainersPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={translate(locale, 'xwhmSoftware.container.environmentEnv')}>
+          <Field
+            label={translate(locale, 'xwhmSoftware.container.environmentEnv')}
+            name="env"
+            problem={isEnvText(stackEnv) ? null : translate(locale, 'xwhmSoftware.container.envLineRule')}
+          >
             {({ id, describedBy }) => (
               <textarea
                 id={id}
@@ -1078,7 +1104,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             <Button
               variant="primary"
               loading={installingApp}
-              disabled={!scopeData?.actions.write || !installAppId || !installReleaseName.trim() || !installVersion.trim()}
+              disabled={!scopeData?.actions.write}
               onClick={() => void handleInstallApp()}
             >
               {translate(locale, 'xwhmSoftware.common.install')}
@@ -1111,7 +1137,11 @@ export function ContainersPage(props: WorkspacePageProps) {
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={translate(locale, 'xwhmSoftware.container.stackName')} required>
+            <Field
+              label={translate(locale, 'xwhmSoftware.container.stackName')}
+              required
+              problem={isContainerName(installReleaseName.trim()) ? null : translate(locale, 'xwhmSoftware.container.nameRule')}
+            >
               {({ id, describedBy }) => (
                 <Input
                   id={id}
@@ -1318,8 +1348,9 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
   const setFeedUrlDraft = (value: string) => policyForm.set('feedUrlDraft', value)
 
   // Dialogs pass the revision they opened with, so a concurrent change is refused instead of overwritten.
-  const runOp = async (action: Record<string, unknown>, okTitle: string, revision?: string) => {
-    if (!scopeData || !selectedAccount) return
+  // Answers whether the change was accepted: a dialog closes only then, so a refused one keeps what was typed.
+  const runOp = async (action: Record<string, unknown>, okTitle: string, revision?: string, form?: FormHandle): Promise<boolean> => {
+    if (!scopeData || !selectedAccount) return false
     try {
       const res = await apiPost<JobResult>('/api/server/software/containers/op', {
         account: selectedAccount,
@@ -1331,9 +1362,12 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       }
       pushToast({ tone: 'ok', title: okTitle })
       await scope.reload()
+      return true
     } catch (err) {
+      if (form?.refuse(err)) return false
       const parsed = parseApiFailure(err, locale)
       pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.operationRefused'), description: parsed.message })
+      return false
     }
   }
 
@@ -1863,9 +1897,8 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             <Button variant="ghost" onClick={() => setPullOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
-              disabled={!pullImageRef.trim()}
               onClick={async () => {
-                await runOp({ op: 'image.pull', image: pullImageRef.trim() }, translate(locale, 'xwhmSoftware.container.imagePullQueued'), dialogRevision)
+                if (!await runOp({ op: 'image.pull', image: pullImageRef.trim() }, translate(locale, 'xwhmSoftware.container.imagePullQueued'), dialogRevision)) return
                 setPullOpen(false)
                 setPullImageRef('')
               }}
@@ -1898,13 +1931,13 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             <Button variant="ghost" onClick={() => setLoginOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
-              disabled={!loginHost.trim() || !loginUser.trim() || !loginPassword}
               onClick={async () => {
-                await runOp(
+                const stored = await runOp(
                   { op: 'registry.login', host: loginHost.trim(), username: loginUser.trim(), password: loginPassword },
                   translate(locale, 'xwhmSoftware.container.registryCredentialsStored'),
                   dialogRevision,
                 )
+                if (!stored) return
                 setLoginPassword('')
                 setLoginOpen(false)
               }}
@@ -1936,9 +1969,8 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             <Button variant="ghost" onClick={() => setNetworkOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
-              disabled={!networkName.trim()}
               onClick={async () => {
-                await runOp(
+                const created = await runOp(
                   {
                     op: 'network.create',
                     name: networkName.trim(),
@@ -1951,6 +1983,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                   translate(locale, 'xwhmSoftware.container.networkCreated'),
                   dialogRevision,
                 )
+                if (!created) return
                 setNetworkOpen(false)
                 setNetworkName('')
                 setNetworkSubnet('')
@@ -1965,7 +1998,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
           <Field label={translate(locale, 'xwhmSoftware.container.networkName')} required>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={networkName} onChange={e => setNetworkName(e.target.value)} placeholder="app-net" />}
           </Field>
-          <Field label={translate(locale, 'xwhmSoftware.container.subnetCidrOptional')}>
+          <Field label={translate(locale, 'xwhmSoftware.container.subnetCidrOptional')} problem={isNetwork(networkSubnet.trim()) ? null : t('forms.network')}>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={networkSubnet} onChange={e => setNetworkSubnet(e.target.value)} placeholder="10.89.10.0/24" />}
           </Field>
         </div>
@@ -1980,13 +2013,13 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             <Button variant="ghost" onClick={() => setVolumeOpen(false)}>{translate(locale, 'common.cancel')}</Button>
             <Button
               variant="primary"
-              disabled={!volumeName.trim()}
               onClick={async () => {
-                await runOp(
+                const created = await runOp(
                   { op: 'volume.create', name: volumeName.trim(), options: [], labels: [] },
                   translate(locale, 'xwhmSoftware.container.volumeCreated'),
                   dialogRevision,
                 )
+                if (!created) return
                 setVolumeOpen(false)
                 setVolumeName('')
               }}

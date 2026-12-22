@@ -25,6 +25,7 @@ import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
+import { isEmail } from '../../../lib/form-rules.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
   Textarea,
@@ -232,19 +233,6 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
 
   const handleSaveCampaign = async () => {
     const ratePerMinute = Number.parseInt(campRate, 10);
-    if (
-      !campName.trim() ||
-      !campFromName.trim() ||
-      !campFromAddress.trim() ||
-      !campGroup ||
-      !campTemplate
-    ) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.mailMarketing.completeAllRequiredCampaignFields'),
-      });
-      return;
-    }
     const ok = await runAction(
       'campaigns/save',
       {
@@ -295,13 +283,6 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
   };
 
   const handleSaveTemplate = async () => {
-    if (!tplName.trim() || !tplSubject.trim() || !tplText.trim()) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.mailMarketing.nameSubjectTextBodyRequired'),
-      });
-      return;
-    }
     const ok = await runAction(
       'templates/save',
       {
@@ -951,7 +932,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 />
               )}
             </Field>
-            <Field label={translate(locale, 'xwhmMail.mailMarketing.emailHostedDomain')} required>
+            <Field label={translate(locale, 'xwhmMail.mailMarketing.emailHostedDomain')} required problem={isEmail(campFromAddress.trim()) ? null : t('forms.email')}>
               {({ id, describedBy }) => (
                 <Input
                   id={id}

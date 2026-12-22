@@ -395,7 +395,7 @@ function PreviewChangeDialog({
     >
       {preview && (
         <div className="space-y-6">
-          {stale && <ErrorState message={t('xwhmSoftware.softwareCenter.stale')} />}
+          {stale && <ErrorState title={t('xwhmSoftware.softwareCenter.stale')} />}
           <FactGrid
             columns={2}
             items={[

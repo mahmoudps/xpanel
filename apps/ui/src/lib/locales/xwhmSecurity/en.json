@@ -415,7 +415,6 @@
     "appliedHost": "Applied on the host",
     "noWebDiskCalendarListener": "No Web Disk or calendar listener",
     "webDiskTlsPolicyApplied": "Web Disk TLS policy applied",
-    "selectDomainFirst": "Select a domain first",
     "certificateInstalled": "Certificate installed",
     "certificateInstallationFailed": "Certificate installation failed",
     "autosslCheckTriggered": "AutoSSL check triggered",
@@ -766,7 +765,8 @@
     "locationPath": "Location path",
     "upstreamTargetUrl": "Upstream target URL",
     "proxyWebsocketUpgrades": "Proxy WebSocket upgrades",
-    "preserveHostHeader": "Preserve Host header"
+    "preserveHostHeader": "Preserve Host header",
+    "pathStartsSlash": "The path starts with /, such as /api."
   },
   "webServer": {
     "webServerConfigurationSaved": "Web server configuration saved",
@@ -1013,7 +1013,7 @@
     "addRootSshPublicKey": "Add root SSH public key",
     "addKeyButton": "Add key",
     "opensshPublicKey": "OpenSSH public key",
-    "startsSshed25519Sshrsa": "Starts with ssh-ed25519 or ssh-rsa.",
+    "startsSshed25519Sshrsa": "Paste the whole public key on one line. It starts with ssh-ed25519, ssh-rsa or ecdsa-sha2.",
     "removeRootSshKey": "Remove root SSH key",
     "whoeverUsesKeyNoLonger": "Whoever uses this key can no longer sign in as root. Keep another working key. This cannot be undone, but you can add the key again."
   },

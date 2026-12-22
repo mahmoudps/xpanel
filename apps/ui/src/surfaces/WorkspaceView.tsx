@@ -306,7 +306,7 @@ export default function WorkspaceView({ surface, section, page }: WorkspaceViewP
   if (!Component) {
     return (
       <ErrorState
-        message={t('workspace.viewMissing', { view: `${surface}:${page.id}` })}
+        title={t('workspace.viewMissing', { view: `${surface}:${page.id}` })}
       />
     )
   }

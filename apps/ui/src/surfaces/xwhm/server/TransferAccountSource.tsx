@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from 'react'
-import { Bdi, Button, Dialog, Field, Input, StatusBadge } from '../../../components/index.ts'
+import { Bdi, Button, Dialog, Field, Form, Input, StatusBadge } from '../../../components/index.ts'
 import { apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -421,7 +421,7 @@ function SignInPrompt({ account, onClose, onSubmit }: DialogProps & { readonly a
         </>
       }
     >
-      <form
+      <Form
         id={form}
         className="ds-form"
         onSubmit={event => {
@@ -445,7 +445,7 @@ function SignInPrompt({ account, onClose, onSubmit }: DialogProps & { readonly a
             setSecret(nextSecret)
           }}
         />
-      </form>
+      </Form>
     </Dialog>
   )
 }

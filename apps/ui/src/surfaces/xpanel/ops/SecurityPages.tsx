@@ -9,11 +9,13 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { useNavigate, useSearchParams } from 'react-router'
 import { apiDelete, apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { isCertificatePem, PASSWORD_MIN, privateKeyMessage } from '../../../lib/form-rules.ts'
 import { formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -285,7 +287,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
         title={translate(locale, 'xpanelOps.security.installSslTlsCertificate')}
         description={translate(locale, 'xpanelOps.security.bindCertificatePrivateKeyOne')}
       >
-        <form
+        <Form
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
@@ -339,7 +341,11 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
                 label: translate(locale, 'xpanelOps.security.pastePem'),
                 content: (
                   <div className="ds-form">
-                    <Field label={translate(locale, 'xpanelOps.security.certificateCaChainPem')} required>
+                    <Field
+                      label={translate(locale, 'xpanelOps.security.certificateCaChainPem')}
+                      required
+                      problem={isCertificatePem(fullchainPem) ? null : t('forms.certificatePem')}
+                    >
                       {({ id }) => (
                         <textarea
                           id={id}
@@ -353,7 +359,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={translate(locale, 'xpanelOps.security.privateKeyPem')} required>
+                    <Field label={translate(locale, 'xpanelOps.security.privateKeyPem')} required problem={privateKeyMessage(t, privateKeyPem)}>
                       {({ id }) => (
                         <textarea
                           id={id}
@@ -385,7 +391,10 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={translate(locale, 'xpanelOps.security.optionalCaBundlePem')}>
+                    <Field
+                      label={translate(locale, 'xpanelOps.security.optionalCaBundlePem')}
+                      problem={isCertificatePem(caBundlePem) ? null : t('forms.certificatePem')}
+                    >
                       {({ id }) => (
                         <textarea
                           id={id}
@@ -411,7 +420,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
               {translate(locale, 'xpanelOps.security.installCertificateButton')}
             </Button>
           </div>
-        </form>
+        </Form>
       </Dialog>
 
       <ConfirmDialog
@@ -449,7 +458,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
 
   const [selectedDomain, setSelectedDomain] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [submitError, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const [submitError, setError] = useState<{ message: string; unknownOutcome?: boolean; action?: string } | null>(null)
   // The revision the wizard's choice is based on; reset after a retry so the next read applies.
   const [targetRevision, setTargetRevision] = useState<number | null>(null)
 
@@ -570,7 +579,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
               pushToast({ title: translate(locale, 'xpanelOps.security.certificateIssued'), description: selectedDomain, tone: 'ok' })
               void navigate('/security/ssl')
             } catch (err) {
-              setError(formatApiError(err, t('states.errorDefaultBody')))
+              setError({ ...formatApiError(err, t('states.errorDefaultBody')), action: translate(locale, 'xpanelOps.security.issueCertificate') })
             } finally {
               setSubmitting(false)
             }
@@ -837,18 +846,10 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                   <Card>
                     <CardHeader title={t('auth.changePasswordTitle')} />
                     <CardBody>
-                      <form
+                      <Form
                         className="ds-form max-w-md"
                         onSubmit={async (e: FormEvent) => {
                           e.preventDefault()
-                          if (newPassword.length < 8) {
-                            pushToast({ title: t('auth.passwordMinLength'), tone: 'bad' })
-                            return
-                          }
-                          if (newPassword !== confirmPassword) {
-                            pushToast({ title: t('auth.passwordMismatch'), tone: 'bad' })
-                            return
-                          }
                           setPwBusy(true)
                           try {
                             await apiPost('/api/auth/change-password', { currentPassword, newPassword }, { silentAuth: true })
@@ -866,7 +867,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                             <Input id={id} type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} allowPasswordToggle required />
                           )}
                         </Field>
-                        <Field label={t('auth.newPasswordLabel')} required>
+                        <Field label={t('auth.newPasswordLabel')} required problem={newPassword.length < PASSWORD_MIN ? t('auth.passwordMinLength') : null}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -881,7 +882,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={t('auth.confirmPasswordLabel')} required>
+                        <Field label={t('auth.confirmPasswordLabel')} required problem={newPassword === confirmPassword ? null : t('auth.passwordMismatch')}>
                           {({ id }) => (
                             <Input id={id} type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} allowPasswordToggle required />
                           )}
@@ -891,7 +892,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                             {t('auth.updatePasswordButton')}
                           </Button>
                         </div>
-                      </form>
+                      </Form>
                     </CardBody>
                   </Card>
                 ),
@@ -1123,7 +1124,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={setAddOpen}
         title={translate(locale, 'xpanelOps.security.blockIpAddressRange')}
       >
-        <form
+        <Form
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
@@ -1158,7 +1159,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
             <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
             <Button type="submit" variant="primary" loading={submitting}>{translate(locale, 'xpanelOps.security.blockAddressButton')}</Button>
           </div>
-        </form>
+        </Form>
       </Dialog>
 
       <ConfirmDialog
@@ -1283,7 +1284,7 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
             }
           />
           <CardBody>
-            <form
+            <Form
               className="ds-form max-w-xl"
               onSubmit={async (e: FormEvent) => {
                 e.preventDefault()
@@ -1366,7 +1367,7 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
                   {t('common.save')}
                 </Button>
               </div>
-            </form>
+            </Form>
           </CardBody>
         </Card>
       )}
@@ -1542,7 +1543,7 @@ export function LeechProtectionSection() {
         />
       )}
       {data?.state === 'invalid' && (
-        <ErrorState message={translate(locale, 'xpanelOps.security.savedLeechProtectionSettingsNeed')} />
+        <ErrorState title={translate(locale, 'xpanelOps.security.savedLeechProtectionSettingsNeed')} />
       )}
       {data && (data.capabilities.canSave || data.folders.length > 0) && (
         <DataTable
@@ -1562,7 +1563,7 @@ export function LeechProtectionSection() {
         description={translate(locale, 'xpanelOps.security.folderMustAlreadyPasswordprotectedDirectory')}
       >
         {editing && (
-          <form className="ds-form" onSubmit={(e) => { void save(e) }}>
+          <Form className="ds-form" onSubmit={(e) => { void save(e) }}>
             <FolderPathField
               label={translate(locale, 'xpanelOps.security.folder')}
               hint={translate(locale, 'xpanelOps.security.relativeHomeFolderExamplePublic')}
@@ -1624,7 +1625,7 @@ export function LeechProtectionSection() {
               <Button variant="secondary" onClick={() => setEditing(null)} disabled={submitting}>{t('common.cancel')}</Button>
               <Button type="submit" variant="primary" loading={submitting}>{t('common.save')}</Button>
             </div>
-          </form>
+          </Form>
         )}
       </Dialog>
 
@@ -1791,7 +1792,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
       )}
 
       <Dialog open={addOpen} onOpenChange={setAddOpen} title={translate(locale, 'xpanelOps.security.authorizeSshPublicKey')}>
-        <form
+        <Form
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
@@ -1835,7 +1836,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
             <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
             <Button type="submit" variant="primary" loading={submitting}>{t('common.add')}</Button>
           </div>
-        </form>
+        </Form>
       </Dialog>
 
       <ConfirmDialog

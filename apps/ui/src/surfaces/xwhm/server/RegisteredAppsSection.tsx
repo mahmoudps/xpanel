@@ -8,6 +8,7 @@ import {
   Dialog,
   ErrorState,
   Field,
+  Form,
   Input,
   Switch,
   TableSkeleton,
@@ -129,7 +130,7 @@ export function RegisteredAppsSection() {
         }
       >
         {editing && (
-          <form id="registered-app-form" className="ds-form" noValidate onSubmit={event => void save(event)}>
+          <Form id="registered-app-form" className="ds-form" onSubmit={event => void save(event)}>
             {problem && <ErrorState message={problem} />}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label={translate(locale, 'xwhmServer.registeredAppsSection.displayName')} required>
@@ -155,7 +156,7 @@ export function RegisteredAppsSection() {
                 ))}
               </div>
             </fieldset>
-          </form>
+          </Form>
         )}
       </Dialog>
       <ConfirmDialog

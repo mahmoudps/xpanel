@@ -2,6 +2,7 @@ import { Check, KeyRound, Plus, RefreshCw, Shield, Trash2, Users, XCircle } from
 import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -514,7 +515,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="create-list-form" className="ds-form" onSubmit={e => { void handleCreateList(e) }}>
+        <Form id="create-list-form" className="ds-form" onSubmit={e => { void handleCreateList(e) }}>
           <Field label={t('xpanelEmail.mailingLists.listName')} required>
             {({ id }) => (
               <Input
@@ -591,7 +592,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
             )}
           </Field>
           {createError && <ErrorState message={createError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Subscribers & Moderation Drawer */}
@@ -638,7 +639,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
               )}
             </div>
 
-            <form id="list-moderation-form" className="ds-form pt-4 border-t border-line" onSubmit={e => { void handleSaveModeration(e) }}>
+            <Form id="list-moderation-form" className="ds-form pt-4 border-t border-line" onSubmit={e => { void handleSaveModeration(e) }}>
               <Field label={t('xpanelEmail.mailingLists.postingPolicy')}>
                 {({ id }) => (
                   <Select
@@ -712,7 +713,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                 onCheckedChange={setModBlockAuto}
                 label={t('xpanelEmail.mailingLists.blockAutomatedBulkHeaders')}
               />
-            </form>
+            </Form>
 
             <div className="pt-4 border-t border-line space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -786,7 +787,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="list-pw-form" className="ds-form" onSubmit={e => { void handleSavePassword(e) }}>
+        <Form id="list-pw-form" className="ds-form" onSubmit={e => { void handleSavePassword(e) }}>
           <Field label={t('xpanelEmail.mailingLists.newAdministratorPassword')} required>
             {({ id }) => (
               <Input
@@ -803,7 +804,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
             )}
           </Field>
           {pwError && <ErrorState message={pwError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Delete List Confirmation */}

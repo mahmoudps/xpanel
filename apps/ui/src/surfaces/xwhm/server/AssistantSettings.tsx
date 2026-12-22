@@ -1,5 +1,6 @@
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
@@ -97,7 +98,7 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
     </Field>
   )
   return (
-    <form className="space-y-6" onSubmit={event => {
+    <Form className="space-y-6" onSubmit={event => {
       event.preventDefault()
       if (saving || form.changedUnderneath || !model) return
       if (!values.specialties.length || !values.scheduledAreas.length) {
@@ -195,6 +196,6 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
         {form.dirty && <Button disabled={saving} onClick={form.discard}>{t('xwhmServer.serverAssistant.discard')}</Button>}
         {form.changedUnderneath && <p role="status">{t('live.changedUnderneath')}</p>}
       </div>
-    </form>
+    </Form>
   )
 }

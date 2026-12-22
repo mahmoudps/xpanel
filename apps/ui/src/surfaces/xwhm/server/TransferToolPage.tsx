@@ -27,6 +27,7 @@ import {
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { ProgressBar } from '../../../components/ProgressMeter.tsx'
+import { isUsername } from '../../../lib/form-rules.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
@@ -373,6 +374,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   const handleUploadArchive = async () => {
     if (!archiveFile || !archiveFile.size || submitting) return
+    if (cpanelTargetUser.trim() && !isUsername(cpanelTargetUser.trim())) return
     setSubmitting(true)
     setUpload({ received: 0, total: archiveFile.size })
     try {
@@ -866,6 +868,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       id: 'acquire',
       title: translate(locale, 'xwhmServer.transferTool.uploadFetchAccountBackup'),
       description: translate(locale, 'xwhmServer.transferTool.uploadAccountBackupCpanelDirectadmin'),
+      blockedReason: activeImport ? undefined : translate(locale, 'xwhmServer.transferTool.uploadChooseArchiveFirst'),
       content: (
         <div className="space-y-6">
           <div className="ds-form">
@@ -881,7 +884,10 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={translate(locale, 'xwhmServer.transferTool.destinationUsernameOptionalOverride')}>
+            <Field
+              label={translate(locale, 'xwhmServer.transferTool.destinationUsernameOptionalOverride')}
+              problem={isUsername(cpanelTargetUser.trim()) ? null : t('forms.username')}
+            >
               {({ id }) => (
                 <Input id={id} technicalLtr disabled={submitting} value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
               )}
@@ -1087,7 +1093,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
     {
       id: 'review',
-      validate: () => Boolean(activeImport && mailReviewed(activeImport)),
+      blockedReason: activeImport && !mailReviewed(activeImport) ? translate(locale, 'xwhmServer.transferTool.chooseMailRoutingFirst') : undefined,
       title: translate(locale, 'xwhmServer.transferTool.reviewMapPlan'),
       description: translate(locale, 'xwhmServer.transferTool.inspectUnmappedWarningsNameDomain'),
       content: (
@@ -1107,7 +1113,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={translate(locale, 'xwhmServer.common.targetHostingPlan')}>
+          <Field label={translate(locale, 'xwhmServer.common.targetHostingPlan')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -1226,7 +1232,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'import',
       title: translate(locale, 'xwhmServer.transferTool.executeImport'),
-      validate: () => Boolean(activeImport && activeImport.state === 'review' && selectedPlanId && mailReviewed(activeImport)),
+      blockedReason: activeImport?.state === 'review' ? undefined : translate(locale, 'xwhmServer.transferTool.onlyArchiveUnderReviewImports'),
       content: (
         <div className="space-y-3 text-[14px] text-text-2">
           <p>
@@ -1587,14 +1593,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     destructive
                     onConfirm={async () => {
                       if (!removeSession) return
-                      try {
-                        await apiDelete(`/api/transfers/sessions/${removeSession.session.id}`, { expectedRevision: removeSession.revision })
-                        pushToast({ title: translate(locale, 'xwhmServer.transferTool.transferSessionRemoved'), tone: 'ok' })
-                        await loadAll()
-                      } catch (err) {
-                        const info = extractErrorInfo(err, locale)
-                        pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
-                      }
+                      await apiDelete(`/api/transfers/sessions/${removeSession.session.id}`, { expectedRevision: removeSession.revision })
+                      pushToast({ title: translate(locale, 'xwhmServer.transferTool.transferSessionRemoved'), tone: 'ok' })
+                      await loadAll()
                     }}
                   />
                 </div>

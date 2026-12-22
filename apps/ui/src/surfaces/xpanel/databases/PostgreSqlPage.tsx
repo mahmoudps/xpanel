@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -720,7 +721,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="pg-create-db-form" className="ds-form" onSubmit={(e) => { void handleCreateDatabase(e) }} noValidate>
+        <Form id="pg-create-db-form" className="ds-form" onSubmit={(e) => { void handleCreateDatabase(e) }}>
           {dbError && <ErrorState message={dbError} />}
           <Field label={t('xpanelDatabases.mariadb.dbSuffixLabel')} required>
             {({ id, invalid }) => (
@@ -754,7 +755,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Create PostgreSQL Role */}
@@ -779,7 +780,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="pg-create-role-form" className="ds-form" onSubmit={(e) => { void handleCreateRole(e) }} noValidate>
+        <Form id="pg-create-role-form" className="ds-form" onSubmit={(e) => { void handleCreateRole(e) }}>
           {roleError && <ErrorState message={roleError} />}
           <Field
             label={t('xpanelDatabases.pg.roleSuffixLabel')}
@@ -825,7 +826,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Reset Role Password */}
@@ -850,7 +851,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           </>
         }
       >
-        <form id="pg-password-form" className="ds-form" onSubmit={(e) => { void handlePasswordSubmit(e) }} noValidate>
+        <Form id="pg-password-form" className="ds-form" onSubmit={(e) => { void handlePasswordSubmit(e) }}>
           {passwordError && <ErrorState message={passwordError} />}
           <Field label={t('xpanelDatabases.common.newPassword')} required hint={t('xpanelDatabases.mariadb.passwordHint')}>
             {({ id, describedBy, invalid }) => (
@@ -871,7 +872,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Trash Confirm */}

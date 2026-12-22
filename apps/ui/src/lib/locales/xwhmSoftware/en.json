@@ -545,7 +545,10 @@
     "volumeName": "Volume Name",
     "import": "Import",
     "feedUrl": "Feed URL",
-    "signedEnvelopeJsonOptional": "Signed Envelope JSON (optional)"
+    "signedEnvelopeJsonOptional": "Signed Envelope JSON (optional)",
+    "nameRule": "Use lowercase letters, digits and inner dashes, up to 32.",
+    "composeNeedsServices": "The file needs a services section, such as services: followed by one service.",
+    "envLineRule": "Write one NAME=value on each line."
   },
   "pearPackages": {
     "noPhpVersionInstalled": "No PHP version is installed",

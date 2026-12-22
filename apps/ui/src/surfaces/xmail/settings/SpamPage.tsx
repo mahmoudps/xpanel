@@ -2,6 +2,7 @@ import { Plus, Save, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -280,7 +281,7 @@ export function SpamPage(props: WorkspacePageProps) {
                     }
                   />
                   <CardBody>
-                    <form className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
+                    <Form className="ds-form" onSubmit={(e) => { void handleSave(e) }}>
                       <Switch
                         label={translate(locale, 'xmailSettings.spam.inheritAccountSpamPolicy')}
                         description={translate(locale, 'xmailSettings.spam.whenEnabledScoreSpamFolder')}
@@ -344,7 +345,7 @@ export function SpamPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                       </div>
-                    </form>
+                    </Form>
                   </CardBody>
                 </Card>
 

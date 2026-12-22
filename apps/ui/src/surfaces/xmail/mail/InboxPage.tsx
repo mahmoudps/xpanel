@@ -32,6 +32,7 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  Form,
   PageHeader,
   Skeleton,
   StatusBadge,
@@ -1103,7 +1104,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   />
                 </label>
               )}
-              <form
+              <Form
                 role="search"
                 onSubmit={event => {
                   event.preventDefault()
@@ -1137,7 +1138,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 >
                   <Search className="size-4" aria-hidden="true" />
                 </Button>
-              </form>
+              </Form>
               <Button
                 variant="ghost"
                 size="sm"
@@ -1810,7 +1811,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   aria-label={translate(locale, 'xmailMail.quickReply')}
                   className="p-4 @min-[30rem]/reader:p-6 border-t border-line bg-subtle"
                 >
-                  <form onSubmit={(e) => void handleQuickReply(e)} className="space-y-3">
+                  <Form onSubmit={(e) => void handleQuickReply(e)} className="space-y-3">
                     <label
                       htmlFor="xmail-quick-reply-body"
                       className="block text-[13px] leading-[20px] font-semibold text-text-2"
@@ -1852,7 +1853,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                         {quickReplySending ? translate(locale, 'xmailMail.sendingReply') : translate(locale, 'xmailMail.sendReply')}
                       </Button>
                     </div>
-                  </form>
+                  </Form>
                 </section>
               </div>
             ) : null}

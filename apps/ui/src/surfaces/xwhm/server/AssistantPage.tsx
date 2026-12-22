@@ -2,6 +2,7 @@ import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -105,7 +106,7 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
                   </Button>
                 </div>
               ) : (
-                <form className="space-y-4" onSubmit={event => {
+                <Form className="space-y-4" onSubmit={event => {
                   event.preventDefault()
                   if (pending || !task.trim() || form.dirty) return
                   void send('run', { mode, task: task.trim() })
@@ -130,7 +131,7 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
                   <Button variant="primary" type="submit" disabled={form.dirty || !task.trim() || pending !== null} loading={pending === 'run'}>
                     {pending === 'run' ? t('xwhmServer.serverAssistant.starting') : t(`xwhmServer.serverAssistant.action.${mode}`)}
                   </Button>
-                </form>
+                </Form>
               )}
             </CardBody>
           </Card>

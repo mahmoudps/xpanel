@@ -2,6 +2,7 @@ import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -382,7 +383,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
           </>
         }
       >
-        <form id="service-user-form" className="ds-form" onSubmit={(e) => { void handleSaveUser(e) }} noValidate>
+        <Form id="service-user-form" className="ds-form" onSubmit={(e) => { void handleSaveUser(e) }}>
           {!editingUser ? (
             <>
               <Field label={t('auth.usernameLabel')} required>
@@ -493,7 +494,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
           )}
 
           {formError && <ErrorState message={formError} />}
-        </form>
+        </Form>
       </Drawer>
 
       <ConfirmDialog

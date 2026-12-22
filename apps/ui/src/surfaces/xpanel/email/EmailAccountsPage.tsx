@@ -17,6 +17,7 @@ import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -665,7 +666,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="create-mailbox-form" className="ds-form" onSubmit={e => { void handleCreateMailbox(e) }}>
+        <Form id="create-mailbox-form" className="ds-form" onSubmit={e => { void handleCreateMailbox(e) }}>
           <Field label={t('xpanelEmail.emailAccounts.username')} required>
             {({ id, invalid }) => (
               <Input
@@ -737,7 +738,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           )}
 
           {createError && <ErrorState message={createError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Edit Quota / Password Drawer */}
@@ -763,7 +764,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="edit-mailbox-form" className="ds-form" onSubmit={e => { void handleSaveEdit(e) }}>
+        <Form id="edit-mailbox-form" className="ds-form" onSubmit={e => { void handleSaveEdit(e) }}>
           {editMode === 'quota' ? (
             <>
               <Switch
@@ -806,7 +807,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             </Field>
           )}
           {editError && <ErrorState message={editError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* IMAP / SMTP Client Config Drawer */}
@@ -907,7 +908,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
               </div>
             )}
 
-            <form className="ds-form pt-4 border-t border-line" onSubmit={e => { void handleSendInstructions(e) }}>
+            <Form className="ds-form pt-4 border-t border-line" onSubmit={e => { void handleSendInstructions(e) }}>
               <Field label={t('xpanelEmail.emailAccounts.emailInstructions')}>
                 {({ id }) => (
                   <div className="flex flex-wrap items-center gap-2">
@@ -926,7 +927,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
                   </div>
                 )}
               </Field>
-            </form>
+            </Form>
           </div>
         ) : (
           <EmptyState title={t('xpanelEmail.emailAccounts.noClientSettingsAvailable')} />

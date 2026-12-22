@@ -11,6 +11,7 @@ import {
   Dialog,
   ErrorState,
   Field,
+  Form,
   Input,
   Switch,
   TableSkeleton,
@@ -200,7 +201,7 @@ export function PluginsSection() {
           </>
         }
       >
-        <form id="plugin-form" className="ds-form" noValidate onSubmit={(event: FormEvent) => { event.preventDefault(); void create(true) }}>
+        <Form id="plugin-form" className="ds-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void create(true) }}>
           {problem?.at === 'create' && <ErrorState message={problem.message} />}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {text('plugin', translate(locale, 'xwhmSoftware.pluginsSection.pluginName'), translate(locale, 'xwhmSoftware.pluginsSection.lowercaseLettersDigits'), true)}
@@ -224,7 +225,7 @@ export function PluginsSection() {
             onCheckedChange={limited => setForm(current => ({ ...current, limited }))}
             label={translate(locale, 'xwhmSoftware.pluginsSection.letHostingPlansTurnLink')}
           />
-        </form>
+        </Form>
       </Dialog>
 
       <ConfirmDialog

@@ -2,6 +2,7 @@ import { AlertTriangle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -314,11 +315,11 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
           </>
         }
       >
-        <form id="remote-host-form" className="ds-form" onSubmit={(e) => { void handleSaveHost(e) }} noValidate>
+        <Form id="remote-host-form" className="ds-form" onSubmit={(e) => { void handleSaveHost(e) }}>
           {formError && <ErrorState message={formError} />}
 
           {showGlobalBlocked && (
-            <ErrorState message={t('xpanelDatabases.remote.anyHostBlocked')} />
+            <ErrorState title={t('xpanelDatabases.remote.anyHostBlocked')} />
           )}
 
           {showWildcardWarning && (
@@ -363,7 +364,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
 
       {/* Remove Host Confirm */}

@@ -183,15 +183,8 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
   const handleAddRule = () => {
     if (!policyDraft) return;
     const target = newTarget.trim();
-    const hourly = Number.parseInt(newHourly, 10);
-    const daily = Number.parseInt(newDaily, 10);
-    if (!target || !Number.isFinite(hourly) || hourly < 0 || !Number.isFinite(daily) || daily < 0) {
-      pushToast({
-        tone: 'bad',
-        title: translate(locale, 'xwhmMail.outboundSpam.invalidRuleFields'),
-      });
-      return;
-    }
+    const hourly = Number(newHourly);
+    const daily = Number(newDaily);
 
     const updated: OutboundPolicy = {
       ...policyDraft,
@@ -673,6 +666,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                   technicalLtr
                   type="number"
                   min={0}
+                  step={1}
                   value={newHourly}
                   onChange={(e) => setNewHourly(e.target.value)}
                 />
@@ -686,6 +680,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                   technicalLtr
                   type="number"
                   min={0}
+                  step={1}
                   value={newDaily}
                   onChange={(e) => setNewDaily(e.target.value)}
                 />

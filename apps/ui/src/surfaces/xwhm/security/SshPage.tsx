@@ -633,6 +633,8 @@ export function SshPage(props: WorkspacePageProps) {
         <Field
           label={t('xwhmSecurity.ssh.opensshPublicKey')}
           hint={t('xwhmSecurity.ssh.startsSshed25519Sshrsa')}
+          required
+          problem={/^(?:sk-)?(?:ssh|ecdsa)-\S+\s+[A-Za-z0-9+/=]+(?:\s.*)?$/.test(publicKeyText.trim()) ? null : t('xwhmSecurity.ssh.startsSshed25519Sshrsa')}
         >
           {({ id }) => (
             <textarea

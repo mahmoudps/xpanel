@@ -20,6 +20,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { parseLimit } from '../../../lib/form-rules.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -192,28 +193,15 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
     setLimitInput(override === undefined || override === null ? '' : String(override))
   }, [accounts])
 
+  const limitProblem = () => {
+    const limit = parseLimit(limitInput)
+    if (limit === null || limit === 0) return translate(locale, 'xwhmAccounts.bandwidth.enterMibMonth1Unlimited')
+    return limit === 'unlimited' && !canUnlimited ? translate(locale, 'xwhmAccounts.bandwidth.unlimitedLimitRequiresPrivilege') : null
+  }
+
   const handleSaveLimit = async () => {
     if (!editingRow || savingLimit) return
-    const trimmed = limitInput.trim().toLowerCase()
-    let nextVal: LimitValue | null
-    if (!trimmed) {
-      nextVal = null
-    } else if (trimmed === 'unlimited') {
-      if (!canUnlimited) {
-        pushToast({ title: translate(locale, 'xwhmAccounts.bandwidth.unlimitedLimitRequiresPrivilege'), tone: 'bad' })
-        return
-      }
-      nextVal = 'unlimited'
-    } else if (/^\d{1,10}$/.test(trimmed) && Number(trimmed) >= 1) {
-      nextVal = Number(trimmed)
-    } else {
-      pushToast({
-        title: translate(locale, 'xwhmAccounts.bandwidth.invalidLimit'),
-        description: translate(locale, 'xwhmAccounts.bandwidth.enterMibMonth1Unlimited'),
-        tone: 'bad',
-      })
-      return
-    }
+    const nextVal: LimitValue | null = limitInput.trim() ? parseLimit(limitInput) : null
 
     setSavingLimit(true)
     try {
@@ -477,6 +465,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
             <Field
               label={translate(locale, 'xwhmAccounts.bandwidth.monthlyBandwidthLimitMib')}
               hint={translate(locale, 'xwhmAccounts.bandwidth.enterMibMonthUnlimitedLeave')}
+              problem={limitProblem()}
             >
               {({ id, describedBy }) => (
                 <Input

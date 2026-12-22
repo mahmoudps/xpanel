@@ -21,6 +21,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Form,
   Input,
   PageHeader,
   Select,
@@ -387,7 +388,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                     subtitle={translate(locale, 'xmailMail.searchCardDesc')}
                   />
                   <CardBody>
-                    <form
+                    <Form
                       role="search"
                       onSubmit={(e) => {
                         e.preventDefault()
@@ -451,7 +452,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                           </Button>
                         )}
                       </div>
-                    </form>
+                    </Form>
                   </CardBody>
                 </Card>
 

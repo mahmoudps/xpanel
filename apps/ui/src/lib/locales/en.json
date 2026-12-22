@@ -1115,5 +1115,27 @@
   },
   "mailingLists": {
     "delivery": "Mailing list delivery"
+  },
+  "forms": {
+    "required": "This field is required.",
+    "number": "Enter a number.",
+    "email": "Enter an email address such as name@example.com.",
+    "url": "Enter a full address such as https://example.com.",
+    "range": "Enter a number from {min} to {max}.",
+    "min": "Enter {min} or more.",
+    "max": "Enter {max} or less.",
+    "whole": "Enter a whole number.",
+    "wholeRange": "Enter a whole number from {min} to {max}.",
+    "limit": "Enter a whole number, or unlimited.",
+    "username": "Use lowercase letters and digits, up to 16, starting with a letter.",
+    "network": "Enter an IP address, or a network such as 203.0.113.0/24.",
+    "certificatePem": "Paste the whole certificate, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----, and nothing else.",
+    "privateKeyPem": "Paste the whole private key, from -----BEGIN PRIVATE KEY----- to -----END PRIVATE KEY-----, and nothing else.",
+    "privateKeyPassphrase": "This key has a passphrase. Remove the passphrase first.",
+    "plainText": "Use plain text without < or >.",
+    "networkList": "Each line needs an IP address, or a network such as 203.0.113.0/24.",
+    "domain": "Enter a full domain name such as example.com.",
+    "address": "Enter an address such as {example}.",
+    "port": "Enter a port such as 443, or a range such as 8000-8100."
   }
 }

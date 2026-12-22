@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
 import { ActionTitleContext } from './ErrorState.tsx'
+import { FormScope, useForm, type FormHandle } from './Form.tsx'
 import { ToastOutletContext } from './Toast.tsx'
 
 export interface DialogProps {
@@ -11,6 +12,8 @@ export interface DialogProps {
   readonly title: string
   readonly description?: ReactNode
   readonly busy?: boolean
+  /** The form this panel holds, for a page that puts the server's field errors on its fields. */
+  readonly form?: FormHandle
   readonly children: ReactNode
   readonly footer?: ReactNode
 }
@@ -22,10 +25,12 @@ export function Dialog(props: DialogProps) {
 // Most panel dialogs are controlled by an external button, including actions in row menus.
 // Radix can return focus to its own Trigger only, so remember that external origin here.
 export function DialogPanel({
-  open, onOpenChange, title, description, children, footer, busy = false, drawer,
+  open, onOpenChange, title, description, children, footer, busy = false, form: ownForm, drawer,
 }: DialogProps & { readonly drawer: boolean }) {
   const { t } = useI18n()
   const origin = useRef<HTMLElement | null>(null)
+  const innerForm = useForm()
+  const form = ownForm ?? innerForm
   // Results show inside the open panel: reachable by keyboard, no outside click, and never over its buttons.
   const showToastsIn = useContext(ToastOutletContext)
   const [outlet, setOutlet] = useState<HTMLElement | null>(null)
@@ -92,11 +97,22 @@ export function DialogPanel({
             </DialogPrimitive.Close>
           </div>
           <div className={`min-w-0 wrap-anywhere pt-4 ${drawer ? 'flex-1' : ''}`.trim()}>
-            <ActionTitleContext value={title}>{children}</ActionTitleContext>
+            <ActionTitleContext value={title}>
+              <FormScope form={form}>{children}</FormScope>
+            </ActionTitleContext>
           </div>
           <div ref={setOutlet} className="shrink-0" />
           {footer && (
-            <div className="mt-6 pt-4 border-t border-line flex shrink-0 flex-wrap items-center justify-end gap-3 wrap-anywhere">
+            <div
+              className="mt-6 pt-4 border-t border-line flex shrink-0 flex-wrap items-center justify-end gap-3 wrap-anywhere"
+              onClickCapture={event => {
+                // The primary button submits the panel's form, so a wrong field stops it here.
+                if ((event.target as Element).closest('.ds-btn--primary') && !form.check()) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                }
+              }}
+            >
               {footer}
             </div>
           )}

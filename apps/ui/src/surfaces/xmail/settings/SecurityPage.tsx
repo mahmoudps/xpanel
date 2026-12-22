@@ -3,6 +3,7 @@ import { useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -220,7 +221,7 @@ export function SecurityPage(props: WorkspacePageProps) {
         }
       />
       <CardBody>
-        <form aria-label={t('shell.changePassword')} className="ds-form" onSubmit={(e) => { void handlePasswordChange(e) }} noValidate>
+        <Form aria-label={t('shell.changePassword')} className="ds-form" onSubmit={(e) => { void handlePasswordChange(e) }}>
           {passwordError && <ErrorState failedAction={t('shell.changePassword')} message={passwordError.message} unknownOutcome={passwordError.unknownOutcome} />}
 
           <div className="grid gap-4 md:grid-cols-3">
@@ -282,7 +283,7 @@ export function SecurityPage(props: WorkspacePageProps) {
               {t('auth.updatePasswordButton')}
             </Button>
           </div>
-        </form>
+        </Form>
       </CardBody>
     </Card>
   )
@@ -428,7 +429,7 @@ export function SecurityPage(props: WorkspacePageProps) {
           {mfaError && <ErrorState message={mfaError.message} unknownOutcome={mfaError.unknownOutcome} />}
 
           {!setupData ? (
-            <form className="ds-form" onSubmit={(e) => { void handleStart2fa(e) }} noValidate>
+            <Form className="ds-form" onSubmit={(e) => { void handleStart2fa(e) }}>
               <Field label={t('auth.currentPasswordLabel')} required>
                 {({ id }) => (
                   <Input
@@ -447,9 +448,9 @@ export function SecurityPage(props: WorkspacePageProps) {
                   {t('common.next')}
                 </Button>
               </div>
-            </form>
+            </Form>
           ) : (
-            <form className="ds-form" onSubmit={(e) => { void handleEnable2fa(e) }} noValidate>
+            <Form className="ds-form" onSubmit={(e) => { void handleEnable2fa(e) }}>
               {setupData.qrCodeSvg && (
                 <div className="flex justify-center p-3 rounded-card border border-line bg-surface">
                   <img
@@ -496,7 +497,7 @@ export function SecurityPage(props: WorkspacePageProps) {
                   {translate(locale, 'xmailSettings.security.verifyEnable')}
                 </Button>
               </div>
-            </form>
+            </Form>
           )}
         </div>
       </Dialog>
@@ -518,7 +519,7 @@ export function SecurityPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="xmail-disable-2fa-form" className="ds-form" onSubmit={(e) => { void handleDisable2fa(e) }} noValidate>
+        <Form id="xmail-disable-2fa-form" className="ds-form" onSubmit={(e) => { void handleDisable2fa(e) }}>
           {mfaError && <ErrorState message={mfaError.message} unknownOutcome={mfaError.unknownOutcome} />}
 
           <Field label={t('auth.currentPasswordLabel')} required>
@@ -558,7 +559,7 @@ export function SecurityPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-        </form>
+        </Form>
       </Dialog>
     </div>
   )

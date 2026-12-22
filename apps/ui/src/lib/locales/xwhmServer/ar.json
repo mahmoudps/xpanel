@@ -140,9 +140,7 @@
     "patchesRunningMinorVersion": "تصحيحات الإصدار الفرعي الحالي فقط",
     "releasesRunningMajorVersion": "إصدارات الإصدار الرئيسي الحالي",
     "everyNewerRelease": "كل إصدار أحدث",
-    "majorUpgradeDelayMustBetween": "يجب أن يكون تأخير الترقية الرئيسية بين 0 و 365 يوماً",
     "updatePreferencesSaved": "تم حفظ تفضيلات التحديث",
-    "targetVersionRequired": "الإصدار المستهدف مطلوب",
     "upgradePreflightCompleted": "اكتمل الفحص التمهيدي للترقية",
     "preflightFailed": "فشل الفحص التمهيدي",
     "generationRollbackStarted": "بدأ التراجع إلى الجيل المحدد",
@@ -369,7 +367,6 @@
     "mailRelayMxNode": "عقدة البريد",
     "databaseNode": "عقدة قواعد البيانات",
     "couldNotGenerateLinkCode": "تعذر إنشاء رمز الربط",
-    "linkCodeNodeLabelRequired": "رمز الربط وتسمية العقدة مطلوبان",
     "serverNodeLinked": "تم ربط عقدة الخادم",
     "nodeLinkFailed": "فشل ربط العقدة",
     "peerChannelVerified": "تم التحقق من قناة النظير",
@@ -516,7 +513,6 @@
     "countedWithinS": "تُحسب خلال (ث)"
   },
   "integrations": {
-    "webhookUrlRequired": "رابط Webhook مطلوب",
     "webhookEndpointSaved": "تم حفظ نقطة Webhook",
     "failedSaveWebhookEndpoint": "تعذر حفظ نقطة Webhook",
     "webhookEndpointRemoved": "تمت إزالة نقطة Webhook",
@@ -524,7 +520,6 @@
     "webhookTestFailed": "فشل اختبار Webhook",
     "metricsExportSettingsSaved": "تم حفظ إعدادات تصدير القياسات",
     "failedSaveMetricsExport": "تعذر حفظ إعدادات القياسات",
-    "sampleRateMustBetween0": "يجب أن يكون معدل أخذ العينات بين 0 و 1",
     "errorReportingConfigurationSaved": "تم حفظ إعدادات تقارير الأخطاء",
     "failedSaveErrorReporting": "تعذر حفظ تقارير الأخطاء",
     "syntheticErrorEventDispatched": "تم إرسال حدث خطأ تجريبي",
@@ -704,7 +699,10 @@
     "noTransferSessions": "لا توجد جلسات نقل",
     "removeTransferSession": "حذف جلسة النقل",
     "sessionResultsDeletedCopiedAccounts": "تُحذف الجلسة ونتائجها. تبقى الحسابات المنسوخة على هذا الخادم.",
-    "transferSessionRemoved": "تم حذف جلسة النقل"
+    "transferSessionRemoved": "تم حذف جلسة النقل",
+    "uploadChooseArchiveFirst": "ارفع أرشيفًا أو اجلبه من خادمه أولًا.",
+    "chooseMailRoutingFirst": "اختر توجيه البريد لهذا الأرشيف أولًا.",
+    "onlyArchiveUnderReviewImports": "يمكن استيراد الأرشيفات التي تنتظر المراجعة فقط. ارجع واختر أحدها."
   },
   "restoreAccounts": {
     "incompleteArchiveInventory": "فهرس الأرشيف غير مكتمل.",

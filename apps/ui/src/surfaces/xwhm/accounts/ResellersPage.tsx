@@ -16,11 +16,13 @@ import {
   StatusBadge,
   Switch,
   TableSkeleton,
+  useForm,
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
+import { isEmail, isUsername, parseLimit, PASSWORD_MIN } from '../../../lib/form-rules.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
@@ -29,7 +31,6 @@ import {
   formatLimitValue,
   formatMibLimit,
   type AccountRecord,
-  type LimitValue,
   type ResellerAclKey,
   type ResellerRecord,
   type ResellerUsageEntry,
@@ -73,6 +74,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
   const [newOversellBw, setNewOversellBw] = useState(false)
   const [newAcl, setNewAcl] = useState<readonly ResellerAclKey[]>(['list-accounts', 'create-account', 'edit-account'])
   const [creating, setCreating] = useState(false)
+  const createForm = useForm()
 
   const [editing, setEditing] = useState<ResellerRecord | null>(null)
   const [editEmail, setEditEmail] = useState('')
@@ -82,6 +84,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
   const [editOversellDisk, setEditOversellDisk] = useState(false)
   const [editOversellBw, setEditOversellBw] = useState(false)
   const [savingEdit, setSavingEdit] = useState(false)
+  const editForm = useForm()
 
   const [suspendTarget, setSuspendTarget] = useState<ResellerRecord | null>(null)
   const [suspendReason, setSuspendReason] = useState('')
@@ -101,12 +104,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     return map
   }, [accounts])
 
-  const parseLimit = (raw: string): LimitValue | null => {
-    const tVal = raw.trim().toLowerCase()
-    if (tVal === 'unlimited') return 'unlimited'
-    if (/^\d{1,10}$/.test(tVal)) return Number(tVal)
-    return null
-  }
+  const limitProblem = (raw: string) => (parseLimit(raw) === null ? t('forms.limit') : null)
 
   const openEditDrawer = useCallback((r: ResellerRecord) => {
     setEditing(r)
@@ -123,10 +121,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     const maxAccounts = parseLimit(newMaxAccounts)
     const totalDiskMb = parseLimit(newTotalDiskMb)
     const totalBandwidthMb = parseLimit(newTotalBandwidthMb)
-    if (maxAccounts === null || totalDiskMb === null || totalBandwidthMb === null) {
-      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.invalidCapacityLimit'), tone: 'bad' })
-      return
-    }
+    if (maxAccounts === null || totalDiskMb === null || totalBandwidthMb === null) return
     setCreating(true)
     try {
       await apiPost('/api/resellers', {
@@ -148,6 +143,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       pushToast({ title: translate(locale, 'xwhmAccounts.resellers.resellerCreated'), tone: 'ok' })
       await load()
     } catch (err) {
+      if (createForm.refuse(err)) return
       const info = extractErrorMessage(err, locale)
       pushToast({ title: translate(locale, 'xwhmAccounts.resellers.createFailed'), description: info.message, tone: 'bad' })
     } finally {
@@ -160,10 +156,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     const maxAccounts = parseLimit(editMaxAccounts)
     const totalDiskMb = parseLimit(editTotalDiskMb)
     const totalBandwidthMb = parseLimit(editTotalBwMb)
-    if (maxAccounts === null || totalDiskMb === null || totalBandwidthMb === null) {
-      pushToast({ title: translate(locale, 'xwhmAccounts.resellers.invalidCapacityLimit'), tone: 'bad' })
-      return
-    }
+    if (maxAccounts === null || totalDiskMb === null || totalBandwidthMb === null) return
     setSavingEdit(true)
     try {
       await apiPatch(`/api/resellers/${editing.id}`, {
@@ -177,6 +170,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       pushToast({ title: translate(locale, 'xwhmAccounts.resellers.resellerUpdated'), tone: 'ok' })
       await load()
     } catch (err) {
+      if (editForm.refuse(err)) return
       const info = extractErrorMessage(err, locale)
       pushToast({ title: translate(locale, 'xwhmAccounts.common.updateFailed'), description: info.message, tone: 'bad' })
     } finally {
@@ -395,6 +389,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
 
       <Dialog
         open={createOpen}
+        form={createForm}
         onOpenChange={(open) => { if (!open && !creating) setCreateOpen(false) }}
         title={translate(locale, 'xwhmAccounts.resellers.addReseller')}
         footer={
@@ -410,26 +405,40 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       >
         <div className="ds-form">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={t('auth.usernameLabel')} required>
+            <Field
+              label={t('auth.usernameLabel')}
+              name="username"
+              required
+              problem={isUsername(newUsername.trim().toLowerCase()) ? null : t('forms.username')}
+            >
               {({ id }) => <Input id={id} technicalLtr maxLength={16} value={newUsername} onChange={e => setNewUsername(e.target.value)} />}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.common.contactEmail')}>
+            <Field
+              label={translate(locale, 'xwhmAccounts.common.contactEmail')}
+              name="contactEmail"
+              problem={isEmail(newEmail.trim()) ? null : t('forms.email')}
+            >
               {({ id }) => <Input id={id} type="email" technicalLtr value={newEmail} onChange={e => setNewEmail(e.target.value)} />}
             </Field>
           </div>
-          <Field label={t('auth.passwordLabel')} required>
+          <Field
+            label={t('auth.passwordLabel')}
+            name="password"
+            required
+            problem={newPassword.length < PASSWORD_MIN ? t('auth.passwordMinLength') : null}
+          >
             {({ id }) => (
               <Input id={id} type="password" autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)} onGenerate={setNewPassword} />
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <Field label={translate(locale, 'xwhmAccounts.resellers.maxAccounts')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.maxAccounts')} required problem={limitProblem(newMaxAccounts)}>
               {({ id }) => <Input id={id} technicalLtr value={newMaxAccounts} onChange={e => setNewMaxAccounts(e.target.value)} />}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.resellers.totalDiskMib')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.totalDiskMib')} required problem={limitProblem(newTotalDiskMb)}>
               {({ id }) => <Input id={id} technicalLtr value={newTotalDiskMb} onChange={e => setNewTotalDiskMb(e.target.value)} />}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.resellers.totalBwMib')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.totalBwMib')} required problem={limitProblem(newTotalBandwidthMb)}>
               {({ id }) => <Input id={id} technicalLtr value={newTotalBandwidthMb} onChange={e => setNewTotalBandwidthMb(e.target.value)} />}
             </Field>
           </div>
@@ -458,6 +467,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
 
       <Drawer
         open={editing !== null}
+        form={editForm}
         onOpenChange={(open) => { if (!open) setEditing(null) }}
         title={editing ? editing.username : ''}
         footer={
@@ -473,16 +483,20 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       >
         {editing && (
           <div className="ds-form">
-            <Field label={translate(locale, 'xwhmAccounts.common.contactEmail')}>
+            <Field
+              label={translate(locale, 'xwhmAccounts.common.contactEmail')}
+              name="contactEmail"
+              problem={isEmail(editEmail.trim()) ? null : t('forms.email')}
+            >
               {({ id }) => <Input id={id} type="email" technicalLtr value={editEmail} onChange={e => setEditEmail(e.target.value)} />}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.resellers.maxAccountsNumberUnlimited')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.maxAccountsNumberUnlimited')} required problem={limitProblem(editMaxAccounts)}>
               {({ id }) => <Input id={id} technicalLtr value={editMaxAccounts} onChange={e => setEditMaxAccounts(e.target.value)} />}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.resellers.totalDiskMibUnlimited')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.totalDiskMibUnlimited')} required problem={limitProblem(editTotalDiskMb)}>
               {({ id }) => <Input id={id} technicalLtr value={editTotalDiskMb} onChange={e => setEditTotalDiskMb(e.target.value)} />}
             </Field>
-            <Field label={translate(locale, 'xwhmAccounts.resellers.totalBandwidthMibMoUnlimited')}>
+            <Field label={translate(locale, 'xwhmAccounts.resellers.totalBandwidthMibMoUnlimited')} required problem={limitProblem(editTotalBwMb)}>
               {({ id }) => <Input id={id} technicalLtr value={editTotalBwMb} onChange={e => setEditTotalBwMb(e.target.value)} />}
             </Field>
             <Switch checked={editOversellDisk} onCheckedChange={setEditOversellDisk} label={translate(locale, 'xwhmAccounts.resellers.allowDiskOverselling')} />

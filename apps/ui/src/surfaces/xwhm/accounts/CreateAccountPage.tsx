@@ -79,7 +79,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
 
   const isRoot = principal?.kind === 'root'
 
-  const { data: choices, error: choicesError } = useLiveResource(
+  const { data: choices, error: choicesError, reload: reloadChoices } = useLiveResource(
     async (signal) => {
       const [planRes, resellerRes] = await Promise.all([
         apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }),
@@ -602,7 +602,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
       />
 
-      {loadError && <ErrorState message={loadError} />}
+      {loadError && <ErrorState message={loadError} onRetry={reloadChoices} />}
 
       {createdUsername ? (
         <Card>

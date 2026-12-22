@@ -9,6 +9,7 @@ import {
   DataTable,
   ErrorState,
   Field,
+  Form,
   Input,
   LiveFormNotice,
   StatusBadge,
@@ -123,7 +124,7 @@ export function ServiceWatchdog() {
 
   return (
     <div className="space-y-6">
-      <form onSubmit={event => void save(event)}>
+      <Form onSubmit={event => void save(event)}>
         <Card>
           <CardHeader title={translate(locale, 'xwhmServer.hostWatch.serviceWatchdog')} subtitle={translate(locale, 'xwhmServer.hostWatch.rootGetsEmailWhenService')} />
           <CardBody className="space-y-4">
@@ -158,7 +159,7 @@ export function ServiceWatchdog() {
           </CardBody>
           <CardFooter><Button type="submit" variant="primary" loading={busy}>{t('common.save')}</Button></CardFooter>
         </Card>
-      </form>
+      </Form>
       <EventLog events={data.events} />
     </div>
   )
@@ -197,7 +198,7 @@ export function PhpGuardian() {
 
   return (
     <div className="space-y-6">
-      <form onSubmit={event => void save(event)}>
+      <Form onSubmit={event => void save(event)}>
         <Card>
           <CardHeader title={translate(locale, 'xwhmServer.hostWatch.phpWorkerGuardian')} subtitle={translate(locale, 'xwhmServer.hostWatch.restartsPhpfpmPoolStopsAnswering')} />
           <CardBody className="space-y-4">
@@ -214,7 +215,7 @@ export function PhpGuardian() {
           </CardBody>
           <CardFooter><Button type="submit" variant="primary" loading={busy}>{t('common.save')}</Button></CardFooter>
         </Card>
-      </form>
+      </Form>
       <EventLog events={data.events} />
     </div>
   )

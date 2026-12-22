@@ -2,6 +2,7 @@ import { KeyRound, ShieldAlert, Trash2, UserPlus } from 'lucide-react'
 import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -285,7 +286,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         <div className="space-y-4">
           {adminError && <ErrorState message={adminError.message} unknownOutcome={adminError.unknownOutcome} />}
 
-          <form className="ds-form" onSubmit={(e) => { void handleAdminSubmit(e) }} noValidate>
+          <Form className="ds-form" onSubmit={(e) => { void handleAdminSubmit(e) }}>
             <Field label={translate(locale, 'xmailSettings.mailingLists.listAddress')} required>
               {({ id }) => (
                 <Input
@@ -319,7 +320,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                 {translate(locale, 'xmailSettings.mailingLists.loadMembers')}
               </Button>
             </div>
-          </form>
+          </Form>
 
           {adminMembers !== null && (
             <div className="pt-4 border-t border-line space-y-3">

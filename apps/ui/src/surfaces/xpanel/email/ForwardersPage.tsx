@@ -1,6 +1,7 @@
 import { ArrowRight, Plus, RefreshCw, Settings2, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -513,7 +514,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="add-forwarder-form" className="ds-form" onSubmit={e => { void handleCreateForwarder(e) }}>
+        <Form id="add-forwarder-form" className="ds-form" onSubmit={e => { void handleCreateForwarder(e) }}>
           <Field
             label={t('xpanelEmail.forwarders.sourceAddress')}
             required
@@ -585,7 +586,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
             </Field>
           )}
           {fwdError && <ErrorState message={fwdError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Add Domain Forwarder Drawer */}
@@ -604,7 +605,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="add-domain-forwarder-form" className="ds-form" onSubmit={e => { void handleCreateDomainForwarder(e) }}>
+        <Form id="add-domain-forwarder-form" className="ds-form" onSubmit={e => { void handleCreateDomainForwarder(e) }}>
           <Field label={t('xpanelEmail.forwarders.sourceDomain')} required>
             {({ id }) => (
               <Select
@@ -628,7 +629,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
             )}
           </Field>
           {domError && <ErrorState message={domError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Edit Default Address Drawer */}
@@ -650,7 +651,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="default-address-form" className="ds-form" onSubmit={e => { void handleSaveDefaultAddress(e) }}>
+        <Form id="default-address-form" className="ds-form" onSubmit={e => { void handleSaveDefaultAddress(e) }}>
           <Field label={t('xpanelEmail.forwarders.behaviorUnroutedAddresses')}>
             {({ id }) => (
               <Select
@@ -682,7 +683,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
             </Field>
           )}
           {defaultError && <ErrorState message={defaultError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Delete Address Forwarder */}

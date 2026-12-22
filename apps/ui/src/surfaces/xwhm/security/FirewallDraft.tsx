@@ -9,6 +9,7 @@ import {
   Dialog,
   ErrorState,
   Field,
+  Form,
   Input,
   useToast,
 } from '../../../components/index.ts'
@@ -87,7 +88,7 @@ export function StagedRulesCard({ staged, revision, locked, onChanged }: {
             removed: formatNum(removed.length),
           })}
         </p>
-        {staged.stale && <ErrorState tone="warn" message={t('xwhmSecurity.firewallDraft.activeRulesChangedAfterFile')} />}
+        {staged.stale && <ErrorState tone="warn" title={t('xwhmSecurity.firewallDraft.activeRulesChangedAfterFile')} />}
         {listed.length > 0 && (
           <ul className="max-h-60 space-y-1 overflow-y-auto" tabIndex={0} aria-label={t('xwhmSecurity.firewallDraft.newChangedRules')}>
             {listed.map(rule => <li key={rule.id}><Bdi className="font-mono text-[13px] wrap-anywhere">{ruleText(rule)}</Bdi></li>)}
@@ -161,12 +162,12 @@ export function FirewallImportDialog({ open, onOpenChange, revision, onChanged }
         </>
       }
     >
-      <form id="firewall-import-form" className="ds-form" onSubmit={event => void submit(event)}>
+      <Form id="firewall-import-form" className="ds-form" onSubmit={event => void submit(event)}>
         {problem && <ErrorState message={problem} />}
         <Field label={t('xwhmSecurity.firewallDraft.xpanelFirewallExportJson')} required>
           {({ id }) => <Input id={id} type="file" accept="application/json,.json" onChange={event => setFile(event.target.files?.[0] ?? null)} />}
         </Field>
-      </form>
+      </Form>
     </Dialog>
   )
 }

@@ -22,6 +22,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { isNetwork, isPortRange } from '../../../lib/form-rules.ts'
 import { formatDeadline } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { confirmChange, hasPendingState, useConfirmationWindow, type PendingChange } from './firewall-confirmation.ts'
@@ -757,7 +758,12 @@ export function FirewallPage(props: WorkspacePageProps) {
               )}
             </Field>
           )}
-          <Field label={t('xwhmSecurity.firewall.portRange')} hint={t('xwhmSecurity.firewall.example44380008100')}>
+          <Field
+            label={t('xwhmSecurity.firewall.portRange')}
+            hint={t('xwhmSecurity.firewall.example44380008100')}
+            required={ruleKind === 'port'}
+            problem={isPortRange(rulePort.trim()) ? null : t('forms.port')}
+          >
             {({ id }) => (
               <Input
                 id={id}
@@ -768,7 +774,12 @@ export function FirewallPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={t('xwhmSecurity.firewall.sourceIpCidr')} hint={t('xwhmSecurity.firewall.leaveEmptyAnySource')}>
+          <Field
+            label={t('xwhmSecurity.firewall.sourceIpCidr')}
+            hint={ruleKind === 'port' ? t('xwhmSecurity.firewall.leaveEmptyAnySource') : undefined}
+            required={ruleKind === 'ip'}
+            problem={isNetwork(ruleSource.trim()) ? null : t('forms.network')}
+          >
             {({ id }) => (
               <Input
                 id={id}

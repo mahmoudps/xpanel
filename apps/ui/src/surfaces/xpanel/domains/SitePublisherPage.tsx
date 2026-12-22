@@ -261,7 +261,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
         </Card>
       ) : (
         <div className="space-y-4">
-          {shownError && <ErrorState message={shownError} />}
+          {shownError && <ErrorState title={actionError ? undefined : t('states.errorDefaultTitle')} message={shownError} />}
           <LiveFormNotice form={draft} />
 
           <Wizard

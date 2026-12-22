@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -102,7 +103,7 @@ export function ImageToolsDialog({ entry, onClose, onChanged }: {
         </>
       }
     >
-      <form id="image-tools-form" className="ds-form" noValidate onSubmit={event => void submit(event)}>
+      <Form id="image-tools-form" className="ds-form" onSubmit={event => void submit(event)}>
         {problem && <ErrorState message={problem} />}
         <Field label={translate(locale, 'xpanelFiles.imageToolsDialog.operation')}>
           {({ id }) => <Select id={id} value={operation} onValueChange={value => setOperation(value as ImageOperation)} options={operations} />}
@@ -141,7 +142,7 @@ export function ImageToolsDialog({ entry, onClose, onChanged }: {
           </Field>
         )}
         {operation === 'thumbnail' && <p className="text-[13px] text-muted">{translate(locale, 'xpanelFiles.imageToolsDialog.thumbnailsGoFolderNamedThumbnails')}</p>}
-      </form>
+      </Form>
     </Dialog>
   )
 }

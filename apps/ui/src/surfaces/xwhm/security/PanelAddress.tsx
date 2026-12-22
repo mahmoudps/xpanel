@@ -60,7 +60,7 @@ export function PanelAddress({ host, onChanged }: { readonly host: PanelBindingV
   const [busy, setBusy] = useState<'confirm' | 'revert' | null>(null)
 
   if (!host) return <ErrorState tone="warn" message={t('xwhmSecurity.panelAddress.serverAgentDidNotReport')} onRetry={() => void onChanged()} />
-  if (!host.available) return <ErrorState tone="warn" message={t('xwhmSecurity.panelAddress.panelAddressMoveOnlyAfter')} />
+  if (!host.available) return <ErrorState tone="warn" title={t('xwhmSecurity.panelAddress.panelAddressMoveOnlyAfter')} />
 
   const settle = async (action: 'confirm' | 'revert') => {
     if (busy) return

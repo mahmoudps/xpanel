@@ -2,6 +2,7 @@ import { Eraser, RefreshCw, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody } from '../../../components/Card.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -398,7 +399,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
         <div className="space-y-4">
           {cleanupError && <ErrorState message={cleanupError.message} unknownOutcome={cleanupError.unknownOutcome} />}
 
-          <form className="ds-form" onSubmit={(e) => { void handlePreview(e) }} noValidate>
+          <Form className="ds-form" onSubmit={(e) => { void handlePreview(e) }}>
             <Field label={translate(locale, 'xmailSettings.diskUsage.folder')}>
               {({ id }) => (
                 <Select
@@ -468,7 +469,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
                 {translate(locale, 'xmailSettings.diskUsage.previewMatchingMessages')}
               </Button>
             </div>
-          </form>
+          </Form>
 
           {preview && (
             <Card>

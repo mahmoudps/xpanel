@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Code2, FlaskConical, Pencil, Plus, Trash2 } from 'l
 import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -613,7 +614,7 @@ export function FiltersPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="xmail-filter-form" className="ds-form" onSubmit={(e) => { void handleSaveRule(e) }} noValidate>
+        <Form id="xmail-filter-form" className="ds-form" onSubmit={(e) => { void handleSaveRule(e) }}>
           {formError && <ErrorState message={formError.message} unknownOutcome={formError.unknownOutcome} />}
 
           <Field label={translate(locale, 'xmailSettings.filters.filterName')} required>
@@ -866,7 +867,7 @@ export function FiltersPage(props: WorkspacePageProps) {
               </div>
             ))}
           </div>
-        </form>
+        </Form>
       </Dialog>
 
       <ConfirmDialog
@@ -915,7 +916,7 @@ export function FiltersPage(props: WorkspacePageProps) {
         }
       >
         <div className="space-y-4">
-          <form id="xmail-filter-test-form" className="ds-form" onSubmit={(e) => { void handleRunTest(e) }} noValidate>
+          <Form id="xmail-filter-test-form" className="ds-form" onSubmit={(e) => { void handleRunTest(e) }}>
             {testError && <ErrorState message={testError} />}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label={translate(locale, 'xmailSettings.filters.fromLabel')}>
@@ -943,7 +944,7 @@ export function FiltersPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-          </form>
+          </Form>
 
           {testResult && (
             <Card>

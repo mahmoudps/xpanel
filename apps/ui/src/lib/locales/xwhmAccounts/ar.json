@@ -145,7 +145,6 @@
     }
   },
   "plans": {
-    "planNameRequired": "اسم الخطة مطلوب",
     "planUpdated": "تم تحديث الخطة",
     "planCreated": "تم إنشاء الخطة",
     "couldNotSavePlan": "تعذر حفظ الخطة",
@@ -166,7 +165,9 @@
     "default": "الافتراضية",
     "deletePlan": "حذف الخطة",
     "planDeleted": "تم حذف الخطة",
-    "planDeletedPlanAccountsUse": "تُحذف الخطة. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى."
+    "planDeletedPlanAccountsUse": "تُحذف الخطة. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى.",
+    "planNameRule": "استخدم أحرفًا إنجليزية وأرقامًا ومسافات ونقاطًا وشرطات (- و_)، 64 على الأكثر، بدايتها حرف أو رقم.",
+    "mailboxQuotaOverDisk": "لا يمكن أن تتجاوز حصة صندوق البريد حصة القرص في الخطة."
   },
   "templates": {
     "accountTemplateSaved": "تم حفظ قالب الحساب",
@@ -232,11 +233,9 @@
     "free": "متاحة"
   },
   "accounts": {
-    "invalidQuotaValue": "قيمة الحصة غير صالحة",
-    "enterPositiveIntegerMibUnlimited": "أدخل عددًا صحيحًا موجبًا بالميغابايت، أو \"unlimited\"، أو اتركه فارغًا لحد الخطة.",
+    "enterPositiveIntegerMibUnlimited": "أدخل عددًا صحيحًا من الميغابايت يبدأ من 1 أو unlimited. اتركه فارغًا لاستخدام حد الخطة.",
     "accountUpdated": "تم تحديث الحساب",
     "updateFailed": "تعذر تحديث الحساب",
-    "passwordTooShort": "كلمة المرور قصيرة جدًا",
     "passwordUpdated": "تم تحديث كلمة المرور",
     "passwordUpdateFailed": "تعذر تحديث كلمة المرور",
     "xpanelHandoffLinkCouldNot": "تعذر التحقق من رابط تمرير الجلسة إلى xPanel.",
@@ -333,7 +332,6 @@
     "createHostingAccountFirst": "أنشئ حساب استضافة أولًا."
   },
   "resellers": {
-    "invalidCapacityLimit": "حد السعة غير صالح",
     "resellerCreated": "تم إنشاء الموزع",
     "createFailed": "تعذر إنشاء الموزع",
     "resellerUpdated": "تم تحديث الموزع",
@@ -368,9 +366,8 @@
   },
   "bandwidth": {
     "liveBandwidthMeteringDataUnavailable": "بيانات قياس النطاق الترددي المباشرة غير متاحة من وكيل الخادم.",
-    "unlimitedLimitRequiresPrivilege": "الحد غير المحدود يتطلب صلاحية",
-    "invalidLimit": "قيمة الحد غير صالحة",
-    "enterMibMonth1Unlimited": "أدخل القيمة بالميغابايت/شهر، أو \"unlimited\"، أو اتركه فارغًا للعودة لحد الخطة.",
+    "unlimitedLimitRequiresPrivilege": "حسابك لا يسمح بمنح حد غير محدود.",
+    "enterMibMonth1Unlimited": "أدخل عددًا صحيحًا من الميغابايت يبدأ من 1 أو unlimited. اتركه فارغًا لاستخدام حد الخطة.",
     "bandwidthLimitUpdated": "تم تحديث حد النطاق الترددي",
     "bandwidthReliefGrantedUntilEnd": "مُنح الإعفاء حتى نهاية اليوم بتوقيت UTC",
     "couldNotGrantRelief": "تعذر منح الإعفاء",
@@ -495,7 +492,6 @@
   "accountEnhancements": {
     "plan": "خطة",
     "account": "حساب",
-    "invalidEnhancementValue": "قيمة الترقية غير صالحة",
     "enhancementAssigned": "تم تعيين الترقية",
     "assignmentFailed": "تعذر التعيين",
     "assignmentRemoved": "تمت إزالة التعيين",
@@ -526,7 +522,7 @@
     "assignAvailableEnhancementsGrantedRoot": "عيّن الترقيات المتاحة الممنوحة من المدير العام لحساباتك.",
     "enhancementDefinition": "تعريف الترقية",
     "enhancementSaved": "تم حفظ الترقية",
-    "lowercaseLettersDigitsHyphens": "حروف إنجليزية صغيرة وأرقام وشرطات.",
+    "lowercaseLettersDigitsHyphens": "أحرف إنجليزية صغيرة وأرقام وشرطات، بدايتها حرف.",
     "kind": "النوع",
     "off": "تشغيل أو إيقاف",
     "numericRange": "نطاق رقمي",
@@ -538,7 +534,8 @@
     "maxAccountsBlankUnlimited": "الحد الأقصى للحسابات (فارغ = غير محدود)",
     "deleteEnhancement": "حذف الترقية",
     "enhancementAssignmentsResellerLimitsDeleted": "تُحذف الترقية وجميع تعييناتها وحدود الموزعين المرتبطة بها، وتفقد الحسابات ما كانت تمنحه.",
-    "enhancementDeleted": "تم حذف الترقية"
+    "enhancementDeleted": "تم حذف الترقية",
+    "maximumBelowMinimum": "يجب ألا يقل الحد الأقصى عن الحد الأدنى."
   },
   "resellerPrivileges": {
     "resellerPrivilegesSaved": "تم حفظ صلاحيات الموزعين",

@@ -1,6 +1,7 @@
 import { CalendarDays, Download, Mail, Send } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -261,7 +262,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                       subtitle={translate(locale, 'xmailSettings.connectDevices.sendServerSettingsWithoutPasswords')}
                     />
                     <CardBody>
-                      <form className="ds-form" onSubmit={(e) => { void handleSendInstructions(e) }} noValidate>
+                      <Form className="ds-form" onSubmit={(e) => { void handleSendInstructions(e) }}>
                         <LiveFormNotice form={targetForm} />
                         {sendError && <ErrorState failedAction={translate(locale, 'xmailSettings.connectDevices.sendInstructions')} message={sendError} />}
                         <div className="flex flex-wrap items-end gap-3">
@@ -289,7 +290,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                             {translate(locale, 'xmailSettings.connectDevices.sendInstructions')}
                           </Button>
                         </div>
-                      </form>
+                      </Form>
                     </CardBody>
                   </Card>
                 </div>

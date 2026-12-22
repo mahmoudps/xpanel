@@ -140,9 +140,7 @@
     "patchesRunningMinorVersion": "Patches of the running minor version",
     "releasesRunningMajorVersion": "Releases of the running major version",
     "everyNewerRelease": "Every newer release",
-    "majorUpgradeDelayMustBetween": "Major upgrade delay must be between 0 and 365 days",
     "updatePreferencesSaved": "Update preferences saved",
-    "targetVersionRequired": "Target version is required",
     "upgradePreflightCompleted": "Upgrade preflight completed",
     "preflightFailed": "Preflight failed",
     "generationRollbackStarted": "Generation rollback started",
@@ -369,7 +367,6 @@
     "mailRelayMxNode": "Mail relay / MX node",
     "databaseNode": "Database node",
     "couldNotGenerateLinkCode": "Could not generate link code",
-    "linkCodeNodeLabelRequired": "Link code and node label are required",
     "serverNodeLinked": "Server node linked",
     "nodeLinkFailed": "Node link failed",
     "peerChannelVerified": "Peer channel verified",
@@ -516,7 +513,6 @@
     "countedWithinS": "Counted within (s)"
   },
   "integrations": {
-    "webhookUrlRequired": "Webhook URL is required",
     "webhookEndpointSaved": "Webhook endpoint saved",
     "failedSaveWebhookEndpoint": "Failed to save webhook endpoint",
     "webhookEndpointRemoved": "Webhook endpoint removed",
@@ -524,7 +520,6 @@
     "webhookTestFailed": "Webhook test failed",
     "metricsExportSettingsSaved": "Metrics export settings saved",
     "failedSaveMetricsExport": "Failed to save metrics export",
-    "sampleRateMustBetween0": "Sample rate must be between 0 and 1",
     "errorReportingConfigurationSaved": "Error reporting configuration saved",
     "failedSaveErrorReporting": "Failed to save error reporting",
     "syntheticErrorEventDispatched": "Synthetic error event dispatched",
@@ -704,7 +699,10 @@
     "noTransferSessions": "No transfer sessions",
     "removeTransferSession": "Remove transfer session",
     "sessionResultsDeletedCopiedAccounts": "The session and its results are deleted. Copied accounts stay on this server.",
-    "transferSessionRemoved": "Transfer session removed"
+    "transferSessionRemoved": "Transfer session removed",
+    "uploadChooseArchiveFirst": "Upload an archive or fetch one from its server first.",
+    "chooseMailRoutingFirst": "Choose the mail routing of this archive first.",
+    "onlyArchiveUnderReviewImports": "Only an archive waiting for review can be imported. Go back and choose one."
   },
   "restoreAccounts": {
     "incompleteArchiveInventory": "Incomplete archive inventory.",

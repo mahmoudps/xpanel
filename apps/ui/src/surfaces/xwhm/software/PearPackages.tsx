@@ -1,6 +1,6 @@
 import { ArrowUpCircle, Download, Search, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { ActionMenu, Bdi, Button, ConfirmDialog, DataTable, EmptyState, ErrorState, Input, Select, Skeleton, StatusBadge, useToast } from '../../../components/index.ts'
+import { ActionMenu, Bdi, Button, ConfirmDialog, DataTable, EmptyState, ErrorState, Form, Input, Select, Skeleton, StatusBadge, useToast } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -83,7 +83,7 @@ export function PearPackages() {
           options={data.versions.map(value => ({ value, label: `PHP ${value}`, technical: true }))}
         />
         {data.state === 'read' && (
-          <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void search() }}>
+          <Form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void search() }}>
             <Input
               aria-label={translate(locale, 'xwhmSoftware.pearPackages.packageNamePearChannel')}
               placeholder="Mail_Mime"
@@ -92,7 +92,7 @@ export function PearPackages() {
               onChange={(event) => setTerm(event.target.value)}
             />
             <Button type="submit" leadingIcon={<Search className="size-4" />} loading={busy} disabled={!term.trim()}>{t('common.search')}</Button>
-          </form>
+          </Form>
         )}
       </div>
       {run.job && <JobProgress job={run.job} />}

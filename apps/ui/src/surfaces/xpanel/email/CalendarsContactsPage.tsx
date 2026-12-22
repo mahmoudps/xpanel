@@ -1,6 +1,7 @@
 import { CalendarPlus, Download, ExternalLink, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -828,7 +829,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="collab-cal-form" className="ds-form" onSubmit={e => { void handleSaveCalendar(e) }}>
+        <Form id="collab-cal-form" className="ds-form" onSubmit={e => { void handleSaveCalendar(e) }}>
           <Field label={t('xpanelEmail.calendarsContacts.ownerMailbox')} required>
             {({ id }) => (
               <Select
@@ -880,7 +881,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
             )}
           </Field>
           {calError && <ErrorState message={calError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Delete Calendar Confirm */}

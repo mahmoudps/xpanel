@@ -1,6 +1,7 @@
 import { Download, Eye, KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -355,7 +356,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="pgp-gen-form" className="ds-form" onSubmit={e => { void handleGenerate(e) }}>
+        <Form id="pgp-gen-form" className="ds-form" onSubmit={e => { void handleGenerate(e) }}>
           <Field label={t('xpanelEmail.encryption.identityName')} required>
             {({ id }) => (
               <Input
@@ -428,7 +429,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
             )}
           </Field>
           {genError && <ErrorState message={genError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Import Key Drawer */}
@@ -448,7 +449,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
           </>
         }
       >
-        <form id="pgp-import-form" className="ds-form" onSubmit={e => { void handleImport(e) }}>
+        <Form id="pgp-import-form" className="ds-form" onSubmit={e => { void handleImport(e) }}>
           <Field label={t('xpanelEmail.encryption.uploadAscFileOptional')}>
             {({ id }) => (
               <input
@@ -476,7 +477,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
             )}
           </Field>
           {importError && <ErrorState message={importError} />}
-        </form>
+        </Form>
       </Drawer>
 
       {/* Public Key Export Drawer */}

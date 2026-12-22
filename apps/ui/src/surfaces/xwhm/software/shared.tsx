@@ -225,6 +225,7 @@ export function ApiErrorBanner({
       message={error.message}
       unknownOutcome={error.unknownOutcome}
       onRetry={onRetry}
+      retryLabel={error.action === undefined ? undefined : translate(locale, 'common.refresh')}
     />
   )
 }

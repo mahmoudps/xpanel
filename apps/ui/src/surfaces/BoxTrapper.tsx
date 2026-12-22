@@ -3,6 +3,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { ActionMenu } from '../components/ActionMenu.tsx'
 import { Bdi } from '../components/Bdi.tsx'
 import { Button } from '../components/Button.tsx'
+import { Form } from '../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../components/Card.tsx'
 import { CodeBlock } from '../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
@@ -350,7 +351,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
           }
         />
         <CardBody>
-          <form className="ds-form" noValidate onSubmit={(event) => { event.preventDefault(); void saveSettings() }}>
+          <Form className="ds-form" onSubmit={(event) => { event.preventDefault(); void saveSettings() }}>
             <LiveFormNotice form={form} />
             {problem?.at === 'settings' && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -414,7 +415,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
               <Button variant="ghost" onClick={() => setNotice(view.defaults[template])}>{t('boxTrapper.useDefaultNotice')}</Button>
               <Button type="submit" variant="primary" loading={busy === 'settings'}>{t('common.save')}</Button>
             </div>
-          </form>
+          </Form>
         </CardBody>
       </Card>
 
@@ -468,7 +469,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
           />
           <CardBody>
             {view.lists ? (
-              <form className="ds-form" noValidate onSubmit={(event) => { event.preventDefault(); void saveLists() }}>
+              <Form className="ds-form" onSubmit={(event) => { event.preventDefault(); void saveLists() }}>
                 <LiveFormNotice form={lists} />
                 {problem?.at === 'lists' && <ErrorState failedAction={t('common.save')} message={problem.message} unknownOutcome={problem.unknownOutcome} />}
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -491,7 +492,7 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
                 <div className="flex justify-end">
                   <Button type="submit" variant="primary" loading={busy === 'lists'}>{t('boxTrapper.saveRules')}</Button>
                 </div>
-              </form>
+              </Form>
             ) : (
               <ErrorState message={t('boxTrapper.rulesMailboxCouldNotRead')} onRetry={() => void reload()} />
             )}

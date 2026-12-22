@@ -77,6 +77,7 @@ export function Combobox({
           type="button"
           disabled={disabled}
           aria-label={ariaLabel}
+          data-placeholder={selected ? undefined : ''}
           aria-describedby={ariaLabel && selected ? `${listboxId}-value` : undefined}
           className={`ds-input inline-flex min-w-0 max-w-full items-center justify-between gap-2 text-start cursor-pointer ${className}`.trim()}
         >
