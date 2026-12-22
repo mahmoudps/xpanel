@@ -40,8 +40,8 @@ describe('Server tuning review', () => {
   })
 
   it('writes sizes with their unit and counts without one', () => {
-    expect(reasonValue('memoryMib', 64_073, 'en')).toBe('62.6 GiB')
-    expect(reasonValue('workerMib', 96, 'en')).toBe('96.0 MiB')
+    expect(reasonValue('memoryMib', 64_073, 'en')).toBe('62.6\u00a0GiB')
+    expect(reasonValue('workerMib', 96, 'en')).toBe('96.0\u00a0MiB')
     expect(reasonValue('sites', 1200, 'en')).toBe('1,200')
     expect(reasonValue('mode', 'ondemand', 'en')).toBe('ondemand')
   })
