@@ -263,6 +263,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
       align: 'end',
       numeric: true,
       sortValue: (r) => r.sizeBytes,
+      className: 'whitespace-nowrap',
       cell: (r) => formatBytes(r.sizeBytes, locale),
     },
     {
