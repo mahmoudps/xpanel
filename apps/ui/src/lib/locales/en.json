@@ -1170,7 +1170,11 @@
       "backup_website": "Website backup",
       "restore_website": "Website restore",
       "restore_website-extract": "Website copy to a new folder",
-      "ssl_autossl_run": "AutoSSL run"
+      "ssl_autossl_run": "AutoSSL run",
+      "application_install": "Application install",
+      "application_update": "Application update",
+      "application_rollback": "Application rollback",
+      "application_remove": "Application removal"
     },
     "phase": {
       "waiting": "Waiting for the running backup",
@@ -1191,7 +1195,13 @@
       "verifying": "Checking the sites",
       "freezing": "Freezing the source",
       "syncing": "Syncing the latest changes",
-      "cutting-over": "Switching over"
+      "cutting-over": "Switching over",
+      "release": "Checking the signed release",
+      "snapshot": "Saving the current files",
+      "apply": "Writing the application files",
+      "readback": "Checking the written files",
+      "commit": "Committing the change",
+      "recover": "Restoring the previous files"
     },
     "step": {
       "pending": "not started",

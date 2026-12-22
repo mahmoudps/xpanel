@@ -17,6 +17,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useJobRun } from '../../../lib/jobs.ts'
 import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -30,6 +31,7 @@ import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { FolderPathField } from '../files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
@@ -437,6 +439,16 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
   const { preflightKey, publish, review: checked, refresh } = useWizardReview<NonNullable<SwApplicationsView['selected']>>(
     domainId, subPath.trim(), data?.catalog.revision,
   )
+  const run = useJobRun()
+  const { follow } = run
+  // The request answers once the change is checked; the meter shows how its job goes and why it
+  // failed, and the page reads the outcome when it ends.
+  const followChange = useCallback((reply: { readonly job: { readonly id: string } }) => {
+    void follow(Promise.resolve(reply)).catch(() => {}).finally(() => {
+      refresh()
+      void load()
+    })
+  }, [follow, load, refresh])
   const runPreflight = useCallback(async (signal: AbortSignal) => {
     if (!domainId) return { ok: false, message: t('wizard.preflightWarning') }
     const qs = `?domainId=${encodeURIComponent(domainId)}${subPath.trim() ? `&path=${encodeURIComponent(subPath.trim())}` : ''}`
@@ -503,7 +515,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                       `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
                     )
                     if (!targetView.selected?.revision || !targetView.catalog.revision) return
-                    await apiPost('/api/account/applications/jobs', {
+                    followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
                       domainId: r.domainId,
                       path: r.path,
                       action: 'update',
@@ -511,9 +523,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                       version: latestVersion,
                       expectedRevision: targetView.selected.revision,
                       expectedCatalogRevision: targetView.catalog.revision,
-                    })
-                    pushToast({ title: tr(locale, 'Update job submitted', 'تم إرسال مهمة التحديث'), tone: 'ok' })
-                    await load()
+                    }))
                   } catch (err) {
                     pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                   }
@@ -531,16 +541,14 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                     `/api/account/applications?domainId=${encodeURIComponent(r.domainId)}${r.path ? `&path=${encodeURIComponent(r.path)}` : ''}`,
                   )
                   if (!targetView.selected?.revision || !targetView.catalog.revision) return
-                  await apiPost('/api/account/applications/jobs', {
+                  followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
                     domainId: r.domainId,
                     path: r.path,
                     action: 'remove',
                     appId: r.appId,
                     expectedRevision: targetView.selected.revision,
                     expectedCatalogRevision: targetView.catalog.revision,
-                  })
-                  pushToast({ title: tr(locale, 'Removal job submitted', 'تم إرسال مهمة الإزالة'), tone: 'ok' })
-                  await load()
+                  }))
                 } catch (err) {
                   pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                 }
@@ -552,7 +560,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
         )
       },
     },
-  ], [data?.catalog.applications, load, locale, pushToast, t])
+  ], [data?.catalog.applications, followChange, locale, pushToast, t])
 
   return (
     <OpsPageShell
@@ -564,6 +572,8 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
       error={error}
       onRetry={load}
     >
+      {run.job && <JobProgress job={run.job} />}
+      <RunningJobs kindPrefix="application." except={run.job?.id} />
       {data && (
         <Tabs
           defaultValue="installed"
@@ -698,7 +708,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                       if (!checked?.writesAvailable || !checked.revision || !data.catalog.revision || !selectedApp?.versions.includes(version)) {
                         throw new Error(tr(locale, 'Target revision unavailable', 'مراجعة الهدف غير متاحة'))
                       }
-                      await apiPost('/api/account/applications/jobs', {
+                      followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
                         domainId,
                         path: subPath.trim(),
                         action: 'install',
@@ -706,13 +716,11 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                         version,
                         expectedRevision: checked.revision,
                         expectedCatalogRevision: data.catalog.revision,
-                      })
-                      pushToast({ title: tr(locale, 'Installation started', 'تم بدء التثبيت'), tone: 'ok' })
-                      await load()
+                      }))
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                    } finally {
                       refresh()
+                    } finally {
                       setSubmitting(false)
                     }
                   }}

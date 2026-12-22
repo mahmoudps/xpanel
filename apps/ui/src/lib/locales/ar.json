@@ -1170,7 +1170,11 @@
       "backup_website": "نسخ احتياطي للموقع",
       "restore_website": "استعادة الموقع",
       "restore_website-extract": "نسخ الموقع إلى مجلد جديد",
-      "ssl_autossl_run": "تشغيل SSL التلقائي"
+      "ssl_autossl_run": "تشغيل SSL التلقائي",
+      "application_install": "تثبيت تطبيق",
+      "application_update": "تحديث تطبيق",
+      "application_rollback": "إرجاع تطبيق إلى إصدار سابق",
+      "application_remove": "إزالة تطبيق"
     },
     "phase": {
       "waiting": "بانتظار انتهاء النسخ الجاري",
@@ -1191,7 +1195,13 @@
       "verifying": "فحص المواقع",
       "freezing": "تجميد المصدر",
       "syncing": "مزامنة آخر التغييرات",
-      "cutting-over": "التحويل"
+      "cutting-over": "التحويل",
+      "release": "فحص الإصدار الموقّع",
+      "snapshot": "حفظ الملفات الحالية",
+      "apply": "كتابة ملفات التطبيق",
+      "readback": "فحص الملفات المكتوبة",
+      "commit": "اعتماد التغيير",
+      "recover": "استعادة الملفات السابقة"
     },
     "step": {
       "pending": "لم تبدأ",
