@@ -27,12 +27,16 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { isNetwork, isPortRange } from '../../../lib/form-rules.ts'
 import { formatDeadline } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { runOnAll } from './bulk.ts'
 import { confirmChange, hasPendingState, useConfirmationWindow, type PendingChange } from './firewall-confirmation.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FirewallImportDialog, StagedRulesCard, type StagedRules } from './FirewallDraft.tsx'
 import { HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import { readFirewall, type FirewallObservation, type WorkspacePageProps } from './types.ts'
 import './messages.ts'
+
+/** The most addresses one request may unban. */
+const UNBAN_LIMIT = 64
 
 interface FirewallRule {
   readonly id: string
@@ -270,13 +274,13 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (!addresses.length) return
     setSaving(true)
     try {
-      await apiPost('/api/firewall/bans/unban', { addresses })
-      pushToast({
-        tone: 'ok',
-        title: t('xwhmSecurity.firewall.unbanSubmitted'),
-        description: addresses.join(', '),
-      })
+      const outcome = await runOnAll(
+        addresses, UNBAN_LIMIT, batch => apiPost('/api/firewall/bans/unban', { addresses: batch }), address => address,
+        () => ({ tone: 'ok', title: t('xwhmSecurity.firewall.unbanSubmitted'), description: addresses.join(', ') }),
+        t('xwhmSecurity.firewall.unbanFailed'), locale,
+      )
       await loadData()
+      pushToast(outcome)
     } catch (err) {
       pushToast({
         tone: 'bad',

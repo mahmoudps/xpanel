@@ -17,6 +17,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { runOnAll } from './bulk.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -62,6 +63,9 @@ interface DomainProxyDetail {
   readonly rules: readonly DomainRuleRow[]
 }
 
+/** The most accounts one request may change. */
+const CACHE_LIMIT = 100
+
 export function NginxProxyPage(props: WorkspacePageProps) {
   const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
@@ -105,22 +109,29 @@ export function NginxProxyPage(props: WorkspacePageProps) {
     async (op: 'purge' | 'enable' | 'disable', rows: readonly ProxyAccountRow[]) => {
       setSaving(true)
       try {
-        const res = await apiPost<NginxProxyOverview & { changed: number; reconcile?: string | null }>(
-          '/api/server/nginx-proxy/cache',
-          {
+        const outcome = await runOnAll(
+          rows,
+          CACHE_LIMIT,
+          batch => apiPost<NginxProxyOverview & { changed: number; reconcile?: string | null }>('/api/server/nginx-proxy/cache', {
             op,
-            accounts: rows.map((r) => ({ username: r.username, expectedRevision: r.cache.revision })),
+            accounts: batch.map((r) => ({ username: r.username, expectedRevision: r.cache.revision })),
+          }),
+          (row) => row.username,
+          (replies) => {
+            const reconcile = replies.at(-1)?.reconcile
+            return {
+              tone: 'ok',
+              title: t('xwhmSecurity.nginxProxy.edgeCacheUpdatedCountAccounts', {
+                count: formatNum(replies.reduce((sum, reply) => sum + reply.changed, 0)),
+              }),
+              description: reconcile ? describeReconcile(reconcile, locale).label : undefined,
+            }
           },
+          t('xwhmSecurity.nginxProxy.cacheUpdateFailed'),
+          locale,
         )
         await loadOverview()
-        const rec = res.reconcile ? describeReconcile(res.reconcile, locale) : null
-        pushToast({
-          tone: 'ok',
-          title: t('xwhmSecurity.nginxProxy.edgeCacheUpdatedCountAccounts', {
-            count: formatNum(res.changed),
-          }),
-          description: rec?.label,
-        })
+        pushToast(outcome)
       } catch (err) {
         pushToast({
           tone: 'bad',

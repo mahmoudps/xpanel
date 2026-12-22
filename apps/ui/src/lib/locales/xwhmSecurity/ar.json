@@ -90,7 +90,8 @@
     "notInstalled": "غير مثبّت",
     "protected": "محمي",
     "removeRule": "إزالة القاعدة",
-    "tlsCipherSuite": "مجموعة تشفير TLS"
+    "tlsCipherSuite": "مجموعة تشفير TLS",
+    "partlyDone": "تم تنفيذ {done} من {total}. لم يتأكد: {names}. {reason}"
   },
   "trafficEvidence": {
     "observedTraffic": "حركة الخادم المرصودة",

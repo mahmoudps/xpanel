@@ -90,7 +90,8 @@
     "notInstalled": "Not installed",
     "protected": "Protected",
     "removeRule": "Remove rule",
-    "tlsCipherSuite": "TLS cipher suite"
+    "tlsCipherSuite": "TLS cipher suite",
+    "partlyDone": "Done: {done} of {total}. Not confirmed: {names}. {reason}"
   },
   "trafficEvidence": {
     "observedTraffic": "Observed traffic",
