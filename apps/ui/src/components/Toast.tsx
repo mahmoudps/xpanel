@@ -1,5 +1,8 @@
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { useLocation } from 'react-router'
+import { onChangeSent } from '../lib/api-client.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
 
@@ -17,14 +20,30 @@ export interface ToastInput {
 interface ToastEntry extends ToastInput {
   readonly id: string
   readonly tone: ToastTone
+  /** When it appeared, on the clock of `Event.timeStamp`. */
+  readonly at: number
 }
 
 interface ToastContextValue {
   readonly pushToast: (toast: ToastInput) => string
   readonly dismissToast: (id: string) => void
+  /** Drops the errors the person has acted after: the next submit, page or result makes them old. */
+  readonly clearAnswered: () => void
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null)
+
+/** Shows the toasts inside an open dialog or drawer until the returned function runs. */
+export const ToastOutletContext = createContext<(outlet: HTMLElement) => () => void>(() => () => undefined)
+
+/** The toasts left once `answeredAt` passed: errors older than it are gone, a result nobody acted on yet stays. */
+export function unanswered<T extends { readonly tone: ToastTone; readonly at: number }>(items: readonly T[], answeredAt: number): readonly T[] {
+  return items.some(item => old(item, answeredAt)) ? items.filter(item => !old(item, answeredAt)) : items
+}
+
+function old(item: { readonly tone: ToastTone; readonly at: number }, answeredAt: number): boolean {
+  return (item.tone === 'bad' || item.tone === 'warn') && item.at < answeredAt
+}
 
 const tones = {
   ok: { icon: CheckCircle2, color: 'text-ok', border: 'border-ok-line' },
@@ -77,6 +96,7 @@ function Toast({ item, dismiss }: { item: ToastEntry; dismiss: (id: string) => v
 
   return (
     <div
+      data-toast=""
       className={`pointer-events-auto shrink-0 rounded-card border p-4 shadow-[var(--shadow)] bg-surface flex items-start gap-3 wrap-anywhere ${border}`}
       onMouseEnter={() => setHovering(true)}
       onMouseLeave={() => setHovering(false)}
@@ -122,33 +142,106 @@ function Toast({ item, dismiss }: { item: ToastEntry; dismiss: (id: string) => v
   )
 }
 
+/** Scrolls `control` out from under the toasts, with room below the page when it has none left. */
+function uncover(control: Element | null, region: HTMLElement | null): void {
+  if (!control?.isConnected || !region?.firstElementChild || region.contains(control)) return
+  const under = control.getBoundingClientRect()
+  const over = region.getBoundingClientRect()
+  if (under.right <= over.left || under.left >= over.right || under.bottom <= over.top || under.top >= over.bottom) return
+  document.body.style.paddingBlockEnd = `${Math.ceil(over.height) + 24}px`
+  window.scrollBy({ top: under.bottom - over.top + 8 })
+}
+
 export function ToastProvider({ children }: { readonly children: ReactNode }) {
   const [items, setItems] = useState<readonly ToastEntry[]>([])
+  const [outlets, setOutlets] = useState<readonly { readonly node: HTMLElement; readonly since: number }[]>([])
+  // An open panel shows its own results; what the page said before it opened stays on the page under it.
+  const outlet = outlets.at(-1)
+  const ofPanel = outlet ? items.filter(item => item.at >= outlet.since) : []
+  const ofPage = outlet ? items.filter(item => item.at < outlet.since) : items
+  const region = useRef<HTMLDivElement>(null)
   const sequence = useRef(0)
+  /** The last press, submit or browser navigation, and the control pressed. */
+  const act = useRef<{ readonly at: number; readonly control: Element | null }>({ at: 0, control: null })
+
+  const clearAnswered = useCallback(() => setItems(prev => unanswered(prev, act.current.at)), [])
   const dismissToast = useCallback((id: string) => {
     setItems(prev => prev.filter(item => item.id !== id))
   }, [])
   const pushToast = useCallback((toast: ToastInput): string => {
-    const entry: ToastEntry = { ...toast, id: `toast-${++sequence.current}`, tone: toast.tone ?? 'info' }
-    setItems(prev => [entry, ...prev.slice(0, 4)])
+    const entry: ToastEntry = { ...toast, id: `toast-${++sequence.current}`, tone: toast.tone ?? 'info', at: performance.now() }
+    setItems(prev => [entry, ...unanswered(prev, act.current.at).filter(item => item.title !== entry.title).slice(0, 4)])
     return entry.id
   }, [])
+  const showIn = useCallback((node: HTMLElement) => {
+    setOutlets(prev => [...prev, { node, since: performance.now() }])
+    return () => {
+      setOutlets(prev => prev.filter(item => item.node !== node))
+      clearAnswered()
+    }
+  }, [clearAnswered])
 
-  const value = useMemo<ToastContextValue>(() => ({ pushToast, dismissToast }), [pushToast, dismissToast])
+  useEffect(() => onChangeSent(clearAnswered), [clearAnswered])
+  useEffect(() => {
+    const record = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Enter') return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('[data-toast]')) return
+      act.current = { at: event.timeStamp, control: target?.closest('button, a, input, select, textarea') ?? null }
+    }
+    const events = ['click', 'keydown', 'popstate'] as const
+    for (const name of events) window.addEventListener(name, record, true)
+    return () => { for (const name of events) window.removeEventListener(name, record, true) }
+  }, [])
+  // The page shows its toasts over its own corner, so the control in use never stays under them.
+  useLayoutEffect(() => {
+    if (!items.length) return
+    if (outlet) {
+      // The toasts just took room above the panel's buttons: the pressed one stays in view under them.
+      if (outlet.node.parentElement?.contains(act.current.control)) act.current.control?.scrollIntoView({ block: 'nearest' })
+      return
+    }
+    uncover(act.current.control, region.current)
+    const focused = (event: FocusEvent) => uncover(event.target as Element, region.current)
+    document.addEventListener('focusin', focused)
+    return () => {
+      document.removeEventListener('focusin', focused)
+      document.body.style.removeProperty('padding-block-end')
+    }
+  }, [items, outlet])
+
+  const value = useMemo<ToastContextValue>(() => ({ pushToast, dismissToast, clearAnswered }), [pushToast, dismissToast, clearAnswered])
+  const list = (entries: readonly ToastEntry[]) => entries.map(item => <Toast key={item.id} item={item} dismiss={dismissToast} />)
   return (
     <ToastContext.Provider value={value}>
-      {children}
+      <ToastOutletContext value={showIn}>{children}</ToastOutletContext>
       <div
+        ref={region}
         aria-live="polite"
-        className="fixed inset-be-3 inset-e-3 z-[100] flex flex-col gap-2 max-h-[50dvh] overflow-y-auto p-1 max-w-sm w-[calc(100vw-24px)] pointer-events-none"
+        className={`fixed inset-be-3 inset-e-3 ${outlet ? 'z-[70]' : 'z-[100]'} flex flex-col gap-2 max-h-[50dvh] overflow-y-auto p-1 max-w-sm w-[calc(100vw-24px)] pointer-events-none`}
       >
-        {items.map(item => <Toast key={item.id} item={item} dismiss={dismissToast} />)}
+        {list(ofPage)}
       </div>
+      {outlet && createPortal(
+        <div aria-live="polite" className={`flex flex-col gap-2 ${ofPanel.length ? 'mt-4' : ''}`.trim()}>{list(ofPanel)}</div>,
+        outlet.node,
+      )}
     </ToastContext.Provider>
   )
 }
 
-export function useToast(): ToastContextValue {
+export function useToast(): Pick<ToastContextValue, 'pushToast' | 'dismissToast'> {
+  return useToastContext()
+}
+
+/** Leaves the errors of the page behind when another page opens. */
+export function useClearToastsOnNavigation(): void {
+  const { pathname } = useLocation()
+  const { clearAnswered } = useToastContext()
+  useEffect(clearAnswered, [pathname, clearAnswered])
+}
+
+function useToastContext(): ToastContextValue {
   const ctx = useContext(ToastContext)
   if (!ctx) {
     throw new Error('useToast must be used within a ToastProvider')

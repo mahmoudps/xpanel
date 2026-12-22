@@ -1,8 +1,9 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import { useRef, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
 import { ActionTitleContext } from './ErrorState.tsx'
+import { ToastOutletContext } from './Toast.tsx'
 
 export interface DialogProps {
   readonly open: boolean
@@ -25,6 +26,10 @@ export function DialogPanel({
 }: DialogProps & { readonly drawer: boolean }) {
   const { t } = useI18n()
   const origin = useRef<HTMLElement | null>(null)
+  // Results show inside the open panel: reachable by keyboard, no outside click, and never over its buttons.
+  const showToastsIn = useContext(ToastOutletContext)
+  const [outlet, setOutlet] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => (open && outlet ? showToastsIn(outlet) : undefined), [open, outlet, showToastsIn])
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={next => { if (!busy) onOpenChange(next) }}>
@@ -36,8 +41,8 @@ export function DialogPanel({
           aria-busy={busy || undefined}
           {...(!description && { 'aria-describedby': undefined })}
           onEscapeKeyDown={event => {
-            // An open suggestion list closes and a shown password hides first; the field handles the key.
-            if (document.activeElement?.matches('input[role="combobox"][aria-expanded="true"], [data-revealed] *')) event.preventDefault()
+            // An open suggestion list or a focused toast closes and a shown password hides first; each handles the key itself.
+            if (document.activeElement?.matches('input[role="combobox"][aria-expanded="true"], [data-revealed] *, [data-toast] *')) event.preventDefault()
           }}
           onOpenAutoFocus={event => {
             const active = document.activeElement
@@ -89,6 +94,7 @@ export function DialogPanel({
           <div className={`min-w-0 wrap-anywhere pt-4 ${drawer ? 'flex-1' : ''}`.trim()}>
             <ActionTitleContext value={title}>{children}</ActionTitleContext>
           </div>
+          <div ref={setOutlet} className="shrink-0" />
           {footer && (
             <div className="mt-6 pt-4 border-t border-line flex shrink-0 flex-wrap items-center justify-end gap-3 wrap-anywhere">
               {footer}
