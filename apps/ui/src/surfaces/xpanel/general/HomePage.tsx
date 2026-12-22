@@ -18,7 +18,8 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { Column, Columns } from '../../../components/Columns.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -279,23 +280,18 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
         return <StatusBadge tone="neutral" label={translate(locale, 'xpanelGeneral.home.noCertificate')} />
       },
     },
-    ...(settingsVisible ? [{
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end' as const,
-      mobileRole: 'actions' as const,
-      cell: (row: DomainInfo) => (
-        <div className="inline-flex items-center gap-2">
-          <Link
-            to={`/domains/site-settings?domain=${encodeURIComponent(row.name)}`}
-            className="ds-btn ds-btn--secondary ds-btn--sm"
-          >
-            {translate(locale, 'xpanelGeneral.home.manage')}
-          </Link>
-        </div>
-      ),
-    }] : []),
   ], [data?.certificates, locale, t, settingsVisible])
+  const domainActions = useMemo<RowAction<DomainInfo>[]>(() => settingsVisible ? [{
+    id: 'manage',
+    action: row => (
+      <Link
+        to={`/domains/site-settings?domain=${encodeURIComponent(row.name)}`}
+        className="ds-btn ds-btn--secondary ds-btn--sm"
+      >
+        {translate(locale, 'xpanelGeneral.home.manage')}
+      </Link>
+    ),
+  }] : [], [locale, settingsVisible])
 
   const handleDismissAnnouncement = async (announcement: AccountAnnouncement) => {
     setDismissingId(announcement.id)
@@ -396,6 +392,167 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
       ? <LiveReadState state="unavailable" />
       : undefined
 
+  // From the fourth domain on the table scrolls and the quotas make room for it, so both columns still end together.
+  const manyDomains = domainsVisible && (data?.domains.length ?? 0) > 3
+  const domains = data && domainsVisible && (
+    <DataTable
+      rows={data.domains}
+      columns={domainColumns}
+      rowActions={domainActions}
+      held={manyDomains}
+      getRowId={row => row.id}
+      getRowLabel={row => row.name}
+      searchable={data.domains.length > 1}
+      scrollRegionLabel={translate(locale, 'xpanelGeneral.home.sitesDomains')}
+      searchPlaceholder={translate(locale, 'xpanelGeneral.home.filterDomains')}
+      searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.docRoot.toLowerCase().includes(q)}
+      pageSize={10}
+      toolbarExtra={
+        <Link to="/domains" className="ds-btn ds-btn--secondary ds-btn--sm">
+          {translate(locale, 'xpanelGeneral.home.allDomains')}
+        </Link>
+      }
+      emptyTitle={translate(locale, 'xpanelGeneral.home.noDomainsConfigured')}
+      emptyDescription={translate(locale, 'xpanelGeneral.home.addDomainStartHostingFiles')}
+    />
+  )
+  const quickActions = quickLinks.length > 0 && (
+    <Card>
+      <CardHeader title={translate(locale, 'xpanelGeneral.home.quickActions')} />
+      <CardBody>
+        <div className="grid grid-cols-2 gap-4">
+          {quickLinks.map(item => (
+            <Link
+              key={item.to}
+              to={item.to}
+              className="flex items-center gap-2 min-h-[44px] rounded-control border border-line bg-subtle px-3 py-2 text-[13px] leading-[20px] font-medium text-text hover:border-line-strong hover:bg-surface no-underline transition-colors"
+            >
+              {item.icon}
+              <span className="min-w-0 wrap-anywhere">{item.label}</span>
+            </Link>
+          ))}
+        </div>
+      </CardBody>
+    </Card>
+  )
+  const quotas = data && (
+    <Card>
+      <CardHeader
+        title={translate(locale, 'xpanelGeneral.home.resourceQuotas')}
+        subtitle={data.plan.name}
+        actions={resourcesVisible && (
+          <Link to="/resources" className="ds-btn ds-btn--ghost ds-btn--sm">
+            {translate(locale, 'common.details')}
+          </Link>
+        )}
+      />
+      <CardBody className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${manyDomains ? '@min-[50rem]/page:grid-cols-3' : ''}`}>
+        <QuotaMeter
+          label={translate(locale, 'xpanelGeneral.common.diskSpace')}
+          usedLabel={typeof data.usage?.diskBytes === 'number' ? formatBytes(data.usage.diskBytes, locale) : t('common.unavailable')}
+          limitLabel={formatMibLimit(data.plan.resources.diskMb, locale)}
+          percent={computeQuotaPercent(data.usage?.diskBytes, diskLimitBytes)}
+          locale={locale}
+        />
+        <QuotaMeter
+          label={translate(locale, 'xpanelGeneral.common.memory')}
+          usedLabel={typeof data.usage?.memoryBytes === 'number' ? formatBytes(data.usage.memoryBytes, locale) : t('common.unavailable')}
+          limitLabel={formatMibLimit(data.plan.resources.memoryMb, locale)}
+          percent={computeQuotaPercent(data.usage?.memoryBytes, memoryLimitBytes)}
+          locale={locale}
+        />
+        <QuotaMeter
+          label={translate(locale, 'xpanelGeneral.common.monthlyBandwidth')}
+          usedLabel={typeof data.usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(data.usage.bandwidthMonth.totalBytes, locale) : translate(locale, 'xpanelGeneral.common.unmeasured')}
+          limitLabel={formatMibLimit(data.plan.resources.bandwidthMbMonth, locale)}
+          percent={computeQuotaPercent(data.usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
+          locale={locale}
+        />
+        <QuotaMeter
+          label={translate(locale, 'xpanelGeneral.common.addonDomains')}
+          usedLabel={formatNumber(addonDomainCount, locale)}
+          limitLabel={formatLimitValue(data.plan.caps.addonDomains, locale)}
+          percent={computeQuotaPercent(addonDomainCount, data.plan.caps.addonDomains)}
+          locale={locale}
+        />
+        <QuotaMeter
+          label={translate(locale, 'xpanelGeneral.common.mailboxes')}
+          usedLabel={formatNumber(mailboxes.length, locale)}
+          limitLabel={formatLimitValue(data.plan.caps.mailboxes, locale)}
+          percent={computeQuotaPercent(mailboxes.length, data.plan.caps.mailboxes)}
+          locale={locale}
+        />
+        <QuotaMeter
+          label={translate(locale, 'xpanelGeneral.home.databases')}
+          usedLabel={formatNumber(activeDatabases.length, locale)}
+          limitLabel={formatLimitValue(data.plan.caps.databases, locale)}
+          percent={computeQuotaPercent(activeDatabases.length, data.plan.caps.databases)}
+          locale={locale}
+        />
+      </CardBody>
+    </Card>
+  )
+  const webmail = mailVisible && (
+    <Card>
+      <CardHeader
+        title={translate(locale, 'xpanelGeneral.home.webmailHandoff')}
+        subtitle={translate(locale, 'xpanelGeneral.home.openMailboxDirectlyXmailWithout')}
+      />
+      <CardBody className="space-y-4">
+        {mailboxes.length === 0 ? (
+          <EmptyState
+            title={translate(locale, 'xpanelGeneral.home.noMailboxesYet')}
+            description={translate(locale, 'xpanelGeneral.home.createEmailAccountFirstOpen')}
+            action={
+              <Link to="/email/accounts" className="ds-btn ds-btn--secondary ds-btn--sm">
+                {translate(locale, 'xpanelGeneral.home.emailAccounts')}
+              </Link>
+            }
+          />
+        ) : (
+          <>
+            <Field label={translate(locale, 'xpanelGeneral.home.mailbox')}>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={selectedMailbox}
+                  onValueChange={setSelectedMailbox}
+                  disabled={handoffPending}
+                  options={mailboxes.map(user => ({ value: user.login, label: user.login, technical: true }))}
+                />
+              )}
+            </Field>
+            <Field label={translate(locale, 'xpanelGeneral.home.destination')}>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={handoffLanding}
+                  disabled={handoffPending}
+                  onValueChange={val => setHandoffLanding(val as 'home' | 'calendar' | 'contacts')}
+                  options={[
+                    { value: 'home', label: translate(locale, 'xpanelGeneral.home.inbox') },
+                    { value: 'calendar', label: translate(locale, 'xpanelGeneral.home.calendar') },
+                    { value: 'contacts', label: translate(locale, 'xpanelGeneral.home.contacts') },
+                  ]}
+                />
+              )}
+            </Field>
+            <Button
+              variant="primary"
+              className="w-full"
+              loading={handoffPending}
+              disabled={!selectedMailbox || handoffPending}
+              trailingIcon={<ArrowUpRight className="size-4" aria-hidden="true" />}
+              onClick={() => { void handleOpenWebmail() }}
+            >
+              {translate(locale, 'xpanelGeneral.home.openXmail')}
+            </Button>
+          </>
+        )}
+      </CardBody>
+    </Card>
+  )
+
   return (
     <div className="space-y-4 sm:space-y-6">
       <PageHeader
@@ -455,17 +612,15 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           </div>
 
           {plugins.length > 0 && (
-            <Card>
-              <CardHeader title={translate(locale, 'xpanelGeneral.home.plugins')} />
-              <CardBody>
-                <ul className="flex flex-wrap gap-x-6 gap-y-2">
-                  {plugins.map(link => (
-                    <li key={`${link.plugin}/${link.id}`}>
-                      <PluginAnchor link={link} className="inline-flex min-h-10 items-center gap-2 font-medium text-accent" />
-                    </li>
-                  ))}
-                </ul>
-              </CardBody>
+            <Card className="ds-card--row">
+              <h2 className="text-[20px] leading-(--ds-lh-20) font-semibold text-text">{translate(locale, 'xpanelGeneral.home.plugins')}</h2>
+              <ul className="flex min-w-0 grow basis-80 flex-wrap gap-x-6 gap-y-2">
+                {plugins.map(link => (
+                  <li key={`${link.plugin}/${link.id}`}>
+                    <PluginAnchor link={link} className="inline-flex min-h-10 items-center gap-2 font-medium text-accent" />
+                  </li>
+                ))}
+              </ul>
             </Card>
           )}
 
@@ -511,255 +666,106 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             </section>
           )}
 
-          {/* Rows of paired cards, then full-width cards, so the columns of the grid end together. */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
-            {domainsVisible && <div className={quickLinks.length > 0 ? 'lg:col-span-8 min-w-0' : 'lg:col-span-12 min-w-0'}><DataTable
-              rows={data.domains}
-              columns={domainColumns}
-              getRowId={row => row.id}
-              getRowLabel={row => row.name}
-              searchable={data.domains.length > 1}
-              scrollRegionLabel={translate(locale, 'xpanelGeneral.home.sitesDomains')}
-              searchPlaceholder={translate(locale, 'xpanelGeneral.home.filterDomains')}
-              searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.docRoot.toLowerCase().includes(q)}
-              pageSize={10}
-              toolbarExtra={
-                <Link to="/domains" className="ds-btn ds-btn--secondary ds-btn--sm">
-                  {translate(locale, 'xpanelGeneral.home.allDomains')}
-                </Link>
+          {domains && quickActions && webmail ? (
+            <Columns split="8:4">
+              <Column>{domains}{quotas}</Column>
+              <Column>{quickActions}{webmail}</Column>
+            </Columns>
+          ) : (
+            <>
+              {(domains || quickActions) && <Columns split="8:4">{domains}{quickActions}</Columns>}
+              <Columns split="8:4">{quotas}{webmail}</Columns>
+            </>
+          )}
+
+          <Card className="ds-card--row">
+            <h2 className="text-[20px] leading-(--ds-lh-20) font-semibold text-text">AutoSSL</h2>
+            <StatusBadge
+              tone={
+                data.autoSsl?.state === 'active'
+                  ? 'ok'
+                  : data.autoSsl?.state === 'disabled'
+                    ? 'warn'
+                    : 'neutral'
               }
-              emptyTitle={translate(locale, 'xpanelGeneral.home.noDomainsConfigured')}
-              emptyDescription={translate(locale, 'xpanelGeneral.home.addDomainStartHostingFiles')}
-            /></div>}
-
-            {quickLinks.length > 0 && <Card className={domainsVisible ? 'lg:col-span-4 min-w-0' : 'lg:col-span-12 min-w-0'}>
-              <CardHeader title={translate(locale, 'xpanelGeneral.home.quickActions')} />
-              <CardBody>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {quickLinks.map(item => (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      className="flex items-center gap-2 min-h-[44px] rounded-control border border-line bg-subtle px-3 py-2 text-[13px] leading-[20px] font-medium text-text hover:border-line-strong hover:bg-surface no-underline transition-colors"
-                    >
-                      {item.icon}
-                      <span className="min-w-0 wrap-anywhere">{item.label}</span>
-                    </Link>
-                  ))}
+              label={
+                data.autoSsl?.state === 'active'
+                  ? t('common.active')
+                  : data.autoSsl?.state === 'disabled'
+                    ? t('common.disabled')
+                    : t('common.unavailable')
+              }
+            />
+            <dl className="grid min-w-0 grow basis-[40rem] grid-cols-2 gap-4 sm:grid-cols-3">
+              <div>
+                <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.lastRun')}</dt>
+                <dd className="mt-1 text-[14px] leading-[22px] text-text tabular-nums">
+                  {data.autoSsl?.lastRunAt ? <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi> : '—'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.nextScheduledRun')}</dt>
+                <dd className="mt-1 text-[14px] leading-[22px] text-text tabular-nums">
+                  {data.autoSsl?.nextRunAt ? <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi> : '—'}
+                </dd>
+              </div>
+              {data.autoSsl?.renewDays !== null && data.autoSsl?.renewDays !== undefined && (
+                <div className="col-span-2 sm:col-span-1">
+                  <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.renewalWindow')}</dt>
+                  <dd className="mt-1 text-[14px] leading-[22px] text-text tabular-nums">
+                    {formatNumber(data.autoSsl.renewDays, locale)} {translate(locale, 'xpanelGeneral.home.daysBeforeExpiry')}
+                  </dd>
                 </div>
-              </CardBody>
-            </Card>}
+              )}
+            </dl>
+          </Card>
 
-            <Card className={mailVisible ? 'lg:col-span-8 min-w-0' : 'lg:col-span-12 min-w-0'}>
-              <CardHeader
-                title={translate(locale, 'xpanelGeneral.home.resourceQuotas')}
-                subtitle={data.plan.name}
-                actions={resourcesVisible && (
-                  <Link to="/resources" className="ds-btn ds-btn--ghost ds-btn--sm">
-                    {translate(locale, 'common.details')}
-                  </Link>
-                )}
-              />
-              <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <QuotaMeter
-                  label={translate(locale, 'xpanelGeneral.common.diskSpace')}
-                  usedLabel={typeof data.usage?.diskBytes === 'number' ? formatBytes(data.usage.diskBytes, locale) : t('common.unavailable')}
-                  limitLabel={formatMibLimit(data.plan.resources.diskMb, locale)}
-                  percent={computeQuotaPercent(data.usage?.diskBytes, diskLimitBytes)}
-                  locale={locale}
+          <Card>
+            <CardHeader
+              title={translate(locale, 'xpanelGeneral.home.recentActivity')}
+              subtitle={
+                data.lastSignInAt
+                  ? (
+                    <span>
+                      {translate(locale, 'xpanelGeneral.home.previousSignin')}: <Bdi>{formatDateTime(data.lastSignInAt, locale)}</Bdi>
+                    </span>
+                  )
+                  : undefined
+              }
+            />
+            <CardBody>
+              {data.recentAudit.length === 0 ? (
+                <EmptyState
+                  title={translate(locale, 'xpanelGeneral.home.noRecentEvents')}
+                  description={translate(locale, 'xpanelGeneral.home.accountChangesSigninEventsAppear')}
                 />
-                <QuotaMeter
-                  label={translate(locale, 'xpanelGeneral.common.memory')}
-                  usedLabel={typeof data.usage?.memoryBytes === 'number' ? formatBytes(data.usage.memoryBytes, locale) : t('common.unavailable')}
-                  limitLabel={formatMibLimit(data.plan.resources.memoryMb, locale)}
-                  percent={computeQuotaPercent(data.usage?.memoryBytes, memoryLimitBytes)}
-                  locale={locale}
-                />
-                <QuotaMeter
-                  label={translate(locale, 'xpanelGeneral.common.monthlyBandwidth')}
-                  usedLabel={typeof data.usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(data.usage.bandwidthMonth.totalBytes, locale) : translate(locale, 'xpanelGeneral.common.unmeasured')}
-                  limitLabel={formatMibLimit(data.plan.resources.bandwidthMbMonth, locale)}
-                  percent={computeQuotaPercent(data.usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
-                  locale={locale}
-                />
-                <QuotaMeter
-                  label={translate(locale, 'xpanelGeneral.common.addonDomains')}
-                  usedLabel={formatNumber(addonDomainCount, locale)}
-                  limitLabel={formatLimitValue(data.plan.caps.addonDomains, locale)}
-                  percent={computeQuotaPercent(addonDomainCount, data.plan.caps.addonDomains)}
-                  locale={locale}
-                />
-                <QuotaMeter
-                  label={translate(locale, 'xpanelGeneral.common.mailboxes')}
-                  usedLabel={formatNumber(mailboxes.length, locale)}
-                  limitLabel={formatLimitValue(data.plan.caps.mailboxes, locale)}
-                  percent={computeQuotaPercent(mailboxes.length, data.plan.caps.mailboxes)}
-                  locale={locale}
-                />
-                <QuotaMeter
-                  label={translate(locale, 'xpanelGeneral.home.databases')}
-                  usedLabel={formatNumber(activeDatabases.length, locale)}
-                  limitLabel={formatLimitValue(data.plan.caps.databases, locale)}
-                  percent={computeQuotaPercent(activeDatabases.length, data.plan.caps.databases)}
-                  locale={locale}
-                />
-              </CardBody>
-            </Card>
-
-            {mailVisible && <Card className="lg:col-span-4 min-w-0">
-              <CardHeader
-                title={translate(locale, 'xpanelGeneral.home.webmailHandoff')}
-                subtitle={translate(locale, 'xpanelGeneral.home.openMailboxDirectlyXmailWithout')}
-              />
-              <CardBody className="space-y-4">
-                {mailboxes.length === 0 ? (
-                  <EmptyState
-                    title={translate(locale, 'xpanelGeneral.home.noMailboxesYet')}
-                    description={translate(locale, 'xpanelGeneral.home.createEmailAccountFirstOpen')}
-                    action={
-                      <Link to="/email/accounts" className="ds-btn ds-btn--secondary ds-btn--sm">
-                        {translate(locale, 'xpanelGeneral.home.emailAccounts')}
-                      </Link>
-                    }
-                  />
-                ) : (
-                  <>
-                    <Field label={translate(locale, 'xpanelGeneral.home.mailbox')}>
-                      {({ id }) => (
-                        <Select
-                          id={id}
-                          value={selectedMailbox}
-                          onValueChange={setSelectedMailbox}
-                          disabled={handoffPending}
-                          options={mailboxes.map(user => ({ value: user.login, label: user.login, technical: true }))}
+              ) : (
+                <ul className="divide-y divide-line p-0 list-none">
+                  {data.recentAudit.map((entry, index) => (
+                    <li key={`${entry.at}-${entry.action}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 first:pt-0 last:pb-0">
+                      <div className="min-w-0 space-y-1 wrap-anywhere md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center md:gap-4 md:space-y-0">
+                        <p className="text-[14px] leading-[22px] font-medium text-text">
+                          <Bdi>{entry.action}</Bdi>
+                        </p>
+                        <p className="text-[12px] leading-(--ds-lh-12) text-text-2">
+                          <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi>
+                        </p>
+                        <time dateTime={entry.at} className="block text-[12px] leading-(--ds-lh-12) text-muted tabular-nums">
+                          <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
+                        </time>
+                      </div>
+                      <div>
+                        <StatusBadge
+                          tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
+                          label={stateLabel(locale, entry.outcome)}
                         />
-                      )}
-                    </Field>
-                    <Field label={translate(locale, 'xpanelGeneral.home.destination')}>
-                      {({ id }) => (
-                        <Select
-                          id={id}
-                          value={handoffLanding}
-                          disabled={handoffPending}
-                          onValueChange={val => setHandoffLanding(val as 'home' | 'calendar' | 'contacts')}
-                          options={[
-                            { value: 'home', label: translate(locale, 'xpanelGeneral.home.inbox') },
-                            { value: 'calendar', label: translate(locale, 'xpanelGeneral.home.calendar') },
-                            { value: 'contacts', label: translate(locale, 'xpanelGeneral.home.contacts') },
-                          ]}
-                        />
-                      )}
-                    </Field>
-                    <Button
-                      variant="primary"
-                      className="w-full"
-                      loading={handoffPending}
-                      disabled={!selectedMailbox || handoffPending}
-                      trailingIcon={<ArrowUpRight className="size-4" aria-hidden="true" />}
-                      onClick={() => { void handleOpenWebmail() }}
-                    >
-                      {translate(locale, 'xpanelGeneral.home.openXmail')}
-                    </Button>
-                  </>
-                )}
-              </CardBody>
-            </Card>}
-
-            <Card className="lg:col-span-12 min-w-0">
-              <CardHeader
-                title="AutoSSL"
-                actions={
-                  <StatusBadge
-                    tone={
-                      data.autoSsl?.state === 'active'
-                        ? 'ok'
-                        : data.autoSsl?.state === 'disabled'
-                          ? 'warn'
-                          : 'neutral'
-                    }
-                    label={
-                      data.autoSsl?.state === 'active'
-                        ? t('common.active')
-                        : data.autoSsl?.state === 'disabled'
-                          ? t('common.disabled')
-                          : t('common.unavailable')
-                    }
-                  />
-                }
-              />
-              <CardBody>
-                <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <div>
-                    <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.lastRun')}</dt>
-                    <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
-                      {data.autoSsl?.lastRunAt ? <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi> : '—'}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.nextScheduledRun')}</dt>
-                    <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
-                      {data.autoSsl?.nextRunAt ? <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi> : '—'}
-                    </dd>
-                  </div>
-                  {data.autoSsl?.renewDays !== null && data.autoSsl?.renewDays !== undefined && (
-                    <div className="col-span-2 sm:col-span-1">
-                      <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.home.renewalWindow')}</dt>
-                      <dd className="mt-0.5 text-[14px] leading-[22px] text-text tabular-nums">
-                        {formatNumber(data.autoSsl.renewDays, locale)} {translate(locale, 'xpanelGeneral.home.daysBeforeExpiry')}
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-              </CardBody>
-            </Card>
-
-            <Card className="lg:col-span-12 min-w-0">
-              <CardHeader
-                title={translate(locale, 'xpanelGeneral.home.recentActivity')}
-                subtitle={
-                  data.lastSignInAt
-                    ? (
-                      <span>
-                        {translate(locale, 'xpanelGeneral.home.previousSignin')}: <Bdi>{formatDateTime(data.lastSignInAt, locale)}</Bdi>
-                      </span>
-                    )
-                    : undefined
-                }
-              />
-              <CardBody>
-                {data.recentAudit.length === 0 ? (
-                  <EmptyState
-                    title={translate(locale, 'xpanelGeneral.home.noRecentEvents')}
-                    description={translate(locale, 'xpanelGeneral.home.accountChangesSigninEventsAppear')}
-                  />
-                ) : (
-                  <ul className="divide-y divide-line p-0 list-none">
-                    {data.recentAudit.map((entry, index) => (
-                      <li key={`${entry.at}-${entry.action}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 first:pt-0 last:pb-0">
-                        <div className="min-w-0 space-y-1 wrap-anywhere md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center md:gap-4 md:space-y-0">
-                          <p className="text-[14px] leading-[22px] font-medium text-text">
-                            <Bdi>{entry.action}</Bdi>
-                          </p>
-                          <p className="text-[12px] leading-(--ds-lh-12) text-text-2">
-                            <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi>
-                          </p>
-                          <time dateTime={entry.at} className="block text-[12px] leading-(--ds-lh-12) text-muted tabular-nums">
-                            <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
-                          </time>
-                        </div>
-                        <div>
-                          <StatusBadge
-                            tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
-                            label={stateLabel(locale, entry.outcome)}
-                          />
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </CardBody>
-            </Card>
-          </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardBody>
+          </Card>
         </>
       ) : null}
 

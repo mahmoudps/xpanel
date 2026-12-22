@@ -16,7 +16,6 @@ import { useId, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { CronBuilder } from '../../../components/CronBuilder.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
@@ -976,7 +975,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
             content: loadingWebsite ? (
               <FilesCardLoading lines={5} />
             ) : (
-              <Columns split="5:7">
+              // Beside each other only where a snapshot and its three buttons fit on one line.
+              <div className="grid items-start gap-6 @min-[70rem]/page:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] [&>:only-child]:col-span-full">
                 {canSchedule && <Card>
                   <CardHeader
                     title={translate(locale, 'xpanelFiles.backupWizard.backupSchedule')}
@@ -1126,7 +1126,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     )}
                   </CardBody>
                 </Card>}
-              </Columns>
+              </div>
             ),
           },
         ].filter(item => (item.value !== 'partial-restore' || canRestoreFiles)

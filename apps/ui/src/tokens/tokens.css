@@ -931,7 +931,7 @@ body {
       min-block-size: 280px;
     }
 
-    .ds-held:not(:only-child) > .ds-card {
+    .ds-held:not(:only-child) > :is(.ds-card, .ds-table-card) {
       position: absolute;
       inset-block-start: 0;
       inset-inline: 0;
@@ -953,6 +953,11 @@ body {
 
     .ds-held:not(:only-child) .ds-scroll-list {
       min-block-size: 0;
+    }
+
+    /* Between its toolbar and its pages the table keeps 280px. */
+    .ds-held:not(:only-child):has(> .ds-table-card) {
+      min-block-size: 400px;
     }
 
     .ds-held:not(:only-child) .ds-scroll {

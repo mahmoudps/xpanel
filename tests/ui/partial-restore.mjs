@@ -58,8 +58,11 @@ async function check(browser, language, width) {
         const body = request.postDataJSON()
         previews.push(body)
         return route.fulfill({ json: {
-          rows: entries.map(entry => ({ ...entry, destination: `xpanel-restored/${entry.path}`, action: 'restore', reason: null, exists: 'no' })),
-          counts: { restore: entries.length, present: 0, refused: 0 },
+          rows: entries.map((entry, i) => ({
+            ...entry, destination: `xpanel-restored/${entry.path}`,
+            ...(i === 1 ? { action: 'refuse', reason: 'mail-preserved', exists: 'unchecked' } : { action: 'restore', reason: null, exists: 'no' }),
+          })),
+          counts: { restore: entries.length - 1, present: 0, refused: 1 },
           quota: { limitMb: 'unlimited', plannedBytes: 1024, fits: true }, writer: 'available', revision: 'r1',
         } })
       }
@@ -89,9 +92,11 @@ async function check(browser, language, width) {
     await expect(main.getByRole('checkbox', { name: 'page-01.html', exact: true })).toBeChecked()
     await button(text('Next', 'التالي')).click()
 
-    // The plan names every file.
+    // The plan names every file, and says in words why one is refused.
     await button(text('Compute restore preview', 'حساب معاينة الاستعادة')).click()
     await expect(main.getByText('xpanel-restored/page-01.html', { exact: true })).toBeVisible()
+    await expect(main.getByText(text('Mail is kept', 'البريد باقٍ كما هو'), { exact: true })).toBeVisible()
+    await expect(main.getByText(text('Extract into a new xpanel-restored folder (safest)', 'استخراج إلى مجلد جديد xpanel-restored (الأكثر أماناً)'), { exact: true })).toBeVisible()
     await nextPage.click()
     await expect(main.getByText('xpanel-restored/page-30.html', { exact: true })).toBeVisible()
     if (shots) await page.screenshot({ path: `${shots}/restore-${language}-${width}-plan.png`, fullPage: true })
