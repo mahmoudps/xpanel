@@ -69,8 +69,8 @@ export function ErrorState({
   }
 
   return (
-    <div className={`rounded-card border p-4 flex min-w-0 flex-wrap items-start gap-4 text-text wrap-anywhere ${panel} ${className}`.trim()}>
-      <div className="flex items-start gap-3 min-w-0 grow basis-64">
+    <div className={`rounded-card border p-4 flex min-w-0 flex-wrap items-start gap-4 sm:flex-nowrap text-text wrap-anywhere ${panel} ${className}`.trim()}>
+      <div className="flex items-start gap-3 min-w-0 grow basis-64 sm:grow-0 sm:basis-auto">
         <Icon className={`size-5 shrink-0 ${hostGated || warning ? 'text-warn' : 'text-bad'}`} aria-hidden="true" />
         <div id={detail} className="min-w-0 space-y-1" role={hostGated ? 'status' : 'alert'}>
           <p className="text-[14px] leading-(--ds-lh-14) font-semibold">{heading}</p>
@@ -84,7 +84,7 @@ export function ErrorState({
         </div>
       </div>
       {(retry || button) && (
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:max-w-1/2 sm:shrink-0">
           {button}
           {retry && (
             <Button
