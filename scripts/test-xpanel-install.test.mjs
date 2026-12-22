@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto'
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -135,6 +135,18 @@ test('a release without a published archive key needs --archive-key', linux, (t)
   const result = run(served, [`--version=${VERSION}`, `--archive-key=${key}`], { pinned: [signer.pinned] })
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(readFileSync(join(served.releaseDir, VERSION, 'archive.key')), readFileSync(key))
+})
+
+test('the script pins at least one Ed25519 key of the publisher', linux, () => {
+  const { stdout } = spawnSync('bash', ['-c', 'source "$1"; printf "%s\\n" "${PUBLISHER_KEYS[@]}"', 'bash', bootstrap], { encoding: 'utf8' })
+  const pinned = stdout.trim().split('\n')
+  assert.ok(pinned.length <= 8)
+  for (const entry of pinned) {
+    const [id, key, ...rest] = entry.split(' ')
+    assert.match(id, /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)
+    assert.deepEqual(rest, [])
+    assert.equal(createPublicKey({ key: Buffer.from(key, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyType, 'ed25519')
+  }
 })
 
 test('the script refuses without a pinned key, on another architecture and for options it supplies', linux, (t) => {
