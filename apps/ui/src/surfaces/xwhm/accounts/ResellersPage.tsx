@@ -23,7 +23,18 @@ import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../li
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { buildBreadcrumbs, extractErrorMessage, formatLimitValue, formatMibLimit, type AccountRecord, type LimitValue, type ResellerAclKey, type ResellerRecord, type ResellerUsageEntry, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  extractErrorMessage,
+  formatLimitValue,
+  formatMibLimit,
+  type AccountRecord,
+  type LimitValue,
+  type ResellerAclKey,
+  type ResellerRecord,
+  type ResellerUsageEntry,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { ALL_RESELLER_ACLS } from './reseller-acls.ts'
 import './messages.ts'
 

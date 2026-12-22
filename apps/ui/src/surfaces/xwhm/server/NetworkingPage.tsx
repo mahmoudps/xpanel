@@ -25,7 +25,14 @@ import {
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { DynamicDnsSection } from './DynamicDnsSection.tsx'
-import { extractErrorInfo, formatCount, formatTimestamp, parseCommaOrLineList, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatCount,
+  formatTimestamp,
+  parseCommaOrLineList,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { FrpTab } from './FrpTab.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'

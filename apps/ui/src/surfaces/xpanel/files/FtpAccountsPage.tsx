@@ -22,7 +22,18 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-c
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { CopyValueButton, FactRow, FilesCardLoading, FilesLoadError, FilesTableLoading, formatApiError, useFilePageMeta, type AccountContextPayload, type LimitValue, type WorkspacePageProps } from './shared.tsx'
+import {
+  CopyValueButton,
+  FactRow,
+  FilesCardLoading,
+  FilesLoadError,
+  FilesTableLoading,
+  formatApiError,
+  useFilePageMeta,
+  type AccountContextPayload,
+  type LimitValue,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { FolderPathField } from './FolderPathField.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'

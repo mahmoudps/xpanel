@@ -36,7 +36,16 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
-import { FormattedTime, OpsPageShell, TechnicalCode, formatApiError, useOpsPageMeta, useOwnedDomains, type OwnedDomainItem, type WorkspacePageProps } from './shared.tsx'
+import {
+  FormattedTime,
+  OpsPageShell,
+  TechnicalCode,
+  formatApiError,
+  useOpsPageMeta,
+  useOwnedDomains,
+  type OwnedDomainItem,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'

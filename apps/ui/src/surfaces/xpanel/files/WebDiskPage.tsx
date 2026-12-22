@@ -18,7 +18,16 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { CopyValueButton, downloadTextFile, FactRow, FilesLoadError, FilesTableLoading, formatApiError, useFilePageMeta, type WorkspacePageProps } from './shared.tsx'
+import {
+  CopyValueButton,
+  downloadTextFile,
+  FactRow,
+  FilesLoadError,
+  FilesTableLoading,
+  formatApiError,
+  useFilePageMeta,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { FolderPathField } from './FolderPathField.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'

@@ -23,7 +23,15 @@ import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { buildBreadcrumbs, extractErrorMessage, formatLimitValue, formatMibLimit, type PlanRecord, type ResellerRecord, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  extractErrorMessage,
+  formatLimitValue,
+  formatMibLimit,
+  type PlanRecord,
+  type ResellerRecord,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import './messages.ts'
 
 interface PreflightResult {

@@ -36,7 +36,14 @@ import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { FilesCardLoading, FilesLoadError, FilesTableLoading, formatApiError, useFilePageMeta, type WorkspacePageProps } from './shared.tsx'
+import {
+  FilesCardLoading,
+  FilesLoadError,
+  FilesTableLoading,
+  formatApiError,
+  useFilePageMeta,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { translate } from '../../../lib/i18n.tsx'

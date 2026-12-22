@@ -19,7 +19,13 @@ import { apiGet, apiPatch } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { buildBreadcrumbs, extractErrorMessage, type ResellerRecord, type ServerIpRecord, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  extractErrorMessage,
+  type ResellerRecord,
+  type ServerIpRecord,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import './messages.ts'
 
 export default function ResellerIpsNameserversPage({ surface, section, page }: WorkspacePageProps) {

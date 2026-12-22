@@ -26,7 +26,14 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { extractErrorInfo, formatCount, formatTimestamp, usePageIdentity, type ParsedErrorInfo, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatCount,
+  formatTimestamp,
+  usePageIdentity,
+  type ParsedErrorInfo,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { ChangeLog, InstalledFiles } from './ReleaseReview.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'

@@ -19,7 +19,12 @@ import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { BoxTrapperPanel } from '../../BoxTrapper.tsx'
-import { ApplicationBadge, EmailPageShell, getErrorDetail, LtrCode } from './shared.tsx'
+import {
+  ApplicationBadge,
+  EmailPageShell,
+  getErrorDetail,
+  LtrCode,
+} from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import './messages.ts'
 

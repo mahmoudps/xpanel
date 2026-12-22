@@ -23,7 +23,11 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
-import { buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  extractErrorMessage,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import './messages.ts'
 
 interface EnhancementDefinition {

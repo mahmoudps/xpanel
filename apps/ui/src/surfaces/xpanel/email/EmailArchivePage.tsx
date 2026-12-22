@@ -15,7 +15,12 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { ApplicationBadge, EmailPageShell, getErrorDetail, LtrCode } from './shared.tsx'
+import {
+  ApplicationBadge,
+  EmailPageShell,
+  getErrorDetail,
+  LtrCode,
+} from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import './messages.ts'
 

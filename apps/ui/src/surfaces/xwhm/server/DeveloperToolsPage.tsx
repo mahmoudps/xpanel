@@ -21,7 +21,12 @@ import {
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { RegisteredAppsSection } from './RegisteredAppsSection.tsx'
-import { extractErrorInfo, usePageIdentity, type ParsedErrorInfo, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  usePageIdentity,
+  type ParsedErrorInfo,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { LifecycleHooks } from './LifecycleHooks.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'

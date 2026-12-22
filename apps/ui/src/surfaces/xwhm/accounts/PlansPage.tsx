@@ -25,7 +25,22 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { buildBreadcrumbs, extractErrorMessage, formatLimitValue, formatMibLimit, PLAN_CAP_FIELDS, PLAN_RESOURCE_FIELDS, type AccountRecord, type FeatureListRecord, type LimitValue, type PlanCapsData, type PlanRecord, type ResellerRecord, type ResourceLimitsData, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  extractErrorMessage,
+  formatLimitValue,
+  formatMibLimit,
+  PLAN_CAP_FIELDS,
+  PLAN_RESOURCE_FIELDS,
+  type AccountRecord,
+  type FeatureListRecord,
+  type LimitValue,
+  type PlanCapsData,
+  type PlanRecord,
+  type ResellerRecord,
+  type ResourceLimitsData,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import './messages.ts'
 
 type ResourceDraft = Record<keyof ResourceLimitsData, LimitValue>

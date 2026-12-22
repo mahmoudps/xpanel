@@ -26,7 +26,14 @@ import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
-import { extractErrorInfo, formatCount, formatTimestamp, usePageIdentity, type ParsedErrorInfo, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatCount,
+  formatTimestamp,
+  usePageIdentity,
+  type ParsedErrorInfo,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 

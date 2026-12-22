@@ -30,7 +30,13 @@ import { cancelJob, useJobRun, useRunningJobs, type JobStarted } from '../../../
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
-import { extractErrorInfo, formatCount, formatTimestamp, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatCount,
+  formatTimestamp,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'

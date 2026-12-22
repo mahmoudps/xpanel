@@ -27,7 +27,11 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { ApplicationBadge, EmailPageShell, getErrorDetail } from './shared.tsx'
+import {
+  ApplicationBadge,
+  EmailPageShell,
+  getErrorDetail,
+} from './shared.tsx'
 import type { ServiceUserItem, WorkspacePageProps } from './types.ts'
 import './messages.ts'
 

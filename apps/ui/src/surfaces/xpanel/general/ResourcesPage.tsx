@@ -18,7 +18,19 @@ import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } 
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { findRouteMatch } from '../../manifests.ts'
-import { buildBreadcrumbs, computeQuotaPercent, extractErrorMessage, formatLimitValue, formatMibLimit, QuotaMeter, type AccountHomePayload, type AccountUsageObservation, type PlanCaps, type PlanResources, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  computeQuotaPercent,
+  extractErrorMessage,
+  formatLimitValue,
+  formatMibLimit,
+  QuotaMeter,
+  type AccountHomePayload,
+  type AccountUsageObservation,
+  type PlanCaps,
+  type PlanResources,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import './messages.ts'
 
 interface LiveResourcesSnapshot {

@@ -24,7 +24,13 @@ import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { FEATURE_GROUPS, XPANEL_FEATURE_CATALOG, type FeatureCatalogEntry } from './feature-catalog.ts'
-import { buildBreadcrumbs, extractErrorMessage, type FeatureListRecord, type PlanRecord, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  extractErrorMessage,
+  type FeatureListRecord,
+  type PlanRecord,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import './messages.ts'
 
 interface PluginFeatureEntry {

@@ -22,7 +22,12 @@ import {
 import { apiDelete, apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { extractErrorInfo, formatTimestamp, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatTimestamp,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { ThemePackagesCard } from './ThemePackagesCard.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'

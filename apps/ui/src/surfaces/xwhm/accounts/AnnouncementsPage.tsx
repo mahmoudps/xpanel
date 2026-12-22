@@ -23,7 +23,11 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  extractErrorMessage,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import './messages.ts'
 
 type AnnouncementSeverity = 'info' | 'warning' | 'maintenance'

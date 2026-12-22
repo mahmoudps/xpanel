@@ -36,7 +36,15 @@ import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { AddressImport } from './AddressImport.tsx'
-import { CopyButton, EmailPageShell, extractDomainList, getErrorDetail, launchXmailHandoff, LtrCode, QuotaBar } from './shared.tsx'
+import {
+  CopyButton,
+  EmailPageShell,
+  extractDomainList,
+  getErrorDetail,
+  launchXmailHandoff,
+  LtrCode,
+  QuotaBar,
+} from './shared.tsx'
 import type { DomainItem, ServiceUserItem, WorkspacePageProps } from './types.ts'
 import './messages.ts'
 

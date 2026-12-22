@@ -12,7 +12,12 @@ import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { buildBreadcrumbs, extractErrorMessage, type AccountHomePayload, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  extractErrorMessage,
+  type AccountHomePayload,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 

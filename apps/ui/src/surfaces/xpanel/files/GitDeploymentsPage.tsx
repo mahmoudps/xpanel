@@ -32,7 +32,16 @@ import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { CopyValueButton, FactRow, FilesCardLoading, FilesLoadError, FilesTableLoading, formatApiError, useFilePageMeta, type WorkspacePageProps } from './shared.tsx'
+import {
+  CopyValueButton,
+  FactRow,
+  FilesCardLoading,
+  FilesLoadError,
+  FilesTableLoading,
+  formatApiError,
+  useFilePageMeta,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { FolderPathField } from './FolderPathField.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'

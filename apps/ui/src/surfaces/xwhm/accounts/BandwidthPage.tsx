@@ -23,7 +23,16 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { buildBreadcrumbs, effectiveAccountBandwidthLimit, extractErrorMessage, formatMibLimit, type AccountRecord, type LimitValue, type PlanRecord, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  effectiveAccountBandwidthLimit,
+  extractErrorMessage,
+  formatMibLimit,
+  type AccountRecord,
+  type LimitValue,
+  type PlanRecord,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import './messages.ts'
 
 interface BandwidthTotals {

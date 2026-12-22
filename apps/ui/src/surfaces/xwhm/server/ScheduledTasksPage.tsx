@@ -22,7 +22,12 @@ import {
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { ScriptList, TaskList, TriggerList, WebhookList } from './SchedulerLists.tsx'
-import { extractErrorInfo, formatTimestamp, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatTimestamp,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 

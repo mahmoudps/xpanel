@@ -22,7 +22,11 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { SystemMailCard } from './SystemMailCard.tsx'
 import { TemplateActions } from './TemplateActions.tsx'
-import { extractErrorInfo, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 

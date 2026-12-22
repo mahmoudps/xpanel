@@ -25,7 +25,13 @@ import {
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
-import { extractErrorInfo, formatCount, formatTimestamp, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatCount,
+  formatTimestamp,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'

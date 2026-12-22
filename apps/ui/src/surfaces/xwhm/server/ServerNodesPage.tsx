@@ -28,7 +28,13 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { ConfigCluster } from './ConfigCluster.tsx'
-import { extractErrorInfo, formatCount, formatTimestamp, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatCount,
+  formatTimestamp,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 

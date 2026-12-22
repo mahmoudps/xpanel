@@ -18,7 +18,13 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { ApplicationBadge, EmailPageShell, extractDomainList, getErrorDetail, LtrCode } from './shared.tsx'
+import {
+  ApplicationBadge,
+  EmailPageShell,
+  extractDomainList,
+  getErrorDetail,
+  LtrCode,
+} from './shared.tsx'
 import type { DomainItem, WorkspacePageProps } from './types.ts'
 import './messages.ts'
 

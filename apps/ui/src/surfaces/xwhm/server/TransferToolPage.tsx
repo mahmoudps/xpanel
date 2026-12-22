@@ -29,7 +29,14 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { ProgressBar } from '../../../components/ProgressMeter.tsx'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { extractErrorInfo, formatCount, formatTimestamp, readFileAsBase64Chunk, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatCount,
+  formatTimestamp,
+  readFileAsBase64Chunk,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import {
   TRANSFER_SETUP_STATES,
   TransferSessionWizard,

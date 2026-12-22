@@ -24,7 +24,13 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { extractErrorInfo, formatTimestamp, sectionLabel, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  extractErrorInfo,
+  formatTimestamp,
+  sectionLabel,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { InplaceMigrations } from './InplaceMigrations.tsx'
 import { TRANSFER_SETUP_STATES, TransferSessionWizard, type TransferSessionEntry } from './TransferSessionWizard.tsx'
 import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './TransferRunPanel.tsx'

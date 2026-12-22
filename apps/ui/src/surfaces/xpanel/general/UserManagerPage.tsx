@@ -20,7 +20,15 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { buildBreadcrumbs, extractErrorMessage, formatMibLimit, type AccountHomePayload, type DomainInfo, type ServiceUserInfo, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  extractErrorMessage,
+  formatMibLimit,
+  type AccountHomePayload,
+  type DomainInfo,
+  type ServiceUserInfo,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { FolderPathField } from '../files/FolderPathField.tsx'
 import './messages.ts'
 

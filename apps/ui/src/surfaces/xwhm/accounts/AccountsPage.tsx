@@ -28,7 +28,23 @@ import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { BulkChangeDialog, type BulkChange } from './BulkChangeDialog.tsx'
 import { HomeMoveDialog } from './HomeMoveDialog.tsx'
-import { buildBreadcrumbs, computeQuotaPercent, effectiveAccountBandwidthLimit, effectiveAccountDiskLimit, extractErrorMessage, formatMibLimit, isValidHandoffGrant, QuotaBar, submitXpanelHandoff, type AccountRecord, type AccountUsageEntry, type LimitValue, type PlanRecord, type ResellerRecord, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  computeQuotaPercent,
+  effectiveAccountBandwidthLimit,
+  effectiveAccountDiskLimit,
+  extractErrorMessage,
+  formatMibLimit,
+  isValidHandoffGrant,
+  QuotaBar,
+  submitXpanelHandoff,
+  type AccountRecord,
+  type AccountUsageEntry,
+  type LimitValue,
+  type PlanRecord,
+  type ResellerRecord,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import './messages.ts'
 
 interface RetainedAccount {

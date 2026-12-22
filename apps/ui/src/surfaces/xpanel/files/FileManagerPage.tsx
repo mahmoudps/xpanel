@@ -56,7 +56,33 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { ImageToolsDialog, isImageName } from './ImageToolsDialog.tsx'
 import { FolderPathField, folderAccepted, type FolderCheck } from './FolderPathField.tsx'
-import { ARCHIVE_FILE_RE, base64ToBytes, bytesToBase64, detectEditorLanguage, DIR_MAX_MODE, encodeSingleByteText, downloadBlob, FILE_MAX_BINARY_BYTES, FILE_MAX_EDIT_BYTES, FILE_MAX_MODE, FilesLoadError, FilesTableLoading, formatApiError, formatOctalMode, IMAGE_FILE_RE, joinAccountPath, leafName, normalizeAccountPath, parentAccountPath, parseOctalMode, SINGLE_COMPRESSED_RE, useFilePageMeta, utf8ByteLength, type AccountContextPayload, type WorkspacePageProps } from './shared.tsx'
+import {
+  ARCHIVE_FILE_RE,
+  base64ToBytes,
+  bytesToBase64,
+  detectEditorLanguage,
+  DIR_MAX_MODE,
+  encodeSingleByteText,
+  downloadBlob,
+  FILE_MAX_BINARY_BYTES,
+  FILE_MAX_EDIT_BYTES,
+  FILE_MAX_MODE,
+  FilesLoadError,
+  FilesTableLoading,
+  formatApiError,
+  formatOctalMode,
+  IMAGE_FILE_RE,
+  joinAccountPath,
+  leafName,
+  normalizeAccountPath,
+  parentAccountPath,
+  parseOctalMode,
+  SINGLE_COMPRESSED_RE,
+  useFilePageMeta,
+  utf8ByteLength,
+  type AccountContextPayload,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 

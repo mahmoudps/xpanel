@@ -38,7 +38,18 @@ import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { submitCrossPanelHandoff } from '../../login/HandoffLanding.tsx'
 import { PluginAnchor, usePluginLinks } from '../../PluginLinks.tsx'
-import { buildBreadcrumbs, computeQuotaPercent, extractErrorMessage, formatLimitValue, formatMibLimit, QuotaMeter, type AccountAnnouncement, type AccountHomePayload, type DomainInfo, type WorkspacePageProps } from './shared.tsx'
+import {
+  buildBreadcrumbs,
+  computeQuotaPercent,
+  extractErrorMessage,
+  formatLimitValue,
+  formatMibLimit,
+  QuotaMeter,
+  type AccountAnnouncement,
+  type AccountHomePayload,
+  type DomainInfo,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 

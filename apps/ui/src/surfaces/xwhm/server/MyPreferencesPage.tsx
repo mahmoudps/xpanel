@@ -22,7 +22,13 @@ import { useAdoptUiTheme } from '../../../themes/UiThemeShell.tsx'
 import { DEFAULT_UI_THEME } from '../../../themes/registry.ts'
 import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from '../../SignInSecurity.tsx'
 import { StatisticsLocksCard } from './StatisticsLocksCard.tsx'
-import { builtInThemeLabel, extractErrorInfo, formatTimestamp, usePageIdentity, type WorkspacePageProps } from './shared.tsx'
+import {
+  builtInThemeLabel,
+  extractErrorInfo,
+  formatTimestamp,
+  usePageIdentity,
+  type WorkspacePageProps,
+} from './shared.tsx'
 import { DEFAULT_OFFERED_LOCALES, translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
