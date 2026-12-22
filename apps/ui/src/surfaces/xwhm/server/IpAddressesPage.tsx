@@ -21,6 +21,7 @@ import {
   Tabs,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -275,12 +276,12 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       },
       mobileRole: 'metric',
     },
+  ], [locale, usageById])
+
+  const poolActions: readonly RowAction<ServerIpEntry>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           items={[
             {
@@ -307,7 +308,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [locale, t, usageById])
+  ]
 
   const ipv6Columns = useMemo<DataTableColumn<Ipv6Range>[]>(() => [
     {
@@ -322,12 +323,12 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       cell: row => <span className="text-text-2">{row.notes || '—'}</span>,
       mobileRole: 'secondary',
     },
+  ], [locale])
+
+  const rangeActions: readonly RowAction<Ipv6Range>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      id: 'menu',
+      action: row => (
         <ActionMenu
           items={[{
             id: 'delete',
@@ -339,7 +340,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [locale, t])
+  ]
 
   return (
     <div className="space-y-6">
@@ -388,6 +389,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
                 <DataTable
                   rows={overview?.ipPool ?? []}
                   columns={poolColumns}
+                  rowActions={poolActions}
                   getRowId={r => r.id}
                   getRowLabel={r => r.address}
                   searchMatcher={(r, q) =>
@@ -408,7 +410,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
               value: 'ipv6',
               label: `${translate(locale, 'xwhmServer.ipAddresses.ipv6Ranges')} (${formatCount(overview?.ipv6Ranges.length ?? 0, locale)})`,
               content: (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   <Card>
                     <CardHeader title={translate(locale, 'xwhmServer.ipAddresses.addIpv6AllocationRange')} />
                     <CardBody className="flex flex-wrap items-end gap-3">
@@ -426,6 +428,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={overview?.ipv6Ranges ?? []}
                     columns={ipv6Columns}
+                    rowActions={rangeActions}
                     getRowId={r => r.id}
                     getRowLabel={r => r.cidr}
                     searchable={false}
@@ -440,9 +443,9 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
               content: (
                 <Card>
                   <CardHeader title={translate(locale, 'xwhmServer.ipAddresses.registeredAclProfiles')} />
-                  <CardBody className="space-y-2">
+                  <CardBody className="grid grid-cols-1 gap-4 sm:grid-cols-2 @min-[60rem]/page:grid-cols-3">
                     {(overview?.aclLists ?? []).length === 0 ? (
-                      <p className="text-[13px] text-muted">{translate(locale, 'xwhmServer.ipAddresses.noResellerAclListsSaved')}</p>
+                      <p className="col-span-full text-[13px] text-muted">{translate(locale, 'xwhmServer.ipAddresses.noResellerAclListsSaved')}</p>
                     ) : (
                       overview?.aclLists.map(acl => (
                         <div key={acl.name} className="rounded-control border border-line p-3 flex items-center justify-between gap-2">

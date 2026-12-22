@@ -95,6 +95,11 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   const { review: preview, publish, preflightKey, refresh } = useWizardReview<FilePreview>(
     selectedUser, selectedArchive, listing.data?.archive.sha256, destinationMode, selectedPaths,
   )
+  const destinations: readonly { readonly value: RestoreDestination; readonly label: string }[] = [
+    { value: 'new-folder', label: translate(locale, 'xwhmServer.restoreFiles.newXpanelrestoredFolderSafe') },
+    { value: 'in-place', label: translate(locale, 'xwhmServer.restoreFiles.originalPathKeepExistingFiles') },
+    { value: 'replace', label: translate(locale, 'xwhmServer.restoreFiles.originalPathReplaceExistingFiles') },
+  ]
   const [restoring, setRestoring] = useState(false)
   const submitting = restoring || listing.pending
   const canRestore = Boolean(listing.data && preview && filesReady(preview, listing.data.archive, selectedPaths, destinationMode))
@@ -245,44 +250,42 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
         : translate(locale, 'xwhmServer.restoreFiles.browseArchiveLoadFilesFirst'),
       content: (
         <div className="ds-form">
-          <Field label={t('auth.usernameLabel')} required>
-            {({ id }) => (
-              <Combobox
-                id={id}
-                value={selectedUser}
-                onChange={setSelectedUser}
-                disabled={submitting}
-                options={accounts.map(a => ({ value: a.username, label: a.username, description: a.primaryDomain }))}
-              />
-            )}
-          </Field>
-          <Field label={translate(locale, 'xwhmServer.common.backupArchive')} required>
-            {({ id }) => (
-              <Select
-                id={id}
-                value={selectedArchive}
-                onValueChange={setSelectedArchive}
-                disabled={submitting || archives.length === 0}
-                placeholder={translate(locale, 'xwhmServer.restoreAccounts.noArchivesFoundAccount')}
-                options={archives.map(a => ({ value: a.file, label: `${a.file} (${formatBytes(a.bytes, locale)})` }))}
-              />
-            )}
-          </Field>
-          <Field label={translate(locale, 'xwhmServer.restoreFiles.restoreDestination')}>
-            {({ id }) => (
-              <Select
-                id={id}
-                value={destinationMode}
-                disabled={submitting}
-                onValueChange={(val) => setDestinationMode(val as RestoreDestination)}
-                options={[
-                  { value: 'new-folder', label: translate(locale, 'xwhmServer.restoreFiles.newXpanelrestoredFolderSafe') },
-                  { value: 'in-place', label: translate(locale, 'xwhmServer.restoreFiles.originalPathKeepExistingFiles') },
-                  { value: 'replace', label: translate(locale, 'xwhmServer.restoreFiles.originalPathReplaceExistingFiles') },
-                ]}
-              />
-            )}
-          </Field>
+          <div className="grid grid-cols-1 items-start gap-4 @min-[32rem]/wizard:grid-cols-2">
+            <Field label={t('auth.usernameLabel')} required>
+              {({ id }) => (
+                <Combobox
+                  id={id}
+                  value={selectedUser}
+                  onChange={setSelectedUser}
+                  disabled={submitting}
+                  options={accounts.map(a => ({ value: a.username, label: a.username, description: a.primaryDomain }))}
+                />
+              )}
+            </Field>
+            <Field label={translate(locale, 'xwhmServer.common.backupArchive')} required>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={selectedArchive}
+                  onValueChange={setSelectedArchive}
+                  disabled={submitting || archives.length === 0}
+                  placeholder={translate(locale, 'xwhmServer.restoreAccounts.noArchivesFoundAccount')}
+                  options={archives.map(a => ({ value: a.file, label: `${a.file} (${formatBytes(a.bytes, locale)})` }))}
+                />
+              )}
+            </Field>
+            <Field label={translate(locale, 'xwhmServer.restoreFiles.restoreDestination')}>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={destinationMode}
+                  disabled={submitting}
+                  onValueChange={(val) => setDestinationMode(val as RestoreDestination)}
+                  options={destinations}
+                />
+              )}
+            </Field>
+          </div>
           <div>
             <Button variant="secondary" loading={submitting} disabled={!selectedArchive} onClick={() => void browseArchive()}>
               {translate(locale, 'xwhmServer.restoreFiles.browseArchiveFiles')}
@@ -367,7 +370,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
           summaryItems={[
             { label: t('auth.usernameLabel'), value: selectedUser ? <Bdi>{selectedUser}</Bdi> : '—' },
             { label: translate(locale, 'xwhmServer.restoreFiles.selectedFiles'), value: formatCount(selectedPaths.length, locale) },
-            { label: translate(locale, 'xwhmServer.restoreFiles.mode'), value: destinationMode },
+            { label: translate(locale, 'xwhmServer.restoreFiles.mode'), value: destinations.find(destination => destination.value === destinationMode)?.label },
           ]}
           submitting={submitting}
           submitLabel={translate(locale, 'xwhmServer.restoreFiles.restoreSelectedFiles')}

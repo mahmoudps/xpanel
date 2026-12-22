@@ -129,7 +129,7 @@ export function RunDetails({ item }: { item: HistoryItem }) {
             {finding.evidence.length > 0 && <p>{t('xwhmServer.serverAssistant.evidence')} <Bdi>{finding.evidence.join(', ')}</Bdi></p>}
           </section>
         ))}
-        <ol className="space-y-4">
+        {run.events.length > 0 && <ol className="space-y-4">
           {run.events.map(({ kind, text, at, call }, index) => (
             <li key={index} className="space-y-2">
               <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
@@ -147,7 +147,7 @@ export function RunDetails({ item }: { item: HistoryItem }) {
               )}
             </li>
           ))}
-        </ol>
+        </ol>}
         {run.proposals.map(proposal => <ProposalView key={proposal.id} proposal={proposal} />)}
       </CardBody>
     </Card>

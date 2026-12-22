@@ -147,11 +147,8 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
   }, [locale, t])
 
   const reasonText = useCallback((item: PlanItem) => {
-    const vars: Record<string, string | number> = {}
-    for (const [k, v] of Object.entries(item.reason.params)) {
-      vars[k] = typeof v === 'number' ? formatNumber(v, locale) : v === null ? t('xwhmServer.tuning.unknown') : String(v)
-    }
-    return t(reasonMessageKey(item.reason.key), vars)
+    const vars = Object.entries(item.reason.params).map(([name, v]) => [name, v === null ? t('xwhmServer.tuning.unknown') : reasonValue(name, v, locale)])
+    return t(reasonMessageKey(item.reason.key), Object.fromEntries(vars))
   }, [locale, t])
 
   const review = useCallback(async () => {
@@ -218,7 +215,7 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
         description: t('xwhmServer.tuning.step.goalsHelp'),
         validate: review,
         content: (
-          <div className="ds-form grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 items-start gap-4 @min-[32rem]/wizard:grid-cols-2 @min-[68rem]/wizard:grid-cols-3">
             <Field label={t('xwhmServer.tuning.goal.workload')} required>
               {({ id }) => (
                 <Select
@@ -406,7 +403,7 @@ function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; sit
   ]
   return (
     <div className="space-y-6">
-      <dl className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <dl className="grid grid-cols-2 gap-4 @min-[68rem]/wizard:grid-cols-4">
         {facts.map(f => (
           <div key={f.label} className="space-y-2">
             <dt className="text-[12px] leading-[18px] font-medium text-muted">{f.label}</dt>
@@ -435,6 +432,12 @@ function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; sit
   )
 }
 
+/** A value inside a reason. The planner counts memory and disks in MiB, and ends the name of such a number in `Mib`. */
+export function reasonValue(name: string, value: string | number | boolean, locale: LocaleCode): string {
+  if (typeof value !== 'number') return String(value)
+  return name.endsWith('Mib') ? formatBytes(value * 1024 * 1024, locale) : formatNumber(value, locale)
+}
+
 /** The API names a reason by its key in the tuning page's catalog (`tuning.reason.<code>`). */
 export function reasonMessageKey(apiKey: string): string {
   return `xwhmServer.${apiKey}`
@@ -451,8 +454,8 @@ export function PlanRow({ item, checked, onToggle, value, reason, t }: {
   const selectable = item.managed && item.state === 'change'
   const id = `tuning-row-${item.id}`
   return (
-    <li className="grid grid-cols-1 md:grid-cols-12 gap-2 md:gap-4 p-4">
-      <div className="md:col-span-4 min-w-0 flex items-start gap-2 [overflow-wrap:anywhere]">
+    <li className="grid grid-cols-1 gap-2 p-4 @min-[68rem]/wizard:grid-cols-12 @min-[68rem]/wizard:gap-4">
+      <div className="@min-[68rem]/wizard:col-span-4 min-w-0 flex items-start gap-2 [overflow-wrap:anywhere]">
         <input
           id={id}
           type="checkbox"
@@ -466,7 +469,7 @@ export function PlanRow({ item, checked, onToggle, value, reason, t }: {
           <StatusBadge tone={stateTone(item.state)} label={t(`xwhmServer.tuning.state.${item.state}`)} />
         </label>
       </div>
-      <dl className="md:col-span-3 grid grid-cols-2 gap-4">
+      <dl className="grid grid-cols-2 gap-4 @min-[68rem]/wizard:col-span-4 @min-[84rem]/wizard:col-span-3">
         <div className="space-y-2">
           <dt className="text-[12px] leading-[18px] text-muted">{t('xwhmServer.tuning.current')}</dt>
           <dd className="text-[14px] leading-[22px] tabular-nums">{value(item.current, item.unit)}</dd>
@@ -476,7 +479,7 @@ export function PlanRow({ item, checked, onToggle, value, reason, t }: {
           <dd className="text-[14px] leading-[22px] font-semibold tabular-nums">{value(item.recommended, item.unit)}</dd>
         </div>
       </dl>
-      <p className="md:col-span-5 text-[13px] leading-[20px] text-text-2">
+      <p className="@min-[68rem]/wizard:col-span-4 @min-[84rem]/wizard:col-span-5 text-[13px] leading-[20px] text-text-2">
         {reason}
         {item.link && !item.managed && (
           <>

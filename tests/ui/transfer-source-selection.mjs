@@ -1,5 +1,5 @@
 // Only synthetic inventories and the two expected sync requests are served offline. An archive under review then goes
-// through the steps with the sign-in to a cPanel account, one of the other ways in, left empty.
+// through the steps with the other ways in, the sign-in to a cPanel account and SSH, left empty or wrong.
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { headerAlertReplies } from './fixtures/header-alerts.mjs'
@@ -189,6 +189,8 @@ async function checkSelection(browser, language) {
     await page.keyboard.press('Tab')
     await expect(missing).toHaveCount(1)
     await expect(button(ar ? 'قراءة الحساب' : 'Read account')).toBeDisabled()
+    await port.fill('0')
+    await expect(port).toHaveAttribute('aria-invalid', 'true')
     const next = button(ar ? 'التالي' : 'Next')
     const step = name => page.getByRole('heading', { name, exact: true })
     await next.click()

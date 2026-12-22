@@ -20,6 +20,7 @@ import {
   StatusBadge,
   useToast,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -249,28 +250,27 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
         </div>
       ) : <StatusBadge tone="neutral" label={translate(locale, 'common.no')} />,
     },
+  ]
+
+  const rowActions: readonly RowAction<MigrationNode>[] = [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: n => (
-        <div className="inline-flex flex-wrap justify-end gap-2">
-          {n.migrationReceived && (
-            <Button size="sm" variant={chosen?.id === n.id ? 'primary' : 'secondary'} onClick={() => setChosenId(n.id)}>
-              {translate(locale, 'xwhmServer.common.open')}
-            </Button>
-          )}
-          {n.migrationGrant ? (
-            <Button size="sm" variant="ghost" onClick={() => setWithdrawFor(n)}>
-              {translate(locale, 'xwhmServer.serverMigration.withdrawAccess')}
-            </Button>
-          ) : (
-            <Button size="sm" variant="ghost" leadingIcon={<KeyRound className="size-4" />} onClick={() => { setGrantWindow('24'); setGrantFor(n) }}>
-              {translate(locale, 'xwhmServer.serverMigration.allowMigrationHere')}
-            </Button>
-          )}
-        </div>
+      id: 'open',
+      action: n => n.migrationReceived && (
+        <Button size="sm" variant={chosen?.id === n.id ? 'primary' : 'secondary'} onClick={() => setChosenId(n.id)}>
+          {translate(locale, 'xwhmServer.common.open')}
+        </Button>
+      ),
+    },
+    {
+      id: 'access',
+      action: n => n.migrationGrant ? (
+        <Button size="sm" variant="ghost" onClick={() => setWithdrawFor(n)}>
+          {translate(locale, 'xwhmServer.serverMigration.withdrawAccess')}
+        </Button>
+      ) : (
+        <Button size="sm" variant="ghost" leadingIcon={<KeyRound className="size-4" />} onClick={() => { setGrantWindow('24'); setGrantFor(n) }}>
+          {translate(locale, 'xwhmServer.serverMigration.allowMigrationHere')}
+        </Button>
       ),
     },
   ]
@@ -309,6 +309,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
           <DataTable
             rows={nodes}
             columns={columns}
+            rowActions={rowActions}
             getRowId={n => n.id}
             getRowLabel={n => n.label}
             searchable={nodes.length > 10}
