@@ -1,6 +1,7 @@
-// The forms of the xWHM service and security pages in the built interface, on synthetic data offline: the header
-// saves only the form on the screen, every form has its own save, an edit outlives a change of the tab, and a
-// firewall prefix list is never replaced unseen.
+// The forms of the xWHM service, security and server pages in the built interface, on synthetic data offline: the
+// header saves only the form on the screen, every form has its own save, an edit outlives a change of the tab, a
+// firewall prefix list is never replaced unseen, the SSH form saves as one and asks before it closes a way in, every
+// changed page template is saved, the quotas start where the page says, and a DNS report reads every zone.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -17,7 +18,13 @@ const expect = baseExpect.configure({ timeout: 60_000 })
 const revision = letter => letter.repeat(64)
 const now = Date.UTC(2026, 0, 1)
 const catalog = path => JSON.parse(readFileSync(resolve(root, 'apps/ui/src/lib/locales', path), 'utf8'))
-const TEXT = Object.fromEntries(['en', 'ar'].map(language => [language, { shell: catalog(`${language}.json`).common, ...catalog(`xwhmSecurity/${language}.json`) }]))
+const TEXT = Object.fromEntries(['en', 'ar'].map((language) => {
+  const { common: shell, table } = catalog(`${language}.json`)
+  const { templates } = catalog(`xwhmAccounts/${language}.json`)
+  const { setupServer } = catalog(`xwhmServer/${language}.json`)
+  const { dnsZones } = catalog(`xwhmMail/${language}.json`)
+  return [language, { ...catalog(`xwhmSecurity/${language}.json`), shell, table, templates, setupServer, dnsZones }]
+}))
 
 /** `replies` answers a call by method and path; any other read gets a complete generated reply. */
 async function open(browser, language, width, replies = {}) {
@@ -246,12 +253,146 @@ async function savedListIsNeverReplacedUnseen(browser, language, width) {
   await context.close()
 }
 
+async function sshFormSavesAsOne(browser, language, width) {
+  const { shell, common, ssh: text } = TEXT[language]
+  const settings = { port: 22, passwordAuth: false, pubkeyAuth: true, rootLogin: 'prohibit-password', loginAlarm: false, previousPort: null, revision: revision('a') }
+  const { context, page, sent } = await open(browser, language, width, {
+    'GET /api/server/ssh': () => ({ json: { settings, alarmChannels: ['mail'], host: null } }),
+    'PUT /api/server/ssh/login-alarm': request => ({ json: Object.assign(settings, { loginAlarm: request.postDataJSON().enabled }) }),
+    'PUT /api/server/ssh': (request) => {
+      const { expectedRevision, ...next } = request.postDataJSON()
+      const changed = Object.entries(next).some(([key, value]) => settings[key] !== value)
+      Object.assign(settings, next)
+      return { json: { application: { changed } } }
+    },
+  })
+  await page.goto(`${origin}/whm/security/ssh`)
+  const save = page.locator('.ds-page-head').getByRole('button', { name: common.reviewApply, exact: true })
+  const alarm = page.getByRole('switch', { name: text.alertInteractiveRootSshSignin })
+  const dialog = page.getByRole('dialog')
+  const keys = () => sent.map(({ key }) => key)
+
+  // The alert waits for Save, like the settings beside it.
+  await alarm.click()
+  await expect(alarm).toBeChecked()
+  assert.deepEqual(keys(), [])
+  await save.click()
+  await expect.poll(keys).toEqual(['PUT /api/server/ssh/login-alarm', 'PUT /api/server/ssh'])
+  await expect(page.locator('[data-toast]')).toContainText(text.sshLoginAlarmEnabled)
+  await expect(alarm).toBeChecked()
+
+  // A save that closes a way to sign in asks first and names it.
+  await page.getByRole('combobox', { name: text.rootLoginPolicy }).click()
+  await page.getByRole('option', { name: text.noDisableRootSsh }).click()
+  await save.click()
+  await expect(dialog).toContainText('PermitRootLogin no')
+  await expect(dialog).toContainText(text.closeSignInEffect)
+  await dialog.getByRole('button', { name: shell.cancel, exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  assert.equal(sent.length, 2)
+  await save.click()
+  await dialog.getByRole('button', { name: common.reviewApply, exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  assert.deepEqual([sent.length, sent[2].key, sent[2].body.rootLogin], [3, 'PUT /api/server/ssh', 'no'])
+  await context.close()
+}
+
+async function everyChangedTemplateIsSaved(browser, language, width) {
+  const { shell, templates: text } = TEXT[language]
+  const state = { revision: revision('a'), default: '<p>Default</p>', suspended: '<p>Suspended</p>' }
+  const view = () => ({
+    scope: 'server', revision: state.revision, variables: [],
+    pages: Object.fromEntries(['default', 'suspended'].map(kind => [kind, { state: 'custom', html: state[kind], updatedAt: null, shipped: '' }])),
+  })
+  const put = kind => (request) => {
+    const { html, expectedRevision } = request.postDataJSON()
+    if (expectedRevision !== state.revision) return { status: 409, contentType: 'application/problem+json', body: JSON.stringify({ code: 'CONFLICT', message: 'changed' }) }
+    Object.assign(state, { [kind]: html, revision: revision(String.fromCharCode(state.revision.charCodeAt(0) + 1)) })
+    return { json: view() }
+  }
+  const { context, page } = await open(browser, language, width, {
+    'GET /api/accounts/web-templates': () => ({ json: view() }),
+    'PUT /api/accounts/web-templates/default': put('default'),
+    'PUT /api/accounts/web-templates/suspended': put('suspended'),
+  })
+  await page.goto(`${origin}/whm/accounts/templates`)
+  await page.getByRole('main').getByRole('tab').nth(1).click()
+  const save = page.locator('.ds-page-head').getByRole('button', { name: text.saveChangedPages, exact: true })
+  const editors = page.getByLabel(text.htmlSource)
+  await expect(save).toBeDisabled()
+  await editors.nth(0).fill('one')
+  await editors.nth(1).fill('two')
+  await save.click()
+  await expect.poll(() => [state.default, state.suspended]).toEqual(['one', 'two'])
+  await expect(page.locator('[data-toast]')).toContainText(`${text.defaultWebsitePage}${shell.listSeparator}${text.suspendedAccountPage}`)
+  await expect(save).toBeDisabled()
+
+  // The button of one page saves that page, and the edit of the other stays to be saved.
+  await editors.nth(0).fill('three')
+  await editors.nth(1).fill('four')
+  await page.getByRole('tabpanel').getByRole('button', { name: shell.save, exact: true }).first().click()
+  await expect.poll(() => state.default).toBe('three')
+  await expect(save).toBeEnabled()
+  await expect(editors.nth(1)).toHaveValue('four')
+  assert.equal(state.suspended, 'two')
+  await save.click()
+  await expect.poll(() => state.suspended).toBe('four')
+  await context.close()
+}
+
+async function quotasStartWhereThePageSays(browser, language, width) {
+  const { setupServer: text } = TEXT[language]
+  const { context, page, sent } = await open(browser, language, width, {
+    'GET /api/setup/wizard': {
+      setupComplete: true, settings: null, quotaInitialized: false, quotaInitialization: { status: 'disabled', filesystem: '/srv/homes', reason: null },
+    },
+  })
+  await page.goto(`${origin}/whm/server/setup`)
+  await expect(page.getByText('/srv/homes', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: text.initializeQuotas, exact: true }).click()
+  await expect.poll(() => sent).toEqual([{ key: 'POST /api/server/quotas/init', body: { filesystem: '/srv/homes' } }])
+  await page.locator('.ds-page-head').getByRole('button', { name: text.saveServerSettings, exact: true }).click()
+  await expect.poll(() => sent.at(-1).key).toBe('PUT /api/server/settings')
+  await context.close()
+}
+
+async function dnsReportReadsEveryZone(browser, language, width) {
+  const { table, dnsZones: text } = TEXT[language]
+  const zones = Array.from({ length: 60 }, (_, i) => ({ zone: `zone${i}.example.test`, drift: [], saved: { stateSerial: 1 }, live: { state: 'answered', serial: 1 } }))
+  const pages = []
+  const { context, page } = await open(browser, language, width, {
+    'GET /api/server/dns-tools/compare': (request) => {
+      const at = Number(new URL(request.url()).searchParams.get('page'))
+      pages.push(at)
+      if (at === 3 && pages.length === 3) return { status: 503, contentType: 'application/problem+json', body: JSON.stringify({ code: 'UNAVAILABLE', message: 'busy' }) }
+      return { json: { zones: zones.slice((at - 1) * 25, at * 25), total: zones.length } }
+    },
+  })
+  await page.goto(`${origin}/whm/dns`)
+  await page.getByRole('main').getByRole('tab').nth(3).click()
+  const compare = page.getByRole('button', { name: text.compareLiveVsSaved, exact: true })
+  const cut = page.getByText(table.onlyFirstShown.replace('{count}', '50'), { exact: true })
+  // A page that fails leaves what was read, and says that it is a part.
+  await compare.click()
+  await expect(cut).toBeVisible()
+  await expect(page.locator('[data-toast]')).toContainText(text.comparisonFailed)
+  await compare.click()
+  await expect(page.getByText(table.pageSummary.replace('{from}', '1').replace('{to}', '25').replace('{total}', '60'), { exact: true })).toBeVisible()
+  await expect(cut).toHaveCount(0)
+  assert.deepEqual(pages, [1, 2, 3, 1, 2, 3])
+  await context.close()
+}
+
 const browser = await chromium.launch()
 try {
   for (const language of ['en', 'ar']) for (const width of [1440, 390]) {
     await headerSavesTheFormOnTheScreen(browser, language, width)
     await stackIsSavedByItsOwnButton(browser, language, width)
     await savedListIsNeverReplacedUnseen(browser, language, width)
+    await sshFormSavesAsOne(browser, language, width)
+    await everyChangedTemplateIsSaved(browser, language, width)
+    await quotasStartWhereThePageSays(browser, language, width)
+    await dnsReportReadsEveryZone(browser, language, width)
     console.log(`${language} ${width}: ok`)
   }
 } finally {
