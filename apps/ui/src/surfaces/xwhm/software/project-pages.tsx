@@ -524,27 +524,6 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
 
   const projectActions: readonly RowAction<AppProjectRow>[] = [
     {
-      id: 'logs',
-      action: r => (
-        <Button size="sm" variant="ghost" onClick={() => void handleOpenLogs(r.name)}>
-          {translate(locale, 'xwhmSoftware.common.logs')}
-        </Button>
-      ),
-    },
-    {
-      id: 'restart',
-      action: r => (r.state === 'running' || r.state === 'active') && (
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => setPendingAppOp({ name: r.name, op: 'app.restart' })}
-          leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
-        >
-          {translate(locale, 'xwhmSoftware.common.restart')}
-        </Button>
-      ),
-    },
-    {
       id: 'power',
       action: r => r.state !== 'running' && r.state !== 'active' ? (
         <Button
@@ -572,6 +551,27 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
           leadingIcon={<Square className="size-3.5" aria-hidden="true" />}
         >
           {translate(locale, 'xwhmSoftware.common.stop')}
+        </Button>
+      ),
+    },
+    {
+      id: 'restart',
+      action: r => (r.state === 'running' || r.state === 'active') && (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => setPendingAppOp({ name: r.name, op: 'app.restart' })}
+          leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.restart')}
+        </Button>
+      ),
+    },
+    {
+      id: 'logs',
+      action: r => (
+        <Button size="sm" variant="ghost" onClick={() => void handleOpenLogs(r.name)}>
+          {translate(locale, 'xwhmSoftware.common.logs')}
         </Button>
       ),
     },

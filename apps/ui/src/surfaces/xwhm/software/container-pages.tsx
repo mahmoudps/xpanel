@@ -597,20 +597,6 @@ export function ContainersPage(props: WorkspacePageProps) {
 
   const hostActions: readonly RowAction<HostFlatRow>[] = [
     {
-      id: 'restart',
-      action: r => r.state === 'running' && (
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={!hostData?.actions.lifecycle || !r.revision}
-          onClick={() => setPendingHostOp({ row: r, action: 'restart' })}
-          leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
-        >
-          {translate(locale, 'xwhmSoftware.common.restart')}
-        </Button>
-      ),
-    },
-    {
       id: 'power',
       action: r => r.state === 'running' ? (
         <Button
@@ -632,6 +618,20 @@ export function ContainersPage(props: WorkspacePageProps) {
           leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
         >
           {translate(locale, 'xwhmSoftware.common.start')}
+        </Button>
+      ),
+    },
+    {
+      id: 'restart',
+      action: r => r.state === 'running' && (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!hostData?.actions.lifecycle || !r.revision}
+          onClick={() => setPendingHostOp({ row: r, action: 'restart' })}
+          leadingIcon={<RotateCw className="size-3.5" aria-hidden="true" />}
+        >
+          {translate(locale, 'xwhmSoftware.common.restart')}
         </Button>
       ),
     },
@@ -674,22 +674,6 @@ export function ContainersPage(props: WorkspacePageProps) {
 
   const stackActions: readonly RowAction<CtrStackRow>[] = [
     {
-      id: 'logs',
-      action: s => (
-        <Button size="sm" variant="ghost" onClick={() => openStackLogs(s.name)}>
-          {translate(locale, 'xwhmSoftware.common.logs')}
-        </Button>
-      ),
-    },
-    {
-      id: 'edit',
-      action: s => (
-        <Button size="sm" variant="ghost" disabled={!scopeData?.actions.write} onClick={() => openEditStack(s)}>
-          {translate(locale, 'common.edit')}
-        </Button>
-      ),
-    },
-    {
       id: 'restart',
       action: s => (
         <Button
@@ -712,6 +696,22 @@ export function ContainersPage(props: WorkspacePageProps) {
           onClick={() => setPendingStackOp({ name: s.name, op: 'stack.update' })}
         >
           {translate(locale, 'xwhmSoftware.container.update')}
+        </Button>
+      ),
+    },
+    {
+      id: 'edit',
+      action: s => (
+        <Button size="sm" variant="ghost" disabled={!scopeData?.actions.write} onClick={() => openEditStack(s)}>
+          {translate(locale, 'common.edit')}
+        </Button>
+      ),
+    },
+    {
+      id: 'logs',
+      action: s => (
+        <Button size="sm" variant="ghost" onClick={() => openStackLogs(s.name)}>
+          {translate(locale, 'xwhmSoftware.common.logs')}
         </Button>
       ),
     },
