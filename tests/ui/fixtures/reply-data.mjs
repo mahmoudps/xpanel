@@ -279,6 +279,9 @@ function fill(schema, real, name, ctx) {
       if (absent && EXCEPTIONAL.test(key) && !schema.required?.includes(key)) continue
       out[key] = fill(field, out[key], key, { ...ctx, parent: name })
     }
+    // The total of a list counts its rows; a full page of a longer list counts the whole list.
+    const rows = Math.max(-1, ...Object.values(out).filter(value => Array.isArray(value) && value.some(isObject)).map(value => value.length))
+    if (!ctx.depth && !name && typeof out.total === 'number') out.total = rows < ctx.limit ? Math.max(rows, 0) : Math.max(rows, LISTS[ctx.mode])
     return out
   }
   if (types.includes('array')) {
