@@ -16,42 +16,43 @@ import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import { fetchDbWebClient, requestDbWebClientSignon } from './api.ts'
-import { useDbI18n } from './i18n.ts'
 import type { DbWebClientId, WorkspacePageProps } from './types.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface CheckStep {
   readonly id: string
   readonly labelKey:
-    | 'webclient.step.pkgPma'
-    | 'webclient.step.pkgPg'
-    | 'webclient.step.public'
-    | 'webclient.step.cfg'
-    | 'webclient.step.bridge'
-    | 'webclient.step.pmaCfg'
-    | 'webclient.step.pgScope'
-    | 'webclient.step.ticket'
-    | 'webclient.step.mariaAdmin'
-    | 'webclient.step.pgRunning'
+    | 'xpanelDatabases.webclient.step.pkgPma'
+    | 'xpanelDatabases.webclient.step.pkgPg'
+    | 'xpanelDatabases.webclient.step.public'
+    | 'xpanelDatabases.webclient.step.cfg'
+    | 'xpanelDatabases.webclient.step.bridge'
+    | 'xpanelDatabases.webclient.step.pmaCfg'
+    | 'xpanelDatabases.webclient.step.pgScope'
+    | 'xpanelDatabases.webclient.step.ticket'
+    | 'xpanelDatabases.webclient.step.mariaAdmin'
+    | 'xpanelDatabases.webclient.step.pgRunning'
   readonly reasons: readonly string[]
 }
 
 const PMA_STEPS: readonly CheckStep[] = [
-  { id: 'pkg', labelKey: 'webclient.step.pkgPma', reasons: ['packages-unread', 'package-missing'] },
-  { id: 'public', labelKey: 'webclient.step.public', reasons: ['local-only'] },
-  { id: 'cfg', labelKey: 'webclient.step.cfg', reasons: ['config-missing', 'config-invalid'] },
-  { id: 'bridge', labelKey: 'webclient.step.bridge', reasons: ['bridge-missing', 'bridge-modified'] },
-  { id: 'pma-cfg', labelKey: 'webclient.step.pmaCfg', reasons: ['phpmyadmin-config-missing', 'phpmyadmin-config-modified'] },
-  { id: 'ticket', labelKey: 'webclient.step.ticket', reasons: ['ticket-directory-unsafe'] },
-  { id: 'admin', labelKey: 'webclient.step.mariaAdmin', reasons: ['database-admin-unavailable'] },
+  { id: 'pkg', labelKey: 'xpanelDatabases.webclient.step.pkgPma', reasons: ['packages-unread', 'package-missing'] },
+  { id: 'public', labelKey: 'xpanelDatabases.webclient.step.public', reasons: ['local-only'] },
+  { id: 'cfg', labelKey: 'xpanelDatabases.webclient.step.cfg', reasons: ['config-missing', 'config-invalid'] },
+  { id: 'bridge', labelKey: 'xpanelDatabases.webclient.step.bridge', reasons: ['bridge-missing', 'bridge-modified'] },
+  { id: 'pma-cfg', labelKey: 'xpanelDatabases.webclient.step.pmaCfg', reasons: ['phpmyadmin-config-missing', 'phpmyadmin-config-modified'] },
+  { id: 'ticket', labelKey: 'xpanelDatabases.webclient.step.ticket', reasons: ['ticket-directory-unsafe'] },
+  { id: 'admin', labelKey: 'xpanelDatabases.webclient.step.mariaAdmin', reasons: ['database-admin-unavailable'] },
 ]
 
 const PGADMIN_STEPS: readonly CheckStep[] = [
-  { id: 'pkg', labelKey: 'webclient.step.pkgPg', reasons: ['packages-unread', 'package-missing', 'no-distribution-package'] },
-  { id: 'cfg', labelKey: 'webclient.step.cfg', reasons: ['config-missing', 'config-invalid'] },
-  { id: 'bridge', labelKey: 'webclient.step.bridge', reasons: ['bridge-missing', 'bridge-modified'] },
-  { id: 'scope', labelKey: 'webclient.step.pgScope', reasons: ['client-config-missing', 'client-config-unscoped'] },
-  { id: 'ticket', labelKey: 'webclient.step.ticket', reasons: ['ticket-directory-unsafe'] },
-  { id: 'pg', labelKey: 'webclient.step.pgRunning', reasons: ['postgresql-unavailable'] },
+  { id: 'pkg', labelKey: 'xpanelDatabases.webclient.step.pkgPg', reasons: ['packages-unread', 'package-missing', 'no-distribution-package'] },
+  { id: 'cfg', labelKey: 'xpanelDatabases.webclient.step.cfg', reasons: ['config-missing', 'config-invalid'] },
+  { id: 'bridge', labelKey: 'xpanelDatabases.webclient.step.bridge', reasons: ['bridge-missing', 'bridge-modified'] },
+  { id: 'scope', labelKey: 'xpanelDatabases.webclient.step.pgScope', reasons: ['client-config-missing', 'client-config-unscoped'] },
+  { id: 'ticket', labelKey: 'xpanelDatabases.webclient.step.ticket', reasons: ['ticket-directory-unsafe'] },
+  { id: 'pg', labelKey: 'xpanelDatabases.webclient.step.pgRunning', reasons: ['postgresql-unavailable'] },
 ]
 
 function submitSignonPost(action: string, ticket: string): void {
@@ -75,14 +76,14 @@ function submitSignonPost(action: string, ticket: string): void {
 }
 
 function DbWebClientView({ client, surface, section, page }: WorkspacePageProps & { readonly client: DbWebClientId }) {
-  const { locale, t, tPage, tSection, td } = useDbI18n()
+  const { locale, t, tPage, tSection } = useI18n()
   const { principal } = useAuth()
   const { pushToast } = useToast()
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
   const manageRoute = client === 'phpmyadmin' ? '/databases/mariadb' : '/databases/postgresql'
-  const openLabel = client === 'phpmyadmin' ? td('webclient.openPma') : td('webclient.openPgAdmin')
+  const openLabel = client === 'phpmyadmin' ? t('xpanelDatabases.webclient.openPma') : t('xpanelDatabases.webclient.openPgAdmin')
 
   const [launching, setLaunching] = useState(false)
   const [launchError, setLaunchError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
@@ -116,12 +117,12 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
   }, [status, error, page.disposition, signonState, needsPgDatabase])
 
   const signonLabel = useMemo(() => {
-    if (signonState === 'ready') return td('webclient.ready')
-    if (signonState === 'not-installed') return td('webclient.notInstalled')
-    if (signonState === 'no-package') return td('webclient.noPackage')
-    if (signonState === 'not-configured') return td('webclient.notConfigured')
+    if (signonState === 'ready') return t('xpanelDatabases.webclient.ready')
+    if (signonState === 'not-installed') return t('xpanelDatabases.webclient.notInstalled')
+    if (signonState === 'no-package') return t('xpanelDatabases.webclient.noPackage')
+    if (signonState === 'not-configured') return t('xpanelDatabases.webclient.notConfigured')
     return t('common.unavailable')
-  }, [signonState, t, td])
+  }, [signonState, t])
 
   const steps = client === 'phpmyadmin' ? PMA_STEPS : PGADMIN_STEPS
   const failedIndex = useMemo(() => {
@@ -145,7 +146,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
         return
       }
       submitSignonPost(action, ticket)
-      pushToast({ title: pageTitle, description: td('webclient.launched'), tone: 'ok' })
+      pushToast({ title: pageTitle, description: t('xpanelDatabases.webclient.launched'), tone: 'ok' })
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t('states.errorDefaultBody')
       setLaunchError({
@@ -200,8 +201,8 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <Card className="lg:col-span-7">
             <CardHeader
-              title={td('webclient.signonStatus')}
-              subtitle={client === 'phpmyadmin' ? td('webclient.pmaSummary') : td('webclient.pgAdminSummary')}
+              title={t('xpanelDatabases.webclient.signonStatus')}
+              subtitle={client === 'phpmyadmin' ? t('xpanelDatabases.webclient.pmaSummary') : t('xpanelDatabases.webclient.pgAdminSummary')}
               actions={
                 <StatusBadge
                   tone={signonReady && !needsPgDatabase ? 'ok' : signonState === 'unavailable' ? 'neutral' : 'warn'}
@@ -212,14 +213,14 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
             <CardBody>
               <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <dt className="text-[13px] leading-[20px] text-muted">{td('common.account')}</dt>
+                  <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.common.account')}</dt>
                   <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                     <Bdi>{accountName}</Bdi>
                   </dd>
                 </div>
 
                 <div>
-                  <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.packageStatus')}</dt>
+                  <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.webclient.packageStatus')}</dt>
                   <dd className="mt-1">
                     {(status?.installed ?? (status?.available ? true : null)) === true ? (
                       <StatusBadge tone="ok" label={t('common.yes')} />
@@ -232,7 +233,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
                 </div>
 
                 <div>
-                  <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.includedDbs')}</dt>
+                  <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.webclient.includedDbs')}</dt>
                   <dd className="mt-1 text-[14px] leading-[22px] font-semibold text-text tabular-nums">
                     {status?.databases === null || status?.databases === undefined
                       ? '—'
@@ -242,12 +243,12 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
 
                 {client === 'phppgadmin' && (
                   <div>
-                    <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.pgServer')}</dt>
+                    <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.webclient.pgServer')}</dt>
                     <dd className="mt-1">
                       {status?.postgresql === true ? (
-                        <StatusBadge tone="ok" label={td('pg.serverRunning')} />
+                        <StatusBadge tone="ok" label={t('xpanelDatabases.pg.serverRunning')} />
                       ) : status?.postgresql === false ? (
-                        <StatusBadge tone="warn" label={td('webclient.notInstalled')} />
+                        <StatusBadge tone="warn" label={t('xpanelDatabases.webclient.notInstalled')} />
                       ) : (
                         <StatusBadge tone="neutral" label={t('common.unavailable')} />
                       )}
@@ -256,14 +257,14 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
                 )}
 
                 <div>
-                  <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.sessionDuration')}</dt>
+                  <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.webclient.sessionDuration')}</dt>
                   <dd className="mt-1 text-[14px] leading-[22px] text-text tabular-nums">
                     {formatDuration(status?.sessionSeconds ?? 1800, locale)}
                   </dd>
                 </div>
 
                 <div>
-                  <dt className="text-[13px] leading-[20px] text-muted">{td('webclient.ticketValidity')}</dt>
+                  <dt className="text-[13px] leading-[20px] text-muted">{t('xpanelDatabases.webclient.ticketValidity')}</dt>
                   <dd className="mt-1 text-[14px] leading-[22px] text-text tabular-nums">
                     {formatDuration(status?.ticketSeconds ?? 60, locale)}
                   </dd>
@@ -272,13 +273,13 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
 
               {needsPgDatabase && (
                 <div className="mt-4">
-                  <ErrorState message={td('webclient.needPgDb')} />
+                  <ErrorState message={t('xpanelDatabases.webclient.needPgDb')} />
                 </div>
               )}
             </CardBody>
             <CardFooter className="justify-between">
               <Link to={manageRoute} className="ds-btn ds-btn--secondary">
-                {td('webclient.manageDbs')}
+                {t('xpanelDatabases.webclient.manageDbs')}
               </Link>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -304,8 +305,8 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
 
           <Card className="lg:col-span-5">
             <CardHeader
-              title={td('webclient.checksTitle')}
-              subtitle={td('webclient.checksNote')}
+              title={t('xpanelDatabases.webclient.checksTitle')}
+              subtitle={t('xpanelDatabases.webclient.checksNote')}
             />
             <CardBody>
               <ol className="list-none p-0 space-y-3">
@@ -314,16 +315,16 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
                   const failed = failedIndex >= 0 && index === failedIndex
                   const tone = passed ? 'ok' : failed ? 'bad' : 'neutral'
                   const label = passed
-                    ? td('webclient.passed')
+                    ? t('xpanelDatabases.webclient.passed')
                     : failed
-                      ? td('webclient.failed')
-                      : td('webclient.skipped')
+                      ? t('xpanelDatabases.webclient.failed')
+                      : t('xpanelDatabases.webclient.skipped')
                   return (
                     <li
                       key={step.id}
                       className="flex items-center justify-between gap-3 rounded-control border border-line bg-subtle px-3 py-2"
                     >
-                      <span className="text-[13px] leading-[20px] text-text">{td(step.labelKey)}</span>
+                      <span className="text-[13px] leading-[20px] text-text">{t(step.labelKey)}</span>
                       <StatusBadge tone={tone} label={label} />
                     </li>
                   )

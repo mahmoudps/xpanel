@@ -15,13 +15,14 @@ import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatte
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import { fetchDatabaseInsights } from './api.ts'
-import { useDbI18n } from './i18n.ts'
 import type {
   DatabaseInsightsDatabaseRow,
   DatabaseInsightsTableRow,
   DatabaseInsightsUserRow,
   WorkspacePageProps,
 } from './types.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 const ENGINE_LABELS = { mariadb: 'MariaDB', postgresql: 'PostgreSQL' } as const
 
@@ -36,7 +37,7 @@ const engineColumn = <Row extends DatabaseInsightsDatabaseRow | DatabaseInsights
 })
 
 export function DatabaseInsightsPage({ surface, section, page }: WorkspacePageProps) {
-  const { locale, t, tPage, tSection, td } = useDbI18n()
+  const { locale, t, tPage, tSection } = useI18n()
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
 
@@ -77,10 +78,10 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
   const stats = useMemo<StatItem[]>(() => {
     if (!insights) {
       return [
-        { id: 'databases', label: td('common.databases'), value: '—' },
-        { id: 'size', label: td('insights.totalSize'), value: '—' },
-        { id: 'tables', label: td('insights.totalTables'), value: '—' },
-        { id: 'users', label: td('common.users'), value: '—' },
+        { id: 'databases', label: t('xpanelDatabases.common.databases'), value: '—' },
+        { id: 'size', label: t('xpanelDatabases.insights.totalSize'), value: '—' },
+        { id: 'tables', label: t('xpanelDatabases.insights.totalTables'), value: '—' },
+        { id: 'users', label: t('xpanelDatabases.common.users'), value: '—' },
       ]
     }
     const allSizesKnown = insights.databases.every(
@@ -97,25 +98,25 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     return [
       {
         id: 'databases',
-        label: td('common.databases'),
+        label: t('xpanelDatabases.common.databases'),
         value: formatNumber(insights.databases.length, locale),
         ...(absentCount > 0
-          ? { badge: { tone: 'warn' as const, label: `${formatNumber(absentCount, locale)} ${td('common.absent')}` } }
+          ? { badge: { tone: 'warn' as const, label: `${formatNumber(absentCount, locale)} ${t('xpanelDatabases.common.absent')}` } }
           : {}),
       },
       {
         id: 'size',
-        label: td('insights.totalSize'),
+        label: t('xpanelDatabases.insights.totalSize'),
         value: totalBytes === null ? t('common.unavailable') : formatBytes(totalBytes, locale),
       },
       {
         id: 'tables',
-        label: td('insights.totalTables'),
+        label: t('xpanelDatabases.insights.totalTables'),
         value: totalTables === null ? t('common.unavailable') : formatNumber(totalTables, locale),
       },
       {
         id: 'users',
-        label: td('common.users'),
+        label: t('xpanelDatabases.common.users'),
         value: formatNumber(insights.users.length, locale),
         helper: (
           <span className="tabular-nums">
@@ -124,18 +125,18 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         ),
       },
     ]
-  }, [insights, locale, presentDatabases, t, td])
+  }, [insights, locale, presentDatabases, t])
 
   const renderServerBadge = useCallback((state: 'present' | 'absent' | null) => {
-    if (state === 'present') return <StatusBadge tone="ok" label={td('common.present')} />
-    if (state === 'absent') return <StatusBadge tone="bad" label={td('common.absent')} />
+    if (state === 'present') return <StatusBadge tone="ok" label={t('xpanelDatabases.common.present')} />
+    if (state === 'absent') return <StatusBadge tone="bad" label={t('xpanelDatabases.common.absent')} />
     return <StatusBadge tone="neutral" label={t('common.unavailable')} />
-  }, [t, td])
+  }, [t])
 
   const tableColumns = useMemo<DataTableColumn<DatabaseInsightsTableRow>[]>(() => [
     {
       id: 'name',
-      header: td('common.tables'),
+      header: t('xpanelDatabases.common.tables'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -146,7 +147,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'engine',
-      header: td('common.engine'),
+      header: t('xpanelDatabases.common.engine'),
       sortValue: row => row.engine ?? '',
       mobileRole: 'secondary',
       cell: row => (
@@ -157,7 +158,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'rows',
-      header: td('common.rows'),
+      header: t('xpanelDatabases.common.rows'),
       numeric: true,
       sortValue: row => row.rows ?? -1,
       mobileRole: 'metric',
@@ -169,7 +170,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'data',
-      header: td('common.data'),
+      header: t('xpanelDatabases.common.data'),
       numeric: true,
       sortValue: row => row.dataBytes ?? -1,
       cell: row => (
@@ -180,7 +181,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'indexes',
-      header: td('common.indexes'),
+      header: t('xpanelDatabases.common.indexes'),
       numeric: true,
       sortValue: row => row.indexBytes ?? -1,
       cell: row => (
@@ -191,7 +192,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'free',
-      header: td('common.freeSpace'),
+      header: t('xpanelDatabases.common.freeSpace'),
       numeric: true,
       sortValue: row => row.freeBytes ?? -1,
       cell: row => (
@@ -202,7 +203,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'diagnostic',
-      header: td('common.status'),
+      header: t('xpanelDatabases.common.status'),
       cell: (row) => {
         if (
           row.freeBytes !== null &&
@@ -210,7 +211,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
           row.freeBytes > 10 * 1024 * 1024 &&
           row.freeBytes > row.dataBytes * 0.25
         ) {
-          return <StatusBadge tone="warn" label={td('insights.tableDiagHighFree')} />
+          return <StatusBadge tone="warn" label={t('xpanelDatabases.insights.tableDiagHighFree')} />
         }
         if (
           row.indexBytes !== null &&
@@ -218,17 +219,17 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
           row.indexBytes > row.dataBytes &&
           row.indexBytes > 1024 * 1024
         ) {
-          return <StatusBadge tone="info" label={td('insights.tableDiagIndexHeavy')} />
+          return <StatusBadge tone="info" label={t('xpanelDatabases.insights.tableDiagIndexHeavy')} />
         }
-        return <StatusBadge tone="ok" label={td('insights.tableDiagHealthy')} />
+        return <StatusBadge tone="ok" label={t('xpanelDatabases.insights.tableDiagHealthy')} />
       },
     },
-  ], [locale, td])
+  ], [locale, t])
 
   const databaseColumns = useMemo<DataTableColumn<DatabaseInsightsDatabaseRow>[]>(() => [
     {
       id: 'name',
-      header: td('common.database'),
+      header: t('xpanelDatabases.common.database'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -237,16 +238,16 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         </span>
       ),
     },
-    engineColumn(td('common.engine')),
+    engineColumn(t('xpanelDatabases.common.engine')),
     {
       id: 'server',
-      header: td('common.status'),
+      header: t('xpanelDatabases.common.status'),
       mobileRole: 'secondary',
       cell: row => renderServerBadge(row.server),
     },
     {
       id: 'tables',
-      header: td('common.tables'),
+      header: t('xpanelDatabases.common.tables'),
       numeric: true,
       sortValue: row => row.tables ?? -1,
       mobileRole: 'metric',
@@ -254,40 +255,40 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'data',
-      header: td('common.data'),
+      header: t('xpanelDatabases.common.data'),
       numeric: true,
       sortValue: row => row.dataBytes ?? -1,
       cell: row => <span className="tabular-nums text-text-2">{row.dataBytes === null ? '—' : formatBytes(row.dataBytes, locale)}</span>,
     },
     {
       id: 'indexes',
-      header: td('common.indexes'),
+      header: t('xpanelDatabases.common.indexes'),
       numeric: true,
       sortValue: row => row.indexBytes ?? -1,
       cell: row => <span className="tabular-nums text-text-2">{row.indexBytes === null ? '—' : formatBytes(row.indexBytes, locale)}</span>,
     },
     {
       id: 'free',
-      header: td('common.freeSpace'),
+      header: t('xpanelDatabases.common.freeSpace'),
       numeric: true,
       sortValue: row => row.freeBytes ?? -1,
       cell: row => <span className="tabular-nums text-text-2">{row.freeBytes === null ? '—' : formatBytes(row.freeBytes, locale)}</span>,
     },
     {
       id: 'collation',
-      header: td('common.collation'),
+      header: t('xpanelDatabases.common.collation'),
       cell: row => (
         <span className="font-mono text-[13px] text-text-2">
           <Bdi>{row.collation ?? '—'}</Bdi>
         </span>
       ),
     },
-  ], [locale, renderServerBadge, td])
+  ], [locale, renderServerBadge, t])
 
   const userColumns = useMemo<DataTableColumn<DatabaseInsightsUserRow>[]>(() => [
     {
       id: 'name',
-      header: td('common.user'),
+      header: t('xpanelDatabases.common.user'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -296,34 +297,34 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         </span>
       ),
     },
-    engineColumn(td('common.engine')),
+    engineColumn(t('xpanelDatabases.common.engine')),
     {
       id: 'server',
-      header: td('common.status'),
+      header: t('xpanelDatabases.common.status'),
       mobileRole: 'secondary',
       cell: row => renderServerBadge(row.server),
     },
     {
       id: 'hosts',
-      header: td('insights.hostEntries'),
+      header: t('xpanelDatabases.insights.hostEntries'),
       numeric: true,
       sortValue: row => row.hosts ?? -1,
       mobileRole: 'metric',
       cell: row => <span className="tabular-nums">{row.hosts === null ? '—' : formatNumber(row.hosts, locale)}</span>,
     },
-  ], [locale, renderServerBadge, td])
+  ], [locale, renderServerBadge, t])
 
   const tabItems: TabItem[] = [
     {
       value: 'tables',
-      label: td('tabs.tables'),
+      label: t('xpanelDatabases.tabs.tables'),
       content: (
         <DataTable
           rows={selectedDatabase?.largestTables ?? []}
           columns={tableColumns}
           getRowId={row => row.name}
           getRowLabel={row => row.name}
-          searchPlaceholder={td('common.searchTables')}
+          searchPlaceholder={t('xpanelDatabases.common.searchTables')}
           searchMatcher={(row, q) =>
             row.name.toLowerCase().includes(q) || (row.engine?.toLowerCase().includes(q) ?? false)
           }
@@ -332,54 +333,54 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
               <Select
                 value={selectedDatabase ? rowKey(selectedDatabase) : '__none__'}
                 onValueChange={setPickedDb}
-                ariaLabel={td('insights.selectDatabase')}
+                ariaLabel={t('xpanelDatabases.insights.selectDatabase')}
                 disabled={presentDatabases.length === 0}
                 options={
                   presentDatabases.length > 0
                     ? presentDatabases.map(db => ({ value: rowKey(db), label: `${db.name} (${ENGINE_LABELS[db.engine]})` }))
-                    : [{ value: '__none__', label: td('insights.noPresentDbs') }]
+                    : [{ value: '__none__', label: t('xpanelDatabases.insights.noPresentDbs') }]
                 }
               />
             </div>
           }
           emptyTitle={
             selectedDatabase && selectedDatabase.largestTables === null
-              ? td('insights.tablesUnreadable')
-              : td('insights.noTablesTitle')
+              ? t('xpanelDatabases.insights.tablesUnreadable')
+              : t('xpanelDatabases.insights.noTablesTitle')
           }
-          emptyDescription={td('insights.noTablesDesc')}
+          emptyDescription={t('xpanelDatabases.insights.noTablesDesc')}
         />
       ),
     },
     {
       value: 'databases',
-      label: `${td('tabs.dbOverview')} (${formatNumber(insights?.databases.length ?? 0, locale)})`,
+      label: `${t('xpanelDatabases.tabs.dbOverview')} (${formatNumber(insights?.databases.length ?? 0, locale)})`,
       content: (
         <DataTable
           rows={insights?.databases ?? []}
           columns={databaseColumns}
           getRowId={rowKey}
           getRowLabel={row => row.name}
-          searchPlaceholder={td('common.searchDatabases')}
+          searchPlaceholder={t('xpanelDatabases.common.searchDatabases')}
           searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
-          emptyTitle={td('mariadb.noDatabasesTitle')}
-          emptyDescription={td('mariadb.noDatabasesDesc')}
+          emptyTitle={t('xpanelDatabases.mariadb.noDatabasesTitle')}
+          emptyDescription={t('xpanelDatabases.mariadb.noDatabasesDesc')}
         />
       ),
     },
     {
       value: 'users',
-      label: `${td('tabs.users')} (${formatNumber(insights?.users.length ?? 0, locale)})`,
+      label: `${t('xpanelDatabases.tabs.users')} (${formatNumber(insights?.users.length ?? 0, locale)})`,
       content: (
         <DataTable
           rows={insights?.users ?? []}
           columns={userColumns}
           getRowId={rowKey}
           getRowLabel={row => row.name}
-          searchPlaceholder={td('common.searchUsers')}
+          searchPlaceholder={t('xpanelDatabases.common.searchUsers')}
           searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
-          emptyTitle={td('mariadb.noUsersTitle')}
-          emptyDescription={td('mariadb.noUsersDesc')}
+          emptyTitle={t('xpanelDatabases.mariadb.noUsersTitle')}
+          emptyDescription={t('xpanelDatabases.mariadb.noUsersDesc')}
         />
       ),
     },
@@ -394,7 +395,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: td('insights.runAnalysis'),
+          label: t('xpanelDatabases.insights.runAnalysis'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading,
           onClick: () => { void loadInsights() },
@@ -428,8 +429,8 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
               tone="warn"
               title={t('states.partialDataTitle')}
               message={[
-                insights?.state === 'partial' ? td('insights.partialWarning') : '',
-                omittedTotal > 0 ? td('insights.omittedWarning', { count: formatNumber(omittedTotal, locale) }) : '',
+                insights?.state === 'partial' ? t('xpanelDatabases.insights.partialWarning') : '',
+                omittedTotal > 0 ? t('xpanelDatabases.insights.omittedWarning', { count: formatNumber(omittedTotal, locale) }) : '',
               ].filter(Boolean).join(' ')}
               onRetry={loadInsights}
             />
