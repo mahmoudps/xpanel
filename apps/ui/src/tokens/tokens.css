@@ -1086,6 +1086,48 @@ body {
   }
 }
 
+/* The actions of a row. Beside its neighbours each place is a table cell of its own, as narrow as its widest button in
+   any row, so the same action stands under itself and an action a row lacks leaves its place empty. */
+@media (min-width: 40.0625rem) {
+  .ds-row-actions {
+    display: contents;
+  }
+
+  .ds-row-actions > * {
+    display: table-cell;
+    inline-size: 1px;
+    padding-block: var(--ds-row-py);
+    padding-inline-end: var(--ds-space-8);
+    border-block-end: 1px solid var(--line);
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+
+  .ds-row-actions > :empty {
+    padding-inline-end: 0;
+  }
+
+  .ds-row-actions > :first-child {
+    padding-inline-start: var(--ds-space-16);
+  }
+
+  .ds-row-actions > :last-child {
+    padding-inline-end: var(--ds-space-16);
+  }
+
+  tr:last-child > .ds-row-actions > * {
+    border-block-end: none;
+  }
+
+  tr:hover > .ds-row-actions > * {
+    background-color: var(--subtle);
+  }
+
+  tr[data-selected]:hover > .ds-row-actions > * {
+    background-color: transparent;
+  }
+}
+
 /* A wide table with row headers: the first column stays while the rest scrolls sideways under its edge. */
 @media (min-width: 40.0625rem) {
   .ds-table--pinned :is(thead th:first-child, tbody th[scope="row"]) {
@@ -1179,6 +1221,17 @@ body {
 
   .ds-table tbody td[data-cell="actions"] {
     padding-block-start: var(--ds-space-8);
+  }
+
+  .ds-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ds-space-8);
+  }
+
+  .ds-row-actions > :empty {
+    display: none;
   }
 
   .ds-table-phone {

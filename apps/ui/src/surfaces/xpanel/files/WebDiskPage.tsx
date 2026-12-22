@@ -4,7 +4,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -317,45 +317,45 @@ export function WebDiskPage(props: WorkspacePageProps) {
         />
       ),
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<readonly RowAction<WebDiskLogin>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
-        <div className="inline-flex items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setSetupLogin(row)}
-          >
-            {translate(locale, 'xpanelFiles.webDisk.configureClient')}
-          </Button>
-          {row.kind === 'user' && (
-            <>
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={translate(locale, 'xpanelFiles.common.editLogin', { login: row.login })}
-                onClick={() => openEditDrawer(row)}
-              >
-                <Pencil className="size-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-bad hover:bg-bad-soft"
-                aria-label={translate(locale, 'xpanelFiles.webDisk.removeLogin', { login: row.login })}
-                onClick={() => setDeleteTarget(row)}
-              >
-                <Trash2 className="size-3.5" />
-              </Button>
-            </>
-          )}
-        </div>
+      id: 'configure',
+      action: row => (
+        <Button variant="secondary" size="sm" onClick={() => setSetupLogin(row)}>
+          {translate(locale, 'xpanelFiles.webDisk.configureClient')}
+        </Button>
       ),
     },
-  ], [locale, t, openEditDrawer])
+    {
+      id: 'edit',
+      action: row => row.kind === 'user' && (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={translate(locale, 'xpanelFiles.common.editLogin', { login: row.login })}
+          onClick={() => openEditDrawer(row)}
+        >
+          <Pencil className="size-3.5" />
+        </Button>
+      ),
+    },
+    {
+      id: 'delete',
+      action: row => row.kind === 'user' && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-bad hover:bg-bad-soft"
+          aria-label={translate(locale, 'xpanelFiles.webDisk.removeLogin', { login: row.login })}
+          onClick={() => setDeleteTarget(row)}
+        >
+          <Trash2 className="size-3.5" />
+        </Button>
+      ),
+    },
+  ], [locale, openEditDrawer])
 
   return (
     <div className="space-y-6">
@@ -407,6 +407,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
           <DataTable
             rows={view?.logins ?? []}
             columns={columns}
+            rowActions={rowActions}
             getRowId={row => row.id ?? `main-${row.login}`}
             getRowLabel={row => row.login}
             searchable
