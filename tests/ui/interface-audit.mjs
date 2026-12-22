@@ -387,6 +387,38 @@ function measureSpace() {
     }
   }
 
+  // A column's header and its cells share one edge: the start, the end or the middle of what they show, within 2 pixels.
+  const edges = []
+  for (const table of area.querySelectorAll('table')) {
+    const heads = [...table.querySelectorAll('thead tr:last-child > *')]
+    const rows = [...table.querySelectorAll('tbody tr')].filter(row => row.children.length === heads.length)
+    if (!shown(table) || !rows.length) continue
+    for (const [i, head] of heads.entries()) {
+      const extent = (el, parts) => {
+        const rects = parts(el).map(part => part.getBoundingClientRect()).filter(rect => rect.width > 2 && rect.height > 2)
+        return rects.length ? [Math.min(...rects.map(rect => rect.left)), Math.max(...rects.map(rect => rect.right))] : null
+      }
+      const texts = el => {
+        const out = []
+        const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+          if (!node.data.trim() || !node.parentElement.checkVisibility({ visibilityProperty: true })) continue
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          out.push(range)
+        }
+        return out
+      }
+      const controls = el => [...el.querySelectorAll('.ds-btn, .ds-badge, button, input, select, svg, img, meter, progress, [role="switch"]')].filter(shown)
+      const title = extent(head, texts)
+      const cells = rows.map(row => extent(row.children[i], el => [...texts(el), ...controls(el)])).filter(Boolean)
+      if (!title || !cells.length) continue
+      const off = [([start]) => start, ([, stop]) => stop, ([start, stop]) => (start + stop) / 2]
+        .map(edge => cells.map(cell => Math.abs(edge(cell) - edge(title))).sort((x, y) => x - y)[Math.floor(cells.length * 0.9)])
+      if (Math.min(...off) > 2) edges.push({ column: head.textContent.trim().slice(0, 40), start: round(off[0]), end: round(off[1]), at: name(table) })
+    }
+  }
+
   const scrolls = innerWidth < 600 ? [...area.querySelectorAll('*')].filter(el => !el.matches('textarea')
     && ['auto', 'scroll'].includes(getComputedStyle(el).overflowY) && shown(el) && el.scrollHeight - el.clientHeight > 1)
     .map(el => ({ content: el.scrollHeight, view: el.clientHeight, at: name(el) })) : []
@@ -403,7 +435,7 @@ function measureSpace() {
   const around = area.parentElement.getBoundingClientRect()
   const navigation = innerWidth >= 960 ? document.querySelector('.tg-nav, .ds-sidebar') : null
   return {
-    inner, outer, orphans, uneven, crowded, scrolls, bands, broken,
+    inner, outer, orphans, uneven, crowded, edges, scrolls, bands, broken,
     content: { width: round(box.width), available: round(around.width), offCentre: round(Math.abs((box.left - around.left) - (around.right - box.right))) },
     navigationShort: navigation ? round(Math.max(0, doc.scrollHeight - scrollY - navigation.getBoundingClientRect().bottom)) : 0,
   }
@@ -466,7 +498,7 @@ const PAGE_SPACE = ['inner-gap', 'outer-gap', 'orphan-card', 'uneven-peers', 'cr
 const waiting = new Set(Object.values(UNCONVERTED).flatMap(routes => routes.split(/\s+/)))
 // The standard theme shows the account overview at the address of the home.
 const accepted = ({ route, ui }, failure) => PAGE_SPACE.includes(failure) && waiting.has(ui === 'standard' && route === '/home' ? '/home?view=overview' : route)
-function spaceFailures({ inner, outer, orphans, uneven, crowded, scrolls, broken, content, navigationShort }) {
+function spaceFailures({ inner, outer, orphans, uneven, crowded, edges, scrolls, broken, content, navigationShort }) {
   return [
     // Peers and tiles take the height of their row: only one that is half empty is a finding.
     inner.some(({ space, hole, height, peer }) => space > (peer ? height / 2 : LIMITS.inner) || hole > LIMITS.hole) && 'inner-gap',
@@ -474,6 +506,7 @@ function spaceFailures({ inner, outer, orphans, uneven, crowded, scrolls, broken
     orphans.length && 'orphan-card',
     uneven.length && 'uneven-peers',
     crowded.length && 'crowding',
+    edges.length && 'header-edge',
     broken.length && 'broken-word',
     scrolls.length && 'nested-scroll',
     (Math.abs(content.width - Math.min(content.available, LIMITS.content)) > 1 || content.offCentre > 1) && 'content-width',
@@ -489,10 +522,12 @@ async function checkMeasurement(browser) {
     const band = (align, first, second) => `<div style="display:grid;grid-template-columns:1fr 1fr;align-items:${align}">${first}${second}</div>`
     await page.setContent(`<style>* { margin: 0; box-sizing: border-box } .ds-card { padding: 24px }</style><div><main><div style="display:contents">
       ${band('stretch', card('Tall', 400), card('Stretched', 100))}${band('start', card('Long', 400), card('Short', 100))}
+      <table style="inline-size:900px"><thead><tr><th style="text-align:start">Name</th><th style="text-align:start">Hits</th></tr></thead>
+        <tbody><tr><td>nginx</td><td style="text-align:end">4,204</td></tr></tbody></table>
       ${card('Close', 40)}${band('start', card('End', 400), card('Beside', 100))}</div></main></div>`)
-    const { inner, outer, crowded } = await page.evaluate(measureSpace)
-    const found = JSON.stringify([inner.map(gap => gap.space), outer.map(gap => [gap.space, gap.last]), crowded.length])
-    if (found !== '[[300],[[300,false],[300,true]],10]') throw new Error(`The measurement is wrong: ${found}`)
+    const { inner, outer, crowded, edges } = await page.evaluate(measureSpace)
+    const found = JSON.stringify([inner.map(gap => gap.space), outer.map(gap => [gap.space, gap.last]), crowded.length, edges.map(edge => edge.column)])
+    if (found !== '[[300],[[300,false],[300,true]],9,["Hits"]]') throw new Error(`The measurement is wrong: ${found}`)
   } finally { await page.close() }
 }
 

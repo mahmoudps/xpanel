@@ -1054,8 +1054,14 @@ body {
   line-height: var(--ds-lh-12);
   font-weight: 600;
   color: var(--text-2);
-  text-align: start;
   white-space: nowrap;
+}
+
+/* In the components layer, so a column that says how it is aligned keeps that. */
+@layer components {
+  .ds-table th {
+    text-align: start;
+  }
 }
 
 .ds-table-records thead th {
