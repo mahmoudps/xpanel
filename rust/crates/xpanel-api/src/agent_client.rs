@@ -446,11 +446,6 @@ fn route_timeout(path: &str) -> Option<Duration> {
     if clean == "/host/assistant/complete" {
         return Some(Duration::from_secs(255));
     }
-    // Reading or fetching a whole account archive runs as long as the archive is large; the API
-    // must not give up while the host still reads it. Its restore runs as a job.
-    if clean.starts_with("/transfers/cpanel-imports/") {
-        return Some(Duration::from_secs(4 * 3600));
-    }
     // The hooks of one event run in turn, each up to its own limit.
     if clean == "/host/lifecycle-hooks/run" {
         return Some(Duration::from_secs(290));

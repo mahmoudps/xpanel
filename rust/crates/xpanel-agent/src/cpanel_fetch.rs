@@ -21,9 +21,10 @@ use tokio::process::Command;
 use xpanel_core::validation::{is_cpanel_user, is_host_key_fingerprint, is_source_host};
 use xpanel_core::{ErrorCode, Result};
 
-use crate::cpanel_import::{IMPORT_STAGING_DIR, MAX_TOTAL_BYTES};
+use crate::cpanel_import::{IMPORT_STAGING_DIR, MAX_TOTAL_BYTES, sha256_of};
 use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
+use crate::job_progress;
 
 pub const TRANSFER_SSH_KEY: &str = "/root/.ssh/xpanel_transfer_ed25519";
 const SSH: &str = "/usr/bin/ssh";
@@ -641,6 +642,7 @@ pub async fn store_stream<R: tokio::io::AsyncRead + Unpin>(
         }
         hash.update(&buf[..n]);
         file.write_all(&buf[..n]).map_err(io_err)?;
+        job_progress::bytes(total, Some(expected));
     }
     file.sync_all().map_err(io_err)?;
     if total != expected || crate::crypto_util::hex_encode(&hash.finalize()) != digest {
@@ -665,8 +667,14 @@ fn fetch_failed(step: &str, stderr: &str) -> xpanel_core::XpanelError {
     )
 }
 
+/// The steps of a fetch job (`restore.cpanel-import.fetch`), in the order [`fetch`] enters them.
+/// A source that streams the whole account has no export of its own, and only an archive joined
+/// here from two parts is read back.
+pub const FETCH_STEPS: &[&str] = &["exporting", "copying", "home", "check-archive"];
+
 /// Exports the reviewed account on the source over the pinned connection and stores its
-/// archive as `<state>/server/transfers/cpanel/<id>.tar.gz`.
+/// archive as `<state>/server/transfers/cpanel/<id>.tar.gz`. Runs as a job, which it tells each
+/// step of [`FETCH_STEPS`].
 pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     if uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()) != Ok(id.to_owned()) {
         return Err(invalid("invalid archive reference"));
@@ -674,7 +682,8 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     if body["method"] == "inbox" {
         // Hashing a large archive takes a while: off the async workers.
         let (root, id, body) = (state_root.to_path_buf(), id.to_owned(), body.clone());
-        return tokio::task::spawn_blocking(move || inbox::claim(&root, &id, &body))
+        job_progress::phase("check-archive");
+        return job_progress::blocking(move || inbox::claim(&root, &id, &body))
             .await
             .map_err(|_| {
                 xpanel_err(ErrorCode::ServiceUnavailable, "the inbox file was not read")
@@ -702,6 +711,8 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         ),
     };
     let method = Method::parse(user, body, changed_since.is_some())?;
+    job_progress::phase("exporting");
+    job_progress::item(Some(user));
     let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
     let (known_hosts, _known) = pin(&executor, &source, pinned, id).await?;
 
@@ -898,6 +909,7 @@ async fn copy_archive(
 
     let part = target_dir.join(format!("{id}.part"));
     let _guard = Removed(part.clone());
+    job_progress::phase("copying");
     let (mut child, stdout) = spawn_stream(
         &ssh_argv(source, known_hosts, &["/usr/bin/cat", "--", remote_file]),
         false,
@@ -923,6 +935,7 @@ async fn copy_archive(
         return Ok((bytes, digest, started));
     }
     // A second gzip part always names the files the way the account reader expects.
+    job_progress::phase("home");
     let (argv, script) =
         export::home_command(method, source, known_hosts, &home, user, changed_since);
     let (mut child, stdout) = spawn_stream(&argv, script.is_some())?;
@@ -952,17 +965,9 @@ async fn copy_archive(
     {
         return Err(fetch_failed("copying the account home", ""));
     }
-    let path = part.clone();
-    let whole = tokio::task::spawn_blocking(move || sha256_path(&path))
-        .await
-        .map_err(|_| {
-            xpanel_err(
-                ErrorCode::ServiceUnavailable,
-                "digesting the copied account stopped",
-            )
-        })??;
+    let (bytes, whole) = read_back(&part).await?;
     std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
-    Ok((bytes + added, whole, started))
+    Ok((bytes, whole, started))
 }
 
 /// Runs [`export::PANEL_STREAM`] on the source with `words` and stores the one gzip tar it
@@ -983,6 +988,7 @@ async fn store_script_output(
         .custom_flags(libc::O_NOFOLLOW)
         .open(part)
         .map_err(io_err)?;
+    job_progress::phase("copying");
     let (mut child, stdout) = spawn_stream(&ssh_argv(source, known_hosts, words), true)?;
     let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
         if let Some(mut input) = child.stdin.take() {
@@ -1015,16 +1021,7 @@ async fn store_script_output(
             said.as_ref().map_or("", |out| out.stdout.as_str()),
         ));
     }
-    let path = part.to_path_buf();
-    let digest = tokio::task::spawn_blocking(move || sha256_path(&path))
-        .await
-        .map_err(|_| {
-            xpanel_err(
-                ErrorCode::ServiceUnavailable,
-                "digesting the copied account stopped",
-            )
-        })??;
-    Ok((bytes, digest))
+    read_back(part).await
 }
 
 fn spawn_stream(
@@ -1098,25 +1095,25 @@ async fn append_stream<R: tokio::io::AsyncRead + Unpin>(
             ));
         }
         file.write_all(&buf[..n]).map_err(io_err)?;
+        // How much the source still sends is not known.
+        job_progress::bytes(total, None);
     }
     file.sync_all().map_err(io_err)?;
     Ok(total)
 }
 
-fn sha256_path(path: &Path) -> Result<String> {
-    sha256_reader(std::fs::File::open(path).map_err(io_err)?)
-}
-
-fn sha256_reader(mut f: impl std::io::Read) -> Result<String> {
-    let mut hash = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let n = f.read(&mut buf).map_err(io_err)?;
-        if n == 0 {
-            return Ok(crate::crypto_util::hex_encode(&hash.finalize()));
-        }
-        hash.update(&buf[..n]);
-    }
+/// Reads the stored archive back: its size and digest.
+async fn read_back(path: &Path) -> Result<(u64, String)> {
+    job_progress::phase("check-archive");
+    let path = path.to_path_buf();
+    job_progress::blocking(move || sha256_of(&mut std::fs::File::open(path).map_err(io_err)?))
+        .await
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "digesting the copied account stopped",
+            )
+        })?
 }
 
 #[cfg(test)]
@@ -1154,8 +1151,8 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"headtail");
         assert!(append_stream(&b"12345"[..], &path, 4).await.is_err());
         assert_eq!(
-            sha256_path(&path).unwrap(),
-            crate::crypto_util::sha256_hex(b"headtail")
+            read_back(&path).await.unwrap(),
+            (8, crate::crypto_util::sha256_hex(b"headtail"))
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

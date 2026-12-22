@@ -15,6 +15,7 @@ use crate::host_jobs::{JobPlan, JobStep, PACKAGE_ENV};
 use crate::host_packages::{installed_packages, upgrade_argv};
 use crate::ports::now_iso_millis_utc;
 use crate::routes::AgentAppState;
+use crate::system_updates::{Updates, list_updates};
 
 pub const BACKUP_DIR: &str = "/var/backups/xpanel/mariadb-upgrade";
 const ADMIN_DEFAULTS: &str = "/etc/xpanel/mariadb-admin.cnf";
@@ -49,77 +50,35 @@ fn upstream(value: &str) -> Option<String> {
         .then(|| core.to_owned())
 }
 
-/// Pending MariaDB upgrades as (name, candidate version).
-fn parse_pending(family: OsFamily, stdout: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for line in stdout.lines() {
-        match family {
-            OsFamily::Debian => {
-                // Inst mariadb-server [1:10.11.6-0] (1:10.11.8-0 Ubuntu:24.04/noble-updates [amd64])
-                if let Some(rest) = line.strip_prefix("Inst ") {
-                    let mut words = rest.split_whitespace();
-                    let name = words.next().unwrap_or("");
-                    let upgrading = words.next().is_some_and(|w| w.starts_with('['));
-                    let to = rest
-                        .split_once('(')
-                        .and_then(|(_, v)| v.split_whitespace().next());
-                    if upgrading
-                        && is_mariadb_package(name)
-                        && let Some(to) = to
-                    {
-                        out.push((name.to_owned(), to.to_owned()));
-                    }
-                }
-            }
-            OsFamily::Rhel => {
-                // mariadb-server.x86_64    3:10.5.27-1.el9    appstream
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() == 3
-                    && let Some((name, _arch)) = cols[0].rsplit_once('.')
-                    && is_mariadb_package(name)
-                {
-                    out.push((name.to_owned(), cols[1].to_owned()));
-                }
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
+/// The installed MariaDB packages with an update, as the updates page lists them, and the holds.
+async fn pending(state: &AgentAppState) -> Option<Updates> {
+    let mut updates = list_updates(&state.executor, state.os.family, "dist-upgrade").await?;
+    updates
+        .packages
+        .retain(|r| r["newInstall"] == false && r["name"].as_str().is_some_and(is_mariadb_package));
+    Some(updates)
 }
 
-async fn pending(state: &AgentAppState) -> std::result::Result<Vec<(String, String)>, String> {
-    let family = state.os.family;
-    let argv: Vec<String> = match family {
-        OsFamily::Debian => [
-            "/usr/bin/apt-get",
-            "-s",
-            "-q",
-            "-o",
-            "Debug::NoLocking=1",
-            "dist-upgrade",
-        ],
-        OsFamily::Rhel => [
-            "/usr/bin/dnf",
-            "-q",
-            "--cacheonly",
-            "check-update",
-            "--",
-            "mariadb*",
-        ],
-    }
-    .map(str::to_owned)
-    .to_vec();
-    let res = state
-        .executor
-        .run_command(&argv)
-        .await
-        .map_err(|e| e.message)?;
-    // dnf check-update exits 100 when updates exist.
-    if !(res.ok || (family == OsFamily::Rhel && res.code == 100)) {
-        return Err("the package manager could not list pending upgrades".to_owned());
-    }
-    Ok(parse_pending(family, &res.stdout))
+/// The held packages among the pending ones, and why the upgrade cannot run. The package manager
+/// refuses a held package only after the backup is made, so the upgrade is not offered; with
+/// the holds unread nobody knows whether it would.
+fn obstacle(updates: &Updates, credentials: bool) -> (Vec<&str>, Option<&'static str>) {
+    let held: Vec<&str> = updates
+        .packages
+        .iter()
+        .filter(|r| r["held"] == true)
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    let reason = if !held.is_empty() {
+        Some("held-packages")
+    } else if updates.holds.is_none() && !updates.packages.is_empty() {
+        Some("holds-not-read")
+    } else if !credentials {
+        Some("admin-credentials-unsupported")
+    } else {
+        None
+    };
+    (held, reason)
 }
 
 async fn running_version(state: &AgentAppState) -> Option<String> {
@@ -177,39 +136,31 @@ async fn observe(state: &AgentAppState) -> Result<Observed> {
         unit.as_ref()
             .map(|(u, a, _)| json!({ "unit": u, "active": a }))
     );
-    let packages = match pending(state).await {
-        Ok(p) => p,
-        Err(_) => {
-            view["reason"] = json!("package-manager-unavailable");
-            return Ok(Observed {
-                view,
-                unit: None,
-                packages: vec![],
-            });
-        }
+    let Some(updates) = pending(state).await else {
+        view["reason"] = json!("package-manager-unavailable");
+        return Ok(Observed {
+            view,
+            unit: None,
+            packages: vec![],
+        });
     };
-    let rows: Vec<Value> = packages
-        .iter()
-        .map(|(n, c)| json!({ "name": n, "current": installed.get(n), "candidate": c, "security": false, "kernel": false, "held": false, "newInstall": false }))
-        .collect();
-    let revision = sha256_hex(
-        format!(
-            "db-upgrade:{}",
-            json!([&version, &running, &unit, &packages])
-        )
-        .as_bytes(),
-    );
+    let rows = &updates.packages;
+    let revision =
+        sha256_hex(format!("db-upgrade:{}", json!([&version, &running, &unit, rows])).as_bytes());
     let credentials = Path::new(ADMIN_DEFAULTS).exists();
     let active = unit.as_ref().is_some_and(|(_, a, _)| a == "active");
+    let (blocked, reason) = obstacle(&updates, credentials);
     view["state"] = json!("read");
-    view["reason"] = if credentials {
-        Value::Null
-    } else {
-        json!("admin-credentials-unsupported")
-    };
+    view["canApply"] = json!(reason.is_none() && active && running.is_some() && !rows.is_empty());
+    view["blocked"] = json!(blocked);
+    view["reason"] = json!(reason);
     view["revision"] = json!(revision);
     view["packages"] = json!(rows);
-    view["canApply"] = json!(credentials && active && running.is_some() && !packages.is_empty());
+    let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
+    let packages = rows
+        .iter()
+        .map(|r| (text(r, "name"), text(r, "candidate")))
+        .collect();
     Ok(Observed {
         view,
         unit: unit.map(|(u, _, _)| u),
@@ -355,7 +306,10 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
         return Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
             "no reviewed MariaDB upgrade can be applied",
-            &[("reason", observed.view["reason"].clone())],
+            &[
+                ("reason", observed.view["reason"].clone()),
+                ("blocked", observed.view["blocked"].clone()),
+            ],
         ));
     };
     let from = observed.view["installed"]["version"]
@@ -392,26 +346,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pending_upgrades_keep_only_mariadb_packages() {
-        let apt = "Inst mariadb-server [1:10.11.6-0] (1:10.11.8-0 Ubuntu:24.04/noble-updates [amd64])\n\
-                   Inst libmariadb3 [1:10.11.6-0] (1:10.11.8-0 Ubuntu [amd64])\n\
-                   Inst mariadb-plugin-x (1:10.11.8-0 Ubuntu [amd64])\n\
-                   Inst libc6 [2.39-0] (2.39-1 Ubuntu [amd64])\n";
-        let p = parse_pending(OsFamily::Debian, apt);
+    fn only_mariadb_packages_belong_to_the_upgrade() {
+        for name in ["mariadb-server", "mariadb", "libmariadb3:i386", "galera-4"] {
+            assert!(is_mariadb_package(name), "{name}");
+        }
+        for name in ["mariadbx", "libc6"] {
+            assert!(!is_mariadb_package(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_held_package_stops_the_upgrade_by_name_and_an_unread_hold_is_said_so() {
+        let updates = |held: Value, holds: Option<&str>| Updates {
+            packages: vec![
+                json!({ "name": "libmariadb3", "candidate": "1:10.11.8-0", "held": holds.map(|_| false) }),
+                json!({ "name": "mariadb-server", "candidate": "1:10.11.8-0", "held": held }),
+            ],
+            holds: holds.map(|h| h.split_whitespace().map(str::to_owned).collect()),
+        };
         assert_eq!(
-            p,
-            vec![
-                ("libmariadb3".to_owned(), "1:10.11.8-0".to_owned()),
-                ("mariadb-server".to_owned(), "1:10.11.8-0".to_owned()),
-            ]
+            obstacle(&updates(json!(true), Some("mariadb-server")), true),
+            (vec!["mariadb-server"], Some("held-packages"))
         );
-        let dnf =
-            "\nmariadb-server.x86_64   3:10.5.27-1.el9   appstream\nkernel.x86_64 5.14 baseos\n";
+        // A hold on another package stops nothing here.
+        let free = updates(json!(false), Some("curl"));
+        assert_eq!(obstacle(&free, true), (vec![], None));
         assert_eq!(
-            parse_pending(OsFamily::Rhel, dnf),
-            vec![("mariadb-server".to_owned(), "3:10.5.27-1.el9".to_owned())]
+            obstacle(&free, false),
+            (vec![], Some("admin-credentials-unsupported"))
         );
-        assert!(!is_mariadb_package("mariadbx"));
+        let unread = updates(Value::Null, None);
+        assert_eq!(obstacle(&unread, true), (vec![], Some("holds-not-read")));
+        let up_to_date = Updates {
+            packages: vec![],
+            holds: None,
+        };
+        assert_eq!(obstacle(&up_to_date, true), (vec![], None));
     }
 
     #[test]

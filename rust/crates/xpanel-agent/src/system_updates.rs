@@ -12,13 +12,14 @@ use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
-use crate::executor::LinuxHostExecutor;
+use crate::executor::{CommandResult, LinuxHostExecutor};
 use crate::host_jobs::{JobPlan, JobStep, PACKAGE_ENV};
 use crate::host_packages::{family_name, upgrade_argv, valid_package_name};
 use crate::ports::now_iso_millis_utc;
 use crate::routes::AgentAppState;
 
 const APT_GET: &str = "/usr/bin/apt-get";
+const APT_MARK: &str = "/usr/bin/apt-mark";
 const DNF: &str = "/usr/bin/dnf";
 /// Debian and Ubuntu create it when an installed update needs a restart.
 const REBOOT_REQUIRED: &str = "/run/reboot-required";
@@ -41,7 +42,7 @@ const WRITERS: &[&str] = &[
 fn is_writer(comm: &str, cmdline: &str) -> bool {
     let query = cmdline.split('\0').skip(1).any(|arg| match comm {
         "rpm" => arg.starts_with("-q"),
-        "dnf" => matches!(arg, "repoquery" | "updateinfo"),
+        "dnf" => matches!(arg, "repoquery" | "updateinfo" | "versionlock"),
         _ => false,
     });
     WRITERS.contains(&comm) && !query && !cmdline.contains("unattended-upgrade-shutdown")
@@ -61,8 +62,8 @@ pub async fn reboot_required(executor: &LinuxHostExecutor, family: OsFamily) -> 
     }
 }
 
-/// One upgradable package of an `apt-get -s upgrade` simulation.
-fn parse_simulation(stdout: &str, exclude_kernel: bool) -> Vec<Value> {
+/// One upgradable package of an `apt-get -s` simulation.
+fn parse_simulation(stdout: &str) -> Vec<Value> {
     stdout
         .lines()
         .filter_map(|line| line.strip_prefix("Inst "))
@@ -79,18 +80,15 @@ fn parse_simulation(stdout: &str, exclude_kernel: bool) -> Vec<Value> {
                 .map(str::to_owned);
             let kernel = name.starts_with("linux-image") || name.starts_with("linux-headers");
             let security = rest.contains("-security");
-            (!(exclude_kernel && kernel)).then(|| {
-                json!({
-                    "name": name,
-                    "current": current,
-                    "candidate": candidate,
-                    "origin": if security { "security" } else { "archive" },
-                    "security": security,
-                    "kernel": kernel,
-                    "held": false,
-                    "newInstall": current.is_none(),
-                })
-            })
+            Some(json!({
+                "name": name,
+                "current": current,
+                "candidate": candidate,
+                "origin": if security { "security" } else { "archive" },
+                "security": security,
+                "kernel": kernel,
+                "newInstall": current.is_none(),
+            }))
         })
         .collect()
 }
@@ -112,12 +110,7 @@ fn dnf_versions_argv(which: &str) -> Vec<String> {
 
 /// One row per package name from the newest versions dnf offers, the installed versions and the
 /// security advisories (`<id> <severity> <name>-<version>-<release>.<arch>`).
-fn parse_dnf(
-    upgrades: &str,
-    installed: &str,
-    advisories: &str,
-    exclude_kernel: bool,
-) -> Vec<Value> {
+fn parse_dnf(upgrades: &str, installed: &str, advisories: &str) -> Vec<Value> {
     let versions = |text: &str| -> BTreeMap<String, String> {
         text.lines()
             .filter_map(|l| l.trim().split_once(' '))
@@ -131,36 +124,110 @@ fn parse_dnf(
     let installed = versions(installed);
     versions(upgrades)
         .into_iter()
-        .filter_map(|(name, candidate)| {
+        .map(|(name, candidate)| {
             let kernel = name == "kernel" || name.starts_with("kernel-");
             let security = security.contains(name.as_str());
-            (!(exclude_kernel && kernel)).then(|| {
-                json!({
-                    "current": installed.get(&name),
-                    "newInstall": !installed.contains_key(&name),
-                    "name": name,
-                    "candidate": candidate,
-                    "origin": if security { "security" } else { "archive" },
-                    "security": security,
-                    "kernel": kernel,
-                    "held": false,
-                })
+            json!({
+                "current": installed.get(&name),
+                "newInstall": !installed.contains_key(&name),
+                "name": name,
+                "candidate": candidate,
+                "origin": if security { "security" } else { "archive" },
+                "security": security,
+                "kernel": kernel,
             })
         })
         .collect()
 }
 
-async fn read_dnf(executor: &LinuxHostExecutor, exclude_kernel: bool) -> Option<Vec<Value>> {
+/// The updates dnf offers. A locked package is left out of every answer of dnf while its plugin
+/// runs, so with locks the plugin is off for these reads.
+async fn read_dnf(executor: &LinuxHostExecutor, locks: bool) -> Option<Vec<Value>> {
     let mut read = Vec::new();
-    for argv in [
+    for mut argv in [
         dnf_versions_argv("--upgrades"),
         dnf_versions_argv("--installed"),
         dnf_argv(&["updateinfo", "list", "--security", "--updates"]),
     ] {
+        if locks {
+            argv.insert(1, "--disableplugin=versionlock".to_owned());
+        }
         let r = executor.run_command(&argv).await.ok().filter(|r| r.ok)?;
         read.push(r.stdout);
     }
-    Some(parse_dnf(&read[0], &read[1], &read[2], exclude_kernel))
+    Some(parse_dnf(&read[0], &read[1], &read[2]))
+}
+
+/// The package a versionlock entry names: `<name>-<epoch>:<version>-<release>.<arch>` as
+/// `versionlock add` writes it, or a pattern typed by hand, which stays as it is.
+fn locked_name(entry: &str) -> &str {
+    let mut parts = entry.rsplitn(3, '-').skip(1);
+    match (parts.next(), parts.next()) {
+        (Some(version), Some(name)) if version.starts_with(|c: char| c.is_ascii_digit()) => name,
+        _ => entry,
+    }
+}
+
+/// The holds the package manager answered; `None` when it did not answer.
+fn parse_holds(family: OsFamily, answer: &CommandResult) -> Option<Vec<String>> {
+    // Without the versionlock plugin dnf has no such command, and nothing can be locked.
+    if family == OsFamily::Rhel && answer.stderr.contains("No such command: versionlock") {
+        return Some(Vec::new());
+    }
+    answer.ok.then(|| {
+        answer
+            .stdout
+            .lines()
+            .map(str::trim)
+            // `!` bars one version from being installed; it holds no package.
+            .filter(|l| !l.is_empty() && !l.starts_with(['!', '#']))
+            .map(|l| match family {
+                OsFamily::Debian => l,
+                OsFamily::Rhel => locked_name(l),
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+/// The packages the administrator holds at their version: `apt-mark hold` on Debian and Ubuntu,
+/// the versionlock list on Enterprise Linux. `None` when they could not be read.
+async fn read_holds(executor: &LinuxHostExecutor, family: OsFamily) -> Option<Vec<String>> {
+    let argv = match family {
+        OsFamily::Debian => [APT_MARK, "showhold"].map(str::to_owned).to_vec(),
+        OsFamily::Rhel => dnf_argv(&["versionlock", "list"]),
+    };
+    parse_holds(family, &executor.run_command(&argv).await.ok()?)
+}
+
+/// Whether one of `holds` names `name`: itself, or a pattern that ends in `*`.
+fn is_held(holds: &[String], name: &str) -> bool {
+    holds.iter().any(|hold| {
+        hold == name
+            || hold
+                .strip_suffix('*')
+                .is_some_and(|start| format!("{name}-").starts_with(start))
+    })
+}
+
+/// The updates the package manager knows of, held packages among them, and the holds.
+#[derive(Clone)]
+pub(crate) struct Updates {
+    /// Each with `held`: `null` while the holds are not known.
+    pub packages: Vec<Value>,
+    pub holds: Option<Vec<String>>,
+}
+
+impl Updates {
+    fn new(mut packages: Vec<Value>, holds: Option<Vec<String>>) -> Self {
+        for row in &mut packages {
+            let name = row["name"].as_str().unwrap_or_default();
+            row["held"] = json!(holds.as_deref().map(|h| is_held(h, name)));
+        }
+        Self { packages, holds }
+    }
 }
 
 /// The files whose change can change the update list: the installed packages, the package lists
@@ -179,6 +246,8 @@ fn package_paths(family: OsFamily) -> &'static [&'static str] {
             "/var/cache/dnf",
             "/etc/yum.repos.d",
             "/etc/dnf",
+            // the versionlock list, which is changed in place
+            "/etc/dnf/plugins",
         ],
     }
 }
@@ -209,33 +278,66 @@ fn package_state(paths: &[&str]) -> String {
 
 /// The last update list read, with the package state it was read under. A listing takes seconds
 /// (`apt-get -s upgrade`, three `dnf` queries) and the page reads it on every visit and refresh.
-static LISTED: Mutex<Option<(String, Vec<Value>)>> = Mutex::new(None);
+static LISTED: Mutex<Option<(String, Updates)>> = Mutex::new(None);
 
-async fn list_updates(
+/// What `apt_command` (`upgrade`, `dist-upgrade`) or dnf would update now. An answer without the
+/// holds is not kept, so the next read asks for them again.
+pub(crate) async fn list_updates(
     executor: &LinuxHostExecutor,
     family: OsFamily,
-    exclude_kernel: bool,
-) -> Option<Vec<Value>> {
-    let key = format!("{exclude_kernel}:{}", package_state(package_paths(family)));
-    if let Some((k, packages)) = LISTED.lock().ok()?.as_ref()
+    apt_command: &str,
+) -> Option<Updates> {
+    let key = format!("{apt_command}:{}", package_state(package_paths(family)));
+    if let Some((k, updates)) = LISTED.lock().ok()?.as_ref()
         && *k == key
     {
-        return Some(packages.clone());
+        return Some(updates.clone());
     }
+    let holds = read_holds(executor, family).await;
+    let held = holds.as_deref().unwrap_or_default();
     let packages = match family {
-        OsFamily::Debian => read_apt(executor, exclude_kernel).await,
-        OsFamily::Rhel => read_dnf(executor, exclude_kernel).await,
+        OsFamily::Debian => read_apt(executor, apt_command, held).await,
+        OsFamily::Rhel => read_dnf(executor, !held.is_empty()).await,
     }?;
-    if let Ok(mut listed) = LISTED.lock() {
-        *listed = Some((key, packages.clone()));
+    let updates = Updates::new(packages, holds);
+    if updates.holds.is_some()
+        && let Ok(mut listed) = LISTED.lock()
+    {
+        *listed = Some((key, updates.clone()));
     }
-    Some(packages)
+    Some(updates)
 }
 
-async fn read_apt(executor: &LinuxHostExecutor, exclude_kernel: bool) -> Option<Vec<Value>> {
-    let argv = [APT_GET, "-s", "-o", "Debug::NoLocking=true", "upgrade"].map(str::to_owned);
-    let r = executor.run_command(&argv).await.ok().filter(|r| r.ok)?;
-    Some(parse_simulation(&r.stdout, exclude_kernel))
+/// What apt would upgrade, then the held packages that have an update: apt keeps those back, and
+/// only a simulation that names them shows their new version.
+async fn read_apt(
+    executor: &LinuxHostExecutor,
+    command: &str,
+    held: &[String],
+) -> Option<Vec<Value>> {
+    let simulate = |args: Vec<String>| async move {
+        let start = [APT_GET, "-s", "-o", "Debug::NoLocking=true"].map(str::to_owned);
+        let argv = [start.to_vec(), args].concat();
+        let r = executor.run_command(&argv).await.ok().filter(|r| r.ok)?;
+        Some(parse_simulation(&r.stdout))
+    };
+    let mut packages = simulate(vec![command.to_owned()]).await?;
+    if !held.is_empty() {
+        let options = [
+            "--allow-change-held-packages",
+            "--only-upgrade",
+            "install",
+            "--",
+        ];
+        let named = [options.map(str::to_owned).to_vec(), held.to_vec()].concat();
+        let kept_back = simulate(named).await?;
+        packages.extend(
+            kept_back
+                .into_iter()
+                .filter(|r| r["name"].as_str().is_some_and(|n| is_held(held, n))),
+        );
+    }
+    Some(packages)
 }
 
 /// The package writers running now and whether the package database is consistent.
@@ -305,7 +407,7 @@ fn refuse_unsafe(safety: &Value) -> xpanel_core::XpanelError {
     )
 }
 
-/// The update plan: upgradable packages, their revision and the reboot flag.
+/// The update plan: upgradable packages, the held ones, their revision and the reboot flag.
 pub async fn read_plan(
     executor: &LinuxHostExecutor,
     family: OsFamily,
@@ -316,15 +418,20 @@ pub async fn read_plan(
         Some(required) => json!(required),
         None => json!("not-read"),
     };
-    let Some(packages) = list_updates(executor, family, exclude_kernel).await else {
+    let Some(updates) = list_updates(executor, family, "upgrade").await else {
         return json!({
             "state": "unavailable", "source": null, "observedAt": observed_at, "revision": null,
             "packages": [], "holds": null, "excludeKernel": exclude_kernel,
             "rebootRequired": reboot_required,
-            "counts": { "total": 0, "security": 0, "kernel": 0, "held": 0 },
+            "counts": { "total": 0, "security": 0, "kernel": 0, "held": null },
             "reason": "the package manager could not list the updates; refresh the package lists",
         });
     };
+    let Updates {
+        mut packages,
+        holds,
+    } = updates;
+    packages.retain(|p| !(exclude_kernel && p["kernel"] == true));
     let count = |key: &str| packages.iter().filter(|p| p[key] == true).count();
     let source = match family {
         OsFamily::Debian => "apt",
@@ -333,8 +440,9 @@ pub async fn read_plan(
     let revision = sha256_hex(format!("updates-plan:{}", json!(packages)).as_bytes());
     json!({
         "state": "read", "source": source, "observedAt": observed_at, "revision": revision,
-        "excludeKernel": exclude_kernel, "rebootRequired": reboot_required, "holds": [],
-        "counts": { "total": packages.len(), "security": count("security"), "kernel": count("kernel"), "held": 0 },
+        "excludeKernel": exclude_kernel, "rebootRequired": reboot_required,
+        "counts": { "total": packages.len(), "security": count("security"), "kernel": count("kernel"), "held": holds.as_ref().map(Vec::len) },
+        "holds": holds,
         "packages": packages,
     })
 }
@@ -344,7 +452,7 @@ pub async fn plan_view(state: &AgentAppState, exclude_kernel: bool) -> Value {
     let plan = read_plan(&state.executor, state.os.family, exclude_kernel).await;
     let safety = observe_safety(&state.executor, state.os.family).await;
     let jobs = safe(&safety);
-    let apply = jobs && plan["state"] == "read" && plan["counts"]["total"] != 0;
+    let apply = jobs && upgradable(&plan).next().is_some();
     json!({ "plan": plan, "safety": safety, "actions": { "refresh": jobs, "apply": apply } })
 }
 
@@ -356,16 +464,26 @@ pub fn refresh_argv(family: OsFamily) -> Vec<String> {
     }
 }
 
-/// The names an apply upgrades: every planned package, the security ones, or a reviewed
-/// selection of planned packages.
+/// The planned packages an apply may change. The package manager fails a whole run that names a
+/// held package, so a hold is lifted on the host first.
+fn upgradable(plan: &Value) -> impl Iterator<Item = &Value> {
+    plan["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["held"] != true)
+}
+
+/// The names an apply upgrades: every planned package that is not held, the security ones of
+/// them, or a reviewed selection of them.
 pub fn apply_names(
     family: OsFamily,
     plan: &Value,
     mode: &str,
     selected: Option<&Value>,
 ) -> Result<Vec<String>> {
-    let rows = plan["packages"].as_array().cloned().unwrap_or_default();
-    let planned = |row: &Value| row["name"].as_str().map(str::to_owned);
+    let rows: Vec<&Value> = upgradable(plan).collect();
+    let planned = |row: &&Value| row["name"].as_str().map(str::to_owned);
     let names: Vec<String> = match (mode, selected) {
         ("all", None) => rows.iter().filter_map(planned).collect(),
         ("security", None) => rows
@@ -583,17 +701,12 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
 
     #[test]
     fn the_simulation_lists_versions_security_and_kernel_packages() {
-        let rows = parse_simulation(SIM, false);
+        let rows = parse_simulation(SIM);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["current"], "2024a-1");
         assert_eq!(rows[0]["candidate"], "2024b-1");
         assert_eq!(rows[0]["security"], true);
         assert_eq!(rows[1]["kernel"], true);
-        let names: Vec<_> = parse_simulation(SIM, true)
-            .iter()
-            .map(|r| r["name"].as_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(names, ["tzdata", "curl"]);
     }
 
     #[test]
@@ -601,7 +714,7 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
         let upgrades = "glibc 2.34-300.el9\nglibc 2.34-300.el9\nkernel-core 5.14.0-741.el9\nNetworkManager 1:1.54.4-3.el9\n";
         let installed = "NetworkManager 1:1.54.3-5.el9_8\nglibc 2.34-200.el9\n";
         let advisories = "RLSA-2026:1 Important/Sec. glibc-2.34-250.el9.x86_64\nRLSA-2026:2 Moderate/Sec. kernel-core-5.14.0-741.el9.x86_64\n";
-        let rows = parse_dnf(upgrades, installed, advisories, false);
+        let rows = parse_dnf(upgrades, installed, advisories);
         let of = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap();
         assert_eq!(rows.len(), 3, "one row for both architectures of a package");
         assert_eq!(of("NetworkManager")["current"], "1:1.54.3-5.el9_8");
@@ -610,7 +723,6 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
         assert_eq!(of("glibc")["security"], true);
         assert_eq!(of("kernel-core")["kernel"], true);
         assert_eq!(of("kernel-core")["newInstall"], true);
-        assert_eq!(parse_dnf(upgrades, installed, advisories, true).len(), 2);
         for argv in [dnf_versions_argv("--upgrades"), dnf_argv(&["updateinfo"])] {
             LinuxHostExecutor::validate_argv(&argv).unwrap();
         }
@@ -618,7 +730,7 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
 
     #[test]
     fn apply_upgrades_only_planned_names_with_a_fixed_argv() {
-        let plan = json!({ "packages": parse_simulation(SIM, false) });
+        let plan = json!({ "packages": parse_simulation(SIM) });
         let security = apply_names(OsFamily::Debian, &plan, "security", None).unwrap();
         assert_eq!(security, ["tzdata"]);
         assert_eq!(
@@ -655,6 +767,77 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
         let empty = json!({ "packages": [] });
         let err = apply_names(OsFamily::Debian, &empty, "all", None).unwrap_err();
         assert_eq!(err.code, ErrorCode::PreconditionFailed);
+    }
+
+    fn answer(ok: bool, stdout: &str, stderr: &str) -> CommandResult {
+        CommandResult {
+            ok,
+            code: i32::from(!ok),
+            stdout: stdout.to_owned(),
+            stderr: stderr.to_owned(),
+        }
+    }
+
+    #[test]
+    fn holds_are_the_names_the_package_manager_answers_and_unknown_when_it_does_not() {
+        let apt = |r: CommandResult| parse_holds(OsFamily::Debian, &r);
+        assert_eq!(
+            apt(answer(true, "mariadb-server\ncurl\n", "")).unwrap(),
+            ["curl", "mariadb-server"]
+        );
+        assert_eq!(apt(answer(true, "", "")), Some(vec![]));
+        assert_eq!(
+            apt(answer(false, "", "E: could not open the status file")),
+            None
+        );
+
+        let dnf = |r: CommandResult| parse_holds(OsFamily::Rhel, &r);
+        let list = "# reviewed\nmariadb-server-3:10.5.27-1.el9.*\nkernel*\n!bash-0:5.1.8-9.el9.*\n";
+        let locked = dnf(answer(true, list, "")).unwrap();
+        assert_eq!(locked, ["kernel*", "mariadb-server"]);
+        for (name, held) in [
+            ("mariadb-server", true),
+            ("mariadb-server-utils", false),
+            ("mariadb", false),
+            ("kernel-core", true),
+            ("bash", false),
+        ] {
+            assert_eq!(is_held(&locked, name), held, "{name}");
+        }
+        // No plugin: nothing can be locked. A plugin that fails: nobody knows.
+        let missing = "No such command: versionlock. Please use /usr/bin/dnf --help";
+        assert_eq!(dnf(answer(false, "", missing)), Some(vec![]));
+        assert_eq!(dnf(answer(false, "", "Error: Locklist not set")), None);
+    }
+
+    #[test]
+    fn a_held_package_is_marked_and_never_upgraded_and_an_unread_hold_is_not_a_no() {
+        let marks = |holds: Option<&[&str]>| {
+            let holds = holds.map(|h| h.iter().map(|n| (*n).to_owned()).collect());
+            Updates::new(parse_simulation(SIM), holds).packages
+        };
+        let held = |rows: &[Value]| rows.iter().map(|r| r["held"].clone()).collect::<Vec<_>>();
+        assert_eq!(
+            held(&marks(Some(&[]))),
+            [json!(false), json!(false), json!(false)]
+        );
+        assert_eq!(held(&marks(None)), [Value::Null, Value::Null, Value::Null]);
+
+        let rows = marks(Some(&["tzdata"]));
+        assert_eq!(held(&rows), [json!(true), json!(false), json!(false)]);
+        let plan = json!({ "packages": rows });
+        let names = |mode, picked: Option<Value>| {
+            apply_names(OsFamily::Debian, &plan, mode, picked.as_ref())
+        };
+        assert_eq!(names("all", None).unwrap(), ["linux-image-amd64", "curl"]);
+        assert_eq!(
+            names("security", None).unwrap_err().code,
+            ErrorCode::PreconditionFailed
+        );
+        assert_eq!(
+            names("selected", Some(json!(["tzdata"]))).unwrap_err().code,
+            ErrorCode::Validation
+        );
     }
 
     #[test]

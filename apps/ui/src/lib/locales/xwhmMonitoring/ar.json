@@ -293,6 +293,7 @@
     "outDate": "بيانات قديمة",
     "expired": "منتهية",
     "expiresWithin14Days": "تنتهي خلال 14 يومًا",
+    "certificateNotTrusted": "الشهادة غير موثوقة",
     "least90": "بلغ 90% أو أكثر",
     "measurementsReviewSteps": "القياسات وخطوات المراجعة",
     "rootDisk": "قرص النظام",

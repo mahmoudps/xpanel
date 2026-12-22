@@ -1533,6 +1533,8 @@ async fn server_overview(
 
     let active_val = active_gen.ok().and_then(|v| v.get("generation").cloned());
     let rollback_val = rollback_gen.ok().and_then(|v| v.get("generation").cloned());
+    let mut audit = audit_res.unwrap_or_default();
+    super::label_audit_entries(&mut audit, super::reader_locale(&headers));
 
     Ok(json_response(json!({
         "hostname": hostname,
@@ -1547,7 +1549,7 @@ async fn server_overview(
         "generationActivatedAt": active_val.as_ref().and_then(|g| g.get("activatedAt")).cloned().unwrap_or(Value::Null),
         "rollbackGenerationId": rollback_val.as_ref().and_then(|g| g.get("id")).cloned().unwrap_or(Value::Null),
         "performanceHistory": perf_res.as_ref().ok().map(crate::workspace_views::performance::overview),
-        "recentAudit": audit_res.ok().and_then(|v| v.get("entries").cloned()).unwrap_or_else(|| json!([])),
+        "recentAudit": audit.get("entries").cloned().unwrap_or_else(|| json!([])),
     })))
 }
 
@@ -9230,15 +9232,36 @@ async fn transfers_cpanel_imports_create(
             json!({ "body": parsed }),
         )
         .await?;
-    if let (Some(filename), Some(id)) = (inbox_file, res["cpanelImport"]["id"].as_str()) {
-        tokio::spawn(crate::cpanel_imports::fetch(
-            state.clone(),
-            caller,
-            id.to_owned(),
-            json!({ "method": "inbox", "filename": filename }),
-        ));
-    }
-    Ok(json_status(res, StatusCode::CREATED))
+    let Some(filename) = inbox_file else {
+        return Ok(json_status(res, StatusCode::CREATED));
+    };
+    let id = res["cpanelImport"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let source = json!({ "method": "inbox", "filename": filename });
+    cpanel_fetch_reply(&state, caller, &headers, id, source, res).await
+}
+
+/// Starts the fetch of import `id` and names its job beside the record `res` answers; the archive
+/// is read once the job ends.
+async fn cpanel_fetch_reply(
+    state: &AppState,
+    caller: CallerContext,
+    headers: &HeaderMap,
+    id: String,
+    source: Value,
+    mut res: Value,
+) -> Result<Response, ApiError> {
+    let started = crate::cpanel_imports::start_fetch(state, &caller, &id, source).await?;
+    res["job"] = started["job"].clone();
+    tokio::spawn(crate::cpanel_imports::fetched(
+        state.clone(),
+        caller.clone(),
+        id,
+        started,
+    ));
+    agent_reply(state, &caller, headers, res, StatusCode::CREATED).await
 }
 
 /// The password or API token of a request, taken out of its body: it goes to the host with this
@@ -9344,15 +9367,9 @@ async fn transfers_cpanel_imports_account(
         )
         .await?;
     let rec = &res["cpanelImport"];
-    if let Some(id) = rec["id"].as_str() {
-        tokio::spawn(crate::cpanel_imports::fetch(
-            state.clone(),
-            caller,
-            id.to_owned(),
-            crate::cpanel_imports::account_source(rec, &sign_in),
-        ));
-    }
-    Ok(json_status(res, StatusCode::CREATED))
+    let id = rec["id"].as_str().unwrap_or_default().to_owned();
+    let source = crate::cpanel_imports::account_source(rec, &sign_in);
+    cpanel_fetch_reply(&state, caller, &headers, id, source, res).await
 }
 
 /// The archives root placed in the server's inbox folder, and where that folder is.
@@ -9443,13 +9460,18 @@ async fn transfers_cpanel_imports_ssh(
         )
         .await?;
     let sources = res.as_object_mut().and_then(|o| o.remove("sources"));
-    let ids: Vec<String> = res["cpanelImports"]
+    let mut ids: Vec<String> = res["cpanelImports"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|r| r["id"].as_str().map(str::to_owned))
         .collect();
     match sources {
+        // The fetch of one account answers its job; each of a group's has its own in the jobs list.
+        Some(Value::Array(mut sources)) if sources.len() == 1 && ids.len() == 1 => {
+            let (id, source) = (ids.remove(0), sources.remove(0));
+            return cpanel_fetch_reply(&state, caller, &headers, id, source, res).await;
+        }
         Some(Value::Array(sources)) if sources.len() == ids.len() && !ids.is_empty() => {
             tokio::spawn(crate::cpanel_imports::fetch_queue(
                 state.clone(),
@@ -9752,14 +9774,20 @@ async fn transfers_cpanel_imports_put(
             json!({ "id": id, "body": parsed }),
         )
         .await?;
-    // The last chunk sealed the archive: the host reads it in the background.
-    if res.get("complete").and_then(Value::as_bool) == Some(true) {
-        tokio::spawn(crate::cpanel_imports::inspect(state.clone(), caller, id));
+    let complete = res.as_object_mut().and_then(|o| o.remove("complete"));
+    if complete != Some(Value::Bool(true)) {
+        return Ok(json_response(res));
     }
-    if let Some(obj) = res.as_object_mut() {
-        obj.remove("complete");
-    }
-    Ok(json_response(res))
+    // The last chunk sealed the archive: the host reads it as a job, which the reply names.
+    let started = crate::cpanel_imports::start_inspect(&state, &caller, &id).await?;
+    res["job"] = started["job"].clone();
+    tokio::spawn(crate::cpanel_imports::inspected(
+        state.clone(),
+        caller.clone(),
+        id,
+        started,
+    ));
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn transfers_cpanel_imports_patch(
@@ -9801,16 +9829,15 @@ async fn transfers_cpanel_imports_patch(
     let params = json!({ "id": id, "body": parsed });
     if op == "transfers.cpanel_imports.sync" {
         let res = state.store_mutate(&caller, op, params).await?;
-        tokio::spawn(crate::cpanel_imports::sync(
+        let started = crate::cpanel_imports::start_sync(&state, &caller, &id, &sign_in).await?;
+        let reply = json!({ "cpanelImport": res["cpanelImport"], "job": started["job"] });
+        tokio::spawn(crate::cpanel_imports::synced(
             state.clone(),
-            caller,
+            caller.clone(),
             id,
-            sign_in,
+            started,
         ));
-        return Ok(json_status(
-            json!({ "cpanelImport": res["cpanelImport"] }),
-            StatusCode::ACCEPTED,
-        ));
+        return agent_reply(&state, &caller, &headers, reply, StatusCode::ACCEPTED).await;
     }
     if op == "transfers.cpanel_imports.discard" {
         return Ok(json_response(

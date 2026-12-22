@@ -12,6 +12,7 @@ import { Wizard } from '../../../components/Wizard.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { DbServicePanel } from './db-service-panel.tsx'
 import {
   ApiErrorBanner,
@@ -36,7 +37,7 @@ interface UpgradePackageRow {
   readonly origin: string
   readonly security: boolean
   readonly kernel: boolean
-  readonly held: boolean
+  readonly held: boolean | null
   readonly newInstall: boolean
 }
 
@@ -120,7 +121,7 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
     {
       id: 'origin',
       header: translate(locale, 'xwhmSoftware.common.origin'),
-      cell: r => r.origin || <span className="text-muted">—</span>,
+      cell: r => (r.origin ? stateLabel(locale, r.origin) : <span className="text-muted">—</span>),
     },
     {
       id: 'security',
@@ -216,11 +217,11 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
                       },
                     ]}
                   />
-                  {data && data.blocked.length > 0 && (
+                  {data?.reason && (
                     <div className="rounded-control border border-warn-line bg-warn-soft p-3 text-[13px] text-text">
-                      {translate(locale, 'xwhmSoftware.dbEngine.blockedHeldPackagesNames', {
-                        names: data.blocked.join(', '),
-                      })}
+                      {data.blocked.length > 0
+                        ? translate(locale, 'xwhmSoftware.dbEngine.blockedHeldPackagesNames', { names: data.blocked.join(', ') })
+                        : stateLabel(locale, data.reason)}
                     </div>
                   )}
                   <DataTable

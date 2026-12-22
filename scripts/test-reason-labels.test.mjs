@@ -23,10 +23,11 @@ function rustSources(dir) {
 /** The codes written in a `reason` field, and those the `unavailable`, `unread` and `blocked` helpers put there. */
 function reasonCodes(source) {
   const field = /"reason":\s*(?:(?:serde_json::)?json!\()?"([a-z0-9]+(?:[_-][a-z0-9]+)+)"/g
+  const assigned = /\["reason"\]\s*=\s*(?:serde_json::)?json!\("([a-z0-9]+(?:[_-][a-z0-9]+)+)"\)/g
   const typed = /\breason:\s*Some\(\s*"([a-z0-9]+(?:[_-][a-z0-9]+)+)"/g
   const helper = /\b(?:unavailable|unread)\((?:[^()"]*,\s*)?"([a-z0-9]+(?:[_-][a-z0-9]+)+)"\)/g
   const refusal = /(?<!\.)\bblocked\(\s*"([a-z0-9]+(?:[_-][a-z0-9]+)+)"\s*\)/g
-  return [field, typed, helper, refusal].flatMap(re => [...source.matchAll(re)].map(match => match[1]))
+  return [field, assigned, typed, helper, refusal].flatMap(re => [...source.matchAll(re)].map(match => match[1]))
 }
 
 /** The codes of `codes` that have no words in the locale. */

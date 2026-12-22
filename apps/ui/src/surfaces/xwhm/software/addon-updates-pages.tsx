@@ -468,7 +468,8 @@ interface UpdatePackageRow {
   readonly origin: string
   readonly security: boolean
   readonly kernel: boolean
-  readonly held: boolean
+  /** Null when the package manager did not tell its holds. */
+  readonly held: boolean | null
   readonly newInstall: boolean
 }
 
@@ -524,7 +525,8 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
     : data.safety.state === 'read' ? 'verified' : 'unavailable'
 
   const stats = useMemo<StatItem[]>(() => {
-    const counts = data?.plan.counts
+    // A plan that could not be read still carries zeros.
+    const counts = data?.plan.state === 'read' ? data.plan.counts : undefined
     return [
       {
         id: 'total',
@@ -597,7 +599,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
           {r.kernel && <StatusBadge tone="info" label={translate(locale, 'xwhmSoftware.addonUpdates.kernel')} />}
           {r.held && <StatusBadge tone="neutral" label={translate(locale, 'xwhmSoftware.addonUpdates.held')} />}
           {!r.security && !r.kernel && !r.held && (
-            <span className="text-[13px] text-text-2">{translate(locale, 'xwhmSoftware.common.regular')}</span>
+            <span className="text-[13px] text-text-2">{r.held === null ? '—' : translate(locale, 'xwhmSoftware.common.regular')}</span>
           )}
         </div>
       ),

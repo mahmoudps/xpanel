@@ -179,32 +179,15 @@ fn session(caller: &CallerContext) -> Result<String, ApiError> {
     Ok(sha256_hex(caller.session_id.as_deref().ok_or_else(denied)?))
 }
 
-async fn measurements(state: &AppState, book: &Ledger, https: bool) -> Summary {
-    let mut summary = collect::collect(state, https).await;
-    // A configured certificate is not evidence that an HTTPS request succeeded.
-    let rule = book.rule(state, "panel-certificate");
-    if rule.mode.executable()
-        && let Some(e) = book
-            .history
-            .iter()
-            .find(|e| e.action == "panel-certificate")
-        && e.status == "completed"
-        && e.mode == rule.mode
-        && e.revision == rule.revision
-        && (0..=300).contains(&summary.measured_at.saturating_sub(e.at))
-        && let Some(mask) = e.metrics["listeners"].as_u64()
-    {
-        for (i, p) in [&mut summary.xpanel, &mut summary.xwhm, &mut summary.xmail]
-            .into_iter()
-            .enumerate()
-        {
-            if mask & (1 << i) != 0 {
-                p.expires_at = e.metrics["expiresAt"].as_i64();
-                p.observed_at = Some(e.at)
-            }
-        }
+/// The HTTPS answers come first: no measurement is later than the summary's own time.
+async fn measurements(state: &AppState, principal: &str) -> Summary {
+    let [xpanel, xwhm, xmail] = collect::listeners(state, principal).await;
+    Summary {
+        xpanel,
+        xwhm,
+        xmail,
+        ..collect::collect(state).await
     }
-    summary
 }
 
 pub(crate) async fn report(
@@ -216,12 +199,7 @@ pub(crate) async fn report(
     let caller = authorize(&state, &headers, &meta, q.as_deref(), Method::GET).await?;
     let book = Ledger::load(&state).await?;
     let (policies, pending, history) = book.views(&state, &session(&caller)?);
-    let summary = measurements(
-        &state,
-        &book,
-        meta.trusted_ingress && meta.is_tls && meta.cli_peer.is_none(),
-    )
-    .await;
+    let summary = measurements(&state, caller.principal_id()).await;
     let assessment =
         assessment::assess(&summary, now(), &assessment::Local(reader_locale(&headers)));
     let actions: Vec<_> = state

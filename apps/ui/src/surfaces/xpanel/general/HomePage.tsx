@@ -745,7 +745,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                     <li key={`${entry.at}-${entry.action}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 first:pt-0 last:pb-0">
                       <div className="min-w-0 space-y-1 wrap-anywhere md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center md:gap-4 md:space-y-0">
                         <p className="text-[14px] leading-[22px] font-medium text-text">
-                          <Bdi>{entry.action}</Bdi>
+                          {entry.label}
                         </p>
                         <p className="text-[12px] leading-(--ds-lh-12) text-text-2">
                           <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi>
