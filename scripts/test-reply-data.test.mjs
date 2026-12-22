@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import { completeReply } from '../tests/ui/fixtures/reply-data.mjs'
+import { records } from '../tests/ui/fixtures/reply-records.mjs'
 
 const now = Date.UTC(2026, 11, 22, 8)
 const complete = (surface, url, real, mode) => completeReply(surface, url, real, { mode, now })
@@ -55,6 +56,33 @@ describe('generated replies of the interface audit', () => {
     const { checks } = complete('xwhm', '/api/server/server-health', { checks: [{ id: 'drift', state: 'ok' }, { id: 'bandwidth', state: 'ok' }] }, 'short')
     assert.deepEqual(checks.slice(0, 2).map(check => check.id), ['drift', 'bandwidth'])
     assert.equal(new Set(checks.map(check => check.id)).size, checks.length)
+  })
+
+  it('looks like a system in use: a fault here and there, and room in the plan', () => {
+    const { services } = complete('xwhm', '/api/server/overview', undefined, 'short')
+    assert.deepEqual(services.filter(item => item.state !== 'active').map(item => item.state), ['not-installed', 'failed'])
+    const { accounts } = complete('xwhm', '/api/accounts', undefined, 'long')
+    assert.ok(accounts.filter(account => account.status !== 'active').length <= 2)
+    const caps = { addonDomains: 10, mailboxes: 25, databases: 10 }
+    const { plan, databases } = complete('xpanel', '/api/account/home', { plan: { caps } }, 'long')
+    assert.ok(databases.length < plan.caps.databases)
+    const { cache, host } = complete('xpanel', '/api/account/runtime', undefined, 'long')
+    assert.deepEqual([cache.map(item => item.service), host.runtimes.length], [['memcached', 'redis'], 3])
+  })
+
+  it('fills what the declaration leaves open, and the readings a page asks for with a POST', () => {
+    const { model } = complete('xpanel', '/api/domains/one/web-directives/error-pages', undefined, 'long')
+    assert.equal(model.entries[0].code, 404)
+    const { report } = complete('xpanel', '/api/account/web-stats', undefined, 'long')
+    assert.ok(report.urls.every(row => row.slice(1).every(Number.isFinite)))
+    assert.equal(complete('xpanel', '/api/account/alerting/channels', undefined, 'long').channels.length, 3)
+    const machine = { engines: [{ engine: 'docker', containers: [{ id: '1', name: 'another-project', image: 'x', ports: [], state: 'running', status: 'Up' }] }] }
+    assert.doesNotMatch(JSON.stringify(complete('xwhm', '/api/server/software/containers', machine, 'long')), /another-project/)
+    assert.equal(complete('xwhm', '/api/server/mail-server/outbound', undefined, 'long').settings.length, 13)
+    const list = op => records('POST', '/api/accounts/browserowner/files', { op, path: '/' }, { mode: 'long', now })
+    assert.equal(list('list').entries.length, 40)
+    assert.equal(list('list-trash').items.length, 40)
+    assert.equal(list('delete'), undefined)
   })
 
   it('answers a detail with the record that was asked for, and nothing for an undeclared read', () => {

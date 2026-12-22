@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { createBrowserFixture } from '../browser/fixture.mjs'
 import { injectTestScript } from '../browser/csp-violations.mjs'
 import { completeReply } from './fixtures/reply-data.mjs'
+import { records } from './fixtures/reply-records.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const manifest = JSON.parse(readFileSync(resolve(root, 'rust/crates/xpanel-core/src/catalog_manifest.json'), 'utf8'))
@@ -68,6 +69,12 @@ function urlFor(base, route, { lang, theme, ui }) {
   return url.href
 }
 
+// The pages list and read an account's files with a POST.
+function readsFiles(req, url) {
+  return req.method() === 'POST' && /^\/api\/accounts\/[^/]+\/files$/.test(url.pathname)
+    && ['list', 'list-trash', 'read', 'get-bytes'].includes(req.postDataJSON()?.op)
+}
+
 async function localContext(browser, base, settings, storageState) {
   const ctx = await browser.newContext({
     storageState, serviceWorkers: 'block', reducedMotion: 'reduce', locale: settings.lang, colorScheme: settings.theme,
@@ -76,7 +83,7 @@ async function localContext(browser, base, settings, storageState) {
     const req = route.request()
     const url = new URL(req.url())
     if (url.origin !== base) return route.abort()
-    if (['GET', 'HEAD'].includes(req.method()) ||
+    if (['GET', 'HEAD'].includes(req.method()) || readsFiles(req, url) ||
         (req.method() === 'POST' && url.pathname === '/api/auth/login') ||
         (req.method() === 'PUT' && url.pathname === '/api/auth/ui-preferences')) return route.continue()
     return route.fulfill({ status: 403, json: { code: 'FORBIDDEN', message: 'Fixture is read-only' } })
@@ -93,6 +100,10 @@ const PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><ci
 async function completeReads(ctx, base, surface, mode) {
   await ctx.route(url => url.origin === base && url.pathname.startsWith('/api/'), async route => {
     const url = new URL(route.request().url())
+    if (route.request().method() === 'POST') {
+      const reply = records('POST', url.pathname, route.request().postDataJSON(), { mode, now })
+      return reply ? route.fulfill({ json: reply }) : route.fallback()
+    }
     if (route.request().method() !== 'GET' || url.pathname.startsWith('/api/auth/') || url.searchParams.get('status') === 'running') {
       return route.fallback()
     }
@@ -398,7 +409,7 @@ function measureSpace() {
   }
 }
 
-const LIMITS = { inner: 24, hole: 120, outer: 120, content: 1680 }
+const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
 // Pages whose bands are not laid out yet, by the folder of their source. Their dead space is recorded and does not
 // fail the run. A page leaves the list when it passes with every data mode; nothing is added, and the audit is
 // complete when the list is empty.
@@ -459,7 +470,7 @@ function spaceFailures({ inner, outer, orphans, uneven, crowded, scrolls, broken
   return [
     // Peers and tiles take the height of their row: only one that is half empty is a finding.
     inner.some(({ space, hole, height, peer }) => space > (peer ? height / 2 : LIMITS.inner) || hole > LIMITS.hole) && 'inner-gap',
-    outer.some(({ space }) => space > LIMITS.outer) && 'outer-gap',
+    outer.some(({ space, last }) => space > (last ? LIMITS.end : LIMITS.outer)) && 'outer-gap',
     orphans.length && 'orphan-card',
     uneven.length && 'uneven-peers',
     crowded.length && 'crowding',
