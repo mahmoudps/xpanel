@@ -3774,8 +3774,8 @@ const PURE_FTPD_TLS_CERT: &str = xpanel_os::web::DEFAULT_TLS_CERT;
 
 /// pure-ftpd's built-in certificate path, one file with the key and then the chain. Debian's
 /// wrapper has no option to name another.
-fn os_pure_ftpd_tls_pem(os_prof: &XpanelOsProfile) -> &'static str {
-    match os_prof.family {
+pub fn pure_ftpd_tls_pem(family: OsFamily) -> &'static str {
+    match family {
         OsFamily::Debian => "/etc/ssl/private/pure-ftpd.pem",
         OsFamily::Rhel => "/etc/pki/pure-ftpd/pure-ftpd.pem",
     }
@@ -3791,7 +3791,7 @@ fn pure_ftpd_tls_pem_action(os_prof: &XpanelOsProfile) -> HostAction {
             "sh",
             PURE_FTPD_TLS_KEY,
             PURE_FTPD_TLS_CERT,
-            os_pure_ftpd_tls_pem(os_prof),
+            pure_ftpd_tls_pem(os_prof.family),
         ]
         .map(str::to_string)
         .to_vec(),
@@ -3819,7 +3819,7 @@ fn compile_ftp_stack(
             Ok(pem)
         })
         .ok()
-        != fs::read(os_pure_ftpd_tls_pem(os_prof)).ok();
+        != fs::read(pure_ftpd_tls_pem(os_prof.family)).ok();
     let enabled = role_enabled && ftp.map(|f| f.enabled).unwrap_or(true);
     let directives = pure_ftpd_directives(ftp);
 

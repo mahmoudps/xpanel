@@ -268,8 +268,41 @@ fn drift_counts(rows: &[Value], read: bool) -> Value {
     })
 }
 
+/// The MariaDB databases and users of the accounts in the Trash: on the server and saved, but
+/// neither listed as an account's nor offered as unowned.
+struct HeldNames {
+    databases: BTreeSet<String>,
+    users: BTreeSet<String>,
+}
+
+/// The snapshot the database pages list, and the names it leaves out.
+fn listed_state(state: &AgentAppState) -> Result<(StateSnapshot, HeldNames)> {
+    let whole = state.store.read_snapshot()?;
+    let trashed: BTreeSet<&str> = whole
+        .accounts
+        .iter()
+        .filter(|a| a.extra.trash.is_some())
+        .map(|a| a.account.id.as_str())
+        .collect();
+    let held = HeldNames {
+        databases: whole
+            .databases
+            .iter()
+            .filter(|d| is_mariadb(&d.engine) && trashed.contains(d.account_id.as_str()))
+            .map(|d| d.name.clone())
+            .collect(),
+        users: whole
+            .database_users
+            .iter()
+            .filter(|u| is_mariadb(&u.engine) && trashed.contains(u.account_id.as_str()))
+            .map(|u| u.name.clone())
+            .collect(),
+    };
+    Ok((whole.live(), held))
+}
+
 async fn handle_overview(state: &AgentAppState) -> Result<Value> {
-    let snap = state.store.read_snapshot()?;
+    let (snap, held) = listed_state(state)?;
     let version = run_mariadb_sql(state, "SELECT VERSION()")
         .await
         .map(|s| s.trim().to_owned());
@@ -301,7 +334,13 @@ async fn handle_overview(state: &AgentAppState) -> Result<Value> {
             .filter_map(|(k, v)| Some((k.to_owned(), json!(v.parse::<u64>().ok()?))))
             .collect::<serde_json::Map<_, _>>()
     });
-    let (accounts, totals, databases, drift) = overview_rows(&snap, schemas.as_ref());
+    let listed: Option<BTreeMap<_, _>> = schemas.as_ref().map(|all| {
+        let mut listed = all.clone();
+        listed.retain(|name, _| !held.databases.contains(name));
+        listed
+    });
+    let (accounts, mut totals, databases, drift) = overview_rows(&snap, listed.as_ref());
+    totals["trashedAccountDatabases"] = json!(held.databases.len());
     let obs_state = match (&version, &schemas) {
         (Some(_), Some(_)) => "read",
         (None, None) => "unavailable",
@@ -513,7 +552,7 @@ fn user_rows(
 /// `GET users`: every MariaDB user with the account that owns it, its grants and whether the
 /// server holds what is saved.
 async fn handle_users(state: &AgentAppState) -> Result<Value> {
-    let snap = state.store.read_snapshot()?;
+    let (snap, held) = listed_state(state)?;
     let locks = crate::db_quota::read_locks(state.store.root_dir());
     let server: Option<Vec<ServerUser>> = run_mariadb_sql(
         state,
@@ -533,6 +572,7 @@ async fn handle_users(state: &AgentAppState) -> Result<Value> {
                     role: role == "Y",
                 })
             })
+            .filter(|u| !held.users.contains(&u.user))
             .collect()
     });
     let grants = match &server {
@@ -559,6 +599,7 @@ async fn handle_users(state: &AgentAppState) -> Result<Value> {
             "observedAt": server.is_some().then(now_iso_millis_utc),
         },
         "users": users,
+        "trashedAccountUsers": held.users.len(),
         "drift": drift,
     }))
 }
@@ -758,7 +799,7 @@ async fn handle_engines(state: &AgentAppState) -> Result<Value> {
 
 async fn handle_servers(state: &AgentAppState) -> Result<Value> {
     let observed_at = now_iso_millis_utc();
-    let accounts = state.store.list_account_records()?;
+    let accounts = state.store.live().list_account_records()?;
     let mut saved_mdb = 0usize;
     for acc in accounts {
         saved_mdb += state
@@ -803,7 +844,7 @@ async fn handle_postgresql(state: &AgentAppState) -> Result<Value> {
     let installed = first_bin(&["/usr/bin/psql", "/bin/psql"]).is_some();
     let unit = systemd_unit_state(state, &["postgresql.service"]).await;
     let running = unit.as_ref().is_some_and(|(_, a, _)| a == "active");
-    let accounts = state.store.list_account_records()?.len();
+    let accounts = state.store.live().list_account_records()?.len();
     let version = if running {
         crate::postgres::psql(&state.executor, "SHOW server_version;")
             .await

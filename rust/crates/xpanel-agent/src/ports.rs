@@ -575,6 +575,34 @@ pub struct StateSnapshot {
     pub runtimes: BTreeMap<Id, crate::account_runtime::RuntimeRegistry>,
 }
 
+impl StateSnapshot {
+    /// This snapshot without the accounts in the Trash and everything they own. The mail routing,
+    /// one document for every account here, stays whole.
+    pub fn live(mut self) -> Self {
+        let trashed: std::collections::BTreeSet<String> = self
+            .accounts
+            .extract_if(.., |a| a.extra.trash.is_some())
+            .map(|a| a.account.id)
+            .collect();
+        if trashed.is_empty() {
+            return self;
+        }
+        self.domains.retain(|d| !trashed.contains(&d.account_id));
+        self.service_users
+            .retain(|u| !trashed.contains(&u.account_id));
+        self.databases.retain(|d| !trashed.contains(&d.account_id));
+        self.database_users
+            .retain(|u| !trashed.contains(&u.account_id));
+        self.cron_jobs.retain(|c| !trashed.contains(&c.account_id));
+        self.runtimes.retain(|id, _| !trashed.contains(id));
+        self.zones
+            .retain(|z| z.account_id.as_ref().is_none_or(|a| !trashed.contains(a)));
+        self.certificates
+            .retain(|c| c.account_id.as_ref().is_none_or(|a| !trashed.contains(a)));
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigGenerationRecord {

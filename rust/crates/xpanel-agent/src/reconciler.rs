@@ -1248,6 +1248,11 @@ impl HostReconciler {
         }
     }
 
+    /// Holds back every generation while the caller changes what one may render or create.
+    pub(crate) async fn hold_applies(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lock.lock().await
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.events_tx.subscribe()
     }

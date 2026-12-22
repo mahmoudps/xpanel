@@ -1,0 +1,62 @@
+// A reply names why something is missing with a code (`"reason": "nfs_server_unavailable"`). The page shows words
+// for it, so every code the server can send needs them in both languages.
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
+const crate = (name, ...path) => join(ROOT, 'rust/crates', name, 'src', ...path)
+const catalog = (namespace, locale) =>
+  JSON.parse(readFileSync(join(ROOT, 'apps/ui/src/lib/locales', namespace, `${locale}.json`), 'utf8'))
+const production = file => readFileSync(file, 'utf8').split(/\n#\[cfg\(test\)\]\s*\nmod \w*tests/)[0]
+
+function rustSources(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) return entry.name === 'tests' ? [] : rustSources(path)
+    return entry.name.endsWith('.rs') && entry.name !== 'tests.rs' ? [path] : []
+  })
+}
+
+/** The codes written in a `reason` field, and those the `unavailable` and `unread` helpers put there. */
+function reasonCodes(source) {
+  const field = /"reason":\s*(?:(?:serde_json::)?json!\()?"([a-z0-9]+(?:[_-][a-z0-9]+)+)"/g
+  const typed = /\breason:\s*Some\(\s*"([a-z0-9]+(?:[_-][a-z0-9]+)+)"/g
+  const helper = /\b(?:unavailable|unread)\((?:[^()"]*,\s*)?"([a-z0-9]+(?:[_-][a-z0-9]+)+)"\)/g
+  return [field, typed, helper].flatMap(re => [...source.matchAll(re)].map(match => match[1]))
+}
+
+test('every reason code a reply carries has words in both languages', () => {
+  const codes = new Set(['xpanel-agent', 'xpanel-api', 'xpanel-os']
+    .flatMap(name => rustSources(crate(name)))
+    // Its reasons belong to the health checks, below.
+    .filter(file => !file.endsWith('server_health.rs'))
+    .flatMap(file => reasonCodes(production(file))))
+  assert.ok(codes.size > 40, `only ${codes.size} codes found: the pattern no longer reads the sources`)
+  for (const locale of ['en', 'ar']) {
+    const words = { ...catalog('stateLabels', locale), ...catalog('containerReasons', locale) }
+    const missing = [...codes].filter(code => !words[code] && !words[code.replaceAll('-', '_')])
+    assert.deepEqual(missing.sort(), [], `add these to lib/locales/stateLabels/${locale}.json`)
+  }
+})
+
+test('every reason of an account health check has words in both languages', () => {
+  const literals = ['xpanel-agent', 'xpanel-api'].flatMap(name =>
+    [...production(crate(name, 'account_health.rs')).matchAll(/"([a-z]+(?:_[a-z]+)+)"/g)].map(match => match[1]))
+  const listed = ['mailboxes', 'php', 'certificates', 'dns'].flatMap(id => [`${id}_ok`, `${id}_problem`, `${id}_unread`])
+  const reasons = [...new Set([...literals, ...listed, 'active', 'suspended', 'terminating'])].sort()
+  for (const locale of ['en', 'ar']) {
+    assert.deepEqual(Object.keys(catalog('xwhmAccounts', locale).accountHealth.reasons).sort(), reasons)
+  }
+})
+
+test('every reason of a server health check has words in both languages', () => {
+  const list = /pub const REASONS[^=]*= \[([^\]]*)\]/.exec(production(crate('xpanel-agent', 'server_health.rs')))?.[1] ?? ''
+  const reasons = [...list.matchAll(/"([a-z_]+)"/g)].map(match => match[1]).sort()
+  assert.ok(reasons.length > 50)
+  for (const locale of ['en', 'ar']) {
+    assert.deepEqual(Object.keys(catalog('monitoringLabels', locale).healthReasons).sort(), reasons)
+  }
+})

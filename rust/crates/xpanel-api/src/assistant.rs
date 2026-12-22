@@ -527,6 +527,7 @@ fn facts(v: &Value) -> Value {
                 s.as_str(),
                 "active"
                     | "inactive"
+                    | "unused"
                     | "disabled"
                     | "running"
                     | "stopped"

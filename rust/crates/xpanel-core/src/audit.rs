@@ -159,7 +159,7 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         }
         "accounts.bandwidth.reset" => Some("Reset a custom bandwidth limit to the package value"),
         "accounts.create" => Some("Created a hosting account"),
-        "accounts.delete" => Some("Terminated a hosting account"),
+        "accounts.delete" => Some("Terminated an account"),
         "accounts.enhancements.set" => Some("Changed the add-on features of an account"),
         "accounts.ip" => Some("Changed a site's IP address"),
         "accounts.ipv6" => Some("Assigned an IPv6 address to an account"),
@@ -172,6 +172,7 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "accounts.skeleton.put" => Some("Saved a skeleton file"),
         "accounts.suspend" => Some("Suspended an account"),
         "accounts.trash" => Some("Moved an account to the trash"),
+        "accounts.trash.delete" => Some("Deleted an account in the trash permanently"),
         "accounts.unsuspend" => Some("Unsuspended an account"),
         "accounts.update" => Some("Updated an account"),
         "accounts.web_templates.delete" => Some("Deleted a web template"),

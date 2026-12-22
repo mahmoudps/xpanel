@@ -250,9 +250,14 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
       sortValue: r => accountCountByPlan.get(r.id) ?? 0,
       mobileRole: 'metric',
       cell: r => (
-        <span className="tabular-nums">
+        <div className="tabular-nums">
           {canListAccounts ? formatNumber(accountCountByPlan.get(r.id) ?? 0, locale) : '—'}
-        </span>
+          {r.trashedAccounts.length > 0 && (
+            <div className="text-[12px] leading-[18px] text-muted">
+              {translate(locale, 'xwhmAccounts.plans.trashedAccounts', { count: formatNumber(r.trashedAccounts.length, locale) })}
+            </div>
+          )}
+        </div>
       ),
     },
     {

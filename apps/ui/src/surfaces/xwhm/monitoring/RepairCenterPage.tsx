@@ -222,7 +222,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
     {
       id: 'reason',
       header: translate(locale, 'xwhmMonitoring.repairCenter.driftReason'),
-      cell: (row) => <StatusBadge tone="warn" label={row.reason} />,
+      cell: (row) => <StatusBadge tone="warn" label={stateLabel(locale, row.reason)} />,
       mobileRole: 'metric',
     },
     {
@@ -327,7 +327,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                         subtitle={
                           configResource.data.generation
                             ? translate(locale, 'xwhmMonitoring.repairCenter.generationIdFilesManagedFiles')
-                                .replace('{id}', formatNumber(configResource.data.generation.id, locale))
+                                .replace('{id}', String(configResource.data.generation.id))
                                 .replace('{files}', formatNumber(configResource.data.managedFiles ?? 0, locale))
                             : undefined
                         }

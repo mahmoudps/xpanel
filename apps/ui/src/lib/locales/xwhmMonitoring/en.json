@@ -344,8 +344,6 @@
     "manageServices": "Manage services",
     "noHostServiceProbe": "No host service probe",
     "connectHostAgentInspectLive": "Connect the host agent to inspect live systemd units.",
-    "notInstalled": "Not installed",
-    "inactive": "Inactive",
     "configurationDrift": "Configuration & drift",
     "checked": "Checked",
     "reconcile": "Reconcile",
@@ -770,7 +768,6 @@
     "persistentMounts": "Persistent mounts",
     "nTotalMounts": "{n} total mounts",
     "totalCapacity": "Total capacity",
-    "free": "free",
     "totalUsed": "Total used",
     "accountQuotas": "Account quotas",
     "mountPoint": "Mount point",
@@ -781,7 +778,8 @@
     "filesystems": "Filesystems",
     "accountDiskQuotas": "Account disk quotas",
     "accountQuotaReportUnavailable": "Account quota report unavailable",
-    "noQuotaRecordsReportedHome": "No quota records reported on the home filesystem."
+    "noQuotaRecordsReportedHome": "No quota records reported on the home filesystem.",
+    "usedOfUsable": "{used} of {usable} that programs may use"
   },
   "support": {
     "diagnosticsBundleDownloaded": "Diagnostics bundle downloaded",

@@ -9,13 +9,14 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
-import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
+import { diskUsedPercent, formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
+import { diskSplit } from './i18n.ts'
 import type { DiskObservation, WorkspacePageProps } from './types.ts'
-import { stateLabel } from '../../../lib/state-labels.ts'
+import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 
 const PSEUDO_FS = new Set(['tmpfs', 'devtmpfs', 'ramfs', 'squashfs', 'overlay', 'efivarfs', 'iso9660'])
@@ -36,7 +37,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
     const totalBytes = items.reduce((s, f) => s + f.totalBytes, 0)
     const usedBytes = items.reduce((s, f) => s + f.usedBytes, 0)
     const availBytes = items.reduce((s, f) => s + f.availableBytes, 0)
-    const usedPct = totalBytes > 0 ? (usedBytes / totalBytes) * 100 : null
+    const usedPct = diskUsedPercent({ usedBytes, availableBytes: availBytes })
 
     return [
       {
@@ -49,20 +50,22 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
         id: 'capacity',
         label: translate(locale, 'xwhmMonitoring.diskUsage.totalCapacity'),
         value: data && totalBytes > 0 ? formatBytes(totalBytes, locale) : '—',
-        helper: data && availBytes > 0 ? `${formatBytes(availBytes, locale)} ${translate(locale, 'xwhmMonitoring.diskUsage.free')}` : undefined,
+        helper: data && totalBytes > 0 ? diskSplit({ totalBytes, usedBytes, availableBytes: availBytes }, locale) : undefined,
       },
       {
         id: 'used',
         label: translate(locale, 'xwhmMonitoring.diskUsage.totalUsed'),
         value: usedPct !== null ? formatPercent(usedPct, locale, 1) : '—',
-        helper: data && usedBytes > 0 ? formatBytes(usedBytes, locale) : undefined,
+        helper: data && usedBytes > 0
+          ? translate(locale, 'xwhmMonitoring.diskUsage.usedOfUsable', { used: formatBytes(usedBytes, locale), usable: formatBytes(usedBytes + availBytes, locale) })
+          : undefined,
         badge: usedPct !== null ? { tone: usedPct >= 95 ? 'bad' : usedPct >= 85 ? 'warn' : 'ok', label: formatPercent(usedPct, locale, 0) } : undefined,
       },
       {
         id: 'quotas',
         label: translate(locale, 'xwhmMonitoring.diskUsage.accountQuotas'),
-        value: data ? formatNumber(data.accounts.items.length, locale) : '—',
-        helper: data?.accounts.mount ? <Bdi>{data.accounts.mount}</Bdi> : (data?.accounts.reason ?? undefined),
+        value: data?.accounts.state === 'read' ? formatNumber(data.accounts.items.length, locale) : '—',
+        helper: data?.accounts.mount ? <Bdi>{data.accounts.mount}</Bdi> : reasonLabel(locale, data?.accounts.reason),
         badge: data
           ? {
               tone: data.accounts.state === 'read' ? 'ok' : 'neutral',
@@ -93,7 +96,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
       cell: (row) => (
         <div className="text-[13px] tabular-nums">
           <div><Bdi>{`${formatBytes(row.usedBytes, locale)} / ${formatBytes(row.totalBytes, locale)}`}</Bdi></div>
-          <div className="text-[12px] text-muted">{formatBytes(row.availableBytes, locale)} {translate(locale, 'xwhmMonitoring.diskUsage.free')}</div>
+          <div className="text-[12px] text-muted">{diskSplit(row, locale)}</div>
         </div>
       ),
       sortValue: (row) => row.usedBytes,
@@ -104,16 +107,15 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmMonitoring.common.usage'),
       numeric: true,
       cell: (row) => {
-        const denom = row.usedBytes + row.availableBytes
-        const pct = denom > 0 ? (row.usedBytes / denom) * 100 : 0
+        const pct = diskUsedPercent(row)
         return (
           <div className="min-w-28 space-y-1">
-            <div className="text-[12px] tabular-nums">{formatPercent(pct, locale, 1)}</div>
+            <div className="text-[12px] tabular-nums">{pct === null ? '—' : formatPercent(pct, locale, 1)}</div>
             <BarMeter value={pct} label={row.mount} warnAt={85} badAt={95} />
           </div>
         )
       },
-      sortValue: (row) => (row.usedBytes + row.availableBytes > 0 ? row.usedBytes / (row.usedBytes + row.availableBytes) : 0),
+      sortValue: (row) => diskUsedPercent(row) ?? -1,
       mobileRole: 'metric',
     },
     {
@@ -256,7 +258,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
                     getRowId={(r) => r.username}
                     getRowLabel={(r) => r.username}
                     emptyTitle={translate(locale, 'xwhmMonitoring.diskUsage.accountQuotaReportUnavailable')}
-                    emptyDescription={data?.accounts.reason ?? translate(locale, 'xwhmMonitoring.diskUsage.noQuotaRecordsReportedHome')}
+                    emptyDescription={reasonLabel(locale, data?.accounts.reason) ?? translate(locale, 'xwhmMonitoring.diskUsage.noQuotaRecordsReportedHome')}
                     pageSize={25}
                   />
                 ),

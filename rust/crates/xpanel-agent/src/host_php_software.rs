@@ -754,6 +754,7 @@ async fn handle_deployment_pull(state: &AgentAppState, body: &Value) -> Result<V
     let path = body.get("path").and_then(Value::as_str).unwrap_or("");
     let acc = state
         .store
+        .live()
         .list_account_records()?
         .into_iter()
         .find(|a| a.account.username == username)
@@ -848,6 +849,7 @@ async fn handle_deployment_inspect(state: &AgentAppState, body: &Value) -> Resul
     let path = body.get("path").and_then(Value::as_str).unwrap_or("");
     let acc = state
         .store
+        .live()
         .list_account_records()?
         .into_iter()
         .find(|a| a.account.username == username)
@@ -918,7 +920,7 @@ async fn handle_deployment_inspect(state: &AgentAppState, body: &Value) -> Resul
 }
 
 fn handle_deployments(state: &AgentAppState, account_opt: Option<&str>) -> Result<Value> {
-    let accounts_raw = state.store.list_account_records()?;
+    let accounts_raw = state.store.live().list_account_records()?;
     let accounts: Vec<Value> = accounts_raw
         .iter()
         .map(|a| json!({ "username": a.account.username, "gitAllowed": true }))
@@ -951,12 +953,13 @@ fn handle_deployments(state: &AgentAppState, account_opt: Option<&str>) -> Resul
 /// `POST /host/site-software/jobs`, which the API reaches after it prepared any database.
 async fn handle_one_click(state: &AgentAppState, q: &HashMap<String, String>) -> Result<Value> {
     use crate::site_applications as apps;
-    let accounts = state.store.list_account_records()?;
+    let store = state.store.live();
+    let accounts = store.list_account_records()?;
     let mut acc_map = HashMap::new();
     for a in &accounts {
         acc_map.insert(a.account.id.clone(), a.account.username.clone());
     }
-    let domains = state.store.list_domains(None)?;
+    let domains = store.list_domains(None)?;
     let targets: Vec<Value> = domains
         .iter()
         .filter(|d| !d.suspended)

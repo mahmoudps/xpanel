@@ -1148,6 +1148,8 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         } else {
                             r#"{"status":"applied","ok":true}"#
                         }
+                    } else if head.starts_with("POST /host/accounts/cleanup ") {
+                        r#"{"job":{"id":"3b0d9d0e-55d5-4d5b-9b0e-0d6b8f6f7c21"}}"#
                     } else if head.starts_with("POST /host/mail/queue/drain ") {
                         // Postfix still holds two messages for the account (`mail-queue-stuck`).
                         if drop_log.with_file_name("mail-queue-stuck").exists() {
@@ -1223,13 +1225,13 @@ fn tuning_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, S
             200,
             json!({
                 "cpu": { "cores": 2 },
-                "memory": { "totalBytes": 4_294_967_296u64, "availableBytes": 3_000_000_000u64, "swapTotalBytes": 0 },
+                "memory": { "totalBytes": 4_294_967_296u64, "availableBytes": 3_000_000_000u64, "swapTotalBytes": 2_147_483_648u64 },
                 "disks": { "root": { "mount": "/", "totalBytes": 85_899_345_920u64, "availableBytes": 64_424_509_440u64, "type": "ssd" } },
                 "os": { "name": "Test Linux", "kernel": "6.8.0", "virtualization": "kvm" },
                 "services": { "nginx": "active", "apache": "active", "mariadb": "active", "redis": "active" },
                 "opcache": { "memoryMib": 64, "files": 10000 },
                 "redis": { "maxMemoryBytes": redis_max, "usedMemoryBytes": 1_048_576, "policy": "noeviction" },
-                "sysctl": { "vm.swappiness": 60, "net.core.somaxconn": 4096, "fs.file-max": 9_223_372_036_854_775_807u64 },
+                "sysctl": { "vm.swappiness": "60", "net.core.somaxconn": "4096", "fs.file-max": "9223372036854775807" },
                 "journal": { "read": true, "systemMaxUse": null },
                 "database": {
                     "state": "read",
@@ -2550,6 +2552,355 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
         StatusCode::OK
     );
     assert!(store.list_stored_accounts(None).unwrap() == initial);
+}
+
+/// Moves an account to the Trash as root and answers the reply.
+async fn move_to_trash(
+    router: &axum::Router,
+    fix: &TestFixture,
+    (cookie, csrf): &(String, String),
+    username: &str,
+) {
+    let store = test_store(fix);
+    let account = store.get_account(username).unwrap().unwrap();
+    let (st, res) = authed_request(
+        router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/server/account-trash",
+        cookie,
+        Some(csrf),
+        Some(json!({
+            "action": "trash",
+            "accountId": account.id,
+            "expectedRevision": store.authority().unwrap().revision,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+}
+
+#[tokio::test]
+async fn an_account_in_the_trash_is_in_no_list() {
+    // Every list, picker, count and total the server answers from its saved state. One line each.
+    const LISTS: &[&str] = &[
+        "/api/accounts",
+        "/api/accounts/health",
+        "/api/accounts/disk-quotas",
+        "/api/domains",
+        "/api/dns/zones",
+        "/api/certificate-workspace",
+        "/api/backups/files",
+        "/api/backups/snapshots",
+        "/api/backups/workspace",
+        "/api/server/default-index",
+        "/api/server/nginx-proxy",
+        "/api/server/dns-tools",
+        "/api/server/demo-mode",
+        "/api/server/account-enhancements",
+        "/api/server/mail-quality",
+        "/api/server/mail-server/routing",
+        "/api/server/mailing-lists",
+        "/api/server/config-as-code/export",
+        "/api/server/php/manage",
+        "/api/transfers/convert-addon",
+        "/api/databases/users",
+    ];
+    // The totals that count sites, two fewer once the account's two sites are in the Trash.
+    const TOTALS: &[(&str, &str)] = &[
+        ("/api/server/php/fpm-summary", "/domainsCount"),
+        ("/api/server/tuning", "/siteCount"),
+    ];
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let store = test_store(&fix);
+    let opts = MutationOptions::default();
+    let alice = store.get_account("alice").unwrap().unwrap();
+    seed_mailbox(&fix, "alice", "kept@alice.example.test");
+    store
+        .create_database(&alice.id, "alice_shop", &opts)
+        .unwrap();
+    store
+        .create_database_user(
+            &xpanel_state::NewDatabaseUser {
+                account_id: alice.id.clone(),
+                name: "alice_shop".into(),
+                auth_string: "*AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+                auth_plugin: None,
+                initial_grant: None,
+            },
+            &opts,
+        )
+        .unwrap();
+    store
+        .upsert_zone(
+            &xpanel_state::DnsZoneState {
+                id: Uuid::new_v4().to_string(),
+                account_id: Some(alice.id.clone()),
+                name: "alice.example.test".into(),
+                serial: 1,
+                records: Vec::new(),
+                replica: None,
+            },
+            &opts,
+        )
+        .unwrap();
+    store
+        .create_domain(
+            &serde_json::from_value(json!({
+                "accountId": alice.id, "name": "shop.example.test", "kind": "addon",
+                "parentId": null, "docRoot": "/home/alice/shop.example.test", "siteType": "php",
+                "upstream": null, "redirect": null, "php": default_php(), "wildcard": false,
+                "certificateId": null, "suspended": false, "expiresAt": null,
+                "pathQuotaMb": "unlimited",
+            }))
+            .unwrap(),
+            &opts,
+        )
+        .unwrap();
+    store
+        .update_mail_routing(&opts, |r| {
+            r.mailing_lists = Some(vec![json!({
+                "id": Uuid::new_v4().to_string(), "accountId": alice.id,
+                "address": "team@alice.example.test", "members": [],
+            })]);
+            Ok(())
+        })
+        .unwrap();
+    let root = whm_login(&router, "root").await;
+    let get = |path: &'static str| {
+        let (router, root) = (&router, &root);
+        async move {
+            let (st, body) = authed_request(
+                router,
+                EntryPoint::Xwhm,
+                Method::GET,
+                path,
+                &root.0,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{path}: {body}");
+            body
+        }
+    };
+    let names = |body: &Value| {
+        let text = body.to_string();
+        text.contains("alice") || text.contains(&alice.id)
+    };
+    let lists_bob = |body: &Value| body.to_string().contains("bob");
+    let (mut unlisted, mut with_bob) = (Vec::new(), Vec::new());
+    for path in LISTS {
+        let body = get(path).await;
+        if !names(&body) {
+            unlisted.push(path);
+        }
+        with_bob.push(lists_bob(&body));
+    }
+    assert!(unlisted.is_empty(), "no live account in {unlisted:?}");
+    let mut totals = Vec::new();
+    for (path, at) in TOTALS {
+        totals.push(get(path).await.pointer(at).and_then(Value::as_u64).unwrap());
+    }
+    let usage = get("/api/ips/usage").await;
+    move_to_trash(&router, &fix, &root, "alice").await;
+    let mut wrong = Vec::new();
+    for (path, with_bob) in LISTS.iter().zip(with_bob) {
+        let body = get(path).await;
+        if names(&body) || lists_bob(&body) != with_bob {
+            wrong.push(format!("{path}: {body}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the Trash is listed, or a live account is not: {wrong:#?}"
+    );
+    for ((path, at), whole) in TOTALS.iter().zip(totals) {
+        let now = get(path).await.pointer(at).and_then(Value::as_u64).unwrap();
+        assert_eq!(now + 2, whole, "{path}");
+    }
+
+    // What the Trash still holds is said, not hidden: an address, a plan, a name.
+    let accounts = |u: &Value| u["ips"][0]["accounts"].as_array().unwrap().len();
+    let after = get("/api/ips/usage").await;
+    assert_eq!(accounts(&after) + 1, accounts(&usage));
+    assert_eq!(
+        after["ips"][0]["trashedAccounts"],
+        json!([{ "username": "alice" }])
+    );
+    let plans = get("/api/plans").await;
+    let plan = |id: &str| {
+        let all = plans["plans"].as_array().unwrap();
+        all.iter().find(|p| p["id"] == id).unwrap()["trashedAccounts"].clone()
+    };
+    assert_eq!(plan(&alice.plan_id), json!(["alice"]));
+    assert_eq!(plan(&fix.reseller_b_plan_id), json!([]));
+    let free = get("/api/accounts/preflight?username=alice&primaryDomain=alice.example.test").await;
+    for field in ["username", "primaryDomain"] {
+        assert_eq!(free[field]["status"], "taken");
+        assert!(
+            free[field]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("in the Trash")
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_account_is_deleted_from_the_trash_through_its_termination_as_one_job() {
+    const PATH: &str = "/api/server/account-trash";
+    const JOB: &str = "3b0d9d0e-55d5-4d5b-9b0e-0d6b8f6f7c21";
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let store = test_store(&fix);
+    let root = whm_login(&router, "root").await;
+    let call = |method: Method, path: String, body: Option<Value>| {
+        let (router, root) = (&router, &root);
+        async move {
+            authed_request(
+                router,
+                EntryPoint::Xwhm,
+                method,
+                &path,
+                &root.0,
+                Some(&root.1),
+                body,
+            )
+            .await
+        }
+    };
+    let (st, plan) = call(
+        Method::POST,
+        "/api/plans".into(),
+        Some(json!({
+            "name": "Temporary", "featureListId": store.list_plans(None).unwrap()[0].feature_list_id,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{plan}");
+    let plan_id = plan["plan"]["id"].as_str().unwrap().to_owned();
+    let mut ids = Vec::new();
+    for name in ["gonea", "goneb"] {
+        let (st, res) = call(
+            Method::POST,
+            "/api/accounts".into(),
+            Some(json!({
+                "username": name, "primaryDomain": format!("{name}.example.test"),
+                "planId": plan_id, "password": TEST_PASSWORD,
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{res}");
+        ids.push(res["account"]["id"].as_str().unwrap().to_owned());
+    }
+    let bob = store.get_account("bob").unwrap().unwrap().id;
+    let all = json!({ "accounts": [{ "id": ids[0] }, { "id": bob }, { "id": ids[1] }] });
+
+    // An account that is not in the Trash is never deleted here.
+    let (st, res) = call(Method::DELETE, PATH.into(), Some(all.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["summary"]["refused"], 3, "{res}");
+    assert!(!agent_log(&fix).contains("/host/accounts/cleanup "));
+
+    for name in ["gonea", "goneb"] {
+        move_to_trash(&router, &fix, &root, name).await;
+    }
+    // Only the Trash holds the plan now: the refusal names it and the accounts, never an id.
+    let (st, held) = call(Method::DELETE, format!("/api/plans/{plan_id}"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let text = held["detail"].as_str().unwrap();
+    assert!(
+        text.contains("\"Temporary\"") && text.contains("in the Trash: gonea, goneb"),
+        "{held}"
+    );
+    assert!(!text.contains(&plan_id), "{held}");
+
+    // Deleting is for a direct root session, as the rest of the Trash is.
+    let reseller = whm_login(&router, "resellera").await;
+    let (st, _) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::DELETE,
+        PATH,
+        &reseller.0,
+        Some(&reseller.1),
+        Some(all.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, token) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({"name":"purge","scopes":["*"],"expiresInDays":1}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = token_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::DELETE,
+        PATH,
+        token["secret"].as_str().unwrap(),
+        Some(all.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(store.get_account_by_id(&ids[0]).unwrap().is_some());
+
+    // The agent saves the job it starts in the shared jobs table.
+    xpanel_db::repos::jobs::enqueue_durable_job(
+        fix.base_state.db.as_ref().unwrap(),
+        &xpanel_db::repos::jobs::EnqueueDurableJobInput {
+            id: Some(JOB.into()),
+            kind: "account.delete".into(),
+            account_id: None,
+            actor: "root".into(),
+            summary: Some("Permanently delete gonea, goneb".into()),
+            detail: BTreeMap::new(),
+            log_path: None,
+            idempotency_key: None,
+            request_fingerprint: None,
+            target_revision: None,
+            max_attempts: Some(1),
+        },
+    )
+    .unwrap();
+    let (st, res) = call(Method::DELETE, PATH.into(), Some(all)).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(res["job"]["id"], JOB, "{res}");
+    assert_eq!(res["job"]["kind"], "account.delete");
+    let outcomes: Vec<&str> = res["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(outcomes, ["applied", "refused", "applied"], "{res}");
+    assert!(store.get_account_by_id(&bob).unwrap().is_some());
+    let log = agent_log(&fix);
+    let cleanups: Vec<&str> = log.lines().filter(|l| l.contains("/cleanup ")).collect();
+    assert_eq!(cleanups.len(), 1, "one job removes them all: {cleanups:?}");
+    assert!(cleanups[0].starts_with("POST /host/accounts/cleanup "));
+    for (id, name) in ids.iter().zip(["gonea", "goneb"]) {
+        assert!(store.get_account_by_id(id).unwrap().is_none());
+        assert!(
+            cleanups[0].contains(&format!("\"home\":\"/home/{name}\"")),
+            "{cleanups:?}"
+        );
+        let login = xpanel_db::repos::principals::find_principal_by_username(
+            fix.base_state.db.as_ref().unwrap(),
+            name,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(login.disabled, "{name} can no longer sign in");
+    }
+    // Nothing holds the plan or the names any more.
+    let (st, res) = call(Method::DELETE, format!("/api/plans/{plan_id}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
 }
 
 #[tokio::test]
@@ -5362,6 +5713,22 @@ async fn only_an_active_account_with_reseller_access_is_a_reseller() {
     store
         .unsuspend_account(&alice, &MutationOptions::default())
         .unwrap();
+
+    // So does the Trash, which keeps an account whose reseller access is not removed first.
+    let trash = "/api/server/account-trash";
+    let change = async |action: &str| {
+        let revision = store.authority().unwrap().revision;
+        let body = json!({ "action": action, "accountId": alice, "expectedRevision": revision });
+        let (st, res) = root(Method::POST, trash.into(), Some(body)).await;
+        assert_eq!(st, StatusCode::OK, "{action}: {res}");
+    };
+    change("trash").await;
+    assert_eq!(accounts("alice").await, StatusCode::FORBIDDEN);
+    let gone = json!({ "accounts": [{ "id": alice }] });
+    let (_, res) = root(Method::DELETE, trash.into(), Some(gone)).await;
+    assert_eq!(res["summary"]["refused"], 1, "{res}");
+    change("restore").await;
+    assert_eq!(accounts("alice").await, StatusCode::OK);
 
     // Removing the access ends the reseller token and keeps the account's own.
     let (st, res) = root(Method::DELETE, format!("/api/resellers/{id}"), None).await;

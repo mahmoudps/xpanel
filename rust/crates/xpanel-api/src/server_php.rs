@@ -203,6 +203,7 @@ fn bound_to_host(obj: &Map<String, Value>, observed: &Value) -> Result<()> {
 
 fn pool_count(store: &StateStore) -> Result<usize> {
     let pools: BTreeSet<(String, String)> = store
+        .live()
         .list_domains(None)?
         .into_iter()
         .filter(|d| d.site_type == SiteType::Php && d.php.handler == PhpHandler::Fpm)

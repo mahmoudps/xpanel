@@ -89,6 +89,7 @@ fn public_policy(section: &str, saved: Option<&Value>) -> Value {
 fn certificate_choices(store: &StateStore) -> Result<Vec<Value>> {
     let now = now_iso_utc();
     Ok(store
+        .live()
         .list_certificates(None)?
         .into_iter()
         .filter(|c| c.source != CertificateSource::SelfSigned && c.not_after > now)

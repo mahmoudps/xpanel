@@ -148,10 +148,24 @@ fn parse_zones(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The zone the server uses as the list names it, and the list with that zone in it: `Etc/UTC` is
+/// listed as UTC, and a zone the list leaves out is still the one in use.
+fn current_zone(read: &str, mut zones: Vec<String>) -> (String, Vec<String>) {
+    let zone = match read {
+        "Etc/UTC" | "Etc/UCT" | "Etc/Universal" | "Etc/Zulu" => "UTC",
+        other => other,
+    };
+    if !zone.is_empty() && !zones.iter().any(|known| known == zone) {
+        zones.push(zone.to_owned());
+    }
+    (zone.to_owned(), zones)
+}
+
 async fn timezone_view(op: HostCall) -> Result<Value> {
+    let (timezone, zones) = current_zone(&read_timezone(&op).await?, zones());
     Ok(json!({
-        "timezone": read_timezone(&op).await?,
-        "zones": zones(),
+        "timezone": timezone,
+        "zones": zones,
         "observedAt": now_iso_millis_utc(),
     }))
 }
@@ -873,6 +887,18 @@ mod tests {
             ]
         );
         assert_eq!(ids(0, true, true), ["off", "remove", "disable", "reload"]);
+    }
+
+    #[test]
+    fn the_zone_in_use_is_always_in_the_list() {
+        let listed = || vec!["UTC".to_owned(), "Asia/Gaza".to_owned()];
+        assert_eq!(
+            current_zone("Etc/UTC", listed()),
+            ("UTC".to_owned(), listed())
+        );
+        let (zone, zones) = current_zone("Etc/GMT-3", listed());
+        assert_eq!(zone, "Etc/GMT-3");
+        assert!(zones.contains(&zone));
     }
 
     #[test]

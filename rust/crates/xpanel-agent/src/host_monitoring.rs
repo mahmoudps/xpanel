@@ -147,7 +147,7 @@ pub async fn host_monitoring_disk(state: &AgentAppState) -> Result<Value> {
         fs_reason = Some("df binary not found".to_owned());
     }
 
-    let records = state.store.list_account_records()?;
+    let records = state.store.live().list_account_records()?;
     let mount = resolve_home_quota_filesystem(&state.executor, "/home")
         .await
         .ok();

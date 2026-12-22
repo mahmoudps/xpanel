@@ -140,11 +140,12 @@ fn covers(names: &[String], host: &str) -> bool {
     })
 }
 
-/// Leaf certificate facts only; the PEM itself is not returned.
+/// Leaf certificate facts only; the PEM itself is not returned. A private key beside the
+/// certificates (pure-ftpd keeps both in one file) is not read as part of a block.
 fn certificate_facts(pem: &str, hostname: Option<&str>, now_ms: i64) -> Option<Value> {
     let blocks: Vec<String> = pem
         .split_inclusive("-----END CERTIFICATE-----")
-        .filter(|b| b.contains("-----BEGIN CERTIFICATE-----"))
+        .filter_map(|b| b.find("-----BEGIN CERTIFICATE-----").map(|at| &b[at..]))
         .map(|b| b.trim().to_owned())
         .collect();
     let leaf = crate::ssl_store::parse_certificate(blocks.first()?).ok()?;
@@ -188,6 +189,9 @@ fn warnings_for(
         }
         if now_ms < before {
             out.push("not-yet-valid");
+        }
+        if c["subject"] == c["issuer"] {
+            out.push("self-signed");
         }
         if c["coversHostname"] == json!(false) {
             out.push("hostname-not-covered");
@@ -261,62 +265,156 @@ pub fn panel_endpoint(config: Option<&str>, hostname: Option<&str>, now_ms: i64)
     out["certPath"] = json!(cert);
     out["keyPath"] = json!(key);
     out["keyPresent"] = json!(key_present);
-    let pem = match std::fs::symlink_metadata(&cert) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            set(&mut out, "missing", Some("certificate_missing"));
-            out["warnings"] = json!(warnings_for(None, key_present, now_ms));
-            return out;
-        }
-        Ok(m) if !m.file_type().is_file() => {
-            set(&mut out, "unavailable", Some("unreadable"));
-            return out;
-        }
-        Ok(m) if m.len() > MAX_CERTIFICATE_BYTES => {
-            set(&mut out, "unavailable", Some("too_large"));
-            return out;
-        }
-        Ok(_) => std::fs::read_to_string(&cert).ok(),
-        Err(_) => None,
-    };
-    let Some(pem) = pem else {
+    if std::fs::symlink_metadata(&cert).is_ok_and(|m| !m.file_type().is_file()) {
         set(&mut out, "unavailable", Some("unreadable"));
         return out;
-    };
-    if pem.contains("PRIVATE KEY") {
-        set(&mut out, "unavailable", Some("not_pem"));
-        return out;
     }
-    let Some(certificate) = certificate_facts(&pem, hostname, now_ms) else {
-        let reason = if pem.trim_start().starts_with("-----BEGIN CERTIFICATE-----") {
-            "unparsable"
-        } else {
-            "not_pem"
-        };
-        set(&mut out, "unavailable", Some(reason));
-        return out;
-    };
-    out["warnings"] = json!(warnings_for(Some(&certificate), key_present, now_ms));
-    out["certificate"] = certificate;
-    set(&mut out, "observed", None);
+    read_certificate(&mut out, hostname, now_ms);
     out
 }
 
-/// Only the management listeners are read: the mail daemons keep their distribution settings and
-/// the FTP certificate file holds its private key, so they are reported as not rendered.
-pub fn certificates(hostname: Option<&str>) -> Value {
+/// Fills an endpoint from the file its `certPath` names: the certificate, or why there is none.
+fn read_certificate(out: &mut Value, hostname: Option<&str>, now_ms: i64) {
+    let path = out["certPath"].as_str().unwrap_or_default().to_owned();
+    let key_present = out["keyPresent"].as_bool();
+    let read = match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(("missing", "certificate_missing"))
+        }
+        Ok(m) if m.is_file() && m.len() > MAX_CERTIFICATE_BYTES => {
+            Err(("unavailable", "too_large"))
+        }
+        Ok(m) if m.is_file() => {
+            std::fs::read_to_string(&path).map_err(|_| ("unavailable", "unreadable"))
+        }
+        _ => Err(("unavailable", "unreadable")),
+    }
+    .and_then(|pem| {
+        if !pem.contains("-----BEGIN CERTIFICATE-----") {
+            return Err(("unavailable", "not_pem"));
+        }
+        certificate_facts(&pem, hostname, now_ms).ok_or(("unavailable", "unparsable"))
+    });
+    let certificate = read.as_ref().ok();
+    out["warnings"] = json!(warnings_for(certificate, key_present, now_ms));
+    match read {
+        Ok(certificate) => {
+            out["certificate"] = certificate;
+            out["state"] = json!("observed");
+            out["reason"] = Value::Null;
+        }
+        Err((state, reason)) => {
+            out["state"] = json!(state);
+            out["reason"] = json!(reason);
+        }
+    }
+}
+
+/// The panel endpoint as this host serves it now.
+pub fn observed_panel_endpoint(hostname: Option<&str>) -> Value {
+    let config = std::fs::read_to_string(MANAGEMENT_INGRESS_CONF).ok();
+    let now_ms = parse_iso_ms(&now_iso_millis_utc()).unwrap_or_default();
+    panel_endpoint(config.as_deref(), hostname, now_ms)
+}
+
+const POSTCONF: &str = "/usr/sbin/postconf";
+const DOVECONF: &str = "/usr/bin/doveconf";
+
+/// One row for each certificate the mail submission and delivery ports serve: `main.cf` names the
+/// file, and a `master.cf` service may name its own.
+async fn postfix_certificates<R: HostRun>(run: &R) -> Vec<(Vec<u16>, String)> {
+    let main = run
+        .run(argv(&[POSTCONF, "-h", "smtpd_tls_cert_file"]))
+        .await;
+    let main = main.stdout.trim();
+    let services = run.run(argv(&[POSTCONF, "-M"])).await;
+    let mut by_file: Vec<(Vec<u16>, String)> = Vec::new();
+    for service in crate::mail_server::parse_master(&services.stdout).unwrap_or_default() {
+        let port = match service.service.rsplit(':').next().unwrap_or_default() {
+            "smtp" | "25" => 25,
+            "submission" | "587" => 587,
+            "submissions" | "smtps" | "465" => 465,
+            _ => continue,
+        };
+        let file = service
+            .options
+            .get("smtpd_tls_cert_file")
+            .map_or(main, String::as_str);
+        match by_file.iter_mut().find(|(_, f)| f == file) {
+            Some((ports, _)) if ports.contains(&port) => {}
+            Some((ports, _)) => ports.push(port),
+            None => by_file.push((vec![port], file.to_owned())),
+        }
+    }
+    by_file
+}
+
+/// The file Dovecot serves (`ssl_server_cert_file`; `ssl_cert` before 2.4) on the ports of its
+/// protocols.
+async fn dovecot_certificate<R: HostRun>(run: &R) -> Vec<(Vec<u16>, String)> {
+    let protocols = run.run(argv(&[DOVECONF, "-h", "protocols"])).await;
+    let mut ports = Vec::new();
+    for protocol in protocols.stdout.split_whitespace() {
+        match protocol {
+            "imap" => ports.extend([143, 993]),
+            "pop3" => ports.extend([110, 995]),
+            _ => {}
+        }
+    }
+    for setting in ["ssl_server_cert_file", "ssl_cert"] {
+        let out = run.run(argv(&[DOVECONF, "-h", setting])).await;
+        let file = out.stdout.trim().trim_start_matches('<');
+        if out.ok && !file.is_empty() {
+            return vec![(ports, file.to_owned())];
+        }
+    }
+    Vec::new()
+}
+
+/// The certificate every TLS service of this server serves, read from the file its own
+/// configuration names.
+pub async fn certificates<R: HostRun>(
+    run: &R,
+    hostname: Option<&str>,
+    services: &[HostServiceStatus],
+    ftp_file: &str,
+) -> Value {
     let now = now_iso_millis_utc();
     let now_ms = parse_iso_ms(&now).unwrap_or_default();
-    let config = std::fs::read_to_string(MANAGEMENT_INGRESS_CONF).ok();
+    let mut endpoints = vec![observed_panel_endpoint(hostname)];
+    for id in ["postfix", "dovecot", "pure-ftpd"] {
+        if services
+            .iter()
+            .any(|s| s.id == id && s.state == "not-installed")
+        {
+            endpoints.push(endpoint(id, "not-installed", None));
+            continue;
+        }
+        let files = match id {
+            "postfix" => postfix_certificates(run).await,
+            "dovecot" => dovecot_certificate(run).await,
+            _ => vec![(vec![21], ftp_file.to_owned())],
+        };
+        if files.is_empty() {
+            endpoints.push(endpoint(id, "unavailable", Some("config_missing")));
+        }
+        for (ports, file) in files {
+            let mut row = endpoint(id, "unavailable", None);
+            row["ports"] = json!(ports);
+            if file.is_empty() {
+                row["state"] = json!("not-configured");
+            } else {
+                row["certPath"] = json!(file);
+                read_certificate(&mut row, hostname, now_ms);
+            }
+            endpoints.push(row);
+        }
+    }
     json!({
         "kind": "certificates",
         "observedAt": now,
         "hostname": hostname,
-        "endpoints": [
-            panel_endpoint(config.as_deref(), hostname, now_ms),
-            endpoint("postfix", "not-rendered", None),
-            endpoint("dovecot", "not-rendered", None),
-            endpoint("pure-ftpd", "not-rendered", None),
-        ],
+        "endpoints": endpoints,
     })
 }
 
@@ -733,6 +831,86 @@ mod tests {
         );
         assert!(covers(&["*.example.test".into()], "panel.example.test"));
         assert!(!covers(&["*.example.test".into()], "a.b.example.test"));
+    }
+
+    #[tokio::test]
+    async fn mail_and_ftp_rows_read_the_certificate_each_service_names() {
+        let dir = crate::test_dir::TestDir::new("xpanel-served-certificates");
+        let make = |name: &str| {
+            let (key, cert) = (
+                dir.join(format!("{name}.key")),
+                dir.join(format!("{name}.pem")),
+            );
+            let made = std::process::Command::new("openssl")
+                .args(["req", "-x509", "-newkey", "ec", "-pkeyopt"])
+                .args(["ec_paramgen_curve:prime256v1", "-nodes", "-days", "90"])
+                .args(["-subj", &format!("/CN={name}.example.test")])
+                .args([
+                    "-addext",
+                    &format!("subjectAltName=DNS:{name}.example.test"),
+                ])
+                .arg("-keyout")
+                .arg(&key)
+                .arg("-out")
+                .arg(&cert)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            cert.to_str().unwrap().to_owned()
+        };
+        let (mail, ftp) = (make("mail"), make("ftp"));
+        // pure-ftpd's file holds the key first.
+        let key = std::fs::read_to_string(dir.join("ftp.key")).unwrap();
+        let joined = key.clone() + &std::fs::read_to_string(&ftp).unwrap();
+        std::fs::write(&ftp, joined).unwrap();
+        let fake = Fake::default();
+        fake.answer(
+            "/usr/sbin/postconf -h smtpd_tls_cert_file",
+            ok(&format!("{mail}\n")),
+        );
+        fake.answer(
+            "/usr/sbin/postconf -M",
+            ok("smtp inet n - y - - smtpd\n587 inet n - n - - smtpd\n465 inet n - n - - smtpd -o smtpd_tls_cert_file=/nonexistent.pem\n"),
+        );
+        fake.answer("/usr/bin/doveconf -h protocols", ok("imap lmtp\n"));
+        fake.answer("/usr/bin/doveconf -h ssl_cert", ok(&format!("<{mail}\n")));
+        let out = certificates(&fake, Some("mail.example.test"), &[], &ftp).await;
+        let rows = out["endpoints"].as_array().unwrap();
+        let seen: Vec<_> = rows[1..]
+            .iter()
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap(),
+                    r["ports"].clone(),
+                    r["state"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("postfix", json!([25, 587]), "observed"),
+                ("postfix", json!([465]), "missing"),
+                ("dovecot", json!([143, 993]), "observed"),
+                ("pure-ftpd", json!([21]), "observed"),
+            ]
+        );
+        assert_eq!(rows[1]["certificate"]["issuer"], "CN=mail.example.test");
+        assert_eq!(rows[1]["warnings"], json!(["self-signed"]));
+        assert_eq!(
+            rows[4]["warnings"],
+            json!(["self-signed", "hostname-not-covered"])
+        );
+        assert!(!out.to_string().contains("PRIVATE KEY"));
+        let absent = HostServiceStatus {
+            id: "postfix".into(),
+            label: "Postfix".into(),
+            unit: None,
+            state: "not-installed".into(),
+            fpm: None,
+        };
+        let out = certificates(&fake, None, &[absent], &ftp).await;
+        assert_eq!(out["endpoints"][1]["state"], "not-installed");
     }
 
     #[tokio::test]

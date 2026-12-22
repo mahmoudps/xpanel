@@ -57,6 +57,7 @@ export interface DataTableProps<T> {
   readonly scrollRegionLabel?: string
   readonly emptyTitle?: string
   readonly emptyDescription?: string
+  /** The button that makes the first record. Only a list that has one invites the reader to create it. */
   readonly emptyAction?: ReactNode
   readonly className?: string
 }
@@ -461,7 +462,7 @@ export function DataTable<T>({
                   ) : (
                     <EmptyState
                       title={emptyTitle ?? t('states.emptyDefaultTitle')}
-                      description={emptyDescription ?? t('states.emptyDefaultBody')}
+                      description={emptyDescription ?? (emptyAction ? t('states.emptyDefaultBody') : undefined)}
                       action={emptyAction}
                     />
                   )}

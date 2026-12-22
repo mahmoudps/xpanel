@@ -545,6 +545,7 @@ mod tests {
             id: id.into(),
             state,
             reason: String::new(),
+            facts: json!({}),
             evidence: format!("{id} evidence"),
             items: None,
             omitted: None,

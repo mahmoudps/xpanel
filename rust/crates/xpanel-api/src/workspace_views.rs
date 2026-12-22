@@ -50,8 +50,22 @@ pub(crate) fn build_accounts_preflight(
         .unwrap_or_default();
     let plan_id = q.get("planId").map(|s| s.trim()).unwrap_or("");
 
-    let username_taken = !raw_user.is_empty() && store.get_account(&raw_user)?.is_some();
-    let domain_taken = !raw_domain.is_empty() && store.get_domain(&raw_domain)?.is_some();
+    // `store` still holds the accounts in the Trash: their names stay reserved.
+    let user_holder = match raw_user.as_str() {
+        "" => None,
+        name => store.get_account(name)?,
+    };
+    let domain_holder = match raw_domain.as_str() {
+        "" => None,
+        name => match store.get_domain(name)? {
+            Some(domain) => store.get_account_by_id(&domain.account_id)?,
+            None => None,
+        },
+    };
+    let (username_taken, domain_taken) = (user_holder.is_some(), domain_holder.is_some());
+    let trashed = |holder: &Option<xpanel_state::StoredAccount>| {
+        holder.as_ref().is_some_and(|a| a.trash.is_some())
+    };
 
     let (user_status, user_reason) = if raw_user.is_empty() {
         ("empty", Value::Null)
@@ -60,6 +74,11 @@ pub(crate) fn build_accounts_preflight(
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     {
         ("invalid", json!("Username contains unsupported characters"))
+    } else if trashed(&user_holder) {
+        (
+            "taken",
+            json!("An account with this username is in the Trash"),
+        )
     } else if username_taken {
         ("taken", json!("Username already exists"))
     } else {
@@ -70,6 +89,11 @@ pub(crate) fn build_accounts_preflight(
         ("empty", Value::Null)
     } else if !raw_domain.contains('.') {
         ("invalid", json!("Domain name must include a dot"))
+    } else if trashed(&domain_holder) {
+        (
+            "taken",
+            json!("This domain belongs to an account in the Trash"),
+        )
     } else if domain_taken {
         ("taken", json!("Domain already exists"))
     } else {
@@ -111,6 +135,7 @@ pub(crate) fn build_accounts_preflight(
         },
         (Some(_), None) => {
             let owned = store
+                .live()
                 .list_stored_accounts(None)?
                 .iter()
                 .filter(|a| a.owner_id.is_none())
@@ -422,7 +447,7 @@ pub(crate) fn build_mail_routing_domains(store: &StateStore) -> xpanel_core::Res
     let accounts = store.list_stored_accounts(None)?;
     let active: HashMap<&str, &str> = accounts
         .iter()
-        .filter(|a| a.trash.is_none() && a.status != xpanel_core::AccountStatus::Terminating)
+        .filter(|a| a.status != xpanel_core::AccountStatus::Terminating)
         .map(|a| (a.id.as_str(), a.username.as_str()))
         .collect();
     let owners: HashMap<&str, &str> = accounts
@@ -1006,6 +1031,13 @@ pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_c
             if ids.is_empty() {
                 return Err(invalid("select at least one account, or all"));
             }
+            // The page does not list a selected account that is in the Trash; it stays selected
+            // for the day it is restored.
+            for a in accounts.iter().filter(|a| a.trash.is_some()) {
+                if current.selected_account_ids.contains(&a.id) && !ids.contains(&a.id) {
+                    ids.push(a.id.clone());
+                }
+            }
             ids
         }
         Some(_) => {
@@ -1036,7 +1068,7 @@ pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_c
     };
     store.server_settings().save_backup_schedule(&schedule)?;
     Ok(json!({
-        "schedule": backup_schedule_wire(store, &schedule)?,
+        "schedule": backup_schedule_wire(&store.live(), &schedule)?,
         "revision": backups_workspace_revision(&destinations, &schedule),
     }))
 }
@@ -1299,19 +1331,26 @@ fn ip_binding(ip: &ServerIpEntry, interfaces: Option<&[Value]>) -> &'static str 
 pub(crate) fn build_ips_usage(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
     let interfaces = params["interfaces"].as_array().map(Vec::as_slice);
     let ips: Vec<ServerIpEntry> = store.get_ip_pool()?;
-    let accounts = store.list_stored_accounts(None)?;
-    let domains = store.list_domains(None)?;
+    let (trashed, accounts): (Vec<_>, Vec<_>) = store
+        .list_stored_accounts(None)?
+        .into_iter()
+        .partition(|a| a.trash.is_some());
+    let domains = store.live().list_domains(None)?;
     let rows: Vec<Value> = ips
         .into_iter()
         .map(|ip| {
-            let matching_accounts: Vec<Value> = accounts
-                .iter()
-                .filter(|a| a.ipv4 == ip.address || a.ipv6.as_deref() == Some(ip.address.as_str()))
-                .map(|a| json!({ "username": a.username }))
-                .collect();
+            let uses = |a: &&xpanel_state::StoredAccount| {
+                a.ipv4 == ip.address || a.ipv6.as_deref() == Some(ip.address.as_str())
+            };
+            let named = |list: &[xpanel_state::StoredAccount]| -> Vec<Value> {
+                list.iter()
+                    .filter(uses)
+                    .map(|a| json!({ "username": a.username }))
+                    .collect()
+            };
             let matching_domains: Vec<Value> = accounts
                 .iter()
-                .filter(|a| a.ipv4 == ip.address || a.ipv6.as_deref() == Some(ip.address.as_str()))
+                .filter(uses)
                 .flat_map(|a| domains.iter().filter(move |d| d.account_id == a.id))
                 .map(|d| json!({ "name": d.name }))
                 .collect();
@@ -1323,7 +1362,9 @@ pub(crate) fn build_ips_usage(store: &StateStore, params: &Value) -> xpanel_core
                 "isPrimary": ip.is_primary,
                 "reserved": ip.reserved.unwrap_or(false),
                 "binding": ip_binding(&ip, interfaces),
-                "accounts": matching_accounts,
+                "accounts": named(&accounts),
+                // They still hold the address, and get it back when they are restored.
+                "trashedAccounts": named(&trashed),
                 "domains": matching_domains,
             })
         })

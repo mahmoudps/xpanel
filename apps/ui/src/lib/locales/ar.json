@@ -190,7 +190,9 @@
     "previousPage": "الصفحة السابقة",
     "nextPage": "الصفحة التالية",
     "sortBy": "ترتيب حسب {column}",
-    "scrollRegionLabel": "جدول البيانات"
+    "scrollRegionLabel": "جدول البيانات",
+    "page": "صفحة",
+    "ofPages": "من {totalPages}"
   },
   "cron": {
     "fieldCount": "أدخل حقول الجدول الخمسة بالترتيب.",
@@ -679,7 +681,8 @@
       "application_install": "تثبيت تطبيق",
       "application_update": "تحديث تطبيق",
       "application_rollback": "إرجاع تطبيق إلى إصدار سابق",
-      "application_remove": "إزالة تطبيق"
+      "application_remove": "إزالة تطبيق",
+      "account_delete": "الحذف النهائي للحسابات"
     },
     "phase": {
       "waiting": "بانتظار انتهاء النسخ الجاري",
@@ -716,7 +719,9 @@
       "apply": "كتابة ملفات التطبيق",
       "readback": "فحص الملفات المكتوبة",
       "commit": "اعتماد التغيير",
-      "recover": "استعادة الملفات السابقة"
+      "recover": "استعادة الملفات السابقة",
+      "removal": "حذف الملفات",
+      "retire": "إزالة قواعد البيانات ومستخدمي النظام"
     },
     "step": {
       "pending": "لم تبدأ",

@@ -884,7 +884,7 @@ async fn handle_ssh_unban(state: &AgentAppState, body: &Value) -> Result<Value> 
 }
 
 async fn handle_isolation_get(state: &AgentAppState, account: Option<&str>) -> Result<Value> {
-    let records = state.store.list_account_records()?;
+    let records = state.store.live().list_account_records()?;
     let accounts: Vec<Value> = records
         .iter()
         .map(|a| {

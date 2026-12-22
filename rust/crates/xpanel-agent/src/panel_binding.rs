@@ -162,6 +162,16 @@ pub fn account_panel_address() -> Result<Value> {
     Ok(account_address(&saved()?, config.as_deref()))
 }
 
+/// The name administrators open xWHM at: its own host name, else the management certificate's.
+pub fn panel_domain() -> Option<String> {
+    saved().ok()?.hosts.xwhm.or_else(|| {
+        std::fs::read_to_string(PATH_CONFIG)
+            .ok()
+            .as_deref()
+            .and_then(hostname_in)
+    })
+}
+
 fn account_address(access: &AccessFile, config: Option<&str>) -> Value {
     let host = config.and_then(hostname_in).map(|managed| {
         let own = access.hosts.xpanel.clone();

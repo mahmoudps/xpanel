@@ -5,6 +5,7 @@ import type { LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../.
 import { getDefaultHomeRoute } from '../../manifests.ts'
 import type { StatusTone } from '../../../components/StatusBadge.tsx'
 import { translate } from '../../../lib/i18n.tsx'
+import { reasonLabel } from '../../../lib/state-labels.ts'
 import './messages.ts'
 
 export interface WorkspacePageProps {
@@ -177,7 +178,7 @@ export function describeMailxApplication(
       return {
         tone: 'bad',
         title: translate(locale, 'xwhmMail.shared.hostRefusedMailPolicyApply'),
-        description: app.reason ?? undefined,
+        description: reasonLabel(locale, app.reason),
       }
     case 'unknown':
       return {

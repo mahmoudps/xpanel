@@ -215,16 +215,13 @@ pub(crate) fn ensure_idle(store: &StateStore, aid: &str) -> Result<()> {
 }
 
 fn account(store: &StateStore, aid: &str) -> Result<xpanel_state::StoredAccount> {
-    store
-        .get_account_by_id(aid)?
-        .filter(|a| a.trash.is_none())
-        .ok_or_else(|| {
-            refuse(
-                ErrorCode::NotFound,
-                "account not found",
-                Some("account_not_found"),
-            )
-        })
+    store.live().get_account_by_id(aid)?.ok_or_else(|| {
+        refuse(
+            ErrorCode::NotFound,
+            "account not found",
+            Some("account_not_found"),
+        )
+    })
 }
 
 /// `transfers.live.freeze`: the record, the mark without an address (mail waits from now), then

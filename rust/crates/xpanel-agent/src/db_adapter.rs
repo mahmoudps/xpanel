@@ -678,7 +678,7 @@ impl AgentDbPort for SqliteAgentDb {
 
     fn reindex_from_state(&self, snapshot: &StateSnapshot) -> BoxFuture<'_, Result<()>> {
         let db = self.db.clone();
-        let snap = snapshot.clone();
+        let snap = snapshot.clone().live();
         self.run_write(move || {
             let resellers = snap
                 .resellers

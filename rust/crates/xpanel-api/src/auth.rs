@@ -2333,10 +2333,13 @@ async fn handle_auth_logout(state: &AppState, headers: &HeaderMap) -> Result<Res
 }
 
 async fn handle_auth_me(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
+    // Read before anything a page may show, so the live events after it miss no change.
+    let event_seq = state.hub.latest_seq();
     let caller = state
         .authenticate_allow_unverified(headers, &axum::http::Method::GET, "/api/auth/me")
         .await?;
-    let body = caller_to_me_json(state, &caller, headers).await?;
+    let mut body = caller_to_me_json(state, &caller, headers).await?;
+    body["eventSeq"] = json!(event_seq);
     let mut resp = json_response(body);
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
