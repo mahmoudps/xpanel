@@ -108,14 +108,18 @@ export function AddonServicesPage(props: WorkspacePageProps) {
     async (signal) => {
       const [svcRes, cfgRes] = await Promise.all([
         apiGet<AddonServicesView>('/api/server/software/addon-services', { signal }),
-        apiGet<AddonConfigPayload>('/api/server/software/addon-services/config', { signal }).catch(() => null),
+        apiGet<AddonConfigPayload>('/api/server/software/addon-services/config', { signal }).then(
+          value => ({ value, failure: null }),
+          (failure: unknown) => ({ value: null, failure }),
+        ),
       ])
-      return { view: svcRes, configData: cfgRes }
+      return { view: svcRes, configData: cfgRes.value, configFailure: cfgRes.failure }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
   const view = data?.view ?? null
   const configData = data?.configData ?? null
+  const configError = data?.configFailure ? parseApiFailure(data.configFailure, locale) : null
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = async () => {
     setError(null)
@@ -339,6 +343,15 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                   <Card className="lg:col-span-6">
                     <CardHeader title={bi(locale, 'Systemd drop-in configuration', 'إعدادات systemd المخصصة')} />
                     <CardBody className="space-y-4">
+                      {configError && (
+                        <ErrorState
+                          tone="warn"
+                          title={t('states.partialDataTitle')}
+                          message={configError.message}
+                          unknownOutcome={configError.unknownOutcome}
+                          onRetry={() => void load()}
+                        />
+                      )}
                       <LiveFormNotice form={cfgForm} />
                       <Field label={bi(locale, 'Service', 'الخدمة')}>
                         {({ id }) => (

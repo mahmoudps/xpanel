@@ -66,14 +66,16 @@ export function PreferencesPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const { data, loading, error, stale, reload: loadPreferences } = useLiveResource(async (signal) => {
-    const [prefsRes, settingsRes] = await Promise.all([
+    const [prefsRes, settingsRes] = await Promise.allSettled([
       apiGet<MailboxPreferencesView>('/api/webmail/preferences', { signal }),
-      apiGet<MailboxSettingsView>('/api/webmail/mailbox-settings', { signal }).catch(() => null),
+      apiGet<MailboxSettingsView>('/api/webmail/mailbox-settings', { signal }),
     ])
-    return { prefs: prefsRes, settings: settingsRes }
+    if (prefsRes.status === 'rejected') throw prefsRes.reason
+    return { prefs: prefsRes.value, settings: settingsRes }
   })
   const prefsView = data?.prefs ?? null
-  const settingsView = data?.settings ?? null
+  const settingsView = data?.settings.status === 'fulfilled' ? data.settings.value : null
+  const settingsError = data?.settings.status === 'rejected' ? formatApiError(data.settings.reason, locale) : null
   const loadError = error ? formatApiError(error, locale) : null
 
   const [selectedTheme, setSelectedTheme] = useState<ThemeMode>(theme)
@@ -82,7 +84,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
   const savedPrefs = useMemo(() => {
     if (!data) return null
     const prefs = data.prefs.preferences
-    const settings = data.settings?.settings
+    const settings = data.settings.status === 'fulfilled' ? data.settings.value.settings : null
     return {
       density: prefs ? prefs.density : density,
       messagesPerPage: prefs ? prefs.messagesPerPage : (25 as PageSizeOption),
@@ -326,6 +328,16 @@ export function PreferencesPage(props: WorkspacePageProps) {
             </CardBody>
           </Card>
 
+          {settingsError && (
+            <ErrorState
+              tone="warn"
+              title={t('states.partialDataTitle')}
+              message={settingsError.message}
+              unknownOutcome={settingsError.unknownOutcome}
+              hostGated={settingsError.hostGated}
+              onRetry={loadPreferences}
+            />
+          )}
           {settingsView && (
             <Card>
               <CardHeader

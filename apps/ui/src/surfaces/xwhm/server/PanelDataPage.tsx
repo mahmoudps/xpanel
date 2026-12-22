@@ -56,15 +56,21 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [backupsRes, exportRes] = await Promise.all([
+    const [backupsRes, exportRes] = await Promise.allSettled([
       apiGet<PanelBackupsResponse>('/api/server/panel-backups', { signal }),
-      apiGet<ConfigAsCodeExportResponse>('/api/server/config-as-code/export', { signal }).catch(() => null),
+      apiGet<ConfigAsCodeExportResponse>('/api/server/config-as-code/export', { signal }),
     ])
-    return { backupsData: backupsRes, cacExport: exportRes }
+    if (backupsRes.status === 'rejected') throw backupsRes.reason
+    return {
+      backupsData: backupsRes.value,
+      cacExport: exportRes.status === 'fulfilled' ? exportRes.value : null,
+      cacFailure: exportRes.status === 'rejected' ? (exportRes.reason as unknown) : null,
+    }
   })
   const backupsData = data?.backupsData ?? null
   const cacExport = data?.cacExport ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const cacError = data?.cacFailure ? extractErrorInfo(data.cacFailure, locale) : null
 
   const savedBundle = useMemo(
     () => (cacExport ? { bundleJsonText: JSON.stringify(cacExport.files, null, 2), revision: cacExport.revision } : null),
@@ -401,6 +407,15 @@ export default function PanelDataPage(props: WorkspacePageProps) {
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={bundleForm} />
+                    {cacError && (
+                      <ErrorState
+                        tone="warn"
+                        title={t('states.partialDataTitle')}
+                        message={cacError.message}
+                        unknownOutcome={cacError.unknownOutcome}
+                        onRetry={() => void loadAll()}
+                      />
+                    )}
                     <Field label={bi(locale, 'Configuration files map (JSON)', 'خريطة ملفات الإعدادات (JSON)')}>
                       {({ id }) => (
                         <textarea

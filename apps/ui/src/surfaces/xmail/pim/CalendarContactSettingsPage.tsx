@@ -76,25 +76,28 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
 
   const [activeTab, setActiveTab] = useState('calendars')
   const { data, loading, error, stale, reload: loadAll } = useLiveResource(async () => {
-    const [cals, groups, dav] = await Promise.all([
+    const [cals, groups, dav] = await Promise.allSettled([
       fetchCalendarsWorkspace(),
-      fetchContactGroups().catch(() => null),
-      fetchWebmailDavConfig().catch(() => null),
+      fetchContactGroups(),
+      fetchWebmailDavConfig(),
     ])
-    return { calWorkspace: cals, groupsSnapshot: groups, davConfig: dav }
+    if (cals.status === 'rejected') throw cals.reason
+    return { calWorkspace: cals.value, groups, dav }
   })
   const calWorkspace: PimCalendarWorkspace | null = data?.calWorkspace ?? null
-  const groupsSnapshot: PimContactGroupsSnapshot | null = data?.groupsSnapshot ?? null
-  const davConfig: PimDavConfig | null = data?.davConfig ?? null
-  const loadError: { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } | null = !error
-    ? null
-    : error instanceof ApiError
+  const groupsSnapshot: PimContactGroupsSnapshot | null = data?.groups.status === 'fulfilled' ? data.groups.value : null
+  const davConfig: PimDavConfig | null = data?.dav.status === 'fulfilled' ? data.dav.value : null
+  const describeFailure = (err: unknown): { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } =>
+    err instanceof ApiError
       ? {
-          message: error.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : error.message,
-          unknownOutcome: error.unknownOutcome,
-          hostGated: error.hostGated,
+          message: err.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : err.message,
+          unknownOutcome: err.unknownOutcome,
+          hostGated: err.hostGated,
         }
       : { message: t('states.errorDefaultBody'), unknownOutcome: false, hostGated: false }
+  const loadError = error ? describeFailure(error) : null
+  const groupsError = data?.groups.status === 'rejected' ? describeFailure(data.groups.reason) : null
+  const davError = data?.dav.status === 'rejected' ? describeFailure(data.dav.reason) : null
 
   // Create / Edit Calendar Drawer
   const [calDrawerOpen, setCalDrawerOpen] = useState(false)
@@ -487,7 +490,8 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
       : []),
   ], [t, pt, loadAll, groupsSnapshot])
 
-  const capabilityState = loadError ? (loadError.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
+  const readFailure = loadError ?? groupsError ?? davError
+  const capabilityState = readFailure ? (readFailure.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
 
   const davEndpoints = useMemo(() => {
     if (!davConfig) return []
@@ -604,6 +608,16 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                     </CardBody>
                   </Card>
 
+                  {groupsError && (
+                    <ErrorState
+                      tone="warn"
+                      title={t('states.partialDataTitle')}
+                      message={groupsError.message}
+                      unknownOutcome={groupsError.unknownOutcome}
+                      hostGated={groupsError.hostGated}
+                      onRetry={loadAll}
+                    />
+                  )}
                   {groupsSnapshot && (
                     <DataTable
                       rows={groupsSnapshot.groups}
@@ -647,7 +661,14 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                   />
                   <CardBody>
                     {!davConfig ? (
-                      <ErrorState message={t('states.errorDefaultBody')} />
+                      <ErrorState
+                        tone="warn"
+                        title={t('states.partialDataTitle')}
+                        message={davError?.message ?? t('states.errorDefaultBody')}
+                        unknownOutcome={davError?.unknownOutcome}
+                        hostGated={davError?.hostGated}
+                        onRetry={loadAll}
+                      />
                     ) : (
                       <div className="space-y-6">
                         {!davConfig.server && (

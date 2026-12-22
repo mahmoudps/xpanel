@@ -81,17 +81,23 @@ export default function ServerRolePage(props: WorkspacePageProps) {
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(
     async (signal) => {
-      const [profileRes, obsRes] = await Promise.all([
+      const [profileRes, obsRes] = await Promise.allSettled([
         apiGet<RoleProfileResponse>('/api/server/role-profile', { signal }),
-        apiGet<RoleObservationResponse>('/api/server/server-observation/role', { signal }).catch(() => null),
+        apiGet<RoleObservationResponse>('/api/server/server-observation/role', { signal }),
       ])
-      return { roleData: profileRes, obsData: obsRes }
+      if (profileRes.status === 'rejected') throw profileRes.reason
+      return {
+        roleData: profileRes.value,
+        obsData: obsRes.status === 'fulfilled' ? obsRes.value : null,
+        obsFailure: obsRes.status === 'rejected' ? (obsRes.reason as unknown) : null,
+      }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
   const roleData = data?.roleData ?? null
   const obsData = data?.obsData ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const obsError = data?.obsFailure ? extractErrorInfo(data.obsFailure, locale) : null
 
   const savedProfile = useMemo(
     () =>
@@ -471,7 +477,15 @@ export default function ServerRolePage(props: WorkspacePageProps) {
             {
               value: 'services',
               label: bi(locale, 'Observed role services', 'الخدمات المرصودة'),
-              content: (
+              content: obsError ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={obsError.message}
+                  unknownOutcome={obsError.unknownOutcome}
+                  onRetry={() => void loadAll()}
+                />
+              ) : (
                 <DataTable
                   rows={[...(obsData?.services.items ?? [])]}
                   columns={serviceColumns}

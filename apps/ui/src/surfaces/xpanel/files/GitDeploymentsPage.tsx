@@ -28,7 +28,7 @@ import { Select } from '../../../components/Select.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
-import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
+import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -154,7 +154,8 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   const { data, loading, error: rawLoadError, reload: loadGitList } = useLiveResource(async (signal) => {
     const [res, sshRes] = await Promise.all([
       apiGet<AccountGitView>('/api/account/git', { signal }),
-      apiGet<AccountSshView>('/api/account/ssh/keys', { silentAuth: true, signal }).catch(() => null),
+      apiGet<AccountSshView>('/api/account/ssh/keys', { silentAuth: true, signal })
+        .then(view => ({ view, error: null }), (error: unknown) => ({ view: null, error })),
     ])
     const wanted = selectedPathRef.current
     const path = wanted && res.repositories.includes(wanted)
@@ -169,10 +170,14 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
         inspectErrorRef.current = err
       }
     }
-    return { gitView: view, sshView: sshRes }
+    return { gitView: view, sshView: sshRes.view, sshReadError: sshRes.error }
   }, { topics: ['state', 'job'] })
   const gitView = data?.gitView ?? null
   const sshView = data?.sshView ?? null
+  // A plan without SSH access refuses the read (403); any other failure is a failed read.
+  const sshReadProblem = data?.sshReadError && !(data.sshReadError instanceof ApiError && data.sshReadError.status === 403)
+    ? formatApiError(data.sshReadError, locale)
+    : null
   const loadError = useMemo(
     () => (rawLoadError ? formatApiError(rawLoadError, locale) : null),
     [rawLoadError, locale],
@@ -1083,6 +1088,8 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                                 </Button>
                               </div>
                             </>
+                          ) : sshReadProblem ? (
+                            <FilesLoadError error={sshReadProblem} onRetry={loadGitList} />
                           ) : (
                             <p className="text-[13px] text-muted">
                               {bi(locale, 'SSH key management is unavailable on this account plan.', 'إدارة مفاتيح SSH غير متاحة في باقة هذا الحساب.')}

@@ -55,24 +55,26 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   const sectionTitle = tSection(surface, section.id, section.name)
 
   const { data, loading, error, stale, reload: loadDirectory } = useLiveResource(async () => {
-    const [contactsRes, groupsRes] = await Promise.all([
+    const [contactsRes, groups] = await Promise.allSettled([
       fetchContacts(),
-      fetchContactGroups().catch(() => null),
+      fetchContactGroups(),
     ])
-    return { contactsRes, groupsSnapshot: groupsRes }
+    if (contactsRes.status === 'rejected') throw contactsRes.reason
+    return { contactsRes: contactsRes.value, groups }
   })
   const contacts: readonly PimContact[] = data?.contactsRes.contacts ?? []
   const resolvedMailbox = data?.contactsRes.mailbox || null
-  const groupsSnapshot: PimContactGroupsSnapshot | null = data?.groupsSnapshot ?? null
-  const loadError: { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } | null = !error
-    ? null
-    : error instanceof ApiError
+  const groupsSnapshot: PimContactGroupsSnapshot | null = data?.groups.status === 'fulfilled' ? data.groups.value : null
+  const describeFailure = (err: unknown): { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } =>
+    err instanceof ApiError
       ? {
-          message: error.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : error.message,
-          unknownOutcome: error.unknownOutcome,
-          hostGated: error.hostGated,
+          message: err.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : err.message,
+          unknownOutcome: err.unknownOutcome,
+          hostGated: err.hostGated,
         }
       : { message: t('states.errorDefaultBody'), unknownOutcome: false, hostGated: false }
+  const loadError = error ? describeFailure(error) : null
+  const groupsError = data?.groups.status === 'rejected' ? describeFailure(data.groups.reason) : null
 
   const [scopeFilter, setScopeFilter] = useState<string>('__all__')
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -385,7 +387,8 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
   ], [t, pt, loadDirectory, contacts.length, navigate, directoryUnavailable])
 
-  const capabilityState = loadError ? (loadError.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
+  const readFailure = loadError ?? groupsError
+  const capabilityState = readFailure ? (readFailure.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
 
   return (
     <div className="space-y-4">
@@ -416,61 +419,73 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
           />
         </Card>
       ) : (
-        <DataTable
-          rows={filteredContacts}
-          columns={columns}
-          getRowId={row => row.id}
-          getRowLabel={row => row.fullName}
-          selectable
-          bulkActions={bulkActions}
-          searchable
-          searchPlaceholder={pt('contacts.searchPlaceholder')}
-          searchMatcher={(row, q) =>
-            row.fullName.toLowerCase().includes(q)
-            || row.email.toLowerCase().includes(q)
-            || row.phone.toLowerCase().includes(q)
-            || row.organization.toLowerCase().includes(q)
-            || row.title.toLowerCase().includes(q)
-            || row.groups.some(g => g.toLowerCase().includes(q))
-          }
-          toolbarExtra={
-            <div className="flex flex-wrap items-center gap-2 min-w-0 sm:min-w-[200px]">
-              <Select
-                value={scopeFilter}
-                onValueChange={setScopeFilter}
-                ariaLabel={pt('contacts.filterLabel')}
-                options={filterOptions}
-              />
-            </div>
-          }
-          pageSize={25}
-          emptyTitle={pt('contacts.emptyTitle')}
-          emptyDescription={pt('contacts.emptyBody')}
-          emptyAction={
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                leadingIcon={<Users className="size-4" />}
-                onClick={openCreateContact}
-              >
-                {pt('contacts.addContact')}
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                leadingIcon={<Upload className="size-4" />}
-                onClick={() => {
-                  setImportVcardText('')
-                  setImportError(null)
-                  setImportOpen(true)
-                }}
-              >
-                {pt('contacts.importVcard')}
-              </Button>
-            </div>
-          }
-        />
+        <>
+          {groupsError && (
+            <ErrorState
+              tone="warn"
+              title={t('states.partialDataTitle')}
+              message={groupsError.message}
+              unknownOutcome={groupsError.unknownOutcome}
+              hostGated={groupsError.hostGated}
+              onRetry={loadDirectory}
+            />
+          )}
+          <DataTable
+            rows={filteredContacts}
+            columns={columns}
+            getRowId={row => row.id}
+            getRowLabel={row => row.fullName}
+            selectable
+            bulkActions={bulkActions}
+            searchable
+            searchPlaceholder={pt('contacts.searchPlaceholder')}
+            searchMatcher={(row, q) =>
+              row.fullName.toLowerCase().includes(q)
+              || row.email.toLowerCase().includes(q)
+              || row.phone.toLowerCase().includes(q)
+              || row.organization.toLowerCase().includes(q)
+              || row.title.toLowerCase().includes(q)
+              || row.groups.some(g => g.toLowerCase().includes(q))
+            }
+            toolbarExtra={
+              <div className="flex flex-wrap items-center gap-2 min-w-0 sm:min-w-[200px]">
+                <Select
+                  value={scopeFilter}
+                  onValueChange={setScopeFilter}
+                  ariaLabel={pt('contacts.filterLabel')}
+                  options={filterOptions}
+                />
+              </div>
+            }
+            pageSize={25}
+            emptyTitle={pt('contacts.emptyTitle')}
+            emptyDescription={pt('contacts.emptyBody')}
+            emptyAction={
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leadingIcon={<Users className="size-4" />}
+                  onClick={openCreateContact}
+                >
+                  {pt('contacts.addContact')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leadingIcon={<Upload className="size-4" />}
+                  onClick={() => {
+                    setImportVcardText('')
+                    setImportError(null)
+                    setImportOpen(true)
+                  }}
+                >
+                  {pt('contacts.importVcard')}
+                </Button>
+              </div>
+            }
+          />
+        </>
       )}
 
       <ContactShareDialog

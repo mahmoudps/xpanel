@@ -1310,15 +1310,21 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
   const [busy, setBusy] = useState(false)
 
   const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
-    const [rt, edgeRes] = await Promise.all([
+    const [rt, edgeRes] = await Promise.allSettled([
       apiGet<AccountRuntimeView>('/api/account/runtime', { signal }),
-      apiGet<EdgeCacheView>('/api/account/edge-cache', { signal }).catch(() => null),
+      apiGet<EdgeCacheView>('/api/account/edge-cache', { signal }),
     ])
-    return { rt, edgeRes }
+    if (rt.status === 'rejected') throw rt.reason
+    return {
+      rt: rt.value,
+      edgeRes: edgeRes.status === 'fulfilled' ? edgeRes.value : null,
+      edgeFailure: edgeRes.status === 'rejected' ? (edgeRes.reason as unknown) : null,
+    }
   })
   const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
   const runtime = data?.rt ?? null
   const edgeCache = data?.edgeRes ?? null
+  const edgeError = data?.edgeFailure ? formatApiError(data.edgeFailure, t('states.errorDefaultBody')) : null
   const savedMemMb = useMemo(
     () =>
       runtime
@@ -1438,6 +1444,15 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
             })}
           </div>
 
+          {edgeError && (
+            <ErrorState
+              tone="warn"
+              title={t('states.partialDataTitle')}
+              message={edgeError.message}
+              unknownOutcome={edgeError.unknownOutcome}
+              onRetry={load}
+            />
+          )}
           {edgeCache && (
             <Card>
               <CardHeader
@@ -1737,15 +1752,21 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
   const [saving, setSaving] = useState(false)
 
   const { data: loaded, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
-    const [opt, rt] = await Promise.all([
+    const [opt, rt] = await Promise.allSettled([
       apiGet<SwOptimizeView>('/api/account/optimize', { signal }),
-      apiGet<AccountRuntimeView>('/api/account/runtime', { signal }).catch(() => null),
+      apiGet<AccountRuntimeView>('/api/account/runtime', { signal }),
     ])
-    return { opt, rt }
+    if (opt.status === 'rejected') throw opt.reason
+    return {
+      opt: opt.value,
+      rt: rt.status === 'fulfilled' ? rt.value : null,
+      rtFailure: rt.status === 'rejected' ? (rt.reason as unknown) : null,
+    }
   })
   const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
   const data = loaded?.opt ?? null
   const rt = loaded?.rt ?? null
+  const runtimeError = loaded?.rtFailure ? formatApiError(loaded.rtFailure, t('states.errorDefaultBody')) : null
   const compressionAvailable = rt?.host.compression.available ?? false
   const savedCompression = useMemo(
     () =>
@@ -1811,70 +1832,80 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
           <Card>
             <CardHeader title={tr(locale, 'Compression configuration', 'إعدادات الضغط')} />
             <CardBody>
-              <form
-                className="ds-form max-w-lg"
-                onSubmit={async (e: FormEvent) => {
-                  e.preventDefault()
-                  if (!runtimeRev || !compressionAvailable || saving) return
-                  setSaving(true)
-                  try {
-                    const types = compMode === 'types'
-                      ? compTypes.split(/[,\s]+/).map(s => s.trim()).filter(Boolean)
-                      : []
-                    await apiPost('/api/account/runtime', {
-                      op: 'compression.save',
-                      expectedRevision: runtimeRev,
-                      mode: compMode,
-                      types,
-                    })
-                    compressionForm.markSaved()
-                    pushToast({ title: tr(locale, 'Compression policy saved', 'تم حفظ سياسة الضغط'), tone: 'ok' })
-                    await load()
-                  } catch (err) {
-                    pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                  } finally {
-                    setSaving(false)
-                  }
-                }}
-              >
-                <LiveFormNotice form={compressionForm} />
-                <Field label={tr(locale, 'Compression mode', 'وضع الضغط')}>
-                  {({ id }) => (
-                    <Select
-                      id={id}
-                      value={compMode}
-                      onValueChange={(v) => setCompMode(v as typeof compMode)}
-                      options={[
-                        { value: 'default', label: tr(locale, 'Server default', 'افتراضي الخادم') },
-                        { value: 'all', label: tr(locale, 'Compress all eligible content', 'ضغط جميع المحتوى المؤهل') },
-                        { value: 'types', label: tr(locale, 'Specific MIME types', 'أنواع MIME محددة') },
-                        { value: 'disabled', label: tr(locale, 'Disabled', 'معطل') },
-                      ]}
-                    />
-                  )}
-                </Field>
-                {compMode === 'types' && (
-                  <Field label={tr(locale, 'MIME types (comma-separated)', 'أنواع MIME (مفصولة بفاصلة)')}>
+              {runtimeError ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={runtimeError.message}
+                  unknownOutcome={runtimeError.unknownOutcome}
+                  onRetry={load}
+                />
+              ) : (
+                <form
+                  className="ds-form max-w-lg"
+                  onSubmit={async (e: FormEvent) => {
+                    e.preventDefault()
+                    if (!runtimeRev || !compressionAvailable || saving) return
+                    setSaving(true)
+                    try {
+                      const types = compMode === 'types'
+                        ? compTypes.split(/[,\s]+/).map(s => s.trim()).filter(Boolean)
+                        : []
+                      await apiPost('/api/account/runtime', {
+                        op: 'compression.save',
+                        expectedRevision: runtimeRev,
+                        mode: compMode,
+                        types,
+                      })
+                      compressionForm.markSaved()
+                      pushToast({ title: tr(locale, 'Compression policy saved', 'تم حفظ سياسة الضغط'), tone: 'ok' })
+                      await load()
+                    } catch (err) {
+                      pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+                    } finally {
+                      setSaving(false)
+                    }
+                  }}
+                >
+                  <LiveFormNotice form={compressionForm} />
+                  <Field label={tr(locale, 'Compression mode', 'وضع الضغط')}>
                     {({ id }) => (
-                      <Input id={id} value={compTypes} onChange={(e) => setCompTypes(e.target.value)} technicalLtr />
+                      <Select
+                        id={id}
+                        value={compMode}
+                        onValueChange={(v) => setCompMode(v as typeof compMode)}
+                        options={[
+                          { value: 'default', label: tr(locale, 'Server default', 'افتراضي الخادم') },
+                          { value: 'all', label: tr(locale, 'Compress all eligible content', 'ضغط جميع المحتوى المؤهل') },
+                          { value: 'types', label: tr(locale, 'Specific MIME types', 'أنواع MIME محددة') },
+                          { value: 'disabled', label: tr(locale, 'Disabled', 'معطل') },
+                        ]}
+                      />
                     )}
                   </Field>
-                )}
-                {runtimeRev && !compressionAvailable && (
-                  <p role="note" className="text-sm text-muted">
-                    {tr(
-                      locale,
-                      'This server does not apply per-site compression settings yet, so they cannot be saved here.',
-                      'لا يطبّق هذا الخادم إعدادات الضغط لكل موقع بعد، لذا لا يمكن حفظها هنا.',
-                    )}
-                  </p>
-                )}
-                <div>
-                  <Button type="submit" variant="primary" loading={saving} disabled={!runtimeRev || !compressionAvailable}>
-                    {t('common.save')}
-                  </Button>
-                </div>
-              </form>
+                  {compMode === 'types' && (
+                    <Field label={tr(locale, 'MIME types (comma-separated)', 'أنواع MIME (مفصولة بفاصلة)')}>
+                      {({ id }) => (
+                        <Input id={id} value={compTypes} onChange={(e) => setCompTypes(e.target.value)} technicalLtr />
+                      )}
+                    </Field>
+                  )}
+                  {runtimeRev && !compressionAvailable && (
+                    <p role="note" className="text-sm text-muted">
+                      {tr(
+                        locale,
+                        'This server does not apply per-site compression settings yet, so they cannot be saved here.',
+                        'لا يطبّق هذا الخادم إعدادات الضغط لكل موقع بعد، لذا لا يمكن حفظها هنا.',
+                      )}
+                    </p>
+                  )}
+                  <div>
+                    <Button type="submit" variant="primary" loading={saving} disabled={!runtimeRev || !compressionAvailable}>
+                      {t('common.save')}
+                    </Button>
+                  </div>
+                </form>
+              )}
             </CardBody>
           </Card>
         </div>
