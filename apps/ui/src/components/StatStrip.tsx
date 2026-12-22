@@ -43,12 +43,12 @@ export function StatStrip({ items, className = '' }: StatStripProps) {
       <dl data-ds-kpi-strip="true" className={`grid grid-cols-2 gap-4 @max-[44rem]:[&>:last-child:nth-child(odd)]:col-span-2 ${COLUMNS[columnsFor(items.length) - 1]}`}>
         {items.map(item => (
           <div key={item.id} className="ds-card row-span-2 grid min-w-0 grid-rows-subgrid gap-y-1">
-            <dt className="flex min-h-7 flex-wrap content-start items-center gap-2 text-[13px] leading-(--ds-lh-13) font-medium text-text-2">
-              <span>{item.label}</span>
+            <dt className="flex flex-wrap content-start items-center gap-2 text-[13px] leading-(--ds-lh-13) font-medium text-text-2">
+              <span className="flex min-h-7 items-center">{item.label}</span>
               {item.badge && <StatusBadge tone={item.badge.tone} label={item.badge.label} />}
             </dt>
             <dd className="@container min-w-0 space-y-2">
-              <div className="flex min-h-(--ds-lh-20) items-center gap-4 @min-[9rem]:min-h-(--ds-lh-26) @min-[13rem]:min-h-(--ds-lh-32)">
+              <div className="flex min-h-8 items-center gap-4 @min-[9rem]:min-h-(--ds-lh-26) @min-[13rem]:min-h-(--ds-lh-32)">
                 <div className={`${item.sparkline?.length ? 'shrink-0' : 'min-w-0'} text-[20px] leading-(--ds-lh-20) font-bold text-text tabular-nums ${isWords(item.value) ? 'wrap-break-word' : NUMBER_SIZE}`} data-ds-metric="true">
                   {item.value}
                 </div>
