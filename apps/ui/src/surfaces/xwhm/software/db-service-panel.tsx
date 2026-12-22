@@ -1124,7 +1124,7 @@ export function DbServicePanel({
                   <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.redisAuthentication')} />
                   <CardBody className="space-y-4">
                     <div className="flex flex-wrap items-end gap-4">
-                      <Field label={translate(locale, 'xwhmSoftware.common.newPassword')} className="grow basis-60">
+                      <Field label={translate(locale, 'xwhmSoftware.common.newPassword')} className="grow basis-48">
                         {({ id }) => (
                           <Input
                             id={id}
@@ -1181,7 +1181,7 @@ export function DbServicePanel({
               {otherVersions.length > 0 && (
                 <Card>
                   <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion')} />
-                  <CardBody className="flex flex-wrap items-end gap-4">
+                  <CardBody className="flex flex-wrap content-start items-end gap-4">
                     <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.targetVersion')} className="w-48">
                       {({ id }) => (
                         <Select
@@ -1226,7 +1226,7 @@ export function DbServicePanel({
               {engine === 'postgresql' && (
                 <Card>
                   <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.moveDataDirectory')} />
-                  <CardBody className="flex flex-wrap items-end gap-4">
+                  <CardBody className="flex flex-wrap content-start items-end gap-4">
                     <div className="min-w-0 grow basis-60">
                       <FolderPathField
                         label={translate(locale, 'xwhmSoftware.dbServicePanel.newDataDirectoryPath')}

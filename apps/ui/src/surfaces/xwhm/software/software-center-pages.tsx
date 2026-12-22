@@ -1327,7 +1327,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                     </Card>
                     <Card>
                       <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.importSignedCatalogEnvelope')} />
-                      <CardBody className="flex flex-wrap items-center gap-4">
+                      <CardBody className="flex flex-wrap content-start items-center gap-4">
                         {siteView && !siteView.actions.importCatalog && (
                           <p role="note" className="w-full text-sm text-muted">
                             {translate(locale, 'xwhmSoftware.softwareCenter.serverHasNoCatalogTrust')}

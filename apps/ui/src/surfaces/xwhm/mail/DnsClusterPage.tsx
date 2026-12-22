@@ -459,13 +459,14 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
                 )}
               </Field>
               <LiveFormNotice form={settingsForm} />
-              <div className="grid grid-cols-1 md:grid-cols-2 items-end gap-x-4 gap-y-2">
+              <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
                 <Switch
+                  className="max-sm:w-full"
                   checked={enabled}
                   onCheckedChange={setEnabled}
                   label={translate(locale, 'xwhmMail.dnsCluster.enableDnsClusterSynchronization')}
                 />
-                <Field label={translate(locale, 'xwhmMail.dnsCluster.failureThresholdBeforeDisablingMember')}>
+                <Field className="w-full sm:w-72" label={translate(locale, 'xwhmMail.dnsCluster.failureThresholdBeforeDisablingMember')}>
                   {({ id, describedBy, invalid }) => (
                     <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={1000} technicalLtr value={threshold} onChange={e => setThreshold(e.target.value)} />
                   )}

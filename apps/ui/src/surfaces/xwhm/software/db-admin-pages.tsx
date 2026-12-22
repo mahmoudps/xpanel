@@ -1308,14 +1308,16 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                     <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.mariadbTweakSettings')} />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={dbSettingsForm} />
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4">
+                      <div className="flex flex-wrap gap-x-8">
                         <Switch
+                          className="max-sm:w-full"
                           checked={autotuneLimits}
                           onCheckedChange={setAutotuneLimits}
                           disabled={busy || !dbSettings}
                           label={translate(locale, 'xwhmSoftware.dbAdmin.setOpenFilesLimitMax')}
                         />
                         <Switch
+                          className="max-sm:w-full"
                           checked={innodbByRam}
                           onCheckedChange={setInnodbByRam}
                           disabled={busy || !dbSettings}

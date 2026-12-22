@@ -534,13 +534,15 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           ) : (
             <div className="ds-form">
               <LiveFormNotice form={autoSslForm} />
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4">
+              <div className="flex flex-wrap gap-x-8">
                 <Switch
+                  className="max-sm:w-full"
                   checked={autoEnabled}
                   onCheckedChange={setAutoEnabled}
                   label={translate(locale, 'xwhmMail.sslCertificates.enableAutomaticSslIssuanceRenewal')}
                 />
                 <Switch
+                  className="max-sm:w-full"
                   checked={autoReplaceInvalid}
                   onCheckedChange={setAutoReplaceInvalid}
                   label={translate(locale, 'xwhmMail.sslCertificates.replaceExpiringUploadedCertificates')}

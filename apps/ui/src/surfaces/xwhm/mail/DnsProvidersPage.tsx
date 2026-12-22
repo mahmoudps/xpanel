@@ -507,18 +507,20 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         ) : (
           <div className="ds-form">
             <LiveFormNotice form={autoDnsForm} />
-            <div className="grid grid-cols-1 md:grid-cols-3 items-end gap-x-4 gap-y-2">
+            <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
               <Switch
+                className="max-sm:w-full"
                 checked={autoEnabled}
                 onCheckedChange={setAutoEnabled}
                 label={translate(locale, 'xwhmMail.dnsProviders.enableAutomaticDnsRecordPublishing')}
               />
               <Switch
+                className="max-sm:w-full"
                 checked={autoProxied}
                 onCheckedChange={setAutoProxied}
                 label={translate(locale, 'xwhmMail.dnsProviders.proxyNewRecordsThroughCloudflare')}
               />
-              <Field label={translate(locale, 'xwhmMail.dnsProviders.defaultTtl1Automatic60')}>
+              <Field className="w-full sm:w-72" label={translate(locale, 'xwhmMail.dnsProviders.defaultTtl1Automatic60')}>
                 {({ id, describedBy, invalid }) => (
                   <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={86400} technicalLtr value={autoTtl} onChange={e => setAutoTtl(e.target.value)} />
                 )}
