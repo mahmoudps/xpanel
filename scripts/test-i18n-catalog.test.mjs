@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { checkI18nCatalog, extractNamespaceKeyReferences, extractStaticTranslationKeys, findArabicInCode } from './i18n-catalog.mjs'
+import { checkI18nCatalog, extractNamespaceKeyReferences, extractStaticTranslationKeys, findArabicInCode, findLocaleTextBranches } from './i18n-catalog.mjs'
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`
 
@@ -48,6 +48,20 @@ test('finds Arabic in code but not in comments', () => {
   assert.deepEqual(findArabicInCode("// حفظ\nconst label = locale === 'ar' ? 'حفظ' : 'Save'").map(({ text, line }) => [text, line]), [['حفظ', 2]])
 })
 
+test('finds text a ternary picks by the language, but not a language setting', () => {
+  const lines = source => findLocaleTextBranches(source).map(({ line }) => line)
+  assert.deepEqual(lines("const a = 1\nconst label = locale === 'en' ? 'Plugins' : 'Add-ons'"), [2])
+  assert.deepEqual(lines('const label = lang !== "ar" ? `Count ${n}` : `x`'), [1])
+  assert.deepEqual(lines([
+    "const next = locale === 'en' ? 'ar' : 'en'",
+    "const dir = locale === 'ar' ? 'rtl' : 'ltr'",
+    "const tag = locale === 'ar' ? 'ar-u-nu-latn' : 'en-US'",
+    "const title = locale === 'ar' ? item.title.ar : item.title.en",
+    "const label = locale === 'ar' ? t('demoPages.list.title') : t('common.save')",
+    "const query = lang === 'en' || lang === 'ar' ? `?lang=${lang}` : ''",
+  ].join('\n')), [])
+})
+
 test('passes a page that loads its namespace and names only keys that exist', () => {
   withRepo({
     'apps/ui/src/surfaces/demo/ListPage.tsx': "import './messages.ts'\nexport const title = (t) => [t('demoPages.list.title'), t('common.save'), t(`demoPages.tweaks.${'cache'}.label`)]\nconst TWEAKS = { cache: 'demoPages.tweaks.cache' }\n",
@@ -62,7 +76,10 @@ test('fails an inline Arabic pair, outside the allowed endonym', () => {
     'apps/ui/src/surfaces/demo/ListPage.tsx': "export const label = (locale) => (locale === 'ar' ? 'حفظ' : 'Save')\n",
     'apps/ui/src/lib/i18n.tsx': "export const NAME = 'العربية'\nexport async function loadNamespace(namespace: string) {}\n",
   }, (result) => {
-    assert.deepEqual(result.errors, ['apps/ui/src/surfaces/demo/ListPage.tsx:1 holds Arabic text; it belongs in a catalog'])
+    assert.deepEqual(result.errors, [
+      'apps/ui/src/surfaces/demo/ListPage.tsx:1 holds Arabic text; it belongs in a catalog',
+      'apps/ui/src/surfaces/demo/ListPage.tsx:1 picks text by the language; name a catalog key instead',
+    ])
   })
 })
 

@@ -92,6 +92,23 @@ export function findArabicInCode(source) {
   return found
 }
 
+// A ternary on a language code (`locale === 'ar' ? … : …`) whose branch is a string literal. A branch that is a
+// language code, a direction or a language tag picks a setting; any other literal is a text pair. A comparison
+// inside `||` or `&&` tests something else (`lang === 'en' || lang === 'ar'`).
+const LOCALE_BRANCH_RE = /(?<![\w$.?]|[|&]\s*)[\w$.?]+\s*[!=]==?\s*['"](?:ar|en)['"]\s*\?\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*:\s*(['"`])((?:\\.|(?!\3)[^\\])*)\3/g
+const LOCALE_SETTING_RE = /^(?:ar|en|rtl|ltr|[a-z]{2}(?:-[A-Za-z0-9]+)+)$/
+
+/** String literals a ternary on the language picks between, where they are words rather than settings. */
+export function findLocaleTextBranches(source) {
+  const clean = stripComments(source)
+  const found = []
+  for (const match of clean.matchAll(LOCALE_BRANCH_RE)) {
+    if (LOCALE_SETTING_RE.test(match[2]) && LOCALE_SETTING_RE.test(match[4])) continue
+    found.push({ text: match[0], line: clean.slice(0, match.index).split('\n').length })
+  }
+  return found
+}
+
 /** The modules a module imports with a static `import` or `export ... from`, resolved; `import()` is not one. */
 function staticImports(file, source) {
   const out = []
@@ -253,6 +270,9 @@ export function checkI18nCatalog(root = ROOT) {
     const allowed = ARABIC_IN_CODE_ALLOWED[rel] ?? []
     for (const { text, line } of findArabicInCode(source)) {
       if (!allowed.includes(text)) errors.push(`${rel}:${line} holds Arabic text; it belongs in a catalog`)
+    }
+    for (const { line } of findLocaleTextBranches(source)) {
+      errors.push(`${rel}:${line} picks text by the language; name a catalog key instead`)
     }
   }
 
