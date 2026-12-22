@@ -1,4 +1,5 @@
-// Only synthetic inventories and the two expected sync requests are served offline.
+// Only synthetic inventories and the two expected sync requests are served offline. An archive under review then goes
+// through the steps with the sign-in to a cPanel account, one of the other ways in, left empty.
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { headerAlertReplies } from './fixtures/header-alerts.mjs'
@@ -32,7 +33,7 @@ async function checkSelection(browser, language) {
     },
     '/api/auth/ui-preferences': { state: 'default', uiTheme: 'tools-grid', stylesheet: null, revision: 'offline' },
     '/api/jobs': { jobs: [] },
-    '/api/plans': { plans: [] },
+    '/api/plans': { plans: [{ id: 'starter', name: 'Starter' }] },
     '/api/transfers/credentials': { revision: 'offline', credentials: [] },
     '/api/transfers/cpanel-imports/inbox': { folder: '/var/lib/xpanel/server/transfers/inbox', files: [] },
     '/api/transfers/sessions': {
@@ -178,6 +179,25 @@ async function checkSelection(browser, language) {
       { id: imports[0].id, body: { expectedRevision: 'review-0', action: 'sync', reviewedPartial: true } },
       { id: imports[1].id, body: { expectedRevision: 'review-1', action: 'sync' } },
     ])
+
+    imports.unshift({ ...imports[0], id: '00000000-0000-4000-8000-000000000009', filename: 'cpmove-reviewed.tar.gz', origin: 'upload',
+      sourceFetchedAt: null, state: 'review', revision: 'review-9', syncReviewRequired: false, syncError: null })
+    await page.reload()
+    const address = page.getByLabel(ar ? 'عنوان خادم cPanel' : 'cPanel server address')
+    const missing = page.getByText(ar ? 'هذا الحقل مطلوب.' : 'This field is required.', { exact: true })
+    await address.focus()
+    await page.keyboard.press('Tab')
+    await expect(missing).toHaveCount(1)
+    await expect(button(ar ? 'قراءة الحساب' : 'Read account')).toBeDisabled()
+    const next = button(ar ? 'التالي' : 'Next')
+    const step = name => page.getByRole('heading', { name, exact: true })
+    await next.click()
+    await expect(step(ar ? 'المراجعة وتعيين الخطة' : 'Review & map plan')).toBeVisible()
+    await expect(missing).toHaveCount(0)
+    await next.click()
+    await expect(step(ar ? 'تنفيذ الاستيراد' : 'Execute import')).toBeVisible()
+    await expect(page.getByRole('main')).toContainText('cpmove-reviewed.tar.gz')
+    await expect(button(ar ? 'بدء الاستيراد' : 'Start import')).toBeEnabled()
     assert.deepEqual(unexpected, [])
     console.log(`Transfer source selection passed (${language})`)
   } finally {
