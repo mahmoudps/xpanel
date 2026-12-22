@@ -134,6 +134,7 @@ export function RulesTab({ base, view, onChanged }: {
     {
       id: 'threshold',
       header: t('alerting.rules.colThreshold'),
+      className: 'max-sm:col-span-full',
       cell: ({ spec, rule }) => {
         if (!spec.bound) {
           return spec.windowMinutes
@@ -149,7 +150,7 @@ export function RulesTab({ base, view, onChanged }: {
         return (
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-sm text-muted">{direction}</span>
+              <span className="whitespace-nowrap text-sm text-muted">{direction}</span>
               <Input
                 className="w-24"
                 inputMode="decimal"
@@ -159,7 +160,7 @@ export function RulesTab({ base, view, onChanged }: {
                 aria-invalid={error !== null}
                 onChange={e => setThresholds(s => ({ ...s, [spec.id]: e.target.value }))}
               />
-              <span className="text-sm text-muted">{unit}</span>
+              <span className="whitespace-nowrap text-sm text-muted">{unit}</span>
             </div>
             {error ? <span className="text-sm text-bad" role="alert">{error}</span> : null}
           </div>
