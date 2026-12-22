@@ -421,7 +421,6 @@
     "autosslCheckTriggered": "تم تشغيل فحص AutoSSL",
     "autosslFailed": "فشل تشغيل AutoSSL",
     "serviceEndpoint": "نقطة الخدمة",
-    "coveredNames": "الأسماء المشمولة",
     "validUntil": "صالحة حتى",
     "daysDaysRemaining": "{days} يوم متبقٍ",
     "valid": "صالحة",
@@ -440,7 +439,9 @@
     "targetDomain": "النطاق المستهدف",
     "fullchainPemCertificateChain": "سلسلة الشهادة PEM",
     "privateKeyPem": "المفتاح الخاص PEM",
-    "pastePemPrivateKeyPkcs": "ألصق المفتاح الخاص بصيغة PEM (PKCS#8 / RSA)"
+    "pastePemPrivateKeyPkcs": "ألصق المفتاح الخاص بصيغة PEM (PKCS#8 / RSA)",
+    "certificate": "الشهادة",
+    "issuedBy": "أصدرتها"
   },
   "wafVendors": {
     "installedModsecuritySystemPackages": "مثبّتة مع ModSecurity من حزم النظام.",

@@ -44,13 +44,20 @@ interface CertificateEndpoint {
   readonly id: 'panel' | 'postfix' | 'dovecot' | 'pure-ftpd'
   readonly ports: readonly number[]
   readonly configPath: string | null
-  readonly state: 'observed' | 'not-rendered' | 'missing' | 'unavailable'
+  readonly state: 'observed' | 'missing' | 'unavailable' | 'not-configured' | 'not-installed'
   readonly reason: string | null
   readonly certPath: string | null
   readonly keyPath: string | null
   readonly keyPresent: boolean | null
   readonly certificate: ServiceCertificate | null
   readonly warnings: readonly string[]
+}
+
+const SERVICES: Readonly<Record<CertificateEndpoint['id'], string>> = {
+  panel: 'xPanel',
+  postfix: 'Postfix',
+  dovecot: 'Dovecot',
+  'pure-ftpd': 'Pure-FTPd',
 }
 
 interface CertificatesServiceDetail {
@@ -245,9 +252,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
         mobileRole: 'primary',
         cell: (row) => (
           <div className="flex flex-col gap-0.5">
-            <span className="font-mono font-semibold text-text">
-              <Bdi>{row.id}</Bdi>
-            </span>
+            <span className="font-semibold text-text"><Bdi>{SERVICES[row.id]}</Bdi></span>
             {row.ports.length > 0 && (
               <span className="text-[12px] text-muted font-mono tabular-nums">
                 <Bdi>{row.ports.map((p) => `:${p}`).join(', ')}</Bdi>
@@ -258,20 +263,30 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       },
       {
         id: 'names',
-        header: t('xwhmSecurity.serviceCertificates.coveredNames'),
+        header: t('xwhmSecurity.serviceCertificates.certificate'),
         mobileRole: 'secondary',
-        cell: (row) =>
-          row.certificate ? (
-            <span className="font-mono text-[13px] text-text-2">
-              <Bdi>{row.certificate.names.join(', ')}</Bdi>
-            </span>
-          ) : (
-            <span className="text-[13px] text-muted">{reasonLabel(locale, row.reason) ?? '—'}</span>
-          ),
+        cell: (row) => (
+          <div className="flex min-w-0 flex-col gap-1 text-[13px] leading-(--ds-lh-13) wrap-anywhere">
+            {row.certificate ? (
+              <>
+                <span className="font-mono text-text-2">
+                  <Bdi>{row.certificate.names.join(', ') || row.certificate.subject}</Bdi>
+                </span>
+                <span className="text-muted">
+                  {t('xwhmSecurity.serviceCertificates.issuedBy')} <Bdi>{row.certificate.issuer}</Bdi>
+                </span>
+              </>
+            ) : (
+              <span className="text-muted">{reasonLabel(locale, row.reason) ?? '—'}</span>
+            )}
+            {row.certPath && <span className="font-mono text-[12px] leading-(--ds-lh-12) text-muted"><Bdi>{row.certPath}</Bdi></span>}
+          </div>
+        ),
       },
       {
         id: 'expires',
         header: t('xwhmSecurity.serviceCertificates.validUntil'),
+        className: 'sm:min-w-44',
         sortValue: (row) => row.certificate?.daysLeft ?? -999,
         cell: (row) =>
           row.certificate ? (
@@ -292,23 +307,17 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
         header: t('common.status'),
         sortValue: (row) => row.state,
         mobileRole: 'metric',
+        className: 'sm:min-w-60',
         cell: (row) => {
-          const hasWarn = row.warnings.length > 0
-          const tone: StatusTone =
-            row.state === 'observed'
-              ? hasWarn
-                ? 'warn'
-                : 'ok'
-              : row.state === 'not-rendered'
-                ? 'neutral'
-                : 'bad'
-          const label =
-            row.state === 'observed'
-              ? hasWarn
-                ? stateLabel(locale, row.warnings[0]!)
-                : t('xwhmSecurity.serviceCertificates.valid')
-              : stateLabel(locale, row.state)
-          return <StatusBadge tone={tone} label={label} />
+          if (row.state !== 'observed') {
+            return <StatusBadge tone={row.state === 'not-installed' ? 'neutral' : 'bad'} label={stateLabel(locale, row.state)} />
+          }
+          if (row.warnings.length === 0) return <StatusBadge tone="ok" label={t('xwhmSecurity.serviceCertificates.valid')} />
+          return (
+            <div className="flex flex-wrap gap-2">
+              {row.warnings.map(code => <StatusBadge key={code} tone={code === 'expired' ? 'bad' : 'warn'} label={stateLabel(locale, code)} />)}
+            </div>
+          )
         },
       },
     ],
@@ -353,11 +362,11 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
               <DataTable
                 rows={certsDetail.endpoints}
                 columns={columns}
-                getRowId={(row) => row.id}
-                getRowLabel={(row) => row.id}
+                getRowId={(row) => `${row.id} ${row.certPath ?? ''}`}
+                getRowLabel={(row) => SERVICES[row.id]}
                 searchPlaceholder={t('xwhmSecurity.serviceCertificates.searchEndpoints')}
                 searchMatcher={(row, q) =>
-                  row.id.toLowerCase().includes(q) ||
+                  SERVICES[row.id].toLowerCase().includes(q) ||
                   (row.certificate?.names.some((n) => n.toLowerCase().includes(q)) ?? false)
                 }
               />

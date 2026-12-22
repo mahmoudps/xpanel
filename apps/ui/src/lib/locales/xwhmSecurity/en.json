@@ -421,7 +421,6 @@
     "autosslCheckTriggered": "AutoSSL check triggered",
     "autosslFailed": "AutoSSL failed",
     "serviceEndpoint": "Service endpoint",
-    "coveredNames": "Covered names",
     "validUntil": "Valid until",
     "daysDaysRemaining": "{days} days remaining",
     "valid": "Valid",
@@ -440,7 +439,9 @@
     "targetDomain": "Target domain",
     "fullchainPemCertificateChain": "Fullchain PEM (certificate + chain)",
     "privateKeyPem": "Private key PEM",
-    "pastePemPrivateKeyPkcs": "Paste PEM private key (PKCS#8 / RSA)"
+    "pastePemPrivateKeyPkcs": "Paste PEM private key (PKCS#8 / RSA)",
+    "certificate": "Certificate",
+    "issuedBy": "Issued by"
   },
   "wafVendors": {
     "installedModsecuritySystemPackages": "Installed with ModSecurity from the system packages.",

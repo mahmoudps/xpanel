@@ -2098,7 +2098,13 @@ async fn host_services_sub_get_handler(
                 .await
         }
         "certificates" => {
-            crate::service_detail::certificates(settings.as_ref().map(|s| s.hostname.as_str()))
+            crate::service_detail::certificates(
+                run,
+                settings.as_ref().map(|s| s.hostname.as_str()),
+                &read_host_services(run).await.unwrap_or_default(),
+                crate::compiler::pure_ftpd_tls_pem(state.os.family),
+            )
+            .await
         }
         "dns" => {
             let saved = state.store.list_dns_zones(None).ok().map(|zones| {

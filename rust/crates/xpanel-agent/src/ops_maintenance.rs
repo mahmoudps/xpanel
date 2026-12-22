@@ -20,11 +20,7 @@ fn stale() -> XpanelError {
     xpanel_err(ErrorCode::Conflict, "review the operation again")
 }
 
-fn renewal(view: &Value, at: i64) -> Result<Value> {
-    let panel = view["endpoints"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|r| r["id"] == "panel"))
-        .ok_or_else(unavailable)?;
+fn renewal(panel: &Value, at: i64) -> Result<Value> {
     let cert = &panel["certificate"];
     let expires = cert["notAfter"]
         .as_str()
@@ -80,8 +76,8 @@ pub(crate) async fn renew(state: &AgentAppState, expected: Option<&str>) -> Resu
     if !config.accept_acme_terms {
         return Err(unavailable());
     }
-    let view = crate::service_detail::certificates(Some(&config.hostname));
-    let mut plan = renewal(&view, time::OffsetDateTime::now_utc().unix_timestamp())?;
+    let panel = crate::service_detail::observed_panel_endpoint(Some(&config.hostname));
+    let mut plan = renewal(&panel, time::OffsetDateTime::now_utc().unix_timestamp())?;
     plan["revision"] = json!(sha256_hex(
         json!([plan["revision"], config.hostname, config.addresses, access])
             .to_string()
@@ -241,13 +237,13 @@ mod tests {
     };
     #[test]
     fn only_a_due_and_matching_management_pair_is_eligible() {
-        let mut view = json!({"endpoints":[{"id":"panel","keyPresent":true,"ports":[2083,2087,2096],
-            "state":"observed","certificate":{"coversHostname":true,"fingerprint256":"example","notAfter":"2027-01-15T00:00:00.000Z"}}]});
+        let mut panel = json!({"id":"panel","keyPresent":true,"ports":[2083,2087,2096],
+            "state":"observed","certificate":{"coversHostname":true,"fingerprint256":"example","notAfter":"2027-01-15T00:00:00.000Z"}});
         let at = xpanel_state::autossl::parse_iso_ms("2027-01-01T00:00:00.000Z").unwrap() / 1000;
-        assert!(renewal(&view, at).is_ok());
-        assert!(renewal(&view, at - 1).is_err());
-        view["endpoints"][0]["keyPresent"] = json!(false);
-        assert!(renewal(&view, at).is_err());
+        assert!(renewal(&panel, at).is_ok());
+        assert!(renewal(&panel, at - 1).is_err());
+        panel["keyPresent"] = json!(false);
+        assert!(renewal(&panel, at).is_err());
     }
     #[test]
     fn quarantine_is_confined_reversible_and_never_replaces_files() {
