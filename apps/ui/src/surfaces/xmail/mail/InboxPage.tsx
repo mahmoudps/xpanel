@@ -164,8 +164,9 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const [totalMessages, setTotalMessages] = useState<number | null>(null)
   const [hasMore, setHasMore] = useState<boolean>(false)
   const [nextOffset, setNextOffset] = useState<number | null>(null)
-  const [canMove, setCanMove] = useState<boolean>(false)
-  const [canFlag, setCanFlag] = useState<boolean>(false)
+  // Only a folder's list names these: a search opened by a link offers both, and the server decides.
+  const [canMove, setCanMove] = useState<boolean>(true)
+  const [canFlag, setCanFlag] = useState<boolean>(true)
 
   const [listLoading, setListLoading] = useState<boolean>(true)
   const [loadingOlder, setLoadingOlder] = useState<boolean>(false)
