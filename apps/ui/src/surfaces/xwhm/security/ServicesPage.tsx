@@ -173,7 +173,6 @@ export function ServicesPage(props: WorkspacePageProps) {
       }
       await apiPost('/api/server/service-manager/action', {
         action: 'reboot',
-        confirmation: 'REBOOT SERVER',
         expectedRevision: manager.revision,
       })
       pushToast({

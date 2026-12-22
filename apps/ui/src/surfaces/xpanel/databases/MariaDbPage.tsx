@@ -211,7 +211,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     if (!db.trashedAt) return
     setRestoringId(db.id)
     try {
-      await restoreMariaDbDatabase(db.id, db.trashedAt, db.name)
+      await restoreMariaDbDatabase(db.id, db.trashedAt)
       pushToast({ title: td('mariadb.restored', { name: db.name }), tone: 'ok' })
       await loadWorkspace()
     } catch (err) {
@@ -1414,7 +1414,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         destructive
         onConfirm={async () => {
           if (!trashTarget) return
-          await trashMariaDbDatabase(trashTarget.id, trashTarget.trashedAt, trashTarget.name)
+          await trashMariaDbDatabase(trashTarget.id, trashTarget.trashedAt)
           pushToast({ title: td('mariadb.trashed', { name: trashTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}

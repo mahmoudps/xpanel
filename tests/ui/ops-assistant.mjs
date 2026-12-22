@@ -192,10 +192,7 @@ async function openDemo(browser, {
     await main.getByRole('tab', { name: 'History' }).click()
     await expect(main.getByText(/within 120 seconds.*same xWHM session/)).toBeVisible()
     await expect(main.getByRole('link', { name: 'Review in Flood Protection' })).toHaveAttribute('href', floodPath)
-    await main.getByRole('button', { name: 'Acknowledge outcome' }).click()
-    await expect(dialog).toContainText('Acknowledge only after confirmation or expiry.')
-    await page.keyboard.press('Escape')
-    await expect(dialog).toHaveCount(0)
+    await expect(main.getByRole('button', { name: 'Allow another attempt' })).toBeEnabled()
     await expect(main.getByText(/Reverses the change at/)).toBeVisible()
     await expect(main).not.toContainText('example-archives')
   } else if (hermes === 'suggestion') {
@@ -391,7 +388,7 @@ async function checkLayout(page, language, theme) {
       await expect(logReview.locator('bdi[dir="ltr"]').filter({ hasText: /^6$/ })).toBeVisible()
       await expect(main.getByRole('button', { name: language === 'ar' ? 'استعادة السياسة' : 'Restore policy' })).toBeDisabled()
       await expect(main.getByRole('button', { name: language === 'ar' ? 'تراجع' : 'Roll back', exact: true })).toBeDisabled()
-      await expect(main.getByRole('button', { name: language === 'ar' ? 'الإقرار بمراجعة النتيجة' : 'Acknowledge outcome' })).toBeDisabled()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'السماح بمحاولة أخرى' : 'Allow another attempt' })).toBeDisabled()
       await expect(main.getByText('xPanel, xWHM, xMail')).toBeVisible()
     }
     await auditSizes(page, language, theme, index === 1 ? name + ' (expanded)' : name)
@@ -491,11 +488,10 @@ async function reviewAndRun(browser) {
     step = 'prepare a run and leave it without executing it'
     await leave('rebuild-index')
     assert.deepEqual(posts, ['preview'])
-    step = 'reload and reject a saved approval'
+    step = 'reload and reject a saved approval with one click'
     await page.reload()
     await tab('Approvals')
     await button(row('rebuild-index'), 'Reject').click()
-    await confirm('Reject')
     await expect(main.getByText('Request rejected.')).toBeVisible()
     assert.deepEqual(posts, ['preview', 'reject'])
     step = 'run an own request with one confirmation'

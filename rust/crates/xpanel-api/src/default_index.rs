@@ -197,7 +197,7 @@ pub(crate) fn preview(store: &StateStore, params: &Value) -> Result<Value> {
 }
 
 /// `PUT /api/server/default-index/{domain}` saves an order; `POST …/{domain}/reset` returns the
-/// domain to the server default. Both need the domain name typed as `confirmation`.
+/// domain to the server default.
 pub(crate) fn save(store: &StateStore, params: &Value, opts: &MutationOptions) -> Result<Value> {
     let reset = params
         .get("path")
@@ -207,9 +207,9 @@ pub(crate) fn save(store: &StateStore, params: &Value, opts: &MutationOptions) -
     let saved = capture(store, &name)?;
     let body = params.get("body").unwrap_or(&Value::Null);
     let keys: &[&str] = if reset {
-        &["expectedRevision", "confirmation"]
+        &["expectedRevision"]
     } else {
-        &["expectedRevision", "indexFiles", "confirmation"]
+        &["expectedRevision", "indexFiles"]
     };
     let obj = checked(&saved, body, keys)?;
     let files = if reset {
@@ -217,9 +217,6 @@ pub(crate) fn save(store: &StateStore, params: &Value, opts: &MutationOptions) -
     } else {
         Some(parse_list(obj.get("indexFiles"))?)
     };
-    if obj.get("confirmation").and_then(Value::as_str) != Some(name.as_str()) {
-        return Err(invalid("confirmation must match the selected domain name"));
-    }
     store.update_domain(
         &saved.domain.id,
         &DomainPatch {

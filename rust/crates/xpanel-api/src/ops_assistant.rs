@@ -330,7 +330,6 @@ struct Revert {
 #[serde(deny_unknown_fields)]
 struct Acknowledge {
     id: Uuid,
-    confirm: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -752,22 +751,21 @@ pub(crate) async fn command(
             perform(&state, &actor, &mut book, &action, plan, None).await?
         }
         "acknowledge" => {
-            let Acknowledge { id, confirm } = parse(&body)?;
+            let Acknowledge { id } = parse(&body)?;
             let index = book
                 .history
                 .iter()
                 .position(|e| {
-                    e.id == id
-                        && e.action == confirm
-                        && matches!(e.status.as_str(), "unconfirmed" | "running" | "verify")
+                    e.id == id && matches!(e.status.as_str(), "unconfirmed" | "running" | "verify")
                 })
                 .ok_or_else(conflict)?;
             native::acknowledge_traffic(&state, &headers, &meta, &mut book.history, index).await?;
             let event = &mut book.history[index];
+            let action = event.action.clone();
             audit(
                 &state,
                 &actor,
-                &confirm,
+                &action,
                 "acknowledged",
                 id,
                 event.mode,
@@ -775,7 +773,7 @@ pub(crate) async fn command(
             )
             .await?;
             event.status = "acknowledged".into();
-            book.checked.insert(confirm, now());
+            book.checked.insert(action, now());
             book.save(&state).await?;
             json!({"status":"acknowledged"})
         }

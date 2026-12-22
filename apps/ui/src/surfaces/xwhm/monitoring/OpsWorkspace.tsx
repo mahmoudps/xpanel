@@ -39,7 +39,7 @@ function identifier(id: string) {
 }
 
 export function OpsWorkspace({ report, reload, children }: Props) {
-  const { locale } = useI18n()
+  const { locale, t } = useI18n()
   const { text, modules, modes, profiles, profileNotes, triggers, decisions, engines, problems, effect, metrics, statuses, networkChange, firewallStep } = operationLabels(locale)
   const goTo = useNavigate()
   const workspace = useRef<HTMLDivElement>(null)
@@ -453,10 +453,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         return <div className="flex flex-wrap gap-2">
           <Button variant="primary" disabled={!effect(review.action) || inactive({ kind: 'execute', review })}
             onClick={() => setPrompt(executePrompt(review, approve))}>{approve}</Button>
-          <Button disabled={inactive({ kind: 'reject', review })} onClick={() => setPrompt({
-            request: { kind: 'reject', review }, title: reject, target: review.action,
-            description: text('Reject this request without running it?', 'هل تريد رفض هذا الطلب دون تنفيذه؟'),
-          })}>{reject}</Button>
+          <Button disabled={inactive({ kind: 'reject', review })} onClick={() => void submit({ kind: 'reject', review })}>{reject}</Button>
         </div>
       } },
     ]} />
@@ -492,23 +489,14 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       } },
       { id: 'review', header: text('Review', 'المراجعة'), mobileRole: 'actions', cell: entry => {
         if (unresolved(entry)) {
+          // Clearing an unconfirmed outcome runs nothing; the click is kept in the audit log.
           const request: Request = { kind: 'acknowledge', entry }
-          const title = text('Acknowledge outcome', 'الإقرار بمراجعة النتيجة')
           return <div className="space-y-2">
             {networkChange(entry.action) && !report.simulation &&
               <Link to="/whm/security/flood" className="inline-flex min-h-11 items-center font-medium text-accent underline underline-offset-2">
                 {text('Review in Flood Protection', 'المراجعة في صفحة الحماية من الإغراق')}
               </Link>}
-            <Button disabled={inactive(request)} onClick={() => setPrompt({
-              request, title, target: entry.action,
-              description: [
-                text('I checked the outcome externally. Allow another attempt. This does not run the action or mark it successful.',
-                  'تحقّقت من النتيجة خارج المساعد وأسمح بمحاولة أخرى. لا ينفّذ الإقرار الإجراء ولا يسجّل نجاحه.'),
-                networkChange(entry.action) ? text(
-                  'Acknowledge only after confirmation or expiry. Check the current limits in Flood Protection. Acknowledgement does not confirm the change.',
-                  'أقرّ بالمراجعة بعد التأكيد أو انتهاء المهلة فقط. تحقّق من الحدود الحالية في صفحة الحماية من الإغراق. الإقرار لا يؤكّد التغيير.') : '',
-              ].join(' '),
-            })}>{title}</Button>
+            <Button disabled={inactive(request)} onClick={() => void submit(request)}>{t('serverAssistant.allowRetry')}</Button>
           </div>
         }
         const previous = previousPolicy(report, entry)

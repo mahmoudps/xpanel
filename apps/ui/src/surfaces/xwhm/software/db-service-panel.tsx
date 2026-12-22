@@ -754,7 +754,7 @@ export function DbServicePanel({
                 confirmLabel: bi(locale, 'Delete', 'حذف'),
                 onConfirm: () =>
                   runAction(
-                    () => apiPost(`${base}/database-delete`, { names: [row.name], confirmation: row.name }),
+                    () => apiPost(`${base}/database-delete`, { names: [row.name] }),
                     bi(locale, 'Database deleted.', 'تم حذف قاعدة البيانات.'),
                   ),
               })
@@ -1211,7 +1211,7 @@ export function DbServicePanel({
                               `${base}/version`,
                               engine === 'redis'
                                 ? { version: targetVersion }
-                                : { major: Number(targetVersion), confirmation: targetVersion },
+                                : { major: Number(targetVersion) },
                             ),
                           bi(locale, 'Version switch submitted.', 'تم إرسال طلب تبديل الإصدار.'),
                         ),
@@ -1252,7 +1252,7 @@ export function DbServicePanel({
                       confirmLabel: bi(locale, 'Move data directory', 'نقل المجلد'),
                       onConfirm: () =>
                         runAction(
-                          () => apiPost(`${base}/data-directory`, { target: pgDataTarget.trim(), confirmation: pgDataTarget.trim() }),
+                          () => apiPost(`${base}/data-directory`, { target: pgDataTarget.trim() }),
                           bi(locale, 'Data directory move submitted.', 'تم إرسال مهمة نقل مجلد البيانات.'),
                         ),
                     })
@@ -1326,7 +1326,7 @@ export function DbServicePanel({
                       confirmLabel: bi(locale, 'Flush DB', 'مسح القاعدة'),
                       onConfirm: () =>
                         runAction(async () => {
-                          await apiPost(`${base}/flush`, { db: Number(redisDb), confirmation: redisDb })
+                          await apiPost(`${base}/flush`, { db: Number(redisDb) })
                           setRedisKeys([])
                         }, bi(locale, 'Database flushed.', 'تم مسح قاعدة البيانات.')),
                     })
@@ -1347,7 +1347,7 @@ export function DbServicePanel({
                       confirmLabel: bi(locale, 'Flush all', 'مسح الكل'),
                       onConfirm: () =>
                         runAction(async () => {
-                          await apiPost(`${base}/flush`, { db: null, confirmation: 'all' })
+                          await apiPost(`${base}/flush`, { db: null })
                           setRedisKeys([])
                         }, bi(locale, 'All Redis databases flushed.', 'تم مسح جميع قواعد البيانات.')),
                     })

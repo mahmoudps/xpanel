@@ -119,7 +119,6 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
         expectedRevision: view.revision,
         expectedGenerationId: view.generation.id,
         expectedGenerationChecksum: view.generation.checksum,
-        confirmation: 'REPAIR CONFIGURATION',
       })
       pushToast({
         title: pick(locale, 'Configuration file repaired', 'تم إصلاح ملف الإعدادات'),

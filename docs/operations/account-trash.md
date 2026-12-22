@@ -29,9 +29,9 @@ accounts that require full isolation.
 
 Read the current list and numeric revision from GET `/api/accounts` or
 GET `/api/server/account-trash`. POST to `/api/server/account-trash`
-with `action` (`trash` or `restore`), `accountId`, `confirmUsername`
-and `expectedRevision`. Both identity checks and revision checking happen
-under the state writer lease. The API checks account jobs, moves, live
+with `action` (`trash` or `restore`), `accountId` and `expectedRevision`.
+The account check and revision checking happen under the state writer
+lease. The API checks account jobs, moves, live
 transfers and imports before the change. A successful response includes
 `reconcile: applied`. Audit entries record the state transition. Always
 verify service effects separately. Avoid concurrent transfer or restore work.

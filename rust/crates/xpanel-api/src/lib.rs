@@ -6811,11 +6811,10 @@ fn dispatch_store_mutate(
                 ));
             }
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            let name = req_str_param(body, "confirmUsername", "confirmUsername is required")?;
             let restore = op == "accounts.restore";
             let account = cpanel_imports::with_idle_account(store, aid, || {
                 live_transfer::ensure_idle(store, aid)?;
-                store.set_account_trash(aid, name, restore, &opts)
+                store.set_account_trash(aid, restore, &opts)
             })?;
             Ok(
                 json!({ "account": {"id": account.id, "status": account.status}, "trashed": !restore, "revision": opts.expected_revision }),
@@ -8075,12 +8074,6 @@ fn dispatch_store_mutate(
             let db = store
                 .get_database(id)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "database not found"))?;
-            if body.get("confirmation").and_then(Value::as_str) != Some(db.name.as_str()) {
-                return Err(XpanelError::new(
-                    ErrorCode::Validation,
-                    "this request does not name the database it changes",
-                ));
-            }
             if let Some(expected) = body.get("expectedTrashedAt")
                 && expected.as_str() != db.trashed_at.as_deref()
             {
@@ -8432,12 +8425,6 @@ fn dispatch_store_mutate(
                 .ok_or_else(|| {
                     XpanelError::new(ErrorCode::NotFound, "PostgreSQL database not found")
                 })?;
-            if body.get("confirmation").and_then(Value::as_str) != Some(db.name.as_str()) {
-                return Err(XpanelError::new(
-                    ErrorCode::Validation,
-                    "this request does not name the database it changes",
-                ));
-            }
             if let Some(expected) = body.get("expectedTrashedAt")
                 && expected.as_str() != db.trashed_at.as_deref()
             {

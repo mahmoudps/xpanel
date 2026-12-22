@@ -357,10 +357,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     if (!team || !deletingMember) return
     await apiDelete<TeamViewResponse>(
       `/api/account/team/${encodeURIComponent(deletingMember.id)}`,
-      {
-        expectedRevision: team.revision,
-        confirmUsername: deletingMember.username,
-      },
+      { expectedRevision: team.revision },
     )
     await loadTeam()
     pushToast({

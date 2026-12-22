@@ -5185,8 +5185,6 @@ struct ServiceManagerActionBody {
     unit: Option<String>,
     action: String,
     #[serde(default)]
-    confirmation: Option<String>,
-    #[serde(default)]
     expected_revision: Option<String>,
 }
 
@@ -5212,7 +5210,6 @@ async fn service_manager_action_body_handler(
             &caller.actor,
             &parsed.action,
             target_unit.as_deref(),
-            parsed.confirmation.as_deref(),
             &expected_rev,
         )
         .await
@@ -7163,7 +7160,6 @@ struct UpgradeStartBody {
     target_version: String,
     #[serde(default)]
     expected_revision: Option<String>,
-    confirm: String,
 }
 
 async fn upgrade_start_handler(
@@ -7182,7 +7178,6 @@ async fn upgrade_start_handler(
             .start_upgrade(
                 &parsed.target_version,
                 parsed.expected_revision.as_deref(),
-                &parsed.confirm,
                 &caller.actor,
             )
             .await

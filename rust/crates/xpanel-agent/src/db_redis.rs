@@ -475,23 +475,13 @@ pub async fn delete_key(state: &AgentAppState, body: &Value) -> Result<Value> {
     Ok(json!({ "db": o["db"], "key": key, "removed": removed }))
 }
 
-/// `POST services/redis/flush`: one database, or all with the confirmation `all`.
+/// `POST services/redis/flush`: one database, or all when `db` is null.
 pub async fn flush(state: &AgentAppState, body: &Value) -> Result<Value> {
-    let o = exact(body, &["db", "confirmation"])?;
+    let o = exact(body, &["db"])?;
     let db = match &o["db"] {
         Value::Null => None,
         v => Some(database(v)?),
     };
-    if o["confirmation"].as_str() != Some(db.as_deref().unwrap_or("all")) {
-        return Err(xpanel_err_detail(
-            ErrorCode::Validation,
-            "the confirmation does not match",
-            &[
-                ("stateChanged", json!(false)),
-                ("reason", json!("confirmation_required")),
-            ],
-        ));
-    }
     let (mut redis, _) = open(state).await?;
     match &db {
         None => {

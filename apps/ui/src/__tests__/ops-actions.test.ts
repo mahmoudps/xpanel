@@ -189,7 +189,7 @@ describe('Ops Assistant requests', () => {
     expect(payload(ops, request, 100)).toBeNull()
     for (const status of ['running', 'verify', 'unconfirmed']) {
       const blocked = { ...ops, history: [{ ...entry, status }] }
-      expect(payload(blocked, request, 100)).toEqual({ id: entry.id, confirm: action })
+      expect(payload(blocked, request, 100)).toEqual({ id: entry.id })
       expect(payload(blocked, { kind: 'preview', policy }, 100)).toBeNull()
       expect(payload(blocked, { kind: 'execute', review }, 100)).toBeNull()
     }

@@ -268,12 +268,6 @@ async fn group_change(op: HostCall) -> Result<Value> {
         Some("remove") => false,
         _ => return Err(invalid("admin_group_action", "choose add or remove")),
     };
-    if op.body["confirmUsername"] != username {
-        return Err(invalid(
-            "confirmation",
-            "confirmation must match the account username",
-        ));
-    }
     let group = admin_group(&op.state);
     let account = op
         .state

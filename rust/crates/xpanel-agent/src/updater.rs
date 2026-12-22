@@ -195,10 +195,7 @@ async fn scheduled_run(
     let refusal = if busy(st, now).await? {
         msgid("Another job is running on this server.").to_owned()
     } else {
-        let started = st
-            .lifecycle
-            .start_upgrade(version, None, &format!("upgrade {version}"), ACTOR)
-            .await;
+        let started = st.lifecycle.start_upgrade(version, None, ACTOR).await;
         match started {
             Err(e) if e.detail.contains_key("preflight") => e.message,
             // Past the preflight the upgrade job holds the outcome; a later tick reports it.

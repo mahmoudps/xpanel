@@ -1156,7 +1156,8 @@
     },
     "noHistory": "No tasks yet",
     "firstTask": "Start a task to see its replies, evidence and proposed changes here.",
-    "pickRun": "Task history"
+    "pickRun": "Task history",
+    "allowRetry": "Allow another attempt"
   },
   "progress": {
     "label": "Progress",

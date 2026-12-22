@@ -289,7 +289,6 @@ export default function UpgradePage(props: WorkspacePageProps) {
     await apiPost('/api/server/upgrade/start', {
       targetVersion: version,
       expectedRevision: upgradePlan?.revision ?? prefs?.revision ?? '',
-      confirm: `upgrade ${version}`,
     })
     pushToast({
       tone: 'ok',

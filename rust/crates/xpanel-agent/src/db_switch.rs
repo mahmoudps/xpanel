@@ -552,21 +552,10 @@ fn pg_proof(
     })
 }
 
-fn confirmation(o: &serde_json::Map<String, Value>, expected: &str) -> Result<()> {
-    if o["confirmation"] == expected {
-        Ok(())
-    } else {
-        Err(rejected(
-            "the confirmation does not match",
-            "confirmation_required",
-        ))
-    }
-}
-
-/// `POST services/postgresql/version` `{ major, confirmation }`: `pg_upgradecluster` to a newer
+/// `POST services/postgresql/version` `{ major }`: `pg_upgradecluster` to a newer
 /// major after a verified `pg_dumpall`.
 pub async fn postgresql_version(state: &AgentAppState, actor: &str, body: &Value) -> Result<Value> {
-    let o = exact(body, &["major", "confirmation"])?;
+    let o = exact(body, &["major"])?;
     if state.os.family == OsFamily::Rhel {
         // postgresql-setup --upgrade renames the data directory only partway through, so a fixed
         // plan cannot tell whether a failed upgrade needs the old directory put back.
@@ -590,7 +579,6 @@ pub async fn postgresql_version(state: &AgentAppState, actor: &str, body: &Value
                 "postgresql_version_not_offered",
             )
         })?;
-    confirmation(o, &major.to_string())?;
     let c = running_cluster(state).await?;
     let old = c.major;
     let size = size_kb(state, &c.data).await?;
@@ -814,7 +802,7 @@ fn point(rhel: bool, major: u32, data: &str, prefix: &str) -> Vec<JobStep> {
     ]
 }
 
-/// `POST services/postgresql/data-directory` `{ target, confirmation }`: the cluster stops, its
+/// `POST services/postgresql/data-directory` `{ target }`: the cluster stops, its
 /// directory is copied and compared file by file, and it starts from the copy. The original
 /// stays until an operator removes it.
 pub async fn postgresql_data_directory(
@@ -822,7 +810,7 @@ pub async fn postgresql_data_directory(
     actor: &str,
     body: &Value,
 ) -> Result<Value> {
-    let o = exact(body, &["target", "confirmation"])?;
+    let o = exact(body, &["target"])?;
     let c = running_cluster(state).await?;
     let data = c.data.clone();
     let target = o["target"]
@@ -840,7 +828,6 @@ pub async fn postgresql_data_directory(
             )
         })?
         .to_owned();
-    confirmation(o, &target)?;
     if std::fs::symlink_metadata(&target).is_ok() {
         return Err(precondition(
             "the target already exists",

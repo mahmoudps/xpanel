@@ -2240,7 +2240,7 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
     };
     let change = |account: &xpanel_state::StoredAccount, action: &str| {
         json!({
-            "action":action,"accountId":account.id,"confirmUsername":account.username,
+            "action":action,"accountId":account.id,
             "expectedRevision":store.authority().unwrap().revision
         })
     };
@@ -2290,11 +2290,12 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    let mut wrong = first.clone();
-    wrong["confirmUsername"] = json!("bob");
-    assert_ne!(
-        call(Method::POST, PATH, Some(wrong)).await.0,
-        StatusCode::OK
+    // The account id names the account: a typed username is no longer part of the request.
+    let mut echoed = first.clone();
+    echoed["confirmUsername"] = json!(alice.username);
+    assert_eq!(
+        call(Method::POST, PATH, Some(echoed)).await.0,
+        StatusCode::BAD_REQUEST
     );
     let (st, moved) = call(Method::POST, PATH, Some(first.clone())).await;
     assert_eq!(st, StatusCode::OK, "{moved}");
@@ -2346,11 +2347,7 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
     );
     for (method, path, body) in [
         (Method::POST, "/api/accounts/alice/unsuspend", json!({})),
-        (
-            Method::DELETE,
-            "/api/accounts/alice",
-            json!({"confirmUsername":"alice"}),
-        ),
+        (Method::DELETE, "/api/accounts/alice", json!({})),
         (
             Method::PATCH,
             "/api/accounts/alice",
@@ -5622,19 +5619,9 @@ async fn user_database_create_and_list_users_roundtrip() {
         "stale privileges are refused"
     );
 
-    let (bad_trash, _) = post(
-        format!("/api/databases/{db_id}/trash"),
-        json!({ "confirmation": "wrong", "expectedTrashedAt": null }),
-    )
-    .await;
-    assert_eq!(
-        bad_trash,
-        StatusCode::BAD_REQUEST,
-        "trash needs the typed name"
-    );
     let (tr_st, tr_body) = post(
         format!("/api/databases/{db_id}/trash"),
-        json!({ "confirmation": "alice_e2eaudit", "expectedTrashedAt": null }),
+        json!({ "expectedTrashedAt": null }),
     )
     .await;
     assert_eq!(tr_st, StatusCode::OK, "trash db: {tr_body}");
@@ -5654,7 +5641,7 @@ async fn user_database_create_and_list_users_roundtrip() {
     );
     let (rs_st, rs_body) = post(
         format!("/api/databases/{db_id}/restore"),
-        json!({ "confirmation": "alice_e2eaudit", "expectedTrashedAt": trashed_at }),
+        json!({ "expectedTrashedAt": trashed_at }),
     )
     .await;
     assert_eq!(rs_st, StatusCode::OK, "restore db: {rs_body}");
@@ -5853,7 +5840,7 @@ async fn reseller_account_delete_invokes_host_cleanup_with_control_plane_authori
         "/api/accounts/rdelacct",
         &rb_cookie,
         Some(&rb_csrf),
-        Some(json!({ "confirmUsername": "rdelacct" })),
+        None,
     )
     .await;
     assert_eq!(del_st, StatusCode::OK, "delete rdelacct: {del_body}");
@@ -5893,7 +5880,7 @@ async fn reseller_account_delete_invokes_host_cleanup_with_control_plane_authori
         "/api/accounts/rdelerr",
         &rb_cookie,
         Some(&rb_csrf),
-        Some(json!({ "confirmUsername": "rdelerr" })),
+        None,
     )
     .await;
     assert_eq!(
@@ -7133,7 +7120,7 @@ async fn account_termination_reports_a_failed_host_cleanup() {
         "/api/accounts/alice",
         &cookie,
         Some(&csrf),
-        Some(json!({ "confirmUsername": "alice" })),
+        None,
     )
     .await;
     assert!(
@@ -7334,44 +7321,22 @@ async fn postgresql_roles_and_databases_store_verifiers_and_reach_the_host() {
     .await;
     assert_eq!(st, StatusCode::CREATED, "{db}");
     let did = db["database"]["id"].as_str().unwrap().to_owned();
-    let (st, _) = call(
-        Method::DELETE,
-        format!("{base}/users/{uid}"),
-        Some(json!({ "confirmation": "alice_pg" })),
-    )
-    .await;
+    let (st, _) = call(Method::DELETE, format!("{base}/users/{uid}"), None).await;
     assert_eq!(
         st,
         StatusCode::CONFLICT,
         "a role that owns a database stays"
     );
-    let (st, _) = call(
-        Method::DELETE,
-        format!("{base}/databases/{did}"),
-        Some(json!({ "confirmation": "wrong" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "delete needs the typed name");
     let (st, tr) = call(
         Method::POST,
         format!("{base}/databases/{did}/trash"),
-        Some(json!({ "confirmation": "alice_pgdb", "expectedTrashedAt": null })),
+        Some(json!({ "expectedTrashedAt": null })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{tr}");
-    let (st, _) = call(
-        Method::DELETE,
-        format!("{base}/databases/{did}"),
-        Some(json!({ "confirmation": "alice_pgdb" })),
-    )
-    .await;
+    let (st, _) = call(Method::DELETE, format!("{base}/databases/{did}"), None).await;
     assert_eq!(st, StatusCode::OK);
-    let (st, _) = call(
-        Method::DELETE,
-        format!("{base}/users/{uid}"),
-        Some(json!({ "confirmation": "alice_pg" })),
-    )
-    .await;
+    let (st, _) = call(Method::DELETE, format!("{base}/users/{uid}"), None).await;
     assert_eq!(st, StatusCode::OK);
     let log = std::fs::read_to_string(fix._sandbox.root.join("agent-drops.log")).unwrap();
     assert!(
@@ -12151,7 +12116,7 @@ async fn server_tools_change_the_host_for_root_only_and_are_audited() {
         (
             Method::POST,
             "/api/server/sec/admin-group",
-            json!({ "username": "alice", "action": "add", "confirmUsername": "alice" }),
+            json!({ "username": "alice", "action": "add" }),
             "POST /host/security-tools/admin-group ",
         ),
         (
@@ -12207,7 +12172,7 @@ async fn what_makes_or_acts_as_root_needs_a_person_under_every_path() {
     .await;
     assert_eq!(st, StatusCode::CREATED, "{made}");
     let token = made["secret"].as_str().unwrap();
-    let group = json!({ "username": "alice", "action": "add", "confirmUsername": "alice" });
+    let group = json!({ "username": "alice", "action": "add" });
     let paths = [
         ("/api/server/sec/admin-group", StatusCode::FORBIDDEN),
         (
@@ -15801,11 +15766,13 @@ async fn bulk_termination_runs_each_account_through_its_own_checks() {
     }
     let alice = test_store(&fix).get_account("alice").unwrap().unwrap().id;
     let bob = test_store(&fix).get_account("bob").unwrap().unwrap().id;
+    // No account has this id: its refusal changes nothing and the run goes on.
+    let missing = "00000000-0000-4000-8000-000000000000";
     let body = json!({ "accounts": [
-        { "id": created[0], "confirmUsername": "bulkc" },
-        { "id": bob, "confirmUsername": "not-bob" },
-        { "id": alice, "confirmUsername": "alice" },
-        { "id": created[1], "confirmUsername": "bulkd" },
+        { "id": created[0] },
+        { "id": missing },
+        { "id": alice },
+        { "id": created[1] },
     ] });
 
     let (ra_cookie, ra_csrf) = whm_login(&router, "resellera").await;
@@ -15844,7 +15811,7 @@ async fn bulk_termination_runs_each_account_through_its_own_checks() {
         &format!("/api/accounts/{}", created[1]),
         &cookie,
         Some(&csrf),
-        Some(json!({ "confirmUsername": "bulkd" })),
+        None,
     )
     .await;
     assert!(st.is_client_error() || st.is_server_error(), "{st} {res}");
@@ -15886,9 +15853,7 @@ async fn bulk_termination_runs_each_account_through_its_own_checks() {
     assert!(!log.contains("/host/accounts/bulkd/"), "{log}");
 
     let too_many: Vec<Value> = (0..26)
-        .map(
-            |i| json!({ "id": format!("00000000-0000-4000-8000-{i:012}"), "confirmUsername": "x" }),
-        )
+        .map(|i| json!({ "id": format!("00000000-0000-4000-8000-{i:012}") }))
         .collect();
     let (st, _) = authed_request(
         &router,
@@ -16318,7 +16283,6 @@ async fn announcement_email_is_reviewed_then_sent_by_the_host_for_root_only() {
     store
         .set_account_trash(
             &account.id,
-            &account.username,
             false,
             &MutationOptions {
                 expected_revision: Some(store.authority().unwrap().revision),
@@ -20633,29 +20597,24 @@ async fn default_index_order_is_previewed_saved_reset_and_applied_for_root_only(
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
 
-    let save = |rev: Value, confirmation: &str| json!({ "expectedRevision": rev, "indexFiles": "home.html, index.php", "confirmation": confirmation });
-    let (st, res) = req(
-        Method::PUT,
-        page.into(),
-        Some(save(json!("0".repeat(64)), "alice.example.test")),
-    )
-    .await;
+    let save =
+        |rev: Value| json!({ "expectedRevision": rev, "indexFiles": "home.html, index.php" });
+    let (st, res) = req(Method::PUT, page.into(), Some(save(json!("0".repeat(64))))).await;
     assert_eq!(st, StatusCode::CONFLICT, "{res}");
     let (st, res) = req(
         Method::PUT,
         page.into(),
-        Some(save(revision.clone(), "other.example.test")),
+        Some(json!({ "expectedRevision": revision, "indexFiles": "home.html", "confirmation": "alice.example.test" })),
     )
     .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "a typed domain is no longer part of the request: {res}"
+    );
     assert_eq!(state_applies(&fix), 0);
 
-    let (st, saved) = req(
-        Method::PUT,
-        page.into(),
-        Some(save(revision.clone(), "alice.example.test")),
-    )
-    .await;
+    let (st, saved) = req(Method::PUT, page.into(), Some(save(revision.clone()))).await;
     assert_eq!(st, StatusCode::OK, "{saved}");
     assert_eq!(
         saved["configuration"]["indexFiles"],
@@ -20685,14 +20644,14 @@ async fn default_index_order_is_previewed_saved_reset_and_applied_for_root_only(
     let (st, res) = req(
         Method::POST,
         format!("{page}/reset"),
-        Some(json!({ "expectedRevision": revision, "confirmation": "alice.example.test" })),
+        Some(json!({ "expectedRevision": revision })),
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "a stale reset is refused: {res}");
     let (st, reset) = req(
         Method::POST,
         format!("{page}/reset"),
-        Some(json!({ "expectedRevision": saved["configuration"]["revision"], "confirmation": "alice.example.test" })),
+        Some(json!({ "expectedRevision": saved["configuration"]["revision"] })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{reset}");
@@ -21929,7 +21888,7 @@ async fn server_service_and_database_admin_routes_reach_the_agent_for_root_only(
             Method::POST,
             "/api/server/configuration-health/repair",
             Some(
-                json!({ "target": "/etc/nginx/conf.d/x.conf", "expectedGenerationId": "g1", "expectedGenerationChecksum": "c1", "confirmation": "REPAIR CONFIGURATION" }),
+                json!({ "target": "/etc/nginx/conf.d/x.conf", "expectedGenerationId": "g1", "expectedGenerationChecksum": "c1" }),
             ),
             "POST /host/configuration-health/repair HTTP",
             r#""target":"/etc/nginx/conf.d/x.conf""#,
@@ -23716,7 +23675,7 @@ async fn nginx_proxy_cache_changes_many_accounts_with_their_revisions() {
 }
 
 #[tokio::test]
-async fn service_manager_actions_name_the_unit_and_a_reboot_its_confirmation() {
+async fn service_manager_actions_name_the_unit_and_a_reboot_none() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let (router, cookie, csrf) = root_session(&fix).await;
     let post = |body: Value| {
@@ -23736,7 +23695,7 @@ async fn service_manager_actions_name_the_unit_and_a_reboot_its_confirmation() {
     };
     for refused in [
         json!({ "action": "restart", "service": "nginx", "expectedRevision": "r" }),
-        json!({ "action": "reboot", "expectedRevision": "r" }),
+        json!({ "action": "reboot", "confirmation": "REBOOT SERVER", "expectedRevision": "r" }),
         json!({ "action": "restart", "unit": "nginx.service" }),
     ] {
         let (st, res) = post(refused).await;
@@ -23747,14 +23706,14 @@ async fn service_manager_actions_name_the_unit_and_a_reboot_its_confirmation() {
         post(json!({ "action": "restart", "unit": "nginx.service", "expectedRevision": "r" }))
             .await;
     assert_eq!(st, StatusCode::OK, "{res}");
-    let (st, res) = post(
-        json!({ "action": "reboot", "confirmation": "REBOOT SERVER", "expectedRevision": "r" }),
-    )
-    .await;
+    let (st, res) = post(json!({ "action": "reboot", "expectedRevision": "r" })).await;
     assert_eq!(st, StatusCode::OK, "{res}");
     let log = agent_log(&fix);
     assert!(log.contains(r#""unit":"nginx.service""#), "{log}");
-    assert!(log.contains(r#""confirmation":"REBOOT SERVER""#), "{log}");
+    assert!(
+        log.contains(r#"{"action":"reboot","expectedRevision":"r"}"#),
+        "{log}"
+    );
 }
 
 #[tokio::test]
@@ -27805,10 +27764,8 @@ async fn transfer_source_packages_need_a_scoped_root_token_and_sign_their_manife
     let (st, _) = root(
         Method::POST,
         "/api/server/account-trash".into(),
-        Some(
-            json!({"action":"trash", "accountId":account.id, "confirmUsername":account.username,
-            "expectedRevision":store.authority().unwrap().revision}),
-        ),
+        Some(json!({"action":"trash", "accountId":account.id,
+            "expectedRevision":store.authority().unwrap().revision})),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -28646,8 +28603,8 @@ async fn mongodb_access_databases_and_version_switches_reach_the_host_for_root_o
         ),
         (
             "mongodb/database-delete",
-            json!({ "names": ["shop"], "confirmation": "shop" }),
-            r#"POST /host/databases/services/mongodb/database-delete HTTP/1.1 {"confirmation":"shop","names":["shop"]}"#,
+            json!({ "names": ["shop"] }),
+            r#"POST /host/databases/services/mongodb/database-delete HTTP/1.1 {"names":["shop"]}"#,
             json!({ "removed": ["shop"] }),
         ),
         (
@@ -28664,14 +28621,14 @@ async fn mongodb_access_databases_and_version_switches_reach_the_host_for_root_o
         ),
         (
             "postgresql/version",
-            json!({ "major": 17, "confirmation": "17" }),
-            r#"POST /host/databases/services/postgresql/version HTTP/1.1 {"confirmation":"17","major":17}"#,
+            json!({ "major": 17 }),
+            r#"POST /host/databases/services/postgresql/version HTTP/1.1 {"major":17}"#,
             job.clone(),
         ),
         (
             "postgresql/data-directory",
-            json!({ "target": "/srv/postgresql", "confirmation": "/srv/postgresql" }),
-            r#"POST /host/databases/services/postgresql/data-directory HTTP/1.1 {"confirmation":"/srv/postgresql","target":"/srv/postgresql"}"#,
+            json!({ "target": "/srv/postgresql" }),
+            r#"POST /host/databases/services/postgresql/data-directory HTTP/1.1 {"target":"/srv/postgresql"}"#,
             job.clone(),
         ),
     ] {
@@ -33846,7 +33803,7 @@ async fn adaptive_traffic_rechecks_proposals_and_requires_confirmation_in_both_d
             root.post("execute", approval, Status::OK).await["status"],
             "verify"
         );
-        let ack = json!({"id":prepared["preview"],"confirm":"adapt-web"});
+        let ack = json!({"id":prepared["preview"]});
         root.post("acknowledge", ack.clone(), Status::CONFLICT)
             .await;
         let view = root.flood().await;
@@ -33902,18 +33859,15 @@ async fn ops_assistant_conditional_delivery_requires_current_consent_and_verific
         assert_eq!(event["metrics"], json!({"messages":1}));
         root.post("preview", json!({"action":action}), Status::CONFLICT)
             .await;
-        root.post(
-            "acknowledge",
-            json!({"id":event["id"],"confirm":"mail-check"}),
-            Status::CONFLICT,
-        )
-        .await;
+        // The id alone names the outcome; an echoed action is no longer part of the request.
         root.post(
             "acknowledge",
             json!({"id":event["id"],"confirm":action}),
-            Status::OK,
+            Status::BAD_REQUEST,
         )
         .await;
+        root.post("acknowledge", json!({"id":event["id"]}), Status::OK)
+            .await;
         assert_eq!(root.report().await["history"][0]["status"], "acknowledged");
         assert_eq!(
             root.post("cycle", json!({}), Status::OK).await,

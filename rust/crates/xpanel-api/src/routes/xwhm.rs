@@ -2613,7 +2613,7 @@ pub(crate) async fn change_account_trash(
     }
     reject_unknown_keys(
         &parsed,
-        &["action", "accountId", "confirmUsername", "expectedRevision"],
+        &["action", "accountId", "expectedRevision"],
         "account trash",
     )?;
     let op = match parsed.get("action").and_then(Value::as_str) {
@@ -2643,11 +2643,11 @@ pub(crate) async fn change_account_trash(
     }
     let db = state.require_db()?;
     let id = aid.to_owned();
-    let name = parsed
-        .get("confirmUsername")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "confirmUsername is required"))?
-        .to_owned();
+    let name = state
+        .store
+        .get_account_by_id(aid)?
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "account not found"))?
+        .username;
     tokio::task::spawn_blocking(move || {
         use xpanel_db::repos::jobs::{JobStatus, list_jobs};
         for status in [JobStatus::Queued, JobStatus::Running] {
@@ -3101,8 +3101,8 @@ const BULK_REFUSALS: [&str; 9] = [
 ];
 
 /// WHM bulk termination: each account runs the single-account termination in turn, under its own
-/// access check and typed username confirmation. A failure that may have changed state stops the
-/// run; the accounts after it are not attempted.
+/// access check. A failure that may have changed state stops the run; the accounts after it are
+/// not attempted.
 async fn accounts_bulk_terminate(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3113,37 +3113,10 @@ async fn accounts_bulk_terminate(
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let parsed = parse_json_object(&body)?;
     reject_unknown_keys(&parsed, &["accounts"], "bulk account termination")?;
-    let invalid = |m: &str| ApiError::unchanged(ErrorCode::Validation, m.to_owned());
-    let items = parsed
-        .get("accounts")
-        .and_then(Value::as_array)
-        .filter(|a| (1..=ACCOUNT_BULK_LIMIT).contains(&a.len()))
-        .ok_or_else(|| invalid("1..25 accounts are required"))?;
-    let mut targets: Vec<(String, String)> = Vec::with_capacity(items.len());
-    for item in items {
-        let obj = item
-            .as_object()
-            .filter(|o| o.len() == 2)
-            .ok_or_else(|| invalid("each account needs its id and typed username confirmation"))?;
-        let (Some(id), Some(confirm)) = (
-            obj.get("id").and_then(Value::as_str),
-            obj.get("confirmUsername").and_then(Value::as_str),
-        ) else {
-            return Err(invalid(
-                "each account needs its id and typed username confirmation",
-            ));
-        };
-        if !is_canonical_uuid(id) {
-            return Err(invalid("account id must be a lowercase UUID"));
-        }
-        if targets.iter().any(|(t, _)| t == id) {
-            return Err(invalid("each account may be listed once"));
-        }
-        targets.push((id.to_owned(), confirm.to_owned()));
-    }
-    let mut results = Vec::with_capacity(targets.len());
+    let ids = bulk_account_ids(&parsed)?;
+    let mut results = Vec::with_capacity(ids.len());
     let mut stopped = false;
-    for (id, confirm) in targets {
+    for id in ids {
         if stopped {
             results.push(bulk_result(&id, "not-attempted", None));
             continue;
@@ -3152,12 +3125,6 @@ async fn accounts_bulk_terminate(
             let target = state
                 .assert_can_access_account(&caller, &id, "account.delete", false)
                 .await?;
-            if confirm != target.username {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Validation,
-                    "confirmation must match the account username",
-                ));
-            }
             terminate_account(&state, &caller, &target).await
         }
         .await;
@@ -3166,6 +3133,31 @@ async fn accounts_bulk_terminate(
     let mut reply = bulk_reply("terminate", stopped, results);
     translate_texts(&mut reply, &["message"], reader_locale(&headers));
     Ok(json_response(reply))
+}
+
+/// The accounts a bulk request names: 1 to 25 distinct `{ "id": <lowercase UUID> }` objects.
+fn bulk_account_ids(parsed: &serde_json::Map<String, Value>) -> Result<Vec<String>, ApiError> {
+    let invalid = |m: &str| ApiError::unchanged(ErrorCode::Validation, m.to_owned());
+    let items = parsed
+        .get("accounts")
+        .and_then(Value::as_array)
+        .filter(|a| (1..=ACCOUNT_BULK_LIMIT).contains(&a.len()))
+        .ok_or_else(|| invalid("1..25 accounts are required"))?;
+    let mut ids: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let id = item
+            .as_object()
+            .filter(|o| o.len() == 1)
+            .and_then(|o| o.get("id"))
+            .and_then(Value::as_str)
+            .filter(|id| is_canonical_uuid(id))
+            .ok_or_else(|| invalid("each account needs exactly its lowercase UUID id"))?;
+        if ids.iter().any(|t| t == id) {
+            return Err(invalid("each account may be listed once"));
+        }
+        ids.push(id.to_owned());
+    }
+    Ok(ids)
 }
 
 /// One account's bulk result. A refusal changed nothing; anything else may have changed state,
@@ -3301,25 +3293,7 @@ async fn accounts_bulk_action(
         return Err(invalid("operationId must be a lowercase UUID"));
     }
     let (access, op, change) = bulk_change(&action, &parsed)?;
-    let items = parsed
-        .get("accounts")
-        .and_then(Value::as_array)
-        .filter(|a| (1..=ACCOUNT_BULK_LIMIT).contains(&a.len()))
-        .ok_or_else(|| invalid("1..25 accounts are required"))?;
-    let mut ids: Vec<String> = Vec::with_capacity(items.len());
-    for item in items {
-        let id = item
-            .as_object()
-            .filter(|o| o.len() == 1)
-            .and_then(|o| o.get("id"))
-            .and_then(Value::as_str)
-            .filter(|id| is_canonical_uuid(id))
-            .ok_or_else(|| invalid("each account needs exactly its lowercase UUID id"))?;
-        if ids.iter().any(|t| t == id) {
-            return Err(invalid("each account may be listed once"));
-        }
-        ids.push(id.to_owned());
-    }
+    let ids = bulk_account_ids(&parsed)?;
     let mut results = Vec::with_capacity(ids.len());
     let mut stopped = false;
     for id in ids {
@@ -3554,14 +3528,7 @@ async fn accounts_delete(
     let target = state
         .assert_can_access_account(&caller, &account, "account.delete", false)
         .await?;
-    let parsed = parse_json_object(&body)?;
-    reject_unknown_keys(&parsed, &["confirmUsername"], "account termination")?;
-    if parsed.get("confirmUsername").and_then(Value::as_str) != Some(target.username.as_str()) {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "confirmation must match the account username",
-        ));
-    }
+    reject_unknown_keys(&parse_json_object(&body)?, &[], "account termination")?;
     Ok(json_response(
         terminate_account(&state, &caller, &target).await?,
     ))
@@ -3591,7 +3558,7 @@ pub(crate) async fn terminate_account(
         .store_mutate(
             caller,
             "accounts.delete",
-            json!({ "caller": caller, "accountId": target.id, "confirmUsername": target.username }),
+            json!({ "caller": caller, "accountId": target.id }),
         )
         .await?;
     if let Err(mut err) = state
@@ -12429,7 +12396,7 @@ async fn server_host_tools_get(
 /// The host tools this route reaches. Every other path of the host has its own route, with its
 /// own checks and audit record.
 fn assert_host_tool(rest: &str) -> Result<(), ApiError> {
-    const TOOLS: [&str; 21] = [
+    const TOOLS: [&str; 22] = [
         "daemon-profile",
         "daemons",
         "ddns",
@@ -13917,19 +13884,19 @@ async fn server_service_manager_action(
         "server.services.manage",
     )
     .await?;
-    // A unit action names the unit; a reboot carries its typed confirmation instead.
+    // A unit action names the unit; a reboot names none.
     let parsed = parse_json_object(&body)?;
     let mut keys: Vec<&str> = parsed.keys().map(String::as_str).collect();
     keys.sort_unstable();
     let shape_ok = match parsed.get("action").and_then(Value::as_str) {
-        Some("reboot") => keys == ["action", "confirmation", "expectedRevision"],
+        Some("reboot") => keys == ["action", "expectedRevision"],
         Some(_) => keys == ["action", "expectedRevision", "unit"],
         None => false,
     };
     if !shape_ok {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
-            "a service action takes action, unit and expectedRevision; a reboot takes action, confirmation and expectedRevision",
+            "a service action takes action, unit and expectedRevision; a reboot takes action and expectedRevision",
         ));
     }
     let res = state

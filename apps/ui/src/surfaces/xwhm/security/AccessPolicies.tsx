@@ -145,7 +145,7 @@ export function AdminGroup() {
         destructive
         onConfirm={async () => {
           if (!pending) return
-          await apiPost(GROUP, { ...pending, confirmUsername: pending.username })
+          await apiPost(GROUP, pending)
           setPicked('')
           pushToast({ tone: 'ok', title: bi(locale, 'The administrator group changed', 'تغيّرت مجموعة المديرين'), description: pending.username })
           await reload()

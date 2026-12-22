@@ -81,7 +81,6 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
         '/api/server/databases/upgrade/apply',
         {
           expectedRevision: data.revision,
-          acknowledgedWarnings: ['service-restart', 'no-downgrade'],
         },
       )
       setJobReceipt(res.job)

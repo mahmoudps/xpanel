@@ -372,7 +372,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const handleRestoreFromTrash = async (account: RetainedAccount, revision: number) => {
     setRestoringId(account.id)
     try {
-      await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action: 'restore', expectedRevision: revision })
+      await apiPost(trashPath, { accountId: account.id, action: 'restore', expectedRevision: revision })
       pushToast({ title: bi(locale, 'Account restored', 'استُعيد الحساب'), description: account.username, tone: 'ok' })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -931,7 +931,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           if (!change) return
           const { account, revision } = change
           try {
-            await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action: 'trash', expectedRevision: revision })
+            await apiPost(trashPath, { accountId: account.id, action: 'trash', expectedRevision: revision })
             pushToast({ title: bi(locale, 'Account moved to trash', 'نُقل الحساب إلى السلة'), description: account.username, tone: 'ok' })
           } finally {
             await Promise.all([load(), trash.reload()])
@@ -949,7 +949,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         confirmLabel={bi(locale, 'Terminate', 'إنهاء الحساب')}
         onConfirm={async () => {
           if (!terminateTarget) return
-          await apiDelete(`/api/accounts/${terminateTarget.id}`, { confirmUsername: terminateTarget.username })
+          await apiDelete(`/api/accounts/${terminateTarget.id}`)
           pushToast({
             title: bi(locale, 'Account terminated', 'تم إنهاء الحساب'),
             description: terminateTarget.username,

@@ -304,7 +304,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     if (!db.trashedAt) return
     setRestoringId(db.id)
     try {
-      await restorePostgresDatabase(db.id, db.trashedAt, db.name)
+      await restorePostgresDatabase(db.id, db.trashedAt)
       pushToast({ title: td('pg.restored', { name: db.name }), tone: 'ok' })
       await loadWorkspace()
     } catch (err) {
@@ -880,7 +880,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         destructive
         onConfirm={async () => {
           if (!trashTarget) return
-          await trashPostgresDatabase(trashTarget.id, trashTarget.trashedAt, trashTarget.name)
+          await trashPostgresDatabase(trashTarget.id, trashTarget.trashedAt)
           pushToast({ title: td('pg.trashed', { name: trashTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
@@ -897,7 +897,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         destructive
         onConfirm={async () => {
           if (!purgeTarget) return
-          await purgePostgresDatabase(purgeTarget.id, purgeTarget.name)
+          await purgePostgresDatabase(purgeTarget.id)
           pushToast({ title: td('pg.purged', { name: purgeTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
@@ -914,7 +914,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         destructive
         onConfirm={async () => {
           if (!deleteRoleTarget) return
-          await deletePostgresUser(deleteRoleTarget.id, deleteRoleTarget.name)
+          await deletePostgresUser(deleteRoleTarget.id)
           pushToast({ title: td('pg.roleDeleted', { name: deleteRoleTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}

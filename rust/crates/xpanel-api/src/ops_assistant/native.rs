@@ -219,8 +219,7 @@ fn restore_missing(view: &Value) -> Result<Review, ApiError> {
         "/api/server/configuration-health/repair",
         json!({
         "target":target["token"], "expectedReason":"missing", "expectedGenerationId":count(&generation["id"])?,
-            "expectedGenerationChecksum":generation["checksum"], "expectedRevision":view["revision"],
-            "confirmation":"REPAIR CONFIGURATION"
+            "expectedGenerationChecksum":generation["checksum"], "expectedRevision":view["revision"]
         }),
         json!({"files":1}),
         target,

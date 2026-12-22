@@ -81,7 +81,7 @@ stale. These clauses have unit tests; none has passed on a host yet, so slice re
 | `backup-config` | `VALIDATION` (no contents) | `VALIDATION` | a schedule with no selected account and without system files is refused (backup-workspace.ts); found by run `q0143a` |
 | `change-hostname` | `INVALID_HOSTNAME` | `VALIDATION` | already held: `validateServerHostname` in server-operations.ts |
 | `create-account` | `DMARC_REQUIRES_SPF_DKIM` | `VALIDATION` | `spf`, `dkim`, `dmarc` options; the new zone omits SPF or DMARC when off. DKIM stays with the email-auth batch |
-| `db-engine-upgrade` | `WARNINGS_NOT_ACKNOWLEDGED` | `PRECONDITION_FAILED` | apply needs `acknowledgedWarnings`; the confirm dialog sends them |
+| `db-engine-upgrade` | `WARNINGS_NOT_ACKNOWLEDGED` | none | void by the decision of 2026-12-20 (no recorded acknowledgement): apply takes only `expectedRevision`, and its one confirmation names the restart and that the upgrade cannot be undone |
 | `delete-dns-zone` | `NOT_FOUND` | `NOT_FOUND` | a delete of a zone that is gone answers `NOT_FOUND` before any revision comparison; it answered `CONFLICT` in run `q0143a` |
 | `dns-zone-manager` | `RECORD_CONFLICT` | `CONFLICT` | `saveDnsZone` refuses a CNAME beside another record |
 | `edit-package` | `IMMUTABLE_FIELD` | `VALIDATION` | PATCH refuses a changed name or IP flag; both are read-only in the editors |

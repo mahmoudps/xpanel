@@ -607,8 +607,9 @@ firewall confirmation window, including in automatic mode. Check access to xWHM 
 **Flood Protection** in the initiating xWHM session and select **Confirm connectivity**
 within 120 seconds of the change. Without confirmation the server attempts to restore
 the previous policy. The assistant cannot confirm it. After confirmation or expiry,
-check the effective limits and pending state before acknowledging the outcome in
-**History**. Acknowledgement does not confirm a change. A failed host apply or a
+check the effective limits and pending state before choosing **Allow another attempt**
+in **History**. That button runs nothing and does not confirm a change; the audit log
+keeps the click. A failed host apply or a
 revoked original principal can prevent recovery. Resolve outstanding firewall
 trials before upgrading.
 
@@ -640,7 +641,7 @@ The following POST operations are relative to that path.
 | `execute` | Submit a preview ID and send the action ID in `confirm`. xWHM fills it in. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
 | `run`, `cycle` | Run an automatic action at its current policy revision or evaluate eligible policies once with an empty object. |
 | `rollback` | Request a reviewed inverse using the history ID. Both the original and inverse actions must permit execution. Run the inverse through `execute` even in automatic mode. |
-| `acknowledge` | After independent verification, submit the history ID and exact action ID. This records the operator's review without asserting success or confirming a firewall change. |
+| `acknowledge` | Submit the history ID of an unconfirmed outcome to allow another attempt. It runs nothing, asserts no success and confirms no firewall change; the audit log records it. |
 
 For a global `POST /policy` change, send `mode`, `confirm: "all"` and a
 `revisions` object mapping **every granted action ID** to its revision in the
