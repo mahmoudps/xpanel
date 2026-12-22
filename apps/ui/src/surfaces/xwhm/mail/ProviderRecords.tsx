@@ -6,6 +6,7 @@ import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { RecordInput, type RecordField, type RecordValues } from '../server/RecordList.tsx'
 import { extractErrorInfo } from '../server/shared.tsx'
+import { CutNotice } from './shared.tsx'
 import './messages.ts'
 
 interface ProviderRecord {
@@ -105,7 +106,7 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
               onValueChange={setChosen}
               options={domains.map(value => ({ value, label: value, technical: true }))}
             />
-            {data.truncated && <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.providerRecords.onlyFirst500Records')} />}
+            {data.truncated && <CutNotice shown={data.records.length} locale={locale} />}
             <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => open(null)}>{translate(locale, 'xwhmMail.common.addRecord')}</Button>
           </div>
         )}

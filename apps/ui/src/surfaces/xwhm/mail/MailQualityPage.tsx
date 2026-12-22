@@ -25,6 +25,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
+  CutNotice,
   Textarea,
   buildBreadcrumbs,
   extractErrorMessage,
@@ -267,7 +268,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       header: translate(locale, 'xwhmMail.common.domain'),
       sortValue: (r) => r.domain,
       cell: (r) => (
-        <div className="space-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <Bdi>{r.domain}</Bdi>
           <span className="text-muted text-[12px]">{r.account}</span>
         </div>
@@ -305,6 +306,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
@@ -400,6 +402,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                   searchMatcher={(r, q) =>
                     r.domain.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
                   }
+                  toolbarExtra={quality?.truncated && <CutNotice shown={quality.domains.length} locale={locale} />}
                   bulkActions={[
                     {
                       id: 'check-selected',

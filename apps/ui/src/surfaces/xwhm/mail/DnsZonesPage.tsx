@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -25,6 +26,7 @@ import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { HostnameRecordCard, ZoneCatalogCard } from './DnsUpkeep.tsx'
 import {
+  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -211,6 +213,8 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const [bulkTtlPreview, setBulkTtlPreview] = useState<readonly { zone: string; state: string; changes: number; revision: string | null }[] | null>(null)
   const [compareRows, setCompareRows] = useState<readonly { zone: string; drift: readonly string[]; saved: { stateSerial: number | null }; live: { state: string; serial: number | null } }[]>([])
   const [nsRows, setNsRows] = useState<readonly { zone: string; soa: string; nameservers: readonly { host: string; result: string }[] }[]>([])
+  // The server reads one page of the zones for each of the two reports and names how many there are.
+  const [zoneTotal, setZoneTotal] = useState(0)
   const [cleanupPreview, setCleanupPreview] = useState<{ removedZones: readonly string[]; keptZones: readonly string[] } | null>(null)
 
   const accountMap = useMemo(() => new Map(accounts.map(a => [a.id, a.username])), [accounts])
@@ -484,8 +488,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const runZoneCompare = async () => {
     setToolsLoading(true)
     try {
-      const res = await apiGet<{ zones: typeof compareRows }>('/api/server/dns-tools/compare?page=1')
+      const res = await apiGet<{ zones: typeof compareRows; total?: number }>('/api/server/dns-tools/compare?page=1')
       setCompareRows(res.zones ?? [])
+      setZoneTotal(res.total ?? 0)
     } catch (err) {
       pushToast({ title: translate(locale, 'xwhmMail.dnsZones.comparisonFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -496,8 +501,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const runNameserverAudit = async () => {
     setToolsLoading(true)
     try {
-      const res = await apiGet<{ zones: typeof nsRows }>('/api/server/dns-tools/nameservers?page=1')
+      const res = await apiGet<{ zones: typeof nsRows; total?: number }>('/api/server/dns-tools/nameservers?page=1')
       setNsRows(res.zones ?? [])
+      setZoneTotal(res.total ?? 0)
     } catch (err) {
       pushToast({ title: translate(locale, 'xwhmMail.dnsZones.nameserverAuditFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -613,9 +619,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       id: 'content',
       header: translate(locale, 'xwhmMail.dnsZones.contentTarget'),
       cell: row => (
-        <div className="max-w-[320px] truncate font-mono text-[13px] text-text-2">
-          <Bdi>{row.content}</Bdi>
-        </div>
+        <Bdi className="font-mono text-[13px] text-text-2 wrap-anywhere">{row.content}</Bdi>
       ),
       sortValue: row => row.content,
     },
@@ -792,11 +796,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                     {
                       id: 'ds',
                       header: 'DS',
-                      cell: k => (
-                        <div className="font-mono text-[12px] max-w-[260px] truncate">
-                          <Bdi>{k.ds[0]?.digest ?? '—'}</Bdi>
-                        </div>
-                      ),
+                      cell: k => <Bdi className="font-mono text-[12px] wrap-anywhere">{k.ds.map(ds => ds.digest).join(', ') || '—'}</Bdi>,
                     },
                   ]}
                 />
@@ -810,7 +810,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
 
   const toolsTab = (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <Columns>
         <Card>
           <CardHeader
             title={translate(locale, 'xwhmMail.dnsZones.bulkTtlUpdate')}
@@ -863,7 +863,6 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             )}
           </CardFooter>
         </Card>
-
         <Card>
           <CardHeader
             title={translate(locale, 'xwhmMail.dnsZones.orphanedZoneCleanup')}
@@ -898,10 +897,12 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             )}
           </CardFooter>
         </Card>
+      </Columns>
 
+      <Columns>
         <HostnameRecordCard onSaved={loadZones} />
         <ZoneCatalogCard />
-      </div>
+      </Columns>
 
       <Card>
         <CardHeader
@@ -918,37 +919,39 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             </div>
           }
         />
-        <CardBody>
-          {compareRows.length > 0 && (
-            <DataTable
-              rows={compareRows}
-              getRowId={r => r.zone}
-              getRowLabel={r => r.zone}
-              searchable={false}
-              columns={[
-                { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
-                { id: 'saved', header: translate(locale, 'xwhmMail.dnsZones.savedSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
-                { id: 'live', header: translate(locale, 'xwhmMail.dnsZones.liveSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.live.serial ?? stateLabel(locale, r.live.state)}</Bdi>, mobileRole: 'secondary' },
-                { id: 'drift', header: translate(locale, 'xwhmMail.dnsZones.drift'), cell: r => <StatusBadge tone={r.drift.length === 0 ? 'ok' : 'warn'} label={r.drift.length === 0 ? translate(locale, 'xwhmMail.dnsZones.sync') : r.drift.join(', ')} />, mobileRole: 'metric' },
-              ]}
-            />
-          )}
-          {nsRows.length > 0 && (
-            <div className="mt-4">
+        {(compareRows.length > 0 || nsRows.length > 0) && (
+          <CardBody className="space-y-4">
+            {compareRows.length > 0 && (
+              <DataTable
+                rows={compareRows}
+                getRowId={r => r.zone}
+                getRowLabel={r => r.zone}
+                searchable={false}
+                toolbarExtra={zoneTotal > compareRows.length && <CutNotice shown={compareRows.length} locale={locale} />}
+                columns={[
+                  { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
+                  { id: 'saved', header: translate(locale, 'xwhmMail.dnsZones.savedSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
+                  { id: 'live', header: translate(locale, 'xwhmMail.dnsZones.liveSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.live.serial ?? stateLabel(locale, r.live.state)}</Bdi>, mobileRole: 'secondary' },
+                  { id: 'drift', header: translate(locale, 'xwhmMail.dnsZones.drift'), cell: r => <StatusBadge tone={r.drift.length === 0 ? 'ok' : 'warn'} label={r.drift.length === 0 ? translate(locale, 'xwhmMail.dnsZones.sync') : r.drift.join(', ')} />, mobileRole: 'metric' },
+                ]}
+              />
+            )}
+            {nsRows.length > 0 && (
               <DataTable
                 rows={nsRows}
                 getRowId={r => r.zone}
                 getRowLabel={r => r.zone}
                 searchable={false}
+                toolbarExtra={zoneTotal > nsRows.length && <CutNotice shown={nsRows.length} locale={locale} />}
                 columns={[
                   { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                   { id: 'soa', header: 'SOA', cell: r => <StatusBadge tone={r.soa === 'answered' ? 'ok' : 'warn'} label={stateLabel(locale, r.soa)} />, mobileRole: 'secondary' },
                   { id: 'ns', header: translate(locale, 'xwhmMail.dnsZones.nameservers'), cell: r => <Bdi className="font-mono text-[12px]">{r.nameservers.map(n => `${n.host} (${n.result})`).join(', ')}</Bdi>, mobileRole: 'metric' },
                 ]}
               />
-            </div>
-          )}
-        </CardBody>
+            )}
+          </CardBody>
+        )}
       </Card>
     </div>
   )

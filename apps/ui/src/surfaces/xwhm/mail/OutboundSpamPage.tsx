@@ -22,7 +22,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts';
-import { Bdi } from '../../../components/Bdi.tsx';
+import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
@@ -223,10 +223,11 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       id: 'at',
       header: translate(locale, 'xwhmMail.outboundSpam.held'),
       sortValue: (r) => r.at,
-      cell: (r) => formatTimestamp(r.at, locale),
+      cell: (r) => <DateCell>{formatTimestamp(r.at, locale)}</DateCell>,
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
@@ -281,6 +282,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
@@ -578,10 +580,10 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                     }
                   />
                   <CardBody>
-                    <div className="space-y-2">
+                    <div className="grid gap-x-16 gap-y-2 @min-[50rem]/page:grid-cols-2">
                       {(serverData?.settings ?? []).map((item) => (
                         <div key={item.key} className="flex items-center justify-between gap-2">
-                          <div className="space-y-2">
+                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                             <Bdi>{item.key}</Bdi>
                             <span className="text-muted text-[12px]">
                               <Bdi>{item.observed ?? '-'}</Bdi>

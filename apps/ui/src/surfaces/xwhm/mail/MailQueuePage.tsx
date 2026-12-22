@@ -18,13 +18,14 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts';
-import { Bdi } from '../../../components/Bdi.tsx';
+import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import { reasonLabel } from '../../../lib/state-labels.ts';
 import {
+  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -267,10 +268,11 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
       id: 'arrival',
       header: translate(locale, 'xwhmMail.mailQueue.arrived'),
       sortValue: (r) => r.arrivalTime,
-      cell: (r) => formatTimestamp(r.arrivalTime, locale),
+      cell: (r) => <DateCell>{formatTimestamp(r.arrivalTime, locale)}</DateCell>,
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => {
@@ -405,37 +407,40 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
             r.recipients.some((rec) => rec.address.toLowerCase().includes(q))
           }
           toolbarExtra={
-            <Select
-              ariaLabel={translate(locale, 'xwhmMail.mailQueue.filterQueueBucket')}
-              value={queueFilter}
-              onValueChange={(val) => setQueueFilter(val as 'all' | QueueBucket)}
-              options={[
-                {
-                  value: 'all',
-                  label: translate(locale, 'xwhmMail.mailQueue.allQueuesMessagescount', { messagesCount: formatNumber(data?.messages.length ?? 0, locale) }),
-                },
-                {
-                  value: 'deferred',
-                  label: translate(locale, 'xwhmMail.mailQueue.deferredDeferred', { deferred: formatNumber(data?.counts.deferred ?? 0, locale) }),
-                },
-                {
-                  value: 'active',
-                  label: translate(locale, 'xwhmMail.mailQueue.activeActive', { active: formatNumber(data?.counts.active ?? 0, locale) }),
-                },
-                {
-                  value: 'hold',
-                  label: translate(locale, 'xwhmMail.mailQueue.holdHold', { hold: formatNumber(data?.counts.hold ?? 0, locale) }),
-                },
-                {
-                  value: 'incoming',
-                  label: translate(locale, 'xwhmMail.mailQueue.incomingIncoming', { incoming: formatNumber(data?.counts.incoming ?? 0, locale) }),
-                },
-                {
-                  value: 'maildrop',
-                  label: translate(locale, 'xwhmMail.mailQueue.maildropMaildrop', { maildrop: formatNumber(data?.counts.maildrop ?? 0, locale) }),
-                },
-              ]}
-            />
+            <>
+              <Select
+                ariaLabel={translate(locale, 'xwhmMail.mailQueue.filterQueueBucket')}
+                value={queueFilter}
+                onValueChange={(val) => setQueueFilter(val as 'all' | QueueBucket)}
+                options={[
+                  {
+                    value: 'all',
+                    label: translate(locale, 'xwhmMail.mailQueue.allQueuesMessagescount', { messagesCount: formatNumber(data?.messages.length ?? 0, locale) }),
+                  },
+                  {
+                    value: 'deferred',
+                    label: translate(locale, 'xwhmMail.mailQueue.deferredDeferred', { deferred: formatNumber(data?.counts.deferred ?? 0, locale) }),
+                  },
+                  {
+                    value: 'active',
+                    label: translate(locale, 'xwhmMail.mailQueue.activeActive', { active: formatNumber(data?.counts.active ?? 0, locale) }),
+                  },
+                  {
+                    value: 'hold',
+                    label: translate(locale, 'xwhmMail.mailQueue.holdHold', { hold: formatNumber(data?.counts.hold ?? 0, locale) }),
+                  },
+                  {
+                    value: 'incoming',
+                    label: translate(locale, 'xwhmMail.mailQueue.incomingIncoming', { incoming: formatNumber(data?.counts.incoming ?? 0, locale) }),
+                  },
+                  {
+                    value: 'maildrop',
+                    label: translate(locale, 'xwhmMail.mailQueue.maildropMaildrop', { maildrop: formatNumber(data?.counts.maildrop ?? 0, locale) }),
+                  },
+                ]}
+              />
+              {data?.truncated && <CutNotice shown={data.messages.length} locale={locale} />}
+            </>
           }
           bulkActions={[
             {

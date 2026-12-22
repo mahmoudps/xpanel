@@ -93,7 +93,6 @@
     "1AutomaticOtherwise6086400": "1 is automatic; otherwise 60 to 86400.",
     "remark": "Remark",
     "savedCloudflare": "Saved at Cloudflare",
-    "onlyFirst500Records": "Only the first 500 records",
     "noRecords": "No records",
     "noLinkedDomains": "No linked domains",
     "linkDomainProviderAccountFirst": "Link a domain to a provider account first.",
@@ -112,7 +111,6 @@
     "serverDoesNotServe": "This server does not serve it",
     "compareZones": "Compare zones",
     "versionEachZoneHerePeer": "The version of each zone here and on the peer.",
-    "onlyFirstZonescountZones": "Only the first {zonesCount} zones",
     "serverHasNoZones": "This server has no zones",
     "herePeer": "Here / peer",
     "zonesChecked": "Zones checked:"
@@ -478,7 +476,9 @@
     "checkFailedFailedcheck": "Check failed: {failedCheck}",
     "hostRefusedMailPolicyApply": "Host refused mail policy apply",
     "applyOutcomeRequiresVerification": "Apply outcome requires verification",
-    "reviewMailServiceStateBefore": "Review the mail service state before retrying."
+    "reviewMailServiceStateBefore": "Review the mail service state before retrying.",
+    "onlyFirstShown": "Only the first {count} are shown",
+    "olderLogLinesNotRead": "Older log lines were not read"
   },
   "installSsl": {
     "chooseAccountDomain": "Choose an account and domain",

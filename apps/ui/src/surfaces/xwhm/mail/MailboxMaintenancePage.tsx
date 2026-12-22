@@ -25,6 +25,7 @@ import { translate, useI18n } from '../../../lib/i18n.tsx';
 import { reasonLabel } from '../../../lib/state-labels.ts';
 import { MailingListsSection } from './MailingListsSection.tsx';
 import {
+  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   type WorkspacePageProps,
@@ -187,6 +188,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
@@ -317,6 +319,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                       ]
                     : undefined
                 }
+                toolbarExtra={data?.mailboxesTruncated && <CutNotice shown={data.mailboxes.length} locale={locale} />}
                 emptyTitle={translate(locale, 'xwhmMail.mailboxMaintenance.noMailboxesFound')}
                 emptyDescription={translate(locale, 'xwhmMail.mailboxMaintenance.mailboxesProvisionedAcrossHostingAccounts')}
               />
@@ -395,6 +398,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                   </div>
                 ))
               )}
+              {report.folders.truncated && <CutNotice shown={report.folders.folders.length} locale={locale} />}
             </div>
           </div>
         )}

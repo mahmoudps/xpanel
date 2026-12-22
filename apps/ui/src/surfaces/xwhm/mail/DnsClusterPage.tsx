@@ -449,16 +449,18 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
                 )}
               </Field>
               <LiveFormNotice form={settingsForm} />
-              <Switch
-                checked={enabled}
-                onCheckedChange={setEnabled}
-                label={translate(locale, 'xwhmMail.dnsCluster.enableDnsClusterSynchronization')}
-              />
-              <Field label={translate(locale, 'xwhmMail.dnsCluster.failureThresholdBeforeDisablingMember')}>
-                {({ id, describedBy, invalid }) => (
-                  <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={1000} technicalLtr value={threshold} onChange={e => setThreshold(e.target.value)} />
-                )}
-              </Field>
+              <div className="grid grid-cols-1 md:grid-cols-2 items-end gap-x-4 gap-y-2">
+                <Switch
+                  checked={enabled}
+                  onCheckedChange={setEnabled}
+                  label={translate(locale, 'xwhmMail.dnsCluster.enableDnsClusterSynchronization')}
+                />
+                <Field label={translate(locale, 'xwhmMail.dnsCluster.failureThresholdBeforeDisablingMember')}>
+                  {({ id, describedBy, invalid }) => (
+                    <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={1000} technicalLtr value={threshold} onChange={e => setThreshold(e.target.value)} />
+                  )}
+                </Field>
+              </div>
             </div>
           </CardBody>
           <CardFooter>

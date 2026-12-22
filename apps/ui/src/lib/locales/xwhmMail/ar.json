@@ -93,7 +93,6 @@
     "1AutomaticOtherwise6086400": "القيمة 1 تلقائية، وإلا فمن 60 إلى 86400.",
     "remark": "ملاحظة",
     "savedCloudflare": "حُفظ لدى Cloudflare",
-    "onlyFirst500Records": "أول 500 سجل فقط",
     "noRecords": "لا توجد سجلات",
     "noLinkedDomains": "لا توجد نطاقات مرتبطة",
     "linkDomainProviderAccountFirst": "اربط نطاقًا بحساب مزوّد أولًا.",
@@ -112,7 +111,6 @@
     "serverDoesNotServe": "لا يخدمها هذا الخادم",
     "compareZones": "مقارنة المناطق",
     "versionEachZoneHerePeer": "إصدار كل منطقة هنا ولدى النظير.",
-    "onlyFirstZonescountZones": "أول {zonesCount} منطقة فقط",
     "serverHasNoZones": "لا توجد مناطق على هذا الخادم",
     "herePeer": "هنا / النظير",
     "zonesChecked": "المناطق المفحوصة:"
@@ -478,7 +476,9 @@
     "checkFailedFailedcheck": "فشل الفحص: {failedCheck}",
     "hostRefusedMailPolicyApply": "رفض الخادم تطبيق سياسة البريد",
     "applyOutcomeRequiresVerification": "تتطلب نتيجة التطبيق التحقق",
-    "reviewMailServiceStateBefore": "راجع حالة خدمة البريد قبل إعادة المحاولة."
+    "reviewMailServiceStateBefore": "راجع حالة خدمة البريد قبل إعادة المحاولة.",
+    "onlyFirstShown": "يظهر أول {count} فقط",
+    "olderLogLinesNotRead": "لم تُقرأ أسطر السجل الأقدم"
   },
   "installSsl": {
     "chooseAccountDomain": "اختر حساباً ونطاقاً",

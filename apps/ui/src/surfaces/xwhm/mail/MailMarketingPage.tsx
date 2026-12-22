@@ -21,7 +21,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts';
-import { Bdi } from '../../../components/Bdi.tsx';
+import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
@@ -334,7 +334,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       header: translate(locale, 'xwhmMail.mailMarketing.campaign'),
       sortValue: (r) => r.name,
       cell: (r) => (
-        <div className="space-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <span>{r.name}</span>
           <Bdi className="text-muted text-[12px]">{r.fromAddress}</Bdi>
         </div>
@@ -372,6 +372,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
@@ -451,10 +452,11 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       id: 'addedAt',
       header: translate(locale, 'xwhmMail.mailMarketing.added'),
       sortValue: (r) => r.addedAt,
-      cell: (r) => formatTimestamp(r.addedAt, locale),
+      cell: (r) => <DateCell>{formatTimestamp(r.addedAt, locale)}</DateCell>,
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
@@ -514,6 +516,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
@@ -581,6 +584,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (

@@ -21,7 +21,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts';
-import { Bdi } from '../../../components/Bdi.tsx';
+import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
@@ -427,7 +427,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
       id: 'createdAt',
       header: translate(locale, 'xwhmMail.mailServer.created'),
       sortValue: (r) => r.createdAt,
-      cell: (r) => formatTimestamp(r.createdAt, locale),
+      cell: (r) => <DateCell>{formatTimestamp(r.createdAt, locale)}</DateCell>,
     },
     {
       id: 'reason',
@@ -446,6 +446,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
@@ -535,10 +536,10 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                       }
                     />
                     <CardBody>
-                      <div className="space-y-2">
+                      <div className="grid gap-x-16 gap-y-2 @min-[50rem]/page:grid-cols-2">
                         {(observed?.services ?? []).map((svc) => (
                           <div key={svc.service} className="flex items-center justify-between gap-2">
-                            <div className="space-y-2">
+                            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                               <Bdi>{svc.service}</Bdi>
                               <span className="text-muted text-[12px]">
                                 <Bdi>{svc.observed ?? '-'}</Bdi>
@@ -596,6 +597,8 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                             />
                           )}
                         </Field>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <Field label={translate(locale, 'xwhmMail.mailServer.smtpPort25Certificate')}>
                           {({ id, describedBy }) => (
                             <Select
@@ -630,33 +633,33 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                           )}
                         </Field>
                       </div>
-
-                      <Field label={translate(locale, 'xwhmMail.mailServer.managedPostfixMainCfKeys')}>
-                        {({ id, describedBy }) => (
-                          <Textarea
-                            id={id}
-                            aria-describedby={describedBy}
-                            technicalLtr
-                            rows={8}
-                            value={postfixText}
-                            onChange={(e) => setPostfixText(e.target.value)}
-                          />
-                        )}
-                      </Field>
-
-                      <Field label={translate(locale, 'xwhmMail.mailServer.dnsblRblDomainsOnePer')}>
-                        {({ id, describedBy }) => (
-                          <Textarea
-                            id={id}
-                            aria-describedby={describedBy}
-                            technicalLtr
-                            rows={4}
-                            value={rblText}
-                            onChange={(e) => setRblText(e.target.value)}
-                            placeholder="zen.spamhaus.org"
-                          />
-                        )}
-                      </Field>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <Field label={translate(locale, 'xwhmMail.mailServer.managedPostfixMainCfKeys')}>
+                          {({ id, describedBy }) => (
+                            <Textarea
+                              id={id}
+                              aria-describedby={describedBy}
+                              technicalLtr
+                              rows={8}
+                              value={postfixText}
+                              onChange={(e) => setPostfixText(e.target.value)}
+                            />
+                          )}
+                        </Field>
+                        <Field label={translate(locale, 'xwhmMail.mailServer.dnsblRblDomainsOnePer')}>
+                          {({ id, describedBy }) => (
+                            <Textarea
+                              id={id}
+                              aria-describedby={describedBy}
+                              technicalLtr
+                              rows={8}
+                              value={rblText}
+                              onChange={(e) => setRblText(e.target.value)}
+                              placeholder="zen.spamhaus.org"
+                            />
+                          )}
+                        </Field>
+                      </div>
                     </div>
                   </CardBody>
                   <CardFooter>

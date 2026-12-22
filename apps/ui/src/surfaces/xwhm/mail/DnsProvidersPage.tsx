@@ -1,6 +1,6 @@
 import { Cloud, Link2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -22,6 +22,7 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
+  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -299,7 +300,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     {
       id: 'linkedAt',
       header: translate(locale, 'xwhmMail.dnsProviders.linked'),
-      cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.linkedAt, locale)}</Bdi>,
+      cell: r => <DateCell>{formatTimestamp(r.linkedAt, locale)}</DateCell>,
       mobileRole: 'metric',
     },
     {
@@ -345,7 +346,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     {
       id: 'verifiedAt',
       header: translate(locale, 'xwhmMail.dnsProviders.verified'),
-      cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.verifiedAt, locale)}</Bdi>,
+      cell: r => <DateCell>{formatTimestamp(r.verifiedAt, locale)}</DateCell>,
       mobileRole: 'metric',
     },
     {
@@ -452,6 +453,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
                 getRowId={r => `${r.name}-${r.type}`}
                 getRowLabel={r => `${r.name} ${r.type}`}
                 searchable
+                toolbarExtra={zoneDetail.truncated && <CutNotice shown={zoneDetail.records.length} locale={locale} />}
                 columns={[
                   { id: 'name', header: translate(locale, 'xwhmMail.common.name'), cell: r => <Bdi className="font-mono text-[13px]">{r.name}</Bdi>, mobileRole: 'primary' },
                   { id: 'type', header: translate(locale, 'xwhmMail.common.type'), cell: r => <StatusBadge tone="neutral" label={r.type} />, mobileRole: 'secondary' },
@@ -495,21 +497,23 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         ) : (
           <div className="ds-form">
             <LiveFormNotice form={autoDnsForm} />
-            <Switch
-              checked={autoEnabled}
-              onCheckedChange={setAutoEnabled}
-              label={translate(locale, 'xwhmMail.dnsProviders.enableAutomaticDnsRecordPublishing')}
-            />
-            <Switch
-              checked={autoProxied}
-              onCheckedChange={setAutoProxied}
-              label={translate(locale, 'xwhmMail.dnsProviders.proxyNewRecordsThroughCloudflare')}
-            />
-            <Field label={translate(locale, 'xwhmMail.dnsProviders.defaultTtl1Automatic60')}>
-              {({ id, describedBy, invalid }) => (
-                <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={86400} technicalLtr value={autoTtl} onChange={e => setAutoTtl(e.target.value)} />
-              )}
-            </Field>
+            <div className="grid grid-cols-1 md:grid-cols-3 items-end gap-x-4 gap-y-2">
+              <Switch
+                checked={autoEnabled}
+                onCheckedChange={setAutoEnabled}
+                label={translate(locale, 'xwhmMail.dnsProviders.enableAutomaticDnsRecordPublishing')}
+              />
+              <Switch
+                checked={autoProxied}
+                onCheckedChange={setAutoProxied}
+                label={translate(locale, 'xwhmMail.dnsProviders.proxyNewRecordsThroughCloudflare')}
+              />
+              <Field label={translate(locale, 'xwhmMail.dnsProviders.defaultTtl1Automatic60')}>
+                {({ id, describedBy, invalid }) => (
+                  <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={86400} technicalLtr value={autoTtl} onChange={e => setAutoTtl(e.target.value)} />
+                )}
+              </Field>
+            </div>
           </div>
         )}
       </CardBody>

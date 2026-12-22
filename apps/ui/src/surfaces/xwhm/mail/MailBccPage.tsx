@@ -180,6 +180,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (

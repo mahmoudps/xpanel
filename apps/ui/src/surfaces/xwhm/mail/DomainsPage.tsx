@@ -1,7 +1,7 @@
 import { Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -28,6 +28,7 @@ import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { FolderPathField, withoutHome } from '../../xpanel/files/FolderPathField.tsx'
 import {
+  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -705,11 +706,12 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
               getRowId={(r, ) => `${r.at}-${r.host}-${r.address}`}
               getRowLabel={r => r.host}
               searchable={false}
+              toolbarExtra={defaultSiteRequests.truncated && <CutNotice shown={defaultSiteRequests.items.length} locale={locale} />}
               columns={[
                 {
                   id: 'at',
                   header: translate(locale, 'xwhmMail.common.time'),
-                  cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.at, locale)}</Bdi>,
+                  cell: r => <DateCell>{formatTimestamp(r.at, locale)}</DateCell>,
                   mobileRole: 'secondary',
                 },
                 {

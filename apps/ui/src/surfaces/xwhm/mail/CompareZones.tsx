@@ -7,6 +7,7 @@ import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { extractErrorInfo } from '../server/shared.tsx'
+import { CutNotice } from './shared.tsx'
 import './messages.ts'
 
 type ZoneState = 'in_sync' | 'behind' | 'ahead' | 'not_served' | 'refused' | 'unreachable' | 'local_unavailable'
@@ -65,13 +66,13 @@ function ZoneComparison({ peer, onClose }: { readonly peer: string; readonly onC
       <div className="grid gap-4">
         {error && <ErrorState message={extractErrorInfo(error, locale).message} onRetry={() => void reload()} />}
         {!data && !error && <Skeleton heightClass="h-40" />}
-        {data?.truncated && <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.compareZones.onlyFirstZonescountZones', { zonesCount: data.zones.length })} />}
         {data && (
           <DataTable
             rows={data.zones}
             getRowId={(row) => row.zone}
             getRowLabel={(row) => row.zone}
             searchable
+            toolbarExtra={data.truncated && <CutNotice shown={data.zones.length} locale={locale} />}
             emptyTitle={translate(locale, 'xwhmMail.compareZones.serverHasNoZones')}
             columns={[
               { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), mobileRole: 'primary', sortValue: (row) => row.zone, cell: (row) => <Bdi className="font-mono">{row.zone}</Bdi> },

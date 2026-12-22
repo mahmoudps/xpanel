@@ -6,6 +6,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Columns,
   DataTable,
   EmptyState,
   ErrorState,
@@ -30,6 +31,7 @@ import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import { reasonLabel } from '../../../lib/state-labels.ts';
 import {
+  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -221,7 +223,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
       header: translate(locale, 'xwhmMail.mailMonitor.senderUser'),
       sortValue: (r) => r.user,
       cell: (r) => (
-        <div className="space-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <Bdi>{r.user}</Bdi>
           <span className="text-muted text-[12px]">{r.account}</span>
         </div>
@@ -286,7 +288,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
       header: translate(locale, 'xwhmMail.common.domain'),
       sortValue: (r) => r.domain,
       cell: (r) => (
-        <div className="space-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <Bdi>{r.domain}</Bdi>
           <span className="text-muted text-[12px]">{r.account}</span>
         </div>
@@ -407,6 +409,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                 detail={formatTimestamp(monitor.observedAt, locale)}
               />
             )}
+            {monitor?.lineLimitReached && <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.shared.olderLogLinesNotRead')} />}
             {/* The window scopes every tab, so it sits on the header's status line. */}
             <Select
               ariaLabel={translate(locale, 'xwhmMail.common.timeWindow')}
@@ -463,7 +466,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                 <div className="space-y-6">
                   <StatStrip items={statItems} />
 
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <Columns peers>
                     <Card>
                       <CardHeader
                         title={translate(locale, 'xwhmMail.mailMonitor.topSenders')}
@@ -515,7 +518,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                         )}
                       </CardBody>
                     </Card>
-                  </div>
+                  </Columns>
 
                   <Card>
                     <CardHeader
@@ -528,12 +531,12 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                           {translate(locale, 'xwhmMail.mailMonitor.noDeferralsRecordedWindow')}
                         </p>
                       ) : (
-                        <ul className="space-y-2">
+                        <ul className="grid gap-x-16 gap-y-2 @min-[50rem]/page:grid-cols-2">
                           {monitor.summary.deferralReasons.map((item, idx) => (
                             <li key={`${item.dsn}-${idx}`} className="flex items-center justify-between gap-2">
-                              <div className="space-y-2">
+                              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                                 <Bdi>{item.dsn || '-'}</Bdi>
-                                <span className="text-muted text-[12px]">{item.reason}</span>
+                                {item.reason && <span className="text-muted text-[12px]">{item.reason}</span>}
                               </div>
                               <StatusBadge tone="warn" label={formatNumber(item.count, locale)} />
                             </li>
@@ -555,6 +558,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                   getRowId={(r) => `${r.user}:${r.domain}`}
                   searchable
                   searchPlaceholder={translate(locale, 'xwhmMail.mailMonitor.searchSenderDomain')}
+                  toolbarExtra={relayers && relayers.omitted > 0 && <CutNotice shown={relayers.rows.length} locale={locale} />}
                   emptyTitle={translate(locale, 'xwhmMail.mailMonitor.noRelayerActivity')}
                   emptyDescription={translate(locale, 'xwhmMail.mailMonitor.noOutboundRelaysMatchedSelected')}
                 />
@@ -570,6 +574,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                   getRowId={(r) => r.domain}
                   searchable
                   searchPlaceholder={translate(locale, 'xwhmMail.common.searchDomainAccount')}
+                  toolbarExtra={sentSummary && sentSummary.omitted > 0 && <CutNotice shown={sentSummary.rows.length} locale={locale} />}
                   emptyTitle={translate(locale, 'xwhmMail.mailMonitor.noDomainSendTotals')}
                   emptyDescription={translate(locale, 'xwhmMail.mailMonitor.noSentMessagesGroupedDomain')}
                 />
@@ -586,7 +591,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                   />
                   <CardBody>
                     <LiveFormNotice form={limitsForm} className="mb-4" />
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <Field label={translate(locale, 'xwhmMail.mailMonitor.domainHourlySendThreshold')} required>
                         {({ id, describedBy, invalid }) => (
                           <Input

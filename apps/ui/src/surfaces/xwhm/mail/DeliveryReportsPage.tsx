@@ -23,13 +23,14 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts';
-import { Bdi } from '../../../components/Bdi.tsx';
+import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { isEmail } from '../../../lib/form-rules.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
+  CutNotice,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -179,14 +180,14 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
       id: 'lastSeen',
       header: translate(locale, 'xwhmMail.common.time'),
       sortValue: (r) => r.lastSeen,
-      cell: (r) => formatTimestamp(r.lastSeen, locale),
+      cell: (r) => <DateCell>{formatTimestamp(r.lastSeen, locale)}</DateCell>,
     },
     {
       id: 'sender',
       header: translate(locale, 'xwhmMail.common.sender'),
       sortValue: (r) => r.sender,
       cell: (r) => (
-        <div className="space-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <Bdi>{r.sender || '<>'}</Bdi>
           {r.saslUsername ? <Bdi className="text-muted text-[12px]">{r.saslUsername}</Bdi> : null}
         </div>
@@ -219,6 +220,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
     },
     {
       id: 'actions',
+      mobileRole: 'actions',
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
@@ -283,7 +285,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 </CardBody>
               </Card>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-6">
                 <DataTable
                   rows={data?.messages ?? []}
                   columns={columns}
@@ -296,36 +298,36 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                     r.recipients.some((rec) => rec.address.toLowerCase().includes(q))
                   }
                   toolbarExtra={
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="w-44">
-                        <Select
-                          ariaLabel={translate(locale, 'xwhmMail.common.timeWindow')}
-                          value={windowPreset}
-                          onValueChange={(val) => setWindowPreset(val as '6h' | '24h' | '72h' | '7d')}
-                          options={[
-                            { value: '6h', label: translate(locale, 'xwhmMail.deliveryReports.6Hours') },
-                            { value: '24h', label: translate(locale, 'xwhmMail.deliveryReports.24Hours') },
-                            { value: '72h', label: translate(locale, 'xwhmMail.deliveryReports.72Hours') },
-                            { value: '7d', label: translate(locale, 'xwhmMail.deliveryReports.7Days') },
-                          ]}
-                        />
-                      </div>
-                      <div className="w-44">
-                        <Select
-                          ariaLabel={translate(locale, 'xwhmMail.deliveryReports.deliveryStatus')}
-                          value={statusFilter}
-                          onValueChange={(val) => setStatusFilter(val as 'all' | DeliveryStatus)}
-                          options={[
-                            { value: 'all', label: translate(locale, 'xwhmMail.deliveryReports.allStatuses') },
-                            { value: 'sent', label: translate(locale, 'xwhmMail.common.sent') },
-                            { value: 'deferred', label: translate(locale, 'xwhmMail.common.deferred') },
-                            { value: 'bounced', label: translate(locale, 'xwhmMail.deliveryReports.bounced') },
-                            { value: 'rejected', label: translate(locale, 'xwhmMail.deliveryReports.rejected') },
-                            { value: 'queued', label: translate(locale, 'xwhmMail.deliveryReports.queued') },
-                          ]}
-                        />
-                      </div>
-                    </div>
+                    <>
+                      <Select
+                        ariaLabel={translate(locale, 'xwhmMail.common.timeWindow')}
+                        className="w-44"
+                        value={windowPreset}
+                        onValueChange={(val) => setWindowPreset(val as '6h' | '24h' | '72h' | '7d')}
+                        options={[
+                          { value: '6h', label: translate(locale, 'xwhmMail.deliveryReports.6Hours') },
+                          { value: '24h', label: translate(locale, 'xwhmMail.deliveryReports.24Hours') },
+                          { value: '72h', label: translate(locale, 'xwhmMail.deliveryReports.72Hours') },
+                          { value: '7d', label: translate(locale, 'xwhmMail.deliveryReports.7Days') },
+                        ]}
+                      />
+                      <Select
+                        ariaLabel={translate(locale, 'xwhmMail.deliveryReports.deliveryStatus')}
+                        className="w-44"
+                        value={statusFilter}
+                        onValueChange={(val) => setStatusFilter(val as 'all' | DeliveryStatus)}
+                        options={[
+                          { value: 'all', label: translate(locale, 'xwhmMail.deliveryReports.allStatuses') },
+                          { value: 'sent', label: translate(locale, 'xwhmMail.common.sent') },
+                          { value: 'deferred', label: translate(locale, 'xwhmMail.common.deferred') },
+                          { value: 'bounced', label: translate(locale, 'xwhmMail.deliveryReports.bounced') },
+                          { value: 'rejected', label: translate(locale, 'xwhmMail.deliveryReports.rejected') },
+                          { value: 'queued', label: translate(locale, 'xwhmMail.deliveryReports.queued') },
+                        ]}
+                      />
+                      {data && data.omittedMessages > 0 && <CutNotice shown={data.messages.length} locale={locale} />}
+                      {data?.lineLimitReached && <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.shared.olderLogLinesNotRead')} />}
+                    </>
                   }
                   emptyTitle={translate(locale, 'xwhmMail.deliveryReports.noMatchingDeliveryRecords')}
                   emptyDescription={translate(locale, 'xwhmMail.deliveryReports.adjustTimeWindowFiltersQuery')}
@@ -379,15 +381,16 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
             value: 'trace',
             label: translate(locale, 'xwhmMail.deliveryReports.addressTrace'),
             content: (
-              <div className="space-y-4">
+              <div className="space-y-6">
                 <Card form={traceForm}>
                   <CardHeader
                     title={translate(locale, 'xwhmMail.deliveryReports.mailDeliveryPathTrace')}
                     subtitle={translate(locale, 'xwhmMail.deliveryReports.testDnsMxDnssecSmtp')}
                   />
                   <CardBody>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-end gap-4">
                       <Field
+                        className="w-80"
                         label={translate(locale, 'xwhmMail.deliveryReports.destinationEmailAddress')}
                         required
                         problem={isEmail(traceAddress.trim()) ? null : t('forms.email')}
@@ -430,7 +433,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                       <div className="space-y-2">
                         {traceResult.steps.map((step, idx) => (
                           <div key={`${step.step}-${idx}`} className="flex items-center justify-between gap-2">
-                            <div className="space-y-2">
+                            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                               <Bdi>{step.step}</Bdi>
                               {step.reason ? (
                                 <span className="text-muted text-[12px]">{step.reason}</span>
