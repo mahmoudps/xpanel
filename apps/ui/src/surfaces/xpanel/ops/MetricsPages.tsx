@@ -8,6 +8,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -677,9 +678,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
           <span>{translate(locale, 'xpanelOps.metrics.downloadGz')}</span>
         </a>
       )}
-      {logView?.file.truncated && (
-        <p className="text-[13px] leading-(--ds-lh-13) text-text-2">{translate(locale, 'xpanelOps.metrics.onlyNewestLinesShown')}</p>
-      )}
+      {logView?.file.truncated && <CutNotice />}
     </div>
   )
 

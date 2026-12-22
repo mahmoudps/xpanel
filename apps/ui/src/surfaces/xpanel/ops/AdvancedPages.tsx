@@ -867,6 +867,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
                 <p className="text-xs text-muted">
                   {translate(locale, 'common.status')}: <TechnicalCode>{response.result.status ?? 'ok'}</TechnicalCode>
                 </p>
+                {response.result.truncated && <StatusBadge tone="warn" label={translate(locale, 'xpanelOps.advanced.truncated')} />}
                 {response.result.records && response.result.records.length > 0 ? (
                   <ul className="space-y-1.5 rounded-control border border-line bg-subtle p-3">
                     {response.result.records.map((rec, idx) => (
