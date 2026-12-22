@@ -737,7 +737,10 @@
     "systemdUnitInventoryUnavailable": "جرد وحدات النظام غير متاح",
     "connectHostAgentInspectManage": "قم بتوصيل وكيل المضيف لفحص وإدارة جميع وحدات النظام.",
     "daemons": "خدماتك الخاصة",
-    "watchdog": "المراقبة"
+    "watchdog": "المراقبة",
+    "start": "تشغيل",
+    "serviceStarted": "تم تشغيل الخدمة",
+    "couldNotStartService": "تعذّر تشغيل الخدمة"
   },
   "nginxProxy": {
     "failedLoadDomainProxyRules": "تعذر تحميل قواعد الوكيل للنطاق",
@@ -779,12 +782,10 @@
     "engineWorkers": "المحرك والعمليات",
     "edgeReverseProxy": "الوكيل العكسي",
     "activeEdge": "نشط",
-    "backendEngine": "محرك الخلفية",
     "loopbackBackendPorts": "منافذ الخلفية المحلية",
     "openlitespeedDaemon": "خدمة OpenLiteSpeed",
     "webBackendApacheMpm": "محرك الويب ومعالج Apache MPM",
     "configureOriginWebEngineWorker": "تهيئة محرك الويب الخلفي ومعالجة الطلبات خلف NGINX.",
-    "originWebEngine": "محرك الويب الخلفي",
     "openlitespeedNotInstalledServerBuild": "OpenLiteSpeed غير مثبّت على هذا الخادم. ابنِ حزمة OpenLiteSpeed من تبويب حزمة الويب أولًا.",
     "apacheMpm": "معالج Apache MPM",
     "mpmItkEnforcesPeraccountLinux": "يوفر mpm_itk عزلًا لكل حساب على مستوى النظام.",
@@ -823,7 +824,8 @@
     "stackPlanPreview": "معاينة خطة الحزمة",
     "lastObserved": "آخر رصد:",
     "previewPlan": "معاينة الخطة",
-    "applyStack": "تطبيق الحزمة"
+    "applyStack": "تطبيق الحزمة",
+    "webEngine": "محرك الويب"
   },
   "securityAdvisor": {
     "sshPasswordAuthentication": "المصادقة بكلمة المرور عبر SSH",

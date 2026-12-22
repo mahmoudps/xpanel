@@ -14,8 +14,10 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatDuration, formatNumber } from '../../../lib/formatters.ts'
+import { expectedServices } from '../../../lib/host-services.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import type { SupportSummaryPayload, WorkspacePageProps } from './types.ts'
 import './messages.ts'
@@ -101,8 +103,11 @@ export default function SupportPage(props: WorkspacePageProps) {
   const summary = data?.summary ?? null
 
   const stats = useMemo<StatItem[]>(() => {
-    const installed = (summary?.services.items ?? []).filter((service) => service.unit !== null)
-    const stopped = installed.filter((service) => service.state !== 'active')
+    const services = summary?.services.items ?? []
+    const expected = expectedServices(services)
+    const stopped = expected.filter((service) => service.state !== 'active')
+    const unused = services.filter((service) => service.state === 'unused')
+    const names = (rows: typeof services) => <Bdi>{rows.map((service) => service.label).join(', ')}</Bdi>
     const generation = summary?.generation
     const drift = summary?.drift
     const failed = summary?.failedJobs
@@ -112,7 +117,7 @@ export default function SupportPage(props: WorkspacePageProps) {
         label: translate(locale, 'xwhmMonitoring.support.panelRelease'),
         value: summary?.release ? <Bdi>{summary.release}</Bdi> : '—',
         helper: generation?.id !== undefined
-          ? translate(locale, 'xwhmMonitoring.common.generationId').replace('{id}', formatNumber(generation.id, locale))
+          ? translate(locale, 'xwhmMonitoring.common.generationId').replace('{id}', String(generation.id))
           : undefined,
       },
       {
@@ -130,10 +135,15 @@ export default function SupportPage(props: WorkspacePageProps) {
         id: 'services',
         label: translate(locale, 'xwhmMonitoring.support.servicesRunning'),
         value: summary?.services.state === 'read'
-          ? <Bdi>{`${formatNumber(installed.length - stopped.length, locale)} / ${formatNumber(installed.length, locale)}`}</Bdi>
+          ? <Bdi>{`${formatNumber(expected.length - stopped.length, locale)} / ${formatNumber(expected.length, locale)}`}</Bdi>
           : '—',
-        helper: stopped.length > 0
-          ? <>{translate(locale, 'xwhmMonitoring.support.stopped')} <Bdi>{stopped.map((service) => service.label).join(', ')}</Bdi></>
+        helper: stopped.length + unused.length > 0
+          ? (
+              <>
+                {stopped.length > 0 && <div>{translate(locale, 'xwhmMonitoring.support.stopped')} {names(stopped)}</div>}
+                {unused.length > 0 && <div>{names(unused)}: {stateLabel(locale, 'unused')}</div>}
+              </>
+            )
           : undefined,
         badge: stopped.length > 0 ? { tone: 'warn', label: translate(locale, 'xwhmMonitoring.support.attention') } : undefined,
       },

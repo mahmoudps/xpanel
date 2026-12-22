@@ -284,5 +284,6 @@
   "weekly": "Weekly",
   "within_count": "Within the kept count",
   "within_days": "Within the kept days",
-  "zone_missing": "Zone missing"
+  "zone_missing": "Zone missing",
+  "unused": "Installed, no site uses it"
 }

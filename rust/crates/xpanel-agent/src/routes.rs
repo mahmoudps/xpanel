@@ -1961,29 +1961,13 @@ async fn host_server_observation_handler(
             Ok(json_no_store(StatusCode::OK, &out))
         }
         "role" => {
-            let services = read_host_services(&state.executor)
-                .await
-                .unwrap_or_default();
-            let items: Vec<serde_json::Value> = services
-                .into_iter()
-                .map(|s| {
-                    serde_json::json!({
-                        "id": s.id,
-                        "label": s.label,
-                        "unit": s.unit.unwrap_or_default(),
-                        "state": s.state,
-                    })
-                })
-                .collect();
+            let services = match read_host_services(&state.executor).await {
+                Ok(items) => serde_json::json!({ "state": "read", "items": items }),
+                Err(_) => serde_json::json!({ "state": "unavailable", "items": [] }),
+            };
             Ok(json_response(
                 StatusCode::OK,
-                &serde_json::json!({
-                    "observedAt": observed,
-                    "services": {
-                        "state": "read",
-                        "items": items,
-                    },
-                }),
+                &serde_json::json!({ "observedAt": observed, "services": services }),
             ))
         }
         "timers" => {

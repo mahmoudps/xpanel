@@ -262,7 +262,6 @@
     "setHostname": "Set hostname",
     "administratorEmail": "Administrator email",
     "defaultNameserversOnePerLine": "Default nameservers (one per line)",
-    "webBackendEngine": "Web backend engine",
     "saveServerSettings": "Save server settings",
     "dnsResolversEtcResolvConf": "DNS resolvers (/etc/resolv.conf)",
     "resolverIpAddressesOnePer": "Resolver IP addresses (one per line)",

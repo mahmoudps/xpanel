@@ -1156,6 +1156,12 @@ async fn read_host_identity(
     if let Some(version) = xpanel_os::panel_release::installed() {
         map.insert("version".into(), serde_json::json!(version));
     }
+    if let Ok(Some(settings)) = store.get_server_settings() {
+        map.insert("engine".into(), serde_json::json!(settings.engine));
+    }
+    if let Some(domain) = crate::panel_binding::panel_domain() {
+        map.insert("panelDomain".into(), serde_json::json!(domain));
+    }
     for path in [
         "/sys/fs/cgroup/xpanel.slice/cgroup.subtree_control",
         "/sys/fs/cgroup/cgroup.subtree_control",
@@ -1302,6 +1308,8 @@ pub struct HostFpmVersion {
     pub failed: usize,
 }
 
+/// `state` is `active`, `inactive`, `failed`, `unused` (a PHP version no site uses),
+/// `not-installed` or `unchecked`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostServiceStatus {
@@ -1435,6 +1443,17 @@ pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<Host
 /// which took about a second on a host with many account units.
 const FPM_UNIT_PATTERNS: [&str; 2] = ["php*-fpm.service", "xpanel-php-fpm-*.service"];
 
+/// The one row that stands for PHP-FPM when no version has a row of its own.
+fn fpm_row(state: &str) -> Vec<HostServiceStatus> {
+    vec![HostServiceStatus {
+        id: "php-fpm".to_string(),
+        label: "PHP-FPM".to_string(),
+        unit: None,
+        state: state.to_string(),
+        fpm: None,
+    }]
+}
+
 async fn read_fpm_version_rows(executor: &LinuxHostExecutor) -> Vec<HostServiceStatus> {
     let listing = |verb: &str, all: bool| -> Vec<String> {
         ["/usr/bin/systemctl", verb, "--type=service"]
@@ -1447,75 +1466,76 @@ async fn read_fpm_version_rows(executor: &LinuxHostExecutor) -> Vec<HostServiceS
     };
     let units_args = listing("list-units", true);
     let files_args = listing("list-unit-files", false);
-    let (units_res, files_res) = tokio::join!(
+    let (units, files) = tokio::join!(
         executor.run_command(&units_args),
         executor.run_command(&files_args),
     );
-    let (Ok(u), Ok(f)) = (units_res, files_res) else {
-        return vec![HostServiceStatus {
-            id: "php-fpm".to_string(),
-            label: "PHP-FPM".to_string(),
-            unit: None,
-            state: "unchecked".to_string(),
-            fpm: None,
-        }];
-    };
-    if !u.ok || !f.ok {
-        return vec![HostServiceStatus {
-            id: "php-fpm".to_string(),
-            label: "PHP-FPM".to_string(),
-            unit: None,
-            state: "unchecked".to_string(),
-            fpm: None,
-        }];
-    }
-    let mut unit_states = BTreeMap::<String, String>::new();
-    for line in u.stdout.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 4 {
-            unit_states.insert(parts[0].to_string(), parts[2].to_string());
+    match (units, files) {
+        (Ok(units), Ok(files)) if units.ok && files.ok => {
+            fpm_version_rows(&units.stdout, &files.stdout)
         }
+        _ => fpm_row("unchecked"),
     }
-    let mut unit_boot = BTreeMap::<String, String>::new();
-    for line in f.stdout.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 2 {
-            unit_boot.insert(parts[0].to_string(), parts[1].to_string());
-        }
-    }
+}
 
-    let mut out = Vec::new();
+/// A row for every PHP version installed or in use, from `list-units` (`unit load active sub`) and
+/// `list-unit-files`. The sites run in the accounts' own units, so an installed version without one
+/// is `unused`: it has nothing to run. A version with several names them by the pattern systemctl
+/// reads.
+fn fpm_version_rows(units: &str, files: &str) -> Vec<HostServiceStatus> {
+    let states: BTreeMap<&str, &str> = units
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?, words.nth(1)?))
+        })
+        .collect();
+    let files: BTreeSet<&str> = files
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    let mut rows = Vec::new();
     for ver in php_versions_newest_first() {
         let compact = ver.replace('.', "");
-        let distro_units = [
+        let packaged = [
             format!("php{ver}-fpm.service"),
             format!("php{compact}-php-fpm.service"),
-        ];
-        let masters: Vec<(&String, &String)> = unit_states
+        ]
+        .into_iter()
+        .find(|unit| states.contains_key(unit.as_str()) || files.contains(unit.as_str()));
+        let suffix = format!("-{ver}.service");
+        let masters: Vec<(&str, &str)> = states
             .iter()
-            .filter(|(unit, _)| {
-                unit.starts_with("xpanel-php-fpm-") && unit.ends_with(&format!("-{ver}.service"))
-            })
+            .filter(|(unit, _)| unit.starts_with("xpanel-php-fpm-") && unit.ends_with(&suffix))
+            .map(|(unit, state)| (*unit, *state))
             .collect();
-        let distro_present = distro_units
-            .iter()
-            .any(|du| unit_states.contains_key(du) || unit_boot.contains_key(du));
-        if masters.is_empty() && !distro_present {
-            continue;
-        }
-        let running = masters.iter().filter(|(_, s)| *s == "active").count();
-        let failed = masters.iter().filter(|(_, s)| *s == "failed").count();
-        let state = if !masters.is_empty() && running == masters.len() {
-            "active"
-        } else if failed > 0 {
-            "failed"
-        } else {
-            "inactive"
+        let count = |wanted: &str| masters.iter().filter(|(_, s)| *s == wanted).count();
+        let (running, failed) = (count("active"), count("failed"));
+        let (unit, state) = match (masters.as_slice(), packaged) {
+            ([], None) => continue,
+            ([], Some(unit)) => {
+                let running = states.get(unit.as_str()) == Some(&"active");
+                (unit, if running { "active" } else { "unused" })
+            }
+            (some, _) => {
+                let unit = match some {
+                    [(unit, _)] => (*unit).to_string(),
+                    _ => format!("xpanel-php-fpm-*{suffix}"),
+                };
+                let state = if failed > 0 {
+                    "failed"
+                } else if running == some.len() {
+                    "active"
+                } else {
+                    "inactive"
+                };
+                (unit, state)
+            }
         };
-        out.push(HostServiceStatus {
+        rows.push(HostServiceStatus {
             id: format!("php-fpm-{compact}"),
             label: format!("PHP-FPM {ver}"),
-            unit: None,
+            unit: Some(unit),
             state: state.to_string(),
             fpm: Some(HostFpmVersion {
                 version: ver.to_string(),
@@ -1525,16 +1545,10 @@ async fn read_fpm_version_rows(executor: &LinuxHostExecutor) -> Vec<HostServiceS
             }),
         });
     }
-    if out.is_empty() {
-        out.push(HostServiceStatus {
-            id: "php-fpm".to_string(),
-            label: "PHP-FPM".to_string(),
-            unit: None,
-            state: "not-installed".to_string(),
-            fpm: None,
-        });
+    if rows.is_empty() {
+        return fpm_row("not-installed");
     }
-    out
+    rows
 }
 
 pub async fn restart_host_service(
@@ -1558,6 +1572,12 @@ pub async fn restart_host_service(
             ),
         ));
     };
+    if current.state == "unused" {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("{} serves no site, so it has nothing to run", current.label),
+        ));
+    }
 
     let test_argv: Option<Vec<String>> = match id {
         "nginx" => Some(vec![
@@ -2450,6 +2470,38 @@ mod tests {
                 .iter()
                 .any(|p| matches(p, "nginx.service"))
         );
+    }
+
+    #[test]
+    fn a_php_version_no_site_uses_is_unused_and_every_row_names_its_units() {
+        let units = "php8.3-fpm.service loaded inactive dead The PHP 8.3 FastCGI Process Manager\n\
+            xpanel-php-fpm-alice-8.3.service loaded active running x\n\
+            xpanel-php-fpm-bob-8.3.service loaded active running x\n\
+            xpanel-php-fpm-carol-8.4.service loaded failed failed x\n";
+        let files = "php8.1-fpm.service disabled enabled\nphp8.3-fpm.service disabled enabled\n";
+        let rows = fpm_version_rows(units, files);
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|r| (r.label.as_str(), r.state.as_str(), r.unit.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    "PHP-FPM 8.4",
+                    "failed",
+                    Some("xpanel-php-fpm-carol-8.4.service")
+                ),
+                (
+                    "PHP-FPM 8.3",
+                    "active",
+                    Some("xpanel-php-fpm-*-8.3.service")
+                ),
+                ("PHP-FPM 8.1", "unused", Some("php8.1-fpm.service")),
+            ]
+        );
+        assert_eq!(rows[1].fpm.as_ref().unwrap().masters, 2);
+        assert_eq!(fpm_version_rows("", "")[0].state, "not-installed");
     }
 
     #[test]

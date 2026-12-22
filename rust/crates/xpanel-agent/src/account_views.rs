@@ -117,7 +117,7 @@ pub async fn build_account_server_info(
     // An account reads which services run here, not which ones the server could have.
     let services = services.ok().map(|rows| {
         rows.into_iter()
-            .filter(|s| s.state != "not-installed")
+            .filter(|s| s.state != "not-installed" && s.state != "unused")
             .map(|s| json!({ "id": s.id, "label": s.label, "state": s.state }))
             .collect::<Vec<_>>()
     });

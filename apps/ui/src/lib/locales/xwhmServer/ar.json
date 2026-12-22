@@ -262,7 +262,6 @@
     "setHostname": "تعيين الاسم",
     "administratorEmail": "بريد المسؤول",
     "defaultNameserversOnePerLine": "خوادم الأسماء الافتراضية (واحد لكل سطر)",
-    "webBackendEngine": "محرك الويب الخلفي",
     "saveServerSettings": "حفظ إعدادات الخادم",
     "dnsResolversEtcResolvConf": "محللات DNS",
     "resolverIpAddressesOnePer": "عناوين IP للمحللات (واحد لكل سطر)",
