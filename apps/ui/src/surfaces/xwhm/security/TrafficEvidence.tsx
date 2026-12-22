@@ -57,13 +57,14 @@ export function TrafficEvidence({ data, now, disabled, dirty, review }: Props) {
           const signal = traffic[key]
           const state = old ? 'stale' : signal.state
           const measured = state === 'steady' || state === 'spike' || state === 'sustained'
+          const shown = (rate: number | null) => measured && rate !== null ? formatNum(rate) : '—'
           return <div key={key} className="min-w-0 space-y-2 text-sm">
             <dt className="font-medium">{names[key]}</dt>
             <dd className="space-y-1">
               <p>{descriptions[state]}</p>
-              {measured && signal.rate !== null && signal.baseline !== null && <p className="text-text-2">
-                {t('xwhmSecurity.trafficEvidence.latest')} <Bdi>{formatNum(signal.rate)}</Bdi> · {t('xwhmSecurity.trafficEvidence.baseline')} <Bdi>{formatNum(signal.baseline)}</Bdi>
-              </p>}
+              <p className="text-text-2">
+                {t('xwhmSecurity.trafficEvidence.latest')} <Bdi>{shown(signal.rate)}</Bdi> · {t('xwhmSecurity.trafficEvidence.baseline')} <Bdi>{shown(signal.baseline)}</Bdi>
+              </p>
             </dd>
           </div>
         })}

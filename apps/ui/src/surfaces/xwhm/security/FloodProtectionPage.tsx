@@ -296,7 +296,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
                     {input('pingPerSecond')}
                     {input('udpPacketsPerSecond')}
                   </div>
-                  <div className="grid gap-4 md:grid-cols-3">
+                  <div className="grid items-end gap-4 md:grid-cols-3">
                     {input('connectionsPerAddress')}
                     {input('newConnectionsPerSecond')}
                     {input('newConnectionsBurst')}
@@ -305,7 +305,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
                 <fieldset className="min-w-0 space-y-4">
                   <legend className="font-semibold">{t('xwhmSecurity.floodProtection.hostedWebsitesL7')}</legend>
                   <p className="text-[13px] text-muted">{t('xwhmSecurity.floodProtection.nginxReturnsHttp429Excess')}</p>
-                  <div className="grid gap-4 md:grid-cols-3">
+                  <div className="grid items-end gap-4 md:grid-cols-3">
                     {input('webConnectionsPerAddress')}
                     {input('webRequestsPerSecond')}
                     {input('webRequestBurst')}

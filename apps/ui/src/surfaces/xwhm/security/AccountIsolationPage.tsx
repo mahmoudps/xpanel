@@ -133,7 +133,7 @@ function JailExceptions({
   const found = exceptions.filter(item => item.username.toLowerCase().includes(wanted) || item.reason.toLowerCase().includes(wanted))
   return (
     <div className="@container flex flex-col gap-4">
-      <div className="grid items-end gap-4 @min-[28rem]:grid-cols-[1fr_1fr_auto]">
+      <div className="grid items-end gap-4 @min-[26rem]:grid-cols-[minmax(10.5rem,1fr)_1fr_auto]">
         <Field label={t('xwhmSecurity.accountIsolation.exceptionAccount')}>
           {({ id }) => (
             <Combobox

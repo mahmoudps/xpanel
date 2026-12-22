@@ -754,7 +754,7 @@ export function SignInPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                         <div className="grid grid-cols-1 items-end gap-4 border-t border-line pt-4 sm:grid-cols-2">
-                          <Field label={t('xwhmSecurity.signIn.sessionIdleTimeoutMinMax')}>
+                          <Field label={t('xwhmSecurity.signIn.idleTimeoutMinMax')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -767,7 +767,7 @@ export function SignInPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={t('xwhmSecurity.signIn.absoluteLifetimeHoursMax')}>
+                          <Field label={t('xwhmSecurity.signIn.sessionLimitHoursMax')}>
                             {({ id }) => (
                               <Input
                                 id={id}
