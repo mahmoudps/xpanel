@@ -371,6 +371,8 @@ const RECORDS = [
   })],
   ['GET', /^\/api\/server\/terminal$/, () => ({ execution: { state: 'available', idleTimeoutSeconds: 900, absoluteTimeoutSeconds: 28_800, maxInputBytes: 65_536 } })],
   ['GET', /^\/api\/(?:account\/)?alerting\/channels$/, channels],
+  // Saved times are always valid; a generated "Start 1" would show an error no account has.
+  ['GET', /^\/api\/(?:account\/)?alerting\/policy$/, reply => ({ ...reply, policy: { ...reply.policy, quiet: reply.policy.quiet && { ...reply.policy.quiet, start: '22:00', end: '07:00' } } })],
   ['GET', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)$/, senderVerification],
   ['POST', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)\/queue$/, heldQueue],
   ['GET', /^\/api\/domains$/, siteDomains],
