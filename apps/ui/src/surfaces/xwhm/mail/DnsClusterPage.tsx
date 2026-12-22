@@ -21,6 +21,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import {
   buildBreadcrumbs,
   extractErrorMessage,
@@ -372,7 +373,7 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge
             tone={r.runtime?.state === 'ok' ? 'ok' : r.runtime?.state ? 'warn' : 'neutral'}
-            label={r.runtime?.state ?? translate(locale, 'xwhmMail.dnsCluster.saved')}
+            label={r.runtime?.state ? stateLabel(locale, r.runtime.state) : translate(locale, 'xwhmMail.dnsCluster.saved')}
           />
           {r.runtime?.pending && (
             <StatusBadge tone="info" label={translate(locale, 'xwhmMail.dnsCluster.changesPending')} />

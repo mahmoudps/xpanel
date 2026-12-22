@@ -33,7 +33,8 @@ describe('PHP domain assignments', () => {
     const html = render()
     expect(html).toContain('aria-label="PHP version for alice.example.test"')
     expect(html).toContain('aria-label="PHP version for old.example.test"')
-    expect(html).toContain('aria-label="Filter by account"')
+    // The name of the picker holds the choice it shows, so voice control finds it by either.
+    expect(html).toMatch(/aria-label="Filter by account: All accounts"[^>]*><span[^>]*>All accounts</)
     expect(html.match(/data-row-select="true"/g)).toHaveLength(2)
     expect(html).not.toContain('Account username')
     expect(html).not.toMatch(/<input[^>]*type="text"/)

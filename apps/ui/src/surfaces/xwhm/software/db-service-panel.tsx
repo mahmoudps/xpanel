@@ -19,6 +19,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { formatBytes, formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
@@ -545,8 +546,7 @@ export function DbServicePanel({
       {
         id: 'boot',
         label: translate(locale, 'xwhmSoftware.dbServicePanel.startsBoot'),
-        value: data?.service?.enabled ?? '—',
-        technical: Boolean(data?.service?.enabled),
+        value: data?.service?.enabled ? stateLabel(locale, data.service.enabled) : '—',
       },
       {
         id: 'version',
@@ -683,6 +683,8 @@ export function DbServicePanel({
         <Button
           size="sm"
           variant="ghost"
+          iconOnly
+          aria-label={`${translate(locale, 'common.delete')}: ${row.name}`}
           disabled={locked}
           onClick={() =>
             setConfirmState({

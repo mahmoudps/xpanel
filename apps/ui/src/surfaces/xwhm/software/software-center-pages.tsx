@@ -624,6 +624,8 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
         <Button
           size="sm"
           variant="danger"
+          iconOnly
+          aria-label={`${translate(locale, 'common.delete')}: ${r.name}`}
           disabled={sc.busy || !pyData?.available}
           onClick={() => setConfirmRemoveEnv({ account: r.account, name: r.name, revision: r.revision })}
         >
