@@ -24,10 +24,9 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -38,6 +37,7 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useSslStore } from '../../SslStore.tsx'
+import './messages.ts'
 
 interface CertWorkspaceCert {
   readonly id: string
@@ -155,7 +155,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         return await apiGet<AutoSslResponse>('/api/server/sec/autossl', { signal })
       } catch (err) {
         if (!signal.aborted) {
-          pushToast({ title: bi(locale, 'AutoSSL unavailable', 'تعذر تحميل AutoSSL'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
+          pushToast({ title: translate(locale, 'xwhmMail.sslCertificates.autosslUnavailable'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
         }
         throw err
       }
@@ -237,7 +237,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       if (autoSsl) await loadAutoSsl()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'AutoSSL run failed', 'فشل تشغيل SSL التلقائي'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.sslCertificates.autosslRunFailed'), description: info.message, tone: 'bad' })
     } finally {
       setRunningAutoSsl(false)
     }
@@ -258,7 +258,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         ...(certificateId ? { certificateId } : {}),
       })
       pushToast({
-        title: certificateId ? bi(locale, 'Certificate renewed', 'تم تجديد الشهادة') : bi(locale, 'Certificate issued', 'تم إصدار الشهادة'),
+        title: certificateId ? translate(locale, 'xwhmMail.sslCertificates.certificateRenewed') : translate(locale, 'xwhmMail.sslCertificates.certificateIssued'),
         description: domain,
         tone: 'ok',
       })
@@ -267,7 +267,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Certificate request failed', 'فشل طلب الشهادة'),
+        title: translate(locale, 'xwhmMail.sslCertificates.certificateRequestFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -282,7 +282,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       expectedRevision: workspace.revision,
     })
     pushToast({
-      title: bi(locale, 'Certificate removed', 'تم حذف الشهادة'),
+      title: translate(locale, 'xwhmMail.sslCertificates.certificateRemoved'),
       description: deleteCert.names[0] ?? deleteCert.id,
       tone: 'ok',
     })
@@ -308,11 +308,11 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         },
       })
       autoSslForm.markSaved()
-      pushToast({ title: bi(locale, 'AutoSSL settings saved', 'تم حفظ إعدادات AutoSSL'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.sslCertificates.autosslSettingsSaved'), tone: 'ok' })
       await loadAutoSsl()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Failed to save AutoSSL', 'فشل حفظ إعدادات AutoSSL'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.sslCertificates.failedSaveAutossl'), description: info.message, tone: 'bad' })
     } finally {
       setSavingAutoSsl(false)
     }
@@ -334,7 +334,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
   const columns = useMemo<DataTableColumn<CertWorkspaceCert>[]>(() => [
     {
       id: 'names',
-      header: bi(locale, 'Certificate names', 'الأسماء المغطاة'),
+      header: translate(locale, 'xwhmMail.sslCertificates.certificateNames'),
       cell: row => (
         <div className="space-y-0.5">
           <div className="font-mono text-[13px] font-medium text-text">
@@ -342,7 +342,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           </div>
           {row.names.length > 1 && (
             <div className="text-[12px] text-muted">
-              {bi(locale, `+${formatNumber(row.names.length - 1, locale)} SAN(s)`, `+${formatNumber(row.names.length - 1, locale)} أسماء إضافية`)}
+              {translate(locale, 'xwhmMail.sslCertificates.namescountSanS', { namesCount: formatNumber(row.names.length - 1, locale) })}
             </div>
           )}
         </div>
@@ -352,20 +352,20 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     },
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
-      cell: row => <Bdi className="font-mono text-[13px]">{row.username ?? bi(locale, 'Server', 'الخادم')}</Bdi>,
+      header: translate(locale, 'xwhmMail.common.account'),
+      cell: row => <Bdi className="font-mono text-[13px]">{row.username ?? translate(locale, 'xwhmMail.common.server')}</Bdi>,
       sortValue: row => row.username ?? '',
       mobileRole: 'secondary',
     },
     {
       id: 'source',
-      header: bi(locale, 'Source', 'المصدر'),
+      header: translate(locale, 'xwhmMail.sslCertificates.source'),
       cell: row => <StatusBadge tone="neutral" label={stateLabel(locale, row.source)} />,
       sortValue: row => row.source,
     },
     {
       id: 'expires',
-      header: bi(locale, 'Expires', 'تاريخ الانتهاء'),
+      header: translate(locale, 'xwhmMail.sslCertificates.expires'),
       cell: row => <Bdi data-ds-ts="true" className="font-mono text-[13px]">{formatTimestamp(row.notAfter, locale)}</Bdi>,
       sortValue: row => Date.parse(row.notAfter) || 0,
     },
@@ -374,9 +374,9 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       header: t('common.status'),
       cell: (row) => {
         const exp = Date.parse(row.notAfter)
-        if (exp <= nowMs) return <StatusBadge tone="bad" label={bi(locale, 'Expired', 'منتهية')} />
-        if (exp <= nowMs + SOON_MS) return <StatusBadge tone="warn" label={bi(locale, 'Expiring soon', 'تنتهي قريباً')} />
-        return <StatusBadge tone="ok" label={bi(locale, 'Valid (stored)', 'صالحة (محفوظة)')} />
+        if (exp <= nowMs) return <StatusBadge tone="bad" label={translate(locale, 'xwhmMail.sslCertificates.expired')} />
+        if (exp <= nowMs + SOON_MS) return <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.sslCertificates.expiringSoon')} />
+        return <StatusBadge tone="ok" label={translate(locale, 'xwhmMail.sslCertificates.validStored')} />
       },
       sortValue: row => Date.parse(row.notAfter) || 0,
       mobileRole: 'metric',
@@ -398,7 +398,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               disabled={issuing}
               onClick={() => void handleIssueOrRenew(row.username!, row.assignedDomains[0]!, row.id)}
             >
-              {bi(locale, 'Renew', 'تجديد')}
+              {translate(locale, 'xwhmMail.sslCertificates.renew')}
             </Button>
           )}
           {workspace?.capabilities.remove && (
@@ -429,42 +429,42 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         getRowId={r => r.id}
         getRowLabel={r => r.names[0] ?? r.id}
         searchable
-        searchPlaceholder={bi(locale, 'Search certificate names...', 'ابحث في أسماء الشهادات...')}
+        searchPlaceholder={translate(locale, 'xwhmMail.sslCertificates.searchCertificateNames')}
         searchMatcher={(row, q) =>
           row.names.some(n => n.toLowerCase().includes(q))
           || (row.username?.toLowerCase().includes(q) ?? false)}
-        emptyTitle={bi(locale, 'No certificates stored', 'لا توجد شهادات محفوظة')}
-        emptyDescription={bi(locale, 'Issue an ACME certificate or install a custom certificate.', 'أصدر شهادة ACME أو ثبّت شهادة مخصصة.')}
+        emptyTitle={translate(locale, 'xwhmMail.sslCertificates.noCertificatesStored')}
+        emptyDescription={translate(locale, 'xwhmMail.sslCertificates.issueAcmeCertificateInstallCustom')}
         toolbarExtra={
           <div className="flex flex-wrap items-center gap-2">
             <Select
               value={statusFilter}
               onValueChange={v => setStatusFilter(v as typeof statusFilter)}
-              ariaLabel={bi(locale, 'Expiry status', 'حالة الصلاحية')}
+              ariaLabel={translate(locale, 'xwhmMail.sslCertificates.expiryStatus')}
               className="w-40"
               options={[
-                { value: 'all', label: bi(locale, 'All certificates', 'كل الشهادات') },
-                { value: 'expired', label: bi(locale, 'Expired', 'منتهية') },
-                { value: 'expiring', label: bi(locale, 'Expiring <= 30d', 'تنتهي خلال 30 يوماً') },
-                { value: 'valid', label: bi(locale, 'Valid (> 30d)', 'صالحة') },
+                { value: 'all', label: translate(locale, 'xwhmMail.sslCertificates.allCertificates') },
+                { value: 'expired', label: translate(locale, 'xwhmMail.sslCertificates.expired') },
+                { value: 'expiring', label: translate(locale, 'xwhmMail.sslCertificates.expiring30d') },
+                { value: 'valid', label: translate(locale, 'xwhmMail.sslCertificates.valid30d') },
               ]}
             />
             <Select
               value={accountFilter}
               onValueChange={setAccountFilter}
-              ariaLabel={bi(locale, 'Account', 'الحساب')}
+              ariaLabel={translate(locale, 'xwhmMail.common.account')}
               className="w-36"
               options={[
-                { value: 'all', label: bi(locale, 'All accounts', 'كل الحسابات') },
-                { value: '__server__', label: bi(locale, 'Server', 'الخادم') },
+                { value: 'all', label: translate(locale, 'xwhmMail.common.allAccounts') },
+                { value: '__server__', label: translate(locale, 'xwhmMail.common.server') },
                 ...(workspace?.accounts ?? []).map(a => ({ value: a.username, label: a.username })),
               ]}
             />
             <Button variant="secondary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={() => setIssueOpen(true)} disabled={!workspace?.capabilities.issue}>
-              {bi(locale, 'Issue ACME', 'إصدار ACME')}
+              {translate(locale, 'xwhmMail.sslCertificates.issueAcme')}
             </Button>
             <Link to="/whm/ssl/install" className="ds-btn ds-btn--secondary ds-btn--sm">
-              {bi(locale, 'Install PEM', 'تثبيت شهادة')}
+              {translate(locale, 'xwhmMail.sslCertificates.installPem')}
             </Link>
           </div>
         }
@@ -473,22 +473,22 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       {workspace && (
         <StatStrip
           items={[
-            { id: 'total', label: bi(locale, 'Stored certificates', 'الشهادات المحفوظة'), value: formatNumber(workspace.certificates.length, locale) },
+            { id: 'total', label: translate(locale, 'xwhmMail.sslCertificates.storedCertificates'), value: formatNumber(workspace.certificates.length, locale) },
             {
               id: 'expiring',
-              label: bi(locale, 'Expiring within 30d', 'تنتهي خلال 30 يوماً'),
+              label: translate(locale, 'xwhmMail.sslCertificates.expiringWithin30d'),
               value: formatNumber(workspace.certificates.filter(c => Date.parse(c.notAfter) > nowMs && Date.parse(c.notAfter) <= nowMs + SOON_MS).length, locale),
-              badge: { tone: 'warn', label: bi(locale, 'Due', 'مستحقة') },
+              badge: { tone: 'warn', label: translate(locale, 'xwhmMail.sslCertificates.due') },
             },
             {
               id: 'expired',
-              label: bi(locale, 'Expired', 'منتهية الصلاحية'),
+              label: translate(locale, 'xwhmMail.sslCertificates.expiredLabel'),
               value: formatNumber(workspace.certificates.filter(c => Date.parse(c.notAfter) <= nowMs).length, locale),
-              badge: { tone: 'bad', label: bi(locale, 'Action needed', 'يتطلب إجراء') },
+              badge: { tone: 'bad', label: translate(locale, 'xwhmMail.sslCertificates.actionNeeded') },
             },
             {
               id: 'scheduler',
-              label: bi(locale, 'AutoSSL scheduler', 'مجدول AutoSSL'),
+              label: translate(locale, 'xwhmMail.sslCertificates.autosslScheduler'),
               value: stateLabel(locale, workspace.renewalScheduler.state),
               helper: workspace.renewalScheduler.nextRunAt ? <Bdi data-ds-ts="true">{formatTimestamp(workspace.renewalScheduler.nextRunAt, locale)}</Bdi> : undefined,
             },
@@ -503,14 +503,14 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       <Card>
         <CardHeader
           title="AutoSSL"
-          subtitle={bi(locale, 'Automated Let\'s Encrypt HTTP-01 issuance and renewal policy.', 'سياسة الإصدار والتجديد التلقائي عبر Let\'s Encrypt HTTP-01.')}
+          subtitle={translate(locale, 'xwhmMail.sslCertificates.automatedLetsEncryptHttp01Issuance')}
           actions={
             <div className="flex gap-2">
               <Button variant="secondary" size="sm" onClick={() => void loadAutoSsl()} loading={autoSslLoading}>
                 {t('common.refresh')}
               </Button>
               <Button variant="primary" size="sm" leadingIcon={<Play className="size-4" />} onClick={() => void handleRunAutoSsl()} loading={runningAutoSsl}>
-                {bi(locale, 'Run now', 'تشغيل الآن')}
+                {translate(locale, 'xwhmMail.sslCertificates.runNow')}
               </Button>
             </div>
           }
@@ -518,7 +518,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         <CardBody>
           {!autoSsl ? (
             <Button variant="secondary" onClick={() => void loadAutoSsl()} loading={autoSslLoading}>
-              {bi(locale, 'Load AutoSSL settings', 'تحميل إعدادات AutoSSL')}
+              {translate(locale, 'xwhmMail.sslCertificates.loadAutosslSettings')}
             </Button>
           ) : (
             <div className="ds-form">
@@ -526,20 +526,20 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               <Switch
                 checked={autoEnabled}
                 onCheckedChange={setAutoEnabled}
-                label={bi(locale, 'Enable automatic SSL issuance and renewal', 'تفعيل الإصدار والتجديد التلقائي لشهادات SSL')}
+                label={translate(locale, 'xwhmMail.sslCertificates.enableAutomaticSslIssuanceRenewal')}
               />
               <Switch
                 checked={autoReplaceInvalid}
                 onCheckedChange={setAutoReplaceInvalid}
-                label={bi(locale, 'Replace expiring uploaded certificates', 'استبدال الشهادات المرفوعة المنتهية')}
+                label={translate(locale, 'xwhmMail.sslCertificates.replaceExpiringUploadedCertificates')}
               />
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <Field label={bi(locale, 'Renew before expiry (days)', 'التجديد قبل الانتهاء (أيام)')}>
+                <Field label={translate(locale, 'xwhmMail.sslCertificates.renewBeforeExpiryDays')}>
                   {({ id, describedBy, invalid }) => (
                     <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={60} technicalLtr value={autoRenewDays} onChange={e => setAutoRenewDays(e.target.value)} />
                   )}
                 </Field>
-                <Field label={bi(locale, 'Admin notifications', 'إشعارات المسؤول')}>
+                <Field label={translate(locale, 'xwhmMail.sslCertificates.adminNotifications')}>
                   {({ id, describedBy, invalid }) => (
                     <Select
                       id={id}
@@ -548,15 +548,15 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
                       value={autoAdminNotify}
                       onValueChange={setAutoAdminNotify}
                       options={[
-                        { value: 'all', label: bi(locale, 'All events', 'كل الأحداث') },
-                        { value: 'problems', label: bi(locale, 'Problems & failures', 'المشاكل والإخفاقات') },
-                        { value: 'failures', label: bi(locale, 'Failures only', 'الإخفاقات فقط') },
+                        { value: 'all', label: translate(locale, 'xwhmMail.sslCertificates.allEvents') },
+                        { value: 'problems', label: translate(locale, 'xwhmMail.sslCertificates.problemsFailures') },
+                        { value: 'failures', label: translate(locale, 'xwhmMail.sslCertificates.failuresOnly') },
                         { value: 'none', label: t('common.none') },
                       ]}
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'User notifications', 'إشعارات المستخدم')}>
+                <Field label={translate(locale, 'xwhmMail.sslCertificates.userNotifications')}>
                   {({ id, describedBy, invalid }) => (
                     <Select
                       id={id}
@@ -565,9 +565,9 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
                       value={autoUserNotify}
                       onValueChange={setAutoUserNotify}
                       options={[
-                        { value: 'all', label: bi(locale, 'All events', 'كل الأحداث') },
-                        { value: 'problems', label: bi(locale, 'Problems & failures', 'المشاكل والإخفاقات') },
-                        { value: 'failures', label: bi(locale, 'Failures only', 'الإخفاقات فقط') },
+                        { value: 'all', label: translate(locale, 'xwhmMail.sslCertificates.allEvents') },
+                        { value: 'problems', label: translate(locale, 'xwhmMail.sslCertificates.problemsFailures') },
+                        { value: 'failures', label: translate(locale, 'xwhmMail.sslCertificates.failuresOnly') },
                         { value: 'none', label: t('common.none') },
                       ]}
                     />
@@ -575,12 +575,12 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
                 </Field>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <Field label={bi(locale, 'Excluded accounts (one per line)', 'الحسابات المستثناة (واحد لكل سطر)')}>
+                <Field label={translate(locale, 'xwhmMail.sslCertificates.excludedAccountsOnePerLine')}>
                   {({ id }) => (
                     <Textarea id={id} technicalLtr rows={3} value={autoExcludedAccounts} onChange={e => setAutoExcludedAccounts(e.target.value)} />
                   )}
                 </Field>
-                <Field label={bi(locale, 'Excluded domains (one per line)', 'النطاقات المستثناة (واحد لكل سطر)')}>
+                <Field label={translate(locale, 'xwhmMail.sslCertificates.excludedDomainsOnePerLine')}>
                   {({ id }) => (
                     <Textarea id={id} technicalLtr rows={3} value={autoExcludedDomains} onChange={e => setAutoExcludedDomains(e.target.value)} />
                   )}
@@ -600,7 +600,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
 
       {autoSsl && (
         <Card>
-          <CardHeader title={bi(locale, 'Renewal log', 'سجل التجديد التلقائي')} />
+          <CardHeader title={translate(locale, 'xwhmMail.sslCertificates.renewalLog')} />
           <CardBody>
             <DataTable
               rows={autoSsl.log}
@@ -608,8 +608,8 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               getRowLabel={r => r.domain}
               searchable
               columns={[
-                { id: 'at', header: bi(locale, 'Time', 'الوقت'), cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.at, locale)}</Bdi>, mobileRole: 'secondary' },
-                { id: 'domain', header: bi(locale, 'Domain', 'النطاق'), cell: r => <Bdi className="font-mono">{r.domain}</Bdi>, mobileRole: 'primary' },
+                { id: 'at', header: translate(locale, 'xwhmMail.common.time'), cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.at, locale)}</Bdi>, mobileRole: 'secondary' },
+                { id: 'domain', header: translate(locale, 'xwhmMail.common.domain'), cell: r => <Bdi className="font-mono">{r.domain}</Bdi>, mobileRole: 'primary' },
                 { id: 'result', header: t('common.status'), cell: r => <StatusBadge tone={r.result === 'issued' || r.result === 'renewed' ? 'ok' : r.result === 'failed' ? 'bad' : 'warn'} label={stateLabel(locale, r.result)} />, mobileRole: 'metric' },
                 { id: 'message', header: t('common.details'), cell: r => <span className="text-[13px] text-text-2">{r.message}</span> },
               ]}
@@ -622,9 +622,9 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
 
   const tabItems: TabItem[] = isRoot
     ? [
-        { value: 'certs', label: bi(locale, 'Certificates', 'الشهادات'), content: certsTab },
+        { value: 'certs', label: translate(locale, 'xwhmMail.sslCertificates.certificates'), content: certsTab },
         { value: 'autossl', label: 'AutoSSL', content: autoSslTab },
-        { value: 'storage', label: bi(locale, 'SSL storage', 'مخزن SSL'), content: <ServerSslStore onInstalled={loadWorkspace} /> },
+        { value: 'storage', label: translate(locale, 'xwhmMail.sslCertificates.sslStorage'), content: <ServerSslStore onInstalled={loadWorkspace} /> },
       ]
     : []
 
@@ -635,7 +635,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state="verified" />}
         primaryAction={{
-          label: isRoot ? bi(locale, 'Run automatic SSL', 'تشغيل SSL التلقائي') : bi(locale, 'Issue certificate', 'إصدار شهادة'),
+          label: isRoot ? translate(locale, 'xwhmMail.sslCertificates.runAutomaticSsl') : translate(locale, 'xwhmMail.sslCertificates.issueCertificate'),
           icon: isRoot ? <Play className="size-4" /> : <ShieldCheck className="size-4" />,
           onClick: () => {
             if (isRoot) {
@@ -674,8 +674,8 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       <Dialog
         open={issueOpen}
         onOpenChange={setIssueOpen}
-        title={bi(locale, 'Issue ACME certificate', 'إصدار شهادة ACME')}
-        description={bi(locale, 'Request a Let\'s Encrypt HTTP-01 certificate for a hosted domain.', 'طلب شهادة HTTP-01 من Let\'s Encrypt لنطاق مستضاف.')}
+        title={translate(locale, 'xwhmMail.sslCertificates.issueAcmeCertificate')}
+        description={translate(locale, 'xwhmMail.sslCertificates.requestLetsEncryptHttp01Certificate')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setIssueOpen(false)} disabled={issuing}>
@@ -687,13 +687,13 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               disabled={!issueAccount || !issueDomain}
               onClick={() => void handleIssueOrRenew(issueAccount, issueDomain, undefined, issueRevision)}
             >
-              {bi(locale, 'Issue certificate', 'إصدار الشهادة')}
+              {translate(locale, 'xwhmMail.sslCertificates.issueCertificateButton')}
             </Button>
           </>
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Account', 'الحساب')} required>
+          <Field label={translate(locale, 'xwhmMail.common.account')} required>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -705,7 +705,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Hosted domain', 'النطاق المستضاف')} required>
+          <Field label={translate(locale, 'xwhmMail.common.hostedDomain')} required>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -726,7 +726,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           if (!open) setDetailCert(null)
         }}
         title={detailCert?.names[0] ?? ''}
-        description={detailCert ? `${detailCert.source} · ${detailCert.username ?? bi(locale, 'Server', 'الخادم')}` : undefined}
+        description={detailCert ? `${detailCert.source} · ${detailCert.username ?? translate(locale, 'xwhmMail.common.server')}` : undefined}
         footer={
           detailCert && (
             <>
@@ -745,15 +745,15 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         {detailCert && (
           <dl className="space-y-3 text-[13px]">
             <div>
-              <dt className="text-muted">{bi(locale, 'Covered names (SANs)', 'الأسماء المغطاة')}</dt>
+              <dt className="text-muted">{translate(locale, 'xwhmMail.sslCertificates.coveredNamesSans')}</dt>
               <dd className="font-mono text-text"><Bdi>{detailCert.names.join(', ')}</Bdi></dd>
             </div>
             <div>
-              <dt className="text-muted">{bi(locale, 'Assigned domains', 'النطاقات المرتبطة')}</dt>
+              <dt className="text-muted">{translate(locale, 'xwhmMail.sslCertificates.assignedDomains')}</dt>
               <dd className="font-mono text-text"><Bdi>{detailCert.assignedDomains.join(', ') || '—'}</Bdi></dd>
             </div>
             <div>
-              <dt className="text-muted">{bi(locale, 'Expires', 'تنتهي في')}</dt>
+              <dt className="text-muted">{translate(locale, 'xwhmMail.common.expires')}</dt>
               <dd className="font-mono text-text"><Bdi data-ds-ts="true">{formatTimestamp(detailCert.notAfter, locale)}</Bdi></dd>
             </div>
             <div>
@@ -769,8 +769,8 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         onOpenChange={(open) => {
           if (!open) setDeleteCert(null)
         }}
-        title={bi(locale, 'Remove stored certificate', 'حذف الشهادة المحفوظة')}
-        description={bi(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it. This cannot be undone.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها. لا يمكن التراجع.')}
+        title={translate(locale, 'xwhmMail.sslCertificates.removeStoredCertificate')}
+        description={translate(locale, 'xwhmMail.sslCertificates.certificateKeyDeletedBrowsersStop')}
         targetLabel={deleteCert?.names[0] ?? deleteCert?.id}
         destructive
         confirmLabel={t('common.delete')}
@@ -790,10 +790,10 @@ function ServerSslStore({ onInstalled }: { readonly onInstalled: () => Promise<u
     setInstalling(id)
     try {
       await apiPost(`/api/server/ssl/certificates/${encodeURIComponent(id)}/install`, { service: 'mail' })
-      pushToast({ title: bi(locale, 'Mail service certificate installed', 'تم تثبيت شهادة خدمة البريد'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.sslCertificates.mailServiceCertificateInstalled'), tone: 'ok' })
       await onInstalled()
     } catch (err) {
-      pushToast({ title: bi(locale, 'Install failed', 'فشل التثبيت'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.sslCertificates.installFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setInstalling(null)
     }
@@ -801,14 +801,14 @@ function ServerSslStore({ onInstalled }: { readonly onInstalled: () => Promise<u
 
   const store = useSslStore('/api/server/ssl', certificate => (
     <Button variant="secondary" size="sm" loading={installing === certificate.id} disabled={installing !== null} onClick={() => void useForMail(certificate.id)}>
-      {bi(locale, 'Use for mail', 'تعيين للبريد')}
+      {translate(locale, 'xwhmMail.sslCertificates.useMail')}
     </Button>
   ))
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'Server SSL storage', 'مخزن شهادات الخادم')}
-        subtitle={bi(locale, 'Keys, signing requests and certificates of the server itself.', 'مفاتيح الخادم نفسه وطلبات التوقيع والشهادات.')}
+        title={translate(locale, 'xwhmMail.sslCertificates.serverSslStorage')}
+        subtitle={translate(locale, 'xwhmMail.sslCertificates.keysSigningRequestsCertificatesServer')}
         actions={
           <Button variant="primary" size="sm" leadingIcon={store.createAction.icon} disabled={!store.ready} onClick={store.createAction.onClick}>
             {store.createAction.label}

@@ -24,10 +24,9 @@ import {
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
   Textarea,
-  bi,
   buildBreadcrumbs,
   describeMailxApplication,
   extractErrorMessage,
@@ -39,6 +38,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx';
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface ObservedSettingRow {
   source: 'postfix' | 'dovecot';
@@ -244,7 +244,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Preview failed', 'فشلت المعاينة'),
+        title: translate(locale, 'xwhmMail.mailServer.previewFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -270,7 +270,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Failed to save server settings', 'تعذر حفظ إعدادات الخادم'),
+        title: translate(locale, 'xwhmMail.mailServer.failedSaveServerSettings'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -295,7 +295,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Failed to save advanced settings', 'تعذر حفظ الإعدادات المتقدمة'),
+        title: translate(locale, 'xwhmMail.mailServer.failedSaveAdvancedSettings'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -309,13 +309,13 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
       await apiPost('/api/server/mailx-config/backups', {});
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Configuration backup created', 'تم إنشاء نسخة احتياطية للإعدادات'),
+        title: translate(locale, 'xwhmMail.mailServer.configurationBackupCreated'),
       });
       void loadAll();
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Backup creation failed', 'فشل إنشاء النسخة الاحتياطية'),
+        title: translate(locale, 'xwhmMail.mailServer.backupCreationFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -333,7 +333,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
         });
         pushToast({
           tone: 'ok',
-          title: bi(locale, 'Mail policy restored from backup', 'تمت استعادة سياسة البريد من النسخة الاحتياطية'),
+          title: translate(locale, 'xwhmMail.mailServer.mailPolicyRestoredBackup'),
         });
       } else {
         await apiPost('/api/server/mailx-config/reset', {
@@ -342,7 +342,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
         });
         pushToast({
           tone: 'ok',
-          title: bi(locale, 'Mail configuration reset completed', 'تمت إعادة ضبط إعدادات البريد'),
+          title: translate(locale, 'xwhmMail.mailServer.mailConfigurationResetCompleted'),
         });
       }
       setConfirmAction(null);
@@ -350,7 +350,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Configuration action failed', 'فشل إجراء الإعدادات'),
+        title: translate(locale, 'xwhmMail.mailServer.configurationActionFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     }
@@ -370,7 +370,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Apply failed', 'فشل التطبيق'),
+        title: translate(locale, 'xwhmMail.common.applyFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -379,7 +379,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
   };
 
   const certOptions = [
-    { value: 'default', label: bi(locale, 'Server default certificate', 'شهادة الخادم الافتراضية') },
+    { value: 'default', label: translate(locale, 'xwhmMail.mailServer.serverDefaultCertificate') },
     ...(serverRes?.choices?.certificates ?? []).map((c) => ({
       value: c.id,
       label: `${c.names[0] ?? c.id} (${formatTimestamp(c.notAfter, locale)})`,
@@ -389,29 +389,29 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
   const observedColumns: DataTableColumn<ObservedSettingRow>[] = [
     {
       id: 'source',
-      header: bi(locale, 'Daemon', 'الخدمة'),
+      header: translate(locale, 'xwhmMail.mailServer.daemon'),
       sortValue: (r) => r.source,
       cell: (r) => <StatusBadge tone="neutral" label={r.source} />,
     },
     {
       id: 'key',
-      header: bi(locale, 'Parameter', 'المعامل'),
+      header: translate(locale, 'xwhmMail.mailServer.parameter'),
       sortValue: (r) => r.key,
       cell: (r) => <Bdi>{r.key}</Bdi>,
     },
     {
       id: 'observed',
-      header: bi(locale, 'Live value', 'القيمة الحالية'),
+      header: translate(locale, 'xwhmMail.mailServer.liveValue'),
       cell: (r) => <Bdi>{r.observed ?? '-'}</Bdi>,
     },
     {
       id: 'desired',
-      header: bi(locale, 'Managed policy', 'السياسة المدارة'),
+      header: translate(locale, 'xwhmMail.mailServer.managedPolicy'),
       cell: (r) => <Bdi>{r.desired ?? '-'}</Bdi>,
     },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmMail.common.state'),
       sortValue: (r) => r.state,
       cell: (r) => (
         <StatusBadge
@@ -425,23 +425,23 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
   const backupColumns: DataTableColumn<MailBackupItem>[] = [
     {
       id: 'createdAt',
-      header: bi(locale, 'Created', 'تاريخ الإنشاء'),
+      header: translate(locale, 'xwhmMail.mailServer.created'),
       sortValue: (r) => r.createdAt,
       cell: (r) => formatTimestamp(r.createdAt, locale),
     },
     {
       id: 'reason',
-      header: bi(locale, 'Reason', 'السبب'),
+      header: translate(locale, 'xwhmMail.mailServer.reason'),
       cell: (r) => <StatusBadge tone="info" label={r.reason} />,
     },
     {
       id: 'createdBy',
-      header: bi(locale, 'Actor', 'المنفذ'),
+      header: translate(locale, 'xwhmMail.mailServer.actor'),
       cell: (r) => <Bdi>{r.createdBy}</Bdi>,
     },
     {
       id: 'fingerprint',
-      header: bi(locale, 'Fingerprint', 'البصمة'),
+      header: translate(locale, 'xwhmMail.mailServer.fingerprint'),
       cell: (r) => <Bdi>{r.fingerprint.slice(0, 16)}</Bdi>,
     },
     {
@@ -454,7 +454,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
           variant="secondary"
           onClick={() => setConfirmAction({ kind: 'restore', backup: r })}
         >
-          {bi(locale, 'Restore', 'استعادة')}
+          {translate(locale, 'xwhmMail.mailServer.restore')}
         </Button>
       ),
     },
@@ -477,7 +477,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
           ) : undefined
         }
         primaryAction={{
-          label: bi(locale, 'Apply configuration', 'تطبيق الإعدادات'),
+          label: translate(locale, 'xwhmMail.mailServer.applyConfiguration'),
           icon: <Check className="size-4" />,
           onClick: () => void handleApply(),
           disabled: applying || (!backupsRes && !serverRes),
@@ -494,7 +494,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to load mail server configuration', 'تعذر تحميل إعدادات خادم البريد')}
+          title={translate(locale, 'xwhmMail.mailServer.unableLoadMailServerConfiguration')}
           message={error}
           onRetry={() => void loadAll()}
         />
@@ -507,7 +507,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
           items={[
             {
               value: 'observed',
-              label: bi(locale, 'Live daemon state', 'حالة الخدمات المباشرة'),
+              label: translate(locale, 'xwhmMail.mailServer.liveDaemonState'),
               content: (
                 <div className="space-y-6">
                   <DataTable
@@ -515,30 +515,22 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                     columns={observedColumns}
                     getRowId={(r) => `${r.source}:${r.key}`}
                     searchable
-                    searchPlaceholder={bi(locale, 'Search Postfix or Dovecot parameter', 'ابحث في معاملات Postfix أو Dovecot')}
+                    searchPlaceholder={translate(locale, 'xwhmMail.mailServer.searchPostfixDovecotParameter')}
                     searchMatcher={(r, q) =>
                       r.key.toLowerCase().includes(q) ||
                       r.source.toLowerCase().includes(q) ||
                       (r.observed?.toLowerCase().includes(q) ?? false)
                     }
-                    emptyTitle={bi(locale, 'No parameters read', 'لم تُقرأ معاملات')}
-                    emptyDescription={bi(
-                      locale,
-                      'Postfix and Dovecot runtime parameters appear here when the host agent is connected.',
-                      'تظهر معاملات تشغيل Postfix وDovecot هنا عند اتصال وكيل الخادم.',
-                    )}
+                    emptyTitle={translate(locale, 'xwhmMail.mailServer.noParametersRead')}
+                    emptyDescription={translate(locale, 'xwhmMail.mailServer.postfixDovecotRuntimeParametersAppear')}
                   />
 
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Postfix master.cf listeners', 'مستمعات Postfix master.cf')}
+                      title={translate(locale, 'xwhmMail.mailServer.postfixMasterCfListeners')}
                       subtitle={
                         observed
-                          ? bi(
-                              locale,
-                              `Observed ${formatTimestamp(observed.observedAt, locale)}`,
-                              `آخر رصد ${formatTimestamp(observed.observedAt, locale)}`,
-                            )
+                          ? translate(locale, 'xwhmMail.common.observedObservedat', { observedAt: formatTimestamp(observed.observedAt, locale) })
                           : undefined
                       }
                     />
@@ -566,22 +558,18 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
             },
             {
               value: 'policy',
-              label: bi(locale, 'Postfix, Dovecot & TLS', 'Postfix وDovecot وTLS'),
+              label: translate(locale, 'xwhmMail.mailServer.postfixDovecotTls'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Core mail server configuration', 'إعدادات خادم البريد الأساسية')}
-                    subtitle={bi(
-                      locale,
-                      'Manage main.cf parameters, Dovecot protocols, DNSBL RBL hosts, and TLS service certificates.',
-                      'إدارة معاملات main.cf وبروتوكولات Dovecot وقوائم الحظر RBL وشهادات TLS.',
-                    )}
+                    title={translate(locale, 'xwhmMail.mailServer.coreMailServerConfiguration')}
+                    subtitle={translate(locale, 'xwhmMail.mailServer.manageMainCfParametersDovecot')}
                   />
                   <CardBody>
                     <div className="space-y-4">
                       <LiveFormNotice form={serverForm} className="mb-4" />
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={bi(locale, 'Dovecot protocols', 'بروتوكولات Dovecot')}>
+                        <Field label={translate(locale, 'xwhmMail.mailServer.dovecotProtocols')}>
                           {({ id, describedBy }) => (
                             <Input
                               id={id}
@@ -593,7 +581,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'Dovecot minimum TLS', 'أدنى بروتوكول TLS في Dovecot')}>
+                        <Field label={translate(locale, 'xwhmMail.mailServer.dovecotMinimumTls')}>
                           {({ id, describedBy }) => (
                             <Select
                               id={id}
@@ -608,7 +596,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'SMTP port 25 certificate', 'شهادة منفذ SMTP 25')}>
+                        <Field label={translate(locale, 'xwhmMail.mailServer.smtpPort25Certificate')}>
                           {({ id, describedBy }) => (
                             <Select
                               id={id}
@@ -619,7 +607,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'Submission (587) certificate', 'شهادة منفذ Submission 587')}>
+                        <Field label={translate(locale, 'xwhmMail.mailServer.submission587Certificate')}>
                           {({ id, describedBy }) => (
                             <Select
                               id={id}
@@ -630,7 +618,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'IMAP/POP3 certificate', 'شهادة IMAP/POP3')}>
+                        <Field label={translate(locale, 'xwhmMail.mailServer.imapPop3Certificate')}>
                           {({ id, describedBy }) => (
                             <Select
                               id={id}
@@ -643,7 +631,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                         </Field>
                       </div>
 
-                      <Field label={bi(locale, 'Managed Postfix main.cf keys (key = value)', 'مفاتيح Postfix main.cf المدارة (key = value)')}>
+                      <Field label={translate(locale, 'xwhmMail.mailServer.managedPostfixMainCfKeys')}>
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}
@@ -656,7 +644,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                         )}
                       </Field>
 
-                      <Field label={bi(locale, 'DNSBL / RBL domains (one per line)', 'نطاقات RBL / DNSBL (سطر لكل نطاق)')}>
+                      <Field label={translate(locale, 'xwhmMail.mailServer.dnsblRblDomainsOnePer')}>
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}
@@ -674,7 +662,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                   <CardFooter>
                     <div className="flex flex-wrap items-center gap-2">
                       <Button variant="secondary" loading={saving} onClick={() => void handlePreviewServer()}>
-                        {bi(locale, 'Preview diff', 'معاينة الفروقات')}
+                        {translate(locale, 'xwhmMail.mailServer.previewDiff')}
                       </Button>
                       <Button variant="primary" loading={saving} onClick={() => void handleSaveServer()}>
                         {t('common.save')}
@@ -686,20 +674,16 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
             },
             {
               value: 'advanced',
-              label: bi(locale, 'Advanced Postfix', 'إعدادات Postfix المتقدمة'),
+              label: translate(locale, 'xwhmMail.mailServer.advancedPostfix'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Advanced main.cf overrides', 'تجاوزات main.cf المتقدمة')}
-                    subtitle={bi(
-                      locale,
-                      'Additional Postfix main.cf directives (one key = value per line). Removing a line restores the Postfix default.',
-                      'توجيهات إضافية في Postfix main.cf (سطر لكل مفتاح = قيمة). إزالة سطر تعيد القيمة الافتراضية.',
-                    )}
+                    title={translate(locale, 'xwhmMail.mailServer.advancedMainCfOverrides')}
+                    subtitle={translate(locale, 'xwhmMail.mailServer.additionalPostfixMainCfDirectives')}
                   />
                   <CardBody>
                     <LiveFormNotice form={advancedForm} className="mb-4" />
-                    <Field label={bi(locale, 'Directives', 'التوجيهات')}>
+                    <Field label={translate(locale, 'xwhmMail.mailServer.directives')}>
                       {({ id, describedBy }) => (
                         <Textarea
                           id={id}
@@ -723,7 +707,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
             },
             {
               value: 'backups',
-              label: bi(locale, 'Backups & reset', 'النسخ الاحتياطي وإعادة الضبط'),
+              label: translate(locale, 'xwhmMail.mailServer.backupsReset'),
               content: (
                 <div className="space-y-6">
                   <DataTable
@@ -733,28 +717,24 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                     toolbarExtra={
                       <div className="flex flex-wrap items-center gap-2">
                         <Button variant="secondary" loading={saving} onClick={() => void handleCreateBackup()}>
-                          {bi(locale, 'Create backup', 'إنشاء نسخة احتياطية')}
+                          {translate(locale, 'xwhmMail.mailServer.createBackup')}
                         </Button>
                         <Button
                           variant="danger"
                           onClick={() => setConfirmAction({ kind: 'reset', resetType: 'advanced' })}
                         >
-                          {bi(locale, 'Reset advanced', 'إعادة ضبط المتقدم')}
+                          {translate(locale, 'xwhmMail.mailServer.resetAdvanced')}
                         </Button>
                         <Button
                           variant="danger"
                           onClick={() => setConfirmAction({ kind: 'reset', resetType: 'full' })}
                         >
-                          {bi(locale, 'Full reset', 'إعادة ضبط كامل')}
+                          {translate(locale, 'xwhmMail.mailServer.fullReset')}
                         </Button>
                       </div>
                     }
-                    emptyTitle={bi(locale, 'No configuration backups', 'لا توجد نسخ احتياطية للإعدادات')}
-                    emptyDescription={bi(
-                      locale,
-                      'Create a snapshot before making major Postfix or Dovecot changes.',
-                      'أنشئ لقطة احتياطية قبل إجراء تغييرات كبيرة على Postfix أو Dovecot.',
-                    )}
+                    emptyTitle={translate(locale, 'xwhmMail.mailServer.noConfigurationBackups')}
+                    emptyDescription={translate(locale, 'xwhmMail.mailServer.createSnapshotBeforeMakingMajor')}
                   />
                 </div>
               ),
@@ -768,21 +748,21 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setPreviewChanges(null);
         }}
-        title={bi(locale, 'Rendered configuration diff', 'معاينة التغييرات المولدة')}
+        title={translate(locale, 'xwhmMail.mailServer.renderedConfigurationDiff')}
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setPreviewChanges(null)}>
               {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={saving} onClick={() => void handleSaveServer()}>
-              {bi(locale, 'Save & apply', 'حفظ وتطبيق')}
+              {translate(locale, 'xwhmMail.mailServer.saveApply')}
             </Button>
           </div>
         }
       >
         {previewChanges && previewChanges.length === 0 ? (
           <p className="text-muted">
-            {bi(locale, 'No rendered Postfix or Dovecot changes.', 'لا توجد تغييرات في ملفات Postfix أو Dovecot.')}
+            {translate(locale, 'xwhmMail.mailServer.noRenderedPostfixDovecotChanges')}
           </p>
         ) : (
           <div className="space-y-2">
@@ -807,25 +787,19 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
         destructive
         title={
           confirmAction?.kind === 'restore'
-            ? bi(locale, 'Restore mail policy backup', 'استعادة نسخة احتياطية')
-            : bi(locale, 'Reset mail configuration', 'إعادة ضبط إعدادات البريد')
+            ? translate(locale, 'xwhmMail.mailServer.restoreMailPolicyBackup')
+            : translate(locale, 'xwhmMail.mailServer.resetMailConfiguration')
         }
         description={
           confirmAction?.kind === 'restore'
-            ? bi(
-                locale,
-                `The mail settings saved at ${formatTimestamp(confirmAction.backup.createdAt, locale)} replace the current ones. The current settings are backed up first, and you can restore them to go back.`,
-                `تحل إعدادات البريد المحفوظة في ${formatTimestamp(confirmAction.backup.createdAt, locale)} محل الإعدادات الحالية. تُحفظ الإعدادات الحالية أولًا، ويمكنك استعادتها للرجوع.`,
-              )
+            ? translate(locale, 'xwhmMail.mailServer.mailSettingsSavedCreatedatReplace', { createdAt: formatTimestamp(confirmAction.backup.createdAt, locale) })
             : confirmAction?.kind === 'reset'
-              ? bi(
-                  locale,
-                  `${confirmAction.resetType === 'full' ? 'All mail settings' : 'The advanced mail settings'} return to the defaults. The current settings are backed up first, and you can restore them to go back.`,
-                  `تعود ${confirmAction.resetType === 'full' ? 'جميع إعدادات البريد' : 'إعدادات البريد المتقدمة'} إلى القيم الافتراضية. تُحفظ الإعدادات الحالية أولًا، ويمكنك استعادتها للرجوع.`,
-                )
+              ? translate(locale, confirmAction.resetType === 'full'
+                ? 'xwhmMail.mailServer.resetAllDescription'
+                : 'xwhmMail.mailServer.resetAdvancedDescription')
               : ''
         }
-        confirmLabel={confirmAction?.kind === 'restore' ? bi(locale, 'Restore', 'استعادة') : bi(locale, 'Reset', 'إعادة الضبط')}
+        confirmLabel={confirmAction?.kind === 'restore' ? translate(locale, 'xwhmMail.mailServer.restore') : translate(locale, 'xwhmMail.mailServer.reset')}
       />
     </div>
   );

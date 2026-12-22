@@ -18,9 +18,8 @@ import {
 } from '../../../components/index.ts';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
-  bi,
   buildBreadcrumbs,
   describeMailxApplication,
   extractErrorMessage,
@@ -30,6 +29,7 @@ import {
   type MailxSectionResponse,
   type WorkspacePageProps,
 } from './shared.tsx';
+import './messages.ts';
 
 interface RelayPolicy {
   enabled: boolean;
@@ -78,12 +78,8 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
     if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535 || portNum === 465) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Invalid relay port', 'منفذ ترحيل غير صالح'),
-        description: bi(
-          locale,
-          'Use a valid TCP port (typically 587 STARTTLS or 2525). Port 465 implicit TLS is not supported for Postfix relayhost.',
-          'استخدم منفذ TCP صالحاً (عادة 587 STARTTLS أو 2525). المنفذ 465 غير مدعوم في ترحيل Postfix.',
-        ),
+        title: translate(locale, 'xwhmMail.smtpRelay.invalidRelayPort'),
+        description: translate(locale, 'xwhmMail.smtpRelay.useValidTcpPortTypically'),
       });
       return;
     }
@@ -91,7 +87,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
     if (enabled && !host.trim()) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Relay host is required', 'مضيف الترحيل مطلوب'),
+        title: translate(locale, 'xwhmMail.smtpRelay.relayHostRequired'),
       });
       return;
     }
@@ -115,7 +111,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Failed to save SMTP relay', 'تعذر حفظ مرحل SMTP'),
+        title: translate(locale, 'xwhmMail.smtpRelay.failedSaveSmtpRelay'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -137,7 +133,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Apply failed', 'فشل التطبيق'),
+        title: translate(locale, 'xwhmMail.common.applyFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -152,11 +148,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Configure authenticated outbound SMTP smarthost forwarding.',
-          'إعداد توجيه البريد الصادر عبر مزود مرحل SMTP موثق.',
-        )}
+        subtitle={translate(locale, 'xwhmMail.smtpRelay.configureAuthenticatedOutboundSmtpSmarthost')}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           data ? (
@@ -167,7 +159,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
           ) : undefined
         }
         primaryAction={{
-          label: bi(locale, 'Apply relay', 'تطبيق المرحل'),
+          label: translate(locale, 'xwhmMail.smtpRelay.applyRelay'),
           icon: <Check className="size-4" />,
           onClick: () => void handleApply(),
           disabled: applying || !data,
@@ -184,7 +176,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to load SMTP relay configuration', 'تعذر تحميل إعدادات مرحل SMTP')}
+          title={translate(locale, 'xwhmMail.smtpRelay.unableLoadSmtpRelayConfiguration')}
           message={error}
           onRetry={() => void loadData()}
         />
@@ -193,17 +185,13 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
       ) : (
         <Card>
           <CardHeader
-            title={bi(locale, 'Outbound SMTP relay host', 'مضيف ترحيل SMTP الصادر')}
-            subtitle={bi(
-              locale,
-              'Route outbound server mail through an authenticated upstream relay provider (STARTTLS on port 587 or 2525).',
-              'وجّه البريد الصادر عبر مزود ترحيل موثق (STARTTLS على المنفذ 587 أو 2525).',
-            )}
+            title={translate(locale, 'xwhmMail.smtpRelay.outboundSmtpRelayHost')}
+            subtitle={translate(locale, 'xwhmMail.smtpRelay.routeOutboundServerMailThrough')}
             actions={
               data?.policy.passwordSet ? (
-                <StatusBadge tone="ok" label={bi(locale, 'Password stored', 'كلمة المرور محفوظة')} />
+                <StatusBadge tone="ok" label={translate(locale, 'xwhmMail.smtpRelay.passwordStored')} />
               ) : (
-                <StatusBadge tone="neutral" label={bi(locale, 'No password stored', 'لا توجد كلمة مرور محفوظة')} />
+                <StatusBadge tone="neutral" label={translate(locale, 'xwhmMail.smtpRelay.noPasswordStored')} />
               )
             }
           />
@@ -213,10 +201,10 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
               <Switch
                 checked={enabled}
                 onCheckedChange={setEnabled}
-                label={bi(locale, 'Enable outbound SMTP relay', 'تفعيل مرحل SMTP الصادر')}
+                label={translate(locale, 'xwhmMail.smtpRelay.enableOutboundSmtpRelay')}
               />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label={bi(locale, 'Relay hostname', 'اسم مضيف المرحل')} required={enabled}>
+                <Field label={translate(locale, 'xwhmMail.smtpRelay.relayHostname')} required={enabled}>
                   {({ id, describedBy }) => (
                     <Input
                       id={id}
@@ -228,7 +216,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'Relay port', 'منفذ المرحل')} required>
+                <Field label={translate(locale, 'xwhmMail.smtpRelay.relayPort')} required>
                   {({ id, describedBy }) => (
                     <Input
                       id={id}
@@ -242,7 +230,7 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'SMTP username', 'اسم مستخدم SMTP')}>
+                <Field label={translate(locale, 'xwhmMail.smtpRelay.smtpUsername')}>
                   {({ id, describedBy }) => (
                     <Input
                       id={id}
@@ -255,10 +243,10 @@ export function SmtpRelayPage({ surface, section, page }: WorkspacePageProps) {
                   )}
                 </Field>
                 <Field
-                  label={bi(locale, 'SMTP password', 'كلمة مرور SMTP')}
+                  label={translate(locale, 'xwhmMail.smtpRelay.smtpPassword')}
                   hint={
                     data?.policy.passwordSet
-                      ? bi(locale, 'Leave blank to keep the saved password.', 'اتركه فارغاً للاحتفاظ بكلمة المرور المحفوظة.')
+                      ? translate(locale, 'xwhmMail.smtpRelay.leaveBlankKeepSavedPassword')
                       : undefined
                   }
                 >

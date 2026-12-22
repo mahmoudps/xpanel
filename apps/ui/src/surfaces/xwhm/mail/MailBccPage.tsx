@@ -22,9 +22,8 @@ import {
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
-  bi,
   buildBreadcrumbs,
   describeMailxApplication,
   extractErrorMessage,
@@ -34,6 +33,7 @@ import {
   type MailxSectionResponse,
   type WorkspacePageProps,
 } from './shared.tsx';
+import './messages.ts';
 
 interface BccRule {
   match: string;
@@ -93,7 +93,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Failed to save BCC policy', 'تعذر حفظ سياسة النسخة المخفية'),
+        title: translate(locale, 'xwhmMail.mailBcc.failedSaveBccPolicy'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -108,12 +108,8 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
     if (!match || !copyTo || !copyTo.includes('@') || match === copyTo) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Invalid BCC rule', 'قاعدة BCC غير صالحة'),
-        description: bi(
-          locale,
-          'Provide user@domain or @domain for match, and a distinct full email address for archive copy.',
-          'أدخل user@domain أو @domain للمطابقة، وبريداً إلكترونياً مختلفاً لنسخة الأرشفة.',
-        ),
+        title: translate(locale, 'xwhmMail.mailBcc.invalidBccRule'),
+        description: translate(locale, 'xwhmMail.mailBcc.provideUserDomainDomainMatch'),
       });
       return;
     }
@@ -149,7 +145,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Apply failed', 'فشل التطبيق'),
+        title: translate(locale, 'xwhmMail.common.applyFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -165,28 +161,28 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
   const columns: DataTableColumn<CombinedBccRow>[] = [
     {
       id: 'direction',
-      header: bi(locale, 'Direction', 'الاتجاه'),
+      header: translate(locale, 'xwhmMail.mailBcc.direction'),
       sortValue: (r) => r.direction,
       cell: (r) => (
         <StatusBadge
           tone={r.direction === 'sender' ? 'info' : 'neutral'}
           label={
             r.direction === 'sender'
-              ? bi(locale, 'Sender BCC', 'نسخة مخفية للمرسل')
-              : bi(locale, 'Recipient BCC', 'نسخة مخفية للمستلم')
+              ? translate(locale, 'xwhmMail.mailBcc.senderBcc')
+              : translate(locale, 'xwhmMail.mailBcc.recipientBcc')
           }
         />
       ),
     },
     {
       id: 'match',
-      header: bi(locale, 'Match address or @domain', 'العنوان أو النطاق المطابق'),
+      header: translate(locale, 'xwhmMail.mailBcc.matchAddressDomain'),
       sortValue: (r) => r.match,
       cell: (r) => <Bdi>{r.match}</Bdi>,
     },
     {
       id: 'copyTo',
-      header: bi(locale, 'Copy to address', 'نسخ إلى البريد'),
+      header: translate(locale, 'xwhmMail.mailBcc.copyAddress'),
       sortValue: (r) => r.copyTo,
       cell: (r) => <Bdi>{r.copyTo}</Bdi>,
     },
@@ -227,11 +223,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Configure Postfix always_bcc, sender_bcc_maps, and recipient_bcc_maps archival copies.',
-          'إعداد قواعد الأرشفة بالنسخة المخفية الشاملة وللمرسلين والمستلمين في Postfix.',
-        )}
+        subtitle={translate(locale, 'xwhmMail.mailBcc.configurePostfixAlwaysBccSender')}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           data ? (
@@ -242,7 +234,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
           ) : undefined
         }
         primaryAction={{
-          label: bi(locale, 'Add BCC rule', 'إضافة قاعدة BCC'),
+          label: translate(locale, 'xwhmMail.mailBcc.addBccRule'),
           icon: <Plus className="size-4" />,
           onClick: () => {
             setAddRevision(data?.revision ?? '');
@@ -253,7 +245,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'apply-bcc',
-            label: bi(locale, 'Apply BCC policy', 'تطبيق سياسة BCC'),
+            label: translate(locale, 'xwhmMail.mailBcc.applyBccPolicy'),
             onSelect: () => void handleApply(),
             disabled: applying || !data,
           },
@@ -268,7 +260,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to load BCC rules', 'تعذر تحميل قواعد النسخة المخفية')}
+          title={translate(locale, 'xwhmMail.mailBcc.unableLoadBccRules')}
           message={error}
           onRetry={() => void loadData()}
         />
@@ -281,30 +273,22 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
             columns={columns}
             getRowId={(r) => `${r.direction}:${r.match}`}
             searchable
-            searchPlaceholder={bi(locale, 'Search match or archive address', 'ابحث بالعنوان المطابق أو بريد الأرشفة')}
+            searchPlaceholder={translate(locale, 'xwhmMail.mailBcc.searchMatchArchiveAddress')}
             searchMatcher={(r, q) =>
               r.match.toLowerCase().includes(q) || r.copyTo.toLowerCase().includes(q)
             }
-            emptyTitle={bi(locale, 'No per-address BCC rules', 'لا توجد قواعد BCC مخصصة')}
-            emptyDescription={bi(
-              locale,
-              'Add sender_bcc_maps or recipient_bcc_maps rules for specific mailboxes or @domains.',
-              'أضف قواعد نسخ مخفية للمرسلين أو المستلمين لصناديق بريد أو نطاقات محددة.',
-            )}
+            emptyTitle={translate(locale, 'xwhmMail.mailBcc.noPeraddressBccRules')}
+            emptyDescription={translate(locale, 'xwhmMail.mailBcc.addSenderBccMapsRecipient')}
           />
 
           <Card>
             <CardHeader
-              title={bi(locale, 'Global always_bcc target', 'النسخة المخفية الشاملة (always_bcc)')}
-              subtitle={bi(
-                locale,
-                'Optional server-wide archive mailbox receiving a copy of all messages processed by Postfix.',
-                'صندوق بريد أرشفة اختياري على مستوى الخادم يستقبل نسخة من كل الرسائل.',
-              )}
+              title={translate(locale, 'xwhmMail.mailBcc.globalAlwaysBccTarget')}
+              subtitle={translate(locale, 'xwhmMail.mailBcc.optionalServerwideArchiveMailboxReceiving')}
             />
             <CardBody>
               <LiveFormNotice form={alwaysBccForm} className="mb-4" />
-              <Field label={bi(locale, 'Archive email address (leave blank to disable)', 'عنوان بريد الأرشفة (اتركه فارغاً للتعطيل)')}>
+              <Field label={translate(locale, 'xwhmMail.mailBcc.archiveEmailAddressLeaveBlank')}>
                 {({ id, describedBy }) => (
                   <Input
                     id={id}
@@ -343,7 +327,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
       <Dialog
         open={addOpen}
         onOpenChange={setAddOpen}
-        title={bi(locale, 'Add BCC archive rule', 'إضافة قاعدة أرشفة BCC')}
+        title={translate(locale, 'xwhmMail.mailBcc.addBccArchiveRule')}
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setAddOpen(false)}>
@@ -356,7 +340,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Rule direction', 'اتجاه القاعدة')}>
+          <Field label={translate(locale, 'xwhmMail.mailBcc.ruleDirection')}>
             {({ id, describedBy }) => (
               <Select
                 id={id}
@@ -364,13 +348,13 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
                 value={newDirection}
                 onValueChange={(val) => setNewDirection(val as 'sender' | 'recipient')}
                 options={[
-                  { value: 'sender', label: bi(locale, 'Sender (sender_bcc_maps)', 'المرسل (sender_bcc_maps)') },
-                  { value: 'recipient', label: bi(locale, 'Recipient (recipient_bcc_maps)', 'المستلم (recipient_bcc_maps)') },
+                  { value: 'sender', label: translate(locale, 'xwhmMail.mailBcc.senderSenderBccMaps') },
+                  { value: 'recipient', label: translate(locale, 'xwhmMail.mailBcc.recipientRecipientBccMaps') },
                 ]}
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Match address or @domain', 'العنوان أو @النطاق المطابق')} required>
+          <Field label={translate(locale, 'xwhmMail.mailBcc.matchAddressDomainLabel')} required>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -382,7 +366,7 @@ export function MailBccPage({ surface, section, page }: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Copy destination address', 'عنوان الوجهة للنسخ')} required>
+          <Field label={translate(locale, 'xwhmMail.mailBcc.copyDestinationAddress')} required>
             {({ id, describedBy }) => (
               <Input
                 id={id}

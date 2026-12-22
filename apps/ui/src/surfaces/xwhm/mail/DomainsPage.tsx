@@ -24,16 +24,16 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { FolderPathField, withoutHome } from '../../xpanel/files/FolderPathField.tsx'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 interface WhmAccount {
   readonly id: string
@@ -164,7 +164,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       } catch (err) {
         if (!signal.aborted) {
           const info = extractErrorMessage(err, locale)
-          pushToast({ title: bi(locale, 'Default site unavailable', 'تعذر تحميل الموقع الافتراضي'), description: info.message, tone: 'warn' })
+          pushToast({ title: translate(locale, 'xwhmMail.domains.defaultSiteUnavailable'), description: info.message, tone: 'warn' })
         }
         throw err
       }
@@ -233,7 +233,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         expectedRevision: drawerWorkspace.revision,
       })
       pushToast({
-        title: bi(locale, 'Document root updated', 'تم تحديث مجلد الجذر'),
+        title: translate(locale, 'xwhmMail.domains.documentRootUpdated'),
         description: activeDomain.name,
         tone: 'ok',
       })
@@ -242,7 +242,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Failed to update document root', 'فشل تحديث مجلد الجذر'),
+        title: translate(locale, 'xwhmMail.domains.failedUpdateDocumentRoot'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -261,7 +261,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       expectedRevision: ws.revision,
     })
     pushToast({
-      title: bi(locale, 'Domain removed', 'تم حذف النطاق'),
+      title: translate(locale, 'xwhmMail.domains.domainRemoved'),
       description: deleteTarget.name,
       tone: 'ok',
     })
@@ -284,7 +284,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
     if (createSubmitting) return
     const trimmedName = createName.trim().toLowerCase()
     if (!createAccountId || !trimmedName) {
-      setCreateError(bi(locale, 'Select an account and enter a domain name.', 'اختر حساباً وأدخل اسم النطاق.'))
+      setCreateError(translate(locale, 'xwhmMail.domains.selectAccountEnterDomainName'))
       return
     }
     setCreateSubmitting(true)
@@ -306,7 +306,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       }
       await apiPost('/api/domains', payload)
       pushToast({
-        title: bi(locale, 'Domain created', 'تم إنشاء النطاق'),
+        title: translate(locale, 'xwhmMail.domains.domainCreated'),
         description: trimmedName,
         tone: 'ok',
       })
@@ -338,19 +338,15 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       })
       const { applied, refused, reviewRequired } = res.summary
       pushToast({
-        title: bi(locale, 'Bulk domain action completed', 'اكتمل الإجراء الجماعي للنطاقات'),
-        description: bi(
-          locale,
-          `Applied: ${formatNumber(applied, locale)}, Refused: ${formatNumber(refused, locale)}, Review: ${formatNumber(reviewRequired, locale)}`,
-          `المطبّق: ${formatNumber(applied, locale)}، المرفوض: ${formatNumber(refused, locale)}، للمراجعة: ${formatNumber(reviewRequired, locale)}`,
-        ),
+        title: translate(locale, 'xwhmMail.domains.bulkDomainActionCompleted'),
+        description: translate(locale, 'xwhmMail.domains.appliedAppliedRefusedRefusedReview', { applied: formatNumber(applied, locale), refused: formatNumber(refused, locale), reviewRequired: formatNumber(reviewRequired, locale) }),
         tone: reviewRequired > 0 || refused > 0 ? 'warn' : 'ok',
       })
       await loadData()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Bulk action failed', 'فشل الإجراء الجماعي'),
+        title: translate(locale, 'xwhmMail.domains.bulkActionFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -373,14 +369,14 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       })
       defaultSiteForm.markSaved()
       pushToast({
-        title: bi(locale, 'Default site policy saved', 'تم حفظ سياسة الموقع الافتراضي'),
+        title: translate(locale, 'xwhmMail.domains.defaultSitePolicySaved'),
         tone: 'ok',
       })
       await loadDefaultSite()
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Failed to save default site', 'فشل حفظ الموقع الافتراضي'),
+        title: translate(locale, 'xwhmMail.domains.failedSaveDefaultSite'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -400,7 +396,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
   const columns = useMemo<DataTableColumn<WhmDomain>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Domain & root', 'النطاق ومجلد الجذر'),
+      header: translate(locale, 'xwhmMail.domains.domainRoot'),
       cell: row => (
         <div className="min-w-0 space-y-0.5">
           <div className="font-medium text-text font-mono text-[13px] leading-[20px]">
@@ -416,7 +412,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
     },
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmMail.common.account'),
       cell: row => (
         <span className="text-text-2 font-mono text-[13px]">
           <Bdi>{accountMap.get(row.accountId)?.username ?? row.accountId}</Bdi>
@@ -427,22 +423,22 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
     },
     {
       id: 'kind',
-      header: bi(locale, 'Kind', 'النوع'),
+      header: translate(locale, 'xwhmMail.domains.kind'),
       cell: (row) => {
         const label = row.kind === 'primary'
-          ? bi(locale, 'Primary', 'رئيسي')
+          ? translate(locale, 'xwhmMail.domains.primary')
           : row.kind === 'addon'
-            ? bi(locale, 'Addon', 'إضافي')
+            ? translate(locale, 'xwhmMail.domains.addon')
             : row.kind === 'alias'
-              ? bi(locale, 'Alias', 'مستعار')
-              : bi(locale, 'Subdomain', 'نطاق فرعي')
+              ? translate(locale, 'xwhmMail.domains.alias')
+              : translate(locale, 'xwhmMail.domains.subdomain')
         return <StatusBadge tone="neutral" label={label} />
       },
       sortValue: row => row.kind,
     },
     {
       id: 'php',
-      header: bi(locale, 'PHP / Runtime', 'PHP / بيئة التشغيل'),
+      header: translate(locale, 'xwhmMail.domains.phpRuntime'),
       cell: row => (
         <span className="font-mono text-[13px] text-text-2">
           <Bdi>{row.siteType === 'php' ? `${row.php.version} (${row.php.handler})` : row.siteType}</Bdi>
@@ -456,7 +452,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       cell: row => (
         <StatusBadge
           tone={row.certificateId ? 'ok' : 'warn'}
-          label={row.certificateId ? bi(locale, 'Assigned', 'مُعيَّنة') : bi(locale, 'Unassigned', 'غير مُعيَّنة')}
+          label={row.certificateId ? translate(locale, 'xwhmMail.domains.assigned') : translate(locale, 'xwhmMail.domains.unassigned')}
         />
       ),
       sortValue: row => (row.certificateId ? 1 : 0),
@@ -467,7 +463,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       cell: row => (
         <StatusBadge
           tone={row.suspended ? 'bad' : 'ok'}
-          label={row.suspended ? bi(locale, 'Stopped', 'متوقف') : t('common.active')}
+          label={row.suspended ? translate(locale, 'xwhmMail.domains.stopped') : t('common.active')}
         />
       ),
       sortValue: row => (row.suspended ? 0 : 1),
@@ -487,14 +483,14 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
               void openManageDrawer(row)
             }}
           >
-            {bi(locale, 'Manage', 'إدارة')}
+            {translate(locale, 'xwhmMail.domains.manage')}
           </Button>
           <ActionMenu
-            label={bi(locale, `Actions for ${row.name}`, `إجراءات ${row.name}`)}
+            label={translate(locale, 'xwhmMail.domains.actionsName', { name: row.name })}
             items={[
               {
                 id: 'edit-root',
-                label: bi(locale, 'Edit document root', 'تعديل مجلد الجذر'),
+                label: translate(locale, 'xwhmMail.domains.editDocumentRoot'),
                 onSelect: () => {
                   void openManageDrawer(row)
                 },
@@ -519,17 +515,17 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
     return [
       {
         id: 'stop',
-        label: bi(locale, 'Stop sites', 'إيقاف المواقع'),
+        label: translate(locale, 'xwhmMail.domains.stopSites'),
         onAction: rows => void runBulkAction('stop', rows),
       },
       {
         id: 'start',
-        label: bi(locale, 'Start sites', 'تشغيل المواقع'),
+        label: translate(locale, 'xwhmMail.domains.startSites'),
         onAction: rows => void runBulkAction('start', rows),
       },
       {
         id: 'backup',
-        label: bi(locale, 'Back up', 'نسخ احتياطي'),
+        label: translate(locale, 'xwhmMail.domains.backUp'),
         onAction: rows => void runBulkAction('backup', rows),
       },
       {
@@ -544,22 +540,22 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'primary',
-      label: bi(locale, 'Primary domains', 'النطاقات الرئيسية'),
+      label: translate(locale, 'xwhmMail.domains.primaryDomains'),
       value: formatNumber(domains.filter(d => d.kind === 'primary').length, locale),
     },
     {
       id: 'addon',
-      label: bi(locale, 'Addon domains', 'النطاقات الإضافية'),
+      label: translate(locale, 'xwhmMail.domains.addonDomains'),
       value: formatNumber(domains.filter(d => d.kind === 'addon').length, locale),
     },
     {
       id: 'alias',
-      label: bi(locale, 'Alias domains', 'النطاقات المستعارة'),
+      label: translate(locale, 'xwhmMail.domains.aliasDomains'),
       value: formatNumber(domains.filter(d => d.kind === 'alias').length, locale),
     },
     {
       id: 'subdomain',
-      label: bi(locale, 'Subdomains', 'النطاقات الفرعية'),
+      label: translate(locale, 'xwhmMail.domains.subdomains'),
       value: formatNumber(domains.filter(d => d.kind === 'subdomain').length, locale),
     },
   ], [domains, locale])
@@ -584,16 +580,16 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         selectable={isRoot}
         bulkActions={bulkActions}
         searchable
-        searchPlaceholder={bi(locale, 'Search domain or root...', 'ابحث عن نطاق أو مجلد...')}
+        searchPlaceholder={translate(locale, 'xwhmMail.domains.searchDomainRoot')}
         searchMatcher={(row, q) =>
           row.name.toLowerCase().includes(q)
           || row.docRoot.toLowerCase().includes(q)
           || (accountMap.get(row.accountId)?.username.toLowerCase().includes(q) ?? false)}
-        emptyTitle={bi(locale, 'No hosted domains found', 'لا توجد نطاقات مستضافة')}
-        emptyDescription={bi(locale, 'Add an addon, alias, or subdomain to populate this list.', 'أضف نطاقاً إضافياً أو مستعاراً أو فرعياً لعرضه هنا.')}
+        emptyTitle={translate(locale, 'xwhmMail.domains.noHostedDomainsFound')}
+        emptyDescription={translate(locale, 'xwhmMail.domains.addAddonAliasSubdomainPopulate')}
         emptyAction={
           <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>
-            {bi(locale, 'Add domain', 'إضافة نطاق')}
+            {translate(locale, 'xwhmMail.domains.addDomain')}
           </Button>
         }
         toolbarExtra={
@@ -601,23 +597,23 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
             <Select
               value={kindFilter}
               onValueChange={setKindFilter}
-              ariaLabel={bi(locale, 'Filter by kind', 'تصفية حسب النوع')}
+              ariaLabel={translate(locale, 'xwhmMail.domains.filterKind')}
               className="w-36"
               options={[
-                { value: 'all', label: bi(locale, 'All kinds', 'كل الأنواع') },
-                { value: 'primary', label: bi(locale, 'Primary', 'رئيسي') },
-                { value: 'addon', label: bi(locale, 'Addon', 'إضافي') },
-                { value: 'alias', label: bi(locale, 'Alias', 'مستعار') },
-                { value: 'subdomain', label: bi(locale, 'Subdomain', 'نطاق فرعي') },
+                { value: 'all', label: translate(locale, 'xwhmMail.domains.allKinds') },
+                { value: 'primary', label: translate(locale, 'xwhmMail.domains.primary') },
+                { value: 'addon', label: translate(locale, 'xwhmMail.domains.addon') },
+                { value: 'alias', label: translate(locale, 'xwhmMail.domains.alias') },
+                { value: 'subdomain', label: translate(locale, 'xwhmMail.domains.subdomain') },
               ]}
             />
             <Select
               value={accountFilter}
               onValueChange={setAccountFilter}
-              ariaLabel={bi(locale, 'Filter by account', 'تصفية حسب الحساب')}
+              ariaLabel={translate(locale, 'xwhmMail.domains.filterAccount')}
               className="w-40"
               options={[
-                { value: 'all', label: bi(locale, 'All accounts', 'كل الحسابات') },
+                { value: 'all', label: translate(locale, 'xwhmMail.common.allAccounts') },
                 ...accounts.map(acc => ({ value: acc.id, label: acc.username })),
               ]}
             />
@@ -633,8 +629,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
     <div className="space-y-6">
       <Card>
         <CardHeader
-          title={bi(locale, 'Default site for unbound hostnames', 'الموقع الافتراضي للأسماء غير المرتبطة')}
-          subtitle={bi(locale, 'Controls how requests for unconfigured domains are handled.', 'يحدد كيفية معالجة الطلبات للنطاقات غير المرتبطة بموقع.')}
+          title={translate(locale, 'xwhmMail.domains.defaultSiteUnboundHostnames')}
+          subtitle={translate(locale, 'xwhmMail.domains.controlsHowRequestsUnconfiguredDomains')}
           actions={
             <Button variant="secondary" size="sm" leadingIcon={<RefreshCw className="size-4" />} onClick={() => void loadDefaultSite()} loading={defaultSiteLoading}>
               {t('common.refresh')}
@@ -644,13 +640,13 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         <CardBody>
           {!defaultSiteConfig && !defaultSiteLoading ? (
             <Button variant="secondary" onClick={() => void loadDefaultSite()}>
-              {bi(locale, 'Load default site settings', 'تحميل إعدادات الموقع الافتراضي')}
+              {translate(locale, 'xwhmMail.domains.loadDefaultSiteSettings')}
             </Button>
           ) : (
             <div className="ds-form">
               <LiveFormNotice form={defaultSiteForm} />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <Field label={bi(locale, 'Response action', 'إجراء الاستجابة')}>
+                <Field label={translate(locale, 'xwhmMail.domains.responseAction')}>
                   {({ id, describedBy, invalid }) => (
                     <Select
                       id={id}
@@ -659,15 +655,15 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
                       value={dsResponse}
                       onValueChange={val => setDsResponse(val as 'reject' | 'redirect' | 'site')}
                       options={[
-                        { value: 'reject', label: bi(locale, 'Reject unbound names', 'رفض الأسماء غير المرتبطة') },
-                        { value: 'redirect', label: bi(locale, 'Redirect to URL', 'إعادة التوجيه إلى رابط') },
-                        { value: 'site', label: bi(locale, 'Serve a hosted site', 'تقديم موقع مستضاف') },
+                        { value: 'reject', label: translate(locale, 'xwhmMail.domains.rejectUnboundNames') },
+                        { value: 'redirect', label: translate(locale, 'xwhmMail.domains.redirectUrl') },
+                        { value: 'site', label: translate(locale, 'xwhmMail.domains.serveHostedSite') },
                       ]}
                     />
                   )}
                 </Field>
                 {dsResponse !== 'reject' && (
-                  <Field label={dsResponse === 'redirect' ? bi(locale, 'Redirect URL', 'رابط إعادة التوجيه') : bi(locale, 'Hosted domain', 'النطاق المستضاف')}>
+                  <Field label={dsResponse === 'redirect' ? translate(locale, 'xwhmMail.domains.redirectUrlLabel') : translate(locale, 'xwhmMail.common.hostedDomain')}>
                     {({ id, describedBy, invalid }) => (
                       <Input
                         id={id}
@@ -685,8 +681,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
               <Switch
                 checked={dsRefuseHttps}
                 onCheckedChange={setDsRefuseHttps}
-                label={bi(locale, 'Refuse HTTPS for unknown names', 'رفض HTTPS للأسماء غير المعروفة')}
-                description={bi(locale, 'Reject TLS handshakes when no matching site certificate exists.', 'رفض مصافحات TLS عند عدم وجود شهادة مطابقة.')}
+                label={translate(locale, 'xwhmMail.domains.refuseHttpsUnknownNames')}
+                description={translate(locale, 'xwhmMail.domains.rejectTlsHandshakesWhenNo')}
               />
             </div>
           )}
@@ -703,8 +699,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       {defaultSiteRequests && (
         <Card>
           <CardHeader
-            title={bi(locale, 'Recent unbound requests', 'الطلبات الأخيرة غير المرتبطة')}
-            subtitle={bi(locale, `Observed at ${formatTimestamp(defaultSiteRequests.observedAt, locale)}`, `رُصدت في ${formatTimestamp(defaultSiteRequests.observedAt, locale)}`)}
+            title={translate(locale, 'xwhmMail.domains.recentUnboundRequests')}
+            subtitle={translate(locale, 'xwhmMail.domains.observedObservedat', { observedAt: formatTimestamp(defaultSiteRequests.observedAt, locale) })}
           />
           <CardBody>
             <DataTable
@@ -715,19 +711,19 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
               columns={[
                 {
                   id: 'at',
-                  header: bi(locale, 'Time', 'الوقت'),
+                  header: translate(locale, 'xwhmMail.common.time'),
                   cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.at, locale)}</Bdi>,
                   mobileRole: 'secondary',
                 },
                 {
                   id: 'host',
-                  header: bi(locale, 'Requested host', 'المضيف المطلوب'),
+                  header: translate(locale, 'xwhmMail.domains.requestedHost'),
                   cell: r => <Bdi className="font-mono text-[13px]">{r.host}</Bdi>,
                   mobileRole: 'primary',
                 },
                 {
                   id: 'address',
-                  header: bi(locale, 'Client IP', 'عنوان العميل'),
+                  header: translate(locale, 'xwhmMail.domains.clientIp'),
                   cell: r => <Bdi className="font-mono text-[13px]">{r.address}</Bdi>,
                 },
                 {
@@ -747,8 +743,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
 
   const tabs: TabItem[] = isRoot
     ? [
-        { value: 'domains', label: bi(locale, 'Hosted domains', 'النطاقات المستضافة'), content: mainContent },
-        { value: 'default-site', label: bi(locale, 'Default site', 'الموقع الافتراضي'), content: defaultSiteTab },
+        { value: 'domains', label: translate(locale, 'xwhmMail.domains.hostedDomains'), content: mainContent },
+        { value: 'default-site', label: translate(locale, 'xwhmMail.domains.defaultSite'), content: defaultSiteTab },
       ]
     : []
 
@@ -759,7 +755,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state="verified" />}
         primaryAction={{
-          label: bi(locale, 'Add domain', 'إضافة نطاق'),
+          label: translate(locale, 'xwhmMail.domains.addDomain'),
           icon: <Plus className="size-4" />,
           onClick: () => setCreateOpen(true),
         }}
@@ -791,8 +787,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       <Dialog
         open={createOpen}
         onOpenChange={setCreateOpen}
-        title={bi(locale, 'Add domain to account', 'إضافة نطاق إلى حساب')}
-        description={bi(locale, 'Create an addon domain, alias, or subdomain under an existing hosting account.', 'إنشاء نطاق إضافي أو مستعار أو فرعي ضمن حساب استضافة حالي.')}
+        title={translate(locale, 'xwhmMail.domains.addDomainAccount')}
+        description={translate(locale, 'xwhmMail.domains.createAddonDomainAliasSubdomain')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={createSubmitting}>
@@ -805,7 +801,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Account', 'الحساب')} required>
+          <Field label={translate(locale, 'xwhmMail.common.account')} required>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -818,7 +814,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
             )}
           </Field>
 
-          <Field label={bi(locale, 'Domain kind', 'نوع النطاق')} required>
+          <Field label={translate(locale, 'xwhmMail.domains.domainKind')} required>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -827,16 +823,16 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
                 value={createKind}
                 onValueChange={val => setCreateKind(val as 'addon' | 'alias' | 'subdomain')}
                 options={[
-                  { value: 'alias', label: bi(locale, 'Alias domain', 'نطاق مستعار') },
-                  { value: 'addon', label: bi(locale, 'Addon domain', 'نطاق إضافي') },
-                  { value: 'subdomain', label: bi(locale, 'Subdomain', 'نطاق فرعي') },
+                  { value: 'alias', label: translate(locale, 'xwhmMail.domains.aliasDomain') },
+                  { value: 'addon', label: translate(locale, 'xwhmMail.domains.addonDomain') },
+                  { value: 'subdomain', label: translate(locale, 'xwhmMail.domains.subdomain') },
                 ]}
               />
             )}
           </Field>
 
           {(createKind === 'alias' || createKind === 'subdomain') && (
-            <Field label={bi(locale, 'Parent domain', 'النطاق الرئيسي')} required>
+            <Field label={translate(locale, 'xwhmMail.domains.parentDomain')} required>
               {({ id, describedBy, invalid }) => (
                 <Select
                   id={id}
@@ -850,7 +846,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
             </Field>
           )}
 
-          <Field label={bi(locale, 'Domain name', 'اسم النطاق')} required>
+          <Field label={translate(locale, 'xwhmMail.domains.domainName')} required>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -867,8 +863,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
           {createKind !== 'alias' && (
             <>
               <FolderPathField
-                label={bi(locale, 'Document root (optional)', 'مجلد الجذر (اختياري)')}
-                hint={bi(locale, 'Leave blank to use the default path under the account home.', 'اتركه فارغاً لاستخدام المسار الافتراضي تحت الحساب.')}
+                label={translate(locale, 'xwhmMail.domains.documentRootOptional')}
+                hint={translate(locale, 'xwhmMail.domains.leaveBlankUseDefaultPath')}
                 expect="any"
                 value={createDocRoot ?? createName.trim().toLowerCase()}
                 onChange={setCreateDocRoot}
@@ -876,7 +872,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
                 home={accountMap.get(createAccountId)?.home}
                 placeholder="domains/example.org/public_html"
               />
-              <Field label={bi(locale, 'Site type', 'نوع الموقع')}>
+              <Field label={translate(locale, 'xwhmMail.domains.siteType')}>
                 {({ id, describedBy, invalid }) => (
                   <Select
                     id={id}
@@ -886,7 +882,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
                     onValueChange={val => setCreateSiteType(val as 'php' | 'static')}
                     options={[
                       { value: 'php', label: 'PHP' },
-                      { value: 'static', label: bi(locale, 'Static files', 'ملفات ثابتة') },
+                      { value: 'static', label: translate(locale, 'xwhmMail.domains.staticFiles') },
                     ]}
                   />
                 )}
@@ -904,7 +900,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
           if (!open) setActiveDomain(null)
         }}
         title={activeDomain?.name ?? ''}
-        description={activeDomain ? `${bi(locale, 'Account', 'الحساب')}: ${accountMap.get(activeDomain.accountId)?.username ?? activeDomain.accountId}` : undefined}
+        description={activeDomain ? `${translate(locale, 'xwhmMail.common.account')}: ${accountMap.get(activeDomain.accountId)?.username ?? activeDomain.accountId}` : undefined}
         footer={
           activeDomain && (
             <>
@@ -939,11 +935,11 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
           <div className="space-y-4">
             <dl className="grid grid-cols-2 gap-3 text-[13px] leading-[20px]">
               <div>
-                <dt className="text-muted">{bi(locale, 'Kind', 'النوع')}</dt>
+                <dt className="text-muted">{translate(locale, 'xwhmMail.domains.kind')}</dt>
                 <dd className="font-medium text-text">{activeDomain.kind}</dd>
               </div>
               <div>
-                <dt className="text-muted">{bi(locale, 'Site type', 'نوع الموقع')}</dt>
+                <dt className="text-muted">{translate(locale, 'xwhmMail.domains.siteType')}</dt>
                 <dd className="font-medium text-text">{activeDomain.siteType}</dd>
               </div>
               <div>
@@ -951,17 +947,17 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
                 <dd className="font-mono text-text"><Bdi>{activeDomain.php.version} ({activeDomain.php.handler})</Bdi></dd>
               </div>
               <div>
-                <dt className="text-muted">{bi(locale, 'Wildcard', 'نطاق شامل')}</dt>
+                <dt className="text-muted">{translate(locale, 'xwhmMail.domains.wildcard')}</dt>
                 <dd className="font-medium text-text">{activeDomain.wildcard ? t('common.yes') : t('common.no')}</dd>
               </div>
             </dl>
 
             <FolderPathField
-              label={bi(locale, 'Document root', 'مجلد الجذر')}
+              label={translate(locale, 'xwhmMail.domains.documentRoot')}
               hint={
                 activeDomain.kind === 'alias'
-                  ? bi(locale, 'Alias domains inherit their parent domain document root.', 'النطاقات المستعارة ترث مجلد جذر النطاق الرئيسي.')
-                  : bi(locale, 'Updating this setting changes configuration only without moving files.', 'يغيّر هذا الإعداد التهيئة فقط دون نقل الملفات.')
+                  ? translate(locale, 'xwhmMail.domains.aliasDomainsInheritTheirParent')
+                  : translate(locale, 'xwhmMail.domains.updatingSettingChangesConfigurationOnly')
               }
               expect="any"
               disabled={activeDomain.kind === 'alias' || drawerLoading}
@@ -975,11 +971,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
               <div className="rounded-control border border-warn-line bg-warn-soft p-3 text-[13px] leading-[20px] text-text flex items-start gap-2">
                 <ShieldAlert className="size-4 text-warn shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
-                  {bi(
-                    locale,
-                    `Cannot remove while ${formatNumber(drawerRemoval.childCount, locale)} child domain(s) and ${formatNumber(drawerRemoval.serviceUserCount, locale)} service user(s) depend on it.`,
-                    `لا يمكن الحذف لوجود ${formatNumber(drawerRemoval.childCount, locale)} نطاقات فرعية و ${formatNumber(drawerRemoval.serviceUserCount, locale)} حسابات خدمة مرتبطة به.`,
-                  )}
+                  {translate(locale, 'xwhmMail.domains.cannotRemoveWhileChildcountChild', { childCount: formatNumber(drawerRemoval.childCount, locale), serviceUserCount: formatNumber(drawerRemoval.serviceUserCount, locale) })}
                 </span>
               </div>
             )}
@@ -992,8 +984,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={bi(locale, 'Remove domain', 'حذف النطاق')}
-        description={bi(locale, 'The site stops working and the domain settings are deleted. The files stay on disk. This cannot be undone.', 'يتوقف الموقع وتُحذف إعدادات النطاق، وتبقى الملفات على القرص. لا يمكن التراجع.')}
+        title={translate(locale, 'xwhmMail.domains.removeDomain')}
+        description={translate(locale, 'xwhmMail.domains.siteStopsWorkingDomainSettings')}
         targetLabel={deleteTarget?.name}
         destructive
         confirmLabel={t('common.delete')}
@@ -1005,12 +997,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         onOpenChange={(open) => {
           if (!open) setBulkDeleteRows(null)
         }}
-        title={bi(locale, 'Delete selected domains', 'حذف النطاقات المحددة')}
-        description={bi(
-          locale,
-          `${formatNumber(bulkDeleteRows?.length ?? 0, locale)} domain(s) stop working and their settings are deleted. The files stay on disk. A domain that others depend on is refused. This cannot be undone.`,
-          `تتوقف النطاقات المحددة (${formatNumber(bulkDeleteRows?.length ?? 0, locale)}) وتُحذف إعداداتها، وتبقى الملفات على القرص. يُرفض حذف نطاق تعتمد عليه نطاقات أخرى. لا يمكن التراجع.`,
-        )}
+        title={translate(locale, 'xwhmMail.domains.deleteSelectedDomains')}
+        description={translate(locale, 'xwhmMail.domains.bulkdeleterowscountDomainSStopWorking', { bulkDeleteRowsCount: formatNumber(bulkDeleteRows?.length ?? 0, locale) })}
         targetLabel={bulkDeleteRows?.map(r => r.name).join(', ')}
         destructive
         confirmLabel={t('common.delete')}

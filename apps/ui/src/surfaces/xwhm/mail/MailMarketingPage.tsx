@@ -25,10 +25,9 @@ import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
   Textarea,
-  bi,
   buildBreadcrumbs,
   describeMailxApplication,
   extractErrorMessage,
@@ -37,6 +36,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx';
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface MarketingGroup {
   id: string;
@@ -221,7 +221,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Action failed', 'فشل تنفيذ الإجراء'),
+        title: translate(locale, 'xwhmMail.mailMarketing.actionFailed'),
         description: extractErrorMessage(err, locale).message,
       });
       return false;
@@ -241,7 +241,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     ) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Complete all required campaign fields', 'أكمل جميع حقول الحملة المطلوبة'),
+        title: translate(locale, 'xwhmMail.mailMarketing.completeAllRequiredCampaignFields'),
       });
       return;
     }
@@ -256,7 +256,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         template: campTemplate,
         ratePerMinute: Number.isFinite(ratePerMinute) ? ratePerMinute : 30,
       },
-      bi(locale, 'Campaign saved', 'تم حفظ الحملة'),
+      translate(locale, 'xwhmMail.mailMarketing.campaignSaved'),
       dialogRevision,
     );
     if (ok) {
@@ -271,7 +271,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     const ok = await runAction(
       'groups/add',
       { name: newGroupName.trim() },
-      bi(locale, 'Subscriber list created', 'تم إنشاء قائمة المشتركين'),
+      translate(locale, 'xwhmMail.mailMarketing.subscriberListCreated'),
       dialogRevision,
     );
     if (ok) {
@@ -285,7 +285,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     const ok = await runAction(
       'subscribers/import',
       { group: importGroup, addresses: importAddresses },
-      bi(locale, 'Subscribers imported', 'تم استيراد المشتركين'),
+      translate(locale, 'xwhmMail.mailMarketing.subscribersImported'),
       dialogRevision,
     );
     if (ok) {
@@ -298,7 +298,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     if (!tplName.trim() || !tplSubject.trim() || !tplText.trim()) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Name, subject, and text body are required', 'الاسم والموضوع والنص مطلوبة'),
+        title: translate(locale, 'xwhmMail.mailMarketing.nameSubjectTextBodyRequired'),
       });
       return;
     }
@@ -310,7 +310,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         text: tplText,
         html: tplHtml,
       },
-      bi(locale, 'Template saved', 'تم حفظ القالب'),
+      translate(locale, 'xwhmMail.mailMarketing.templateSaved'),
       dialogRevision,
     );
     if (ok) {
@@ -339,7 +339,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Failed to save bulk rate limits', 'تعذر حفظ حدود الإرسال الجماعي'),
+        title: translate(locale, 'xwhmMail.mailMarketing.failedSaveBulkRateLimits'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -350,7 +350,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
   const campaignColumns: DataTableColumn<MarketingCampaign>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Campaign', 'الحملة'),
+      header: translate(locale, 'xwhmMail.mailMarketing.campaign'),
       sortValue: (r) => r.name,
       cell: (r) => (
         <div className="space-y-2">
@@ -361,12 +361,12 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'group',
-      header: bi(locale, 'List / Template', 'القائمة / القالب'),
+      header: translate(locale, 'xwhmMail.mailMarketing.listTemplate'),
       cell: (r) => `${r.group ?? '-'} • ${r.template ?? '-'}`,
     },
     {
       id: 'status',
-      header: bi(locale, 'Status', 'الحالة'),
+      header: translate(locale, 'common.status'),
       sortValue: (r) => r.status,
       cell: (r) => (
         <StatusBadge
@@ -383,7 +383,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'sent',
-      header: bi(locale, 'Sent / Failed', 'المرسل / الفاشل'),
+      header: translate(locale, 'xwhmMail.mailMarketing.sentFailed'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.sent,
@@ -403,11 +403,11 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 void runAction(
                   'campaigns/start',
                   { id: r.id },
-                  bi(locale, 'Campaign started', 'تم بدء الحملة'),
+                  translate(locale, 'xwhmMail.mailMarketing.campaignStarted'),
                 )
               }
             >
-              {bi(locale, 'Start', 'بدء')}
+              {translate(locale, 'xwhmMail.mailMarketing.start')}
             </Button>
           ) : null}
           {r.status === 'sending' || r.status === 'scheduled' ? (
@@ -418,15 +418,15 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 void runAction(
                   'campaigns/pause',
                   { id: r.id },
-                  bi(locale, 'Campaign paused', 'تم إيقاف الحملة مؤقتاً'),
+                  translate(locale, 'xwhmMail.mailMarketing.campaignPaused'),
                 )
               }
             >
-              {bi(locale, 'Pause', 'إيقاف مؤقت')}
+              {translate(locale, 'xwhmMail.mailMarketing.pause')}
             </Button>
           ) : null}
           <Button size="sm" variant="ghost" onClick={() => setTestCampaign(r)}>
-            {bi(locale, 'Test', 'اختبار')}
+            {translate(locale, 'xwhmMail.mailMarketing.test')}
           </Button>
           <Button
             size="sm"
@@ -449,18 +449,18 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
   const subscriberColumns: DataTableColumn<MarketingSubscriber>[] = [
     {
       id: 'address',
-      header: bi(locale, 'Address', 'البريد الإلكتروني'),
+      header: translate(locale, 'xwhmMail.mailMarketing.address'),
       sortValue: (r) => r.address,
       cell: (r) => <Bdi>{r.address}</Bdi>,
     },
     {
       id: 'groups',
-      header: bi(locale, 'Lists', 'القوائم'),
+      header: translate(locale, 'xwhmMail.mailMarketing.lists'),
       cell: (r) => r.groups || '-',
     },
     {
       id: 'status',
-      header: bi(locale, 'Status', 'الحالة'),
+      header: translate(locale, 'common.status'),
       sortValue: (r) => r.status,
       cell: (r) => (
         <StatusBadge tone={r.status === 'subscribed' ? 'ok' : 'warn'} label={stateLabel(locale, r.status)} />
@@ -468,7 +468,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'addedAt',
-      header: bi(locale, 'Added', 'تاريخ الإضافة'),
+      header: translate(locale, 'xwhmMail.mailMarketing.added'),
       sortValue: (r) => r.addedAt,
       cell: (r) => formatTimestamp(r.addedAt, locale),
     },
@@ -488,13 +488,13 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                   address: r.address,
                   status: r.status === 'subscribed' ? 'unsubscribed' : 'subscribed',
                 },
-                bi(locale, 'Subscriber status updated', 'تم تحديث حالة المشترك'),
+                translate(locale, 'xwhmMail.mailMarketing.subscriberStatusUpdated'),
               )
             }
           >
             {r.status === 'subscribed'
-              ? bi(locale, 'Unsubscribe', 'إلغاء الاشتراك')
-              : bi(locale, 'Resubscribe', 'إعادة الاشتراك')}
+              ? translate(locale, 'xwhmMail.mailMarketing.unsubscribe')
+              : translate(locale, 'xwhmMail.mailMarketing.resubscribe')}
           </Button>
           <Button
             size="sm"
@@ -503,7 +503,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               void runAction(
                 'subscribers/remove',
                 { address: r.address },
-                bi(locale, 'Subscriber removed', 'تم حذف المشترك'),
+                translate(locale, 'xwhmMail.mailMarketing.subscriberRemoved'),
               )
             }
           >
@@ -517,18 +517,18 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
   const templateColumns: DataTableColumn<MarketingTemplate>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Template name', 'اسم القالب'),
+      header: translate(locale, 'xwhmMail.mailMarketing.templateName'),
       sortValue: (r) => r.name,
       cell: (r) => r.name,
     },
     {
       id: 'subject',
-      header: bi(locale, 'Subject', 'الموضوع'),
+      header: translate(locale, 'xwhmMail.mailMarketing.subject'),
       cell: (r) => r.subject,
     },
     {
       id: 'format',
-      header: bi(locale, 'Format', 'التنسيق'),
+      header: translate(locale, 'xwhmMail.mailMarketing.format'),
       cell: (r) => <StatusBadge tone="info" label={r.format.toUpperCase()} />,
     },
     {
@@ -544,11 +544,11 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               void runAction(
                 'templates/duplicate',
                 { id: r.id },
-                bi(locale, 'Template duplicated', 'تم تكرار القالب'),
+                translate(locale, 'xwhmMail.mailMarketing.templateDuplicated'),
               )
             }
           >
-            {bi(locale, 'Duplicate', 'تكرار')}
+            {translate(locale, 'xwhmMail.mailMarketing.duplicate')}
           </Button>
           <Button
             size="sm"
@@ -571,18 +571,18 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
   const flowColumns: DataTableColumn<MarketingFlow>[] = [
     {
       id: 'name',
-      header: bi(locale, 'Automation flow', 'مسار الأتمتة'),
+      header: translate(locale, 'xwhmMail.mailMarketing.automationFlow'),
       sortValue: (r) => r.name,
       cell: (r) => r.name,
     },
     {
       id: 'group',
-      header: bi(locale, 'Trigger list', 'قائمة التشغيل'),
+      header: translate(locale, 'xwhmMail.mailMarketing.triggerList'),
       cell: (r) => r.group ?? '-',
     },
     {
       id: 'steps',
-      header: bi(locale, 'Steps', 'الخطوات'),
+      header: translate(locale, 'xwhmMail.mailMarketing.steps'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.steps,
@@ -590,11 +590,11 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'status',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmMail.common.state'),
       cell: (r) => (
         <StatusBadge
           tone={r.enabled ? 'ok' : 'neutral'}
-          label={r.enabled ? bi(locale, 'Enabled', 'مفعّل') : bi(locale, 'Disabled', 'معطّل')}
+          label={r.enabled ? translate(locale, 'common.enabled') : translate(locale, 'common.disabled')}
         />
       ),
     },
@@ -611,11 +611,11 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               void runAction(
                 'flows/toggle',
                 { id: r.id },
-                bi(locale, 'Flow state toggled', 'تم تبديل حالة المسار'),
+                translate(locale, 'xwhmMail.mailMarketing.flowStateToggled'),
               )
             }
           >
-            {r.enabled ? bi(locale, 'Disable', 'تعطيل') : bi(locale, 'Enable', 'تفعيل')}
+            {r.enabled ? translate(locale, 'xwhmMail.mailMarketing.disable') : translate(locale, 'xwhmMail.mailMarketing.enable')}
           </Button>
           <Button
             size="sm"
@@ -649,16 +649,12 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
           data ? (
             <StatusBadge
               tone="info"
-              label={bi(
-                locale,
-                `${formatNumber(data.subscribersTotal, locale)} subscribers • ${formatNumber(data.suppressedTotal, locale)} suppressed`,
-                `${formatNumber(data.subscribersTotal, locale)} مشترك • ${formatNumber(data.suppressedTotal, locale)} محظور`,
-              )}
+              label={translate(locale, 'xwhmMail.mailMarketing.subscriberstotalSubscribersSuppressedtotalSuppressed', { subscribersTotal: formatNumber(data.subscribersTotal, locale), suppressedTotal: formatNumber(data.suppressedTotal, locale) })}
             />
           ) : undefined
         }
         primaryAction={{
-          label: bi(locale, 'New campaign', 'حملة جديدة'),
+          label: translate(locale, 'xwhmMail.mailMarketing.newCampaign'),
           icon: <Plus className="size-4" />,
           onClick: () => setCampaignDialogOpen(true),
           disabled: !data,
@@ -666,7 +662,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         secondaryActions={[
           {
             id: 'new-list',
-            label: bi(locale, 'New list', 'قائمة جديدة'),
+            label: translate(locale, 'xwhmMail.mailMarketing.newList'),
             onSelect: () => setGroupDialogOpen(true),
             disabled: !data,
           },
@@ -681,7 +677,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to load mail marketing workspace', 'تعذر تحميل مساحة التسويق البريدي')}
+          title={translate(locale, 'xwhmMail.mailMarketing.unableLoadMailMarketingWorkspace')}
           message={error}
           onRetry={() => void loadData()}
         />
@@ -694,29 +690,25 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
           items={[
             {
               value: 'campaigns',
-              label: bi(locale, 'Campaigns', 'الحملات'),
+              label: translate(locale, 'xwhmMail.mailMarketing.campaigns'),
               content: (
                 <DataTable
                   rows={data?.campaigns ?? []}
                   columns={campaignColumns}
                   getRowId={(r) => r.id}
                   searchable
-                  searchPlaceholder={bi(locale, 'Search campaign or sender', 'ابحث باسم الحملة أو المرسل')}
+                  searchPlaceholder={translate(locale, 'xwhmMail.mailMarketing.searchCampaignSender')}
                   searchMatcher={(r, q) =>
                     r.name.toLowerCase().includes(q) || r.fromAddress.toLowerCase().includes(q)
                   }
-                  emptyTitle={bi(locale, 'No campaigns created', 'لا توجد حملات بريدية')}
-                  emptyDescription={bi(
-                    locale,
-                    'Create a subscriber list and template first, then schedule or launch a campaign.',
-                    'أنشئ قائمة مشتركين وقالباً أولاً، ثم جدول أو أطلق حملة.',
-                  )}
+                  emptyTitle={translate(locale, 'xwhmMail.mailMarketing.noCampaignsCreated')}
+                  emptyDescription={translate(locale, 'xwhmMail.mailMarketing.createSubscriberListTemplateFirst')}
                 />
               ),
             },
             {
               value: 'subscribers',
-              label: bi(locale, 'Lists & subscribers', 'القوائم والمشتركون'),
+              label: translate(locale, 'xwhmMail.mailMarketing.listsSubscribers'),
               content: (
                 <div className="space-y-6">
                   <DataTable
@@ -724,12 +716,12 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                     columns={subscriberColumns}
                     getRowId={(r) => r.address}
                     searchable
-                    searchPlaceholder={bi(locale, 'Search subscriber email', 'ابحث ببريد المشترك')}
+                    searchPlaceholder={translate(locale, 'xwhmMail.mailMarketing.searchSubscriberEmail')}
                     searchMatcher={(r, q) => r.address.toLowerCase().includes(q)}
                     toolbarExtra={
                       <div className="flex flex-wrap items-center gap-2">
                         <Button variant="secondary" onClick={() => setImportDialogOpen(true)}>
-                          {bi(locale, 'Import addresses', 'استيراد عناوين')}
+                          {translate(locale, 'xwhmMail.mailMarketing.importAddresses')}
                         </Button>
                         <Button
                           variant="ghost"
@@ -737,27 +729,23 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                             void runAction(
                               'suppressed/scan',
                               {},
-                              bi(locale, 'Invalid MX suppression scan finished', 'اكتمل فحص حظر النطاقات غير الصالحة'),
+                              translate(locale, 'xwhmMail.mailMarketing.invalidMxSuppressionScanFinished'),
                             )
                           }
                         >
-                          {bi(locale, 'Scan dead MX domains', 'فحص النطاقات غير الصالحة')}
+                          {translate(locale, 'xwhmMail.mailMarketing.scanDeadMxDomains')}
                         </Button>
                       </div>
                     }
-                    emptyTitle={bi(locale, 'No subscribers imported', 'لا يوجد مشتركون مستوردون')}
-                    emptyDescription={bi(
-                      locale,
-                      'Import email addresses into a subscriber list to target campaigns.',
-                      'استورد عناوين البريد الإلكتروني في قائمة مشتركين لاستهدافها في الحملات.',
-                    )}
+                    emptyTitle={translate(locale, 'xwhmMail.mailMarketing.noSubscribersImported')}
+                    emptyDescription={translate(locale, 'xwhmMail.mailMarketing.importEmailAddressesSubscriberList')}
                   />
                 </div>
               ),
             },
             {
               value: 'templates',
-              label: bi(locale, 'Templates', 'القوالب'),
+              label: translate(locale, 'xwhmMail.mailMarketing.templates'),
               content: (
                 <DataTable
                   rows={data?.templates ?? []}
@@ -765,49 +753,37 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                   getRowId={(r) => r.id}
                   toolbarExtra={
                     <Button variant="secondary" onClick={() => setTemplateDialogOpen(true)}>
-                      {bi(locale, 'New template', 'قالب جديد')}
+                      {translate(locale, 'xwhmMail.mailMarketing.newTemplate')}
                     </Button>
                   }
-                  emptyTitle={bi(locale, 'No message templates', 'لا توجد قوالب رسائل')}
-                  emptyDescription={bi(
-                    locale,
-                    'Create reusable plain-text and HTML email templates with unsubscribe links.',
-                    'أنشئ قوالب بريد نصية وHTML قابلة لإعادة الاستخدام مع روابط إلغاء الاشتراك.',
-                  )}
+                  emptyTitle={translate(locale, 'xwhmMail.mailMarketing.noMessageTemplates')}
+                  emptyDescription={translate(locale, 'xwhmMail.mailMarketing.createReusablePlaintextHtmlEmail')}
                 />
               ),
             },
             {
               value: 'flows',
-              label: bi(locale, 'Flows & sending limits', 'الأتمتة وحدود الإرسال'),
+              label: translate(locale, 'xwhmMail.mailMarketing.flowsSendingLimits'),
               content: (
                 <div className="space-y-6">
                   <DataTable
                     rows={data?.flows ?? []}
                     columns={flowColumns}
                     getRowId={(r) => r.id}
-                    emptyTitle={bi(locale, 'No automation flows', 'لا توجد مسارات أتمتة')}
-                    emptyDescription={bi(
-                      locale,
-                      'Flows automatically queue follow-up messages when subscribers join a list.',
-                      'تجدول مسارات الأتمتة رسائل المتابعة تلقائياً عند انضمام مشتركين للقائمة.',
-                    )}
+                    emptyTitle={translate(locale, 'xwhmMail.mailMarketing.noAutomationFlows')}
+                    emptyDescription={translate(locale, 'xwhmMail.mailMarketing.flowsAutomaticallyQueueFollowupMessages')}
                   />
 
                   {throttleDraft ? (
                     <Card>
                       <CardHeader
-                        title={bi(locale, 'Postfix marketing throttle limits', 'حدود معدل الإرسال في Postfix')}
-                        subtitle={bi(
-                          locale,
-                          'Server-wide Postfix pacing applied to outbound campaign deliveries.',
-                          'ضبط سرعة Postfix على مستوى الخادم لحملات التسويق الصادرة.',
-                        )}
+                        title={translate(locale, 'xwhmMail.mailMarketing.postfixMarketingThrottleLimits')}
+                        subtitle={translate(locale, 'xwhmMail.mailMarketing.serverwidePostfixPacingAppliedOutbound')}
                       />
                       <CardBody>
                         <LiveFormNotice form={throttleForm} className="mb-4" />
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={bi(locale, 'Message rate limit (0 = unlimited)', 'حد معدل الرسائل')}>
+                          <Field label={translate(locale, 'xwhmMail.mailMarketing.messageRateLimit0Unlimited')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -825,7 +801,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Recipient rate limit', 'حد معدل المستلمين')}>
+                          <Field label={translate(locale, 'xwhmMail.mailMarketing.recipientRateLimit')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -843,7 +819,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Recipients per message', 'المستلمون لكل رسالة')}>
+                          <Field label={translate(locale, 'xwhmMail.mailMarketing.recipientsPerMessage')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -862,7 +838,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Destination delay (seconds)', 'تأخير الوجهة (ثوانٍ)')}>
+                          <Field label={translate(locale, 'xwhmMail.mailMarketing.destinationDelaySeconds')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -881,7 +857,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Destination concurrency', 'توازي الوجهات')}>
+                          <Field label={translate(locale, 'xwhmMail.mailMarketing.destinationConcurrency')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -900,7 +876,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Rate window (seconds)', 'نافذة المعدل (ثوانٍ)')}>
+                          <Field label={translate(locale, 'xwhmMail.mailMarketing.rateWindowSeconds')}>
                             {({ id, describedBy }) => (
                               <Input
                                 id={id}
@@ -941,7 +917,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       <Dialog
         open={campaignDialogOpen}
         onOpenChange={setCampaignDialogOpen}
-        title={bi(locale, 'Create mail campaign', 'إنشاء حملة بريدية')}
+        title={translate(locale, 'xwhmMail.mailMarketing.createMailCampaign')}
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setCampaignDialogOpen(false)}>
@@ -954,7 +930,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Campaign name', 'اسم الحملة')} required>
+          <Field label={translate(locale, 'xwhmMail.mailMarketing.campaignName')} required>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -965,7 +941,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'From name', 'اسم المرسل')} required>
+            <Field label={translate(locale, 'xwhmMail.mailMarketing.name')} required>
               {({ id, describedBy }) => (
                 <Input
                   id={id}
@@ -975,7 +951,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'From email (hosted domain)', 'بريد المرسل (نطاق مستضاف)')} required>
+            <Field label={translate(locale, 'xwhmMail.mailMarketing.emailHostedDomain')} required>
               {({ id, describedBy }) => (
                 <Input
                   id={id}
@@ -988,7 +964,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               )}
             </Field>
           </div>
-          <Field label={bi(locale, 'Subject override (optional)', 'تجاوز الموضوع (اختياري)')}>
+          <Field label={translate(locale, 'xwhmMail.mailMarketing.subjectOverrideOptional')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -999,7 +975,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Subscriber list', 'قائمة المشتركين')} required>
+            <Field label={translate(locale, 'xwhmMail.mailMarketing.subscriberList')} required>
               {({ id, describedBy }) => (
                 <Select
                   id={id}
@@ -1007,11 +983,11 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                   value={campGroup || (groupOptions[0]?.value ?? '')}
                   onValueChange={setCampGroup}
                   options={groupOptions}
-                  placeholder={bi(locale, 'Choose list', 'اختر قائمة')}
+                  placeholder={translate(locale, 'xwhmMail.mailMarketing.chooseList')}
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Template', 'القالب')} required>
+            <Field label={translate(locale, 'xwhmMail.mailMarketing.template')} required>
               {({ id, describedBy }) => (
                 <Select
                   id={id}
@@ -1019,12 +995,12 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                   value={campTemplate || (templateOptions[0]?.value ?? '')}
                   onValueChange={setCampTemplate}
                   options={templateOptions}
-                  placeholder={bi(locale, 'Choose template', 'اختر قالباً')}
+                  placeholder={translate(locale, 'xwhmMail.mailMarketing.chooseTemplate')}
                 />
               )}
             </Field>
           </div>
-          <Field label={bi(locale, 'Messages per minute', 'رسالة في الدقيقة')}>
+          <Field label={translate(locale, 'xwhmMail.mailMarketing.messagesPerMinute')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -1043,7 +1019,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       <Dialog
         open={groupDialogOpen}
         onOpenChange={setGroupDialogOpen}
-        title={bi(locale, 'Create subscriber list', 'إنشاء قائمة مشتركين')}
+        title={translate(locale, 'xwhmMail.mailMarketing.createSubscriberList')}
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setGroupDialogOpen(false)}>
@@ -1055,7 +1031,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
           </div>
         }
       >
-        <Field label={bi(locale, 'List name', 'اسم القائمة')} required>
+        <Field label={translate(locale, 'xwhmMail.mailMarketing.listName')} required>
           {({ id, describedBy }) => (
             <Input
               id={id}
@@ -1070,20 +1046,20 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       <Dialog
         open={importDialogOpen}
         onOpenChange={setImportDialogOpen}
-        title={bi(locale, 'Import subscribers', 'استيراد مشتركين')}
+        title={translate(locale, 'xwhmMail.mailMarketing.importSubscribers')}
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setImportDialogOpen(false)}>
               {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={mutating} onClick={() => void handleImportSubscribers()}>
-              {bi(locale, 'Import', 'استيراد')}
+              {translate(locale, 'xwhmMail.mailMarketing.import')}
             </Button>
           </div>
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Target subscriber list', 'القائمة المستهدفة')} required>
+          <Field label={translate(locale, 'xwhmMail.mailMarketing.targetSubscriberList')} required>
             {({ id, describedBy }) => (
               <Select
                 id={id}
@@ -1094,7 +1070,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Email addresses (one per line or comma separated)', 'عناوين البريد (سطر لكل عنوان)')} required>
+          <Field label={translate(locale, 'xwhmMail.mailMarketing.emailAddressesOnePerLine')} required>
             {({ id, describedBy }) => (
               <Textarea
                 id={id}
@@ -1113,7 +1089,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       <Dialog
         open={templateDialogOpen}
         onOpenChange={setTemplateDialogOpen}
-        title={bi(locale, 'Create email template', 'إنشاء قالب بريد')}
+        title={translate(locale, 'xwhmMail.mailMarketing.createEmailTemplate')}
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setTemplateDialogOpen(false)}>
@@ -1126,7 +1102,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Template name', 'اسم القالب')} required>
+          <Field label={translate(locale, 'xwhmMail.mailMarketing.templateName')} required>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -1136,7 +1112,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Default subject', 'الموضوع الافتراضي')} required>
+          <Field label={translate(locale, 'xwhmMail.mailMarketing.defaultSubject')} required>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -1146,7 +1122,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Plain text body', 'النص العادي')} required>
+          <Field label={translate(locale, 'xwhmMail.mailMarketing.plainTextBody')} required>
             {({ id, describedBy }) => (
               <Textarea
                 id={id}
@@ -1157,7 +1133,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
               />
             )}
           </Field>
-          <Field label={bi(locale, 'HTML body (optional)', 'محتوى HTML (اختياري)')}>
+          <Field label={translate(locale, 'xwhmMail.mailMarketing.htmlBodyOptional')}>
             {({ id, describedBy }) => (
               <Textarea
                 id={id}
@@ -1177,7 +1153,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         onOpenChange={(open) => {
           if (!open) setTestCampaign(null);
         }}
-        title={bi(locale, 'Send test campaign email', 'إرسال بريد اختباري للحملة')}
+        title={translate(locale, 'xwhmMail.mailMarketing.sendTestCampaignEmail')}
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setTestCampaign(null)}>
@@ -1191,7 +1167,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 const ok = await runAction(
                   'campaigns/test',
                   { id: testCampaign.id, to: testRecipient.trim() },
-                  bi(locale, 'Test email queued', 'تم إرسال رسالة الاختبار'),
+                  translate(locale, 'xwhmMail.mailMarketing.testEmailQueued'),
                 );
                 if (ok) {
                   setTestCampaign(null);
@@ -1199,12 +1175,12 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 }
               }}
             >
-              {bi(locale, 'Send test', 'إرسال اختبار')}
+              {translate(locale, 'xwhmMail.mailMarketing.sendTest')}
             </Button>
           </div>
         }
       >
-        <Field label={bi(locale, 'Test recipient address', 'عنوان المستلم للاختبار')} required>
+        <Field label={translate(locale, 'xwhmMail.mailMarketing.testRecipientAddress')} required>
           {({ id, describedBy }) => (
             <Input
               id={id}
@@ -1228,7 +1204,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
           const ok = await runAction(
             confirmDelete.op,
             confirmDelete.payload,
-            bi(locale, 'Item deleted', 'تم الحذف'),
+            translate(locale, 'xwhmMail.mailMarketing.itemDeleted'),
           );
           if (ok) setConfirmDelete(null);
         }}
@@ -1237,10 +1213,10 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         description={
           confirmDelete
             ? confirmDelete.op === 'campaigns/remove'
-              ? bi(locale, 'The campaign is deleted. This cannot be undone.', 'تُحذف الحملة، ولا يمكن التراجع.')
+              ? translate(locale, 'xwhmMail.mailMarketing.campaignDeletedCannotUndone')
               : confirmDelete.op === 'templates/remove'
-                ? bi(locale, 'The template is deleted. This cannot be undone.', 'يُحذف القالب، ولا يمكن التراجع.')
-                : bi(locale, 'The flow stops and is deleted. This cannot be undone.', 'يتوقف المسار ويُحذف، ولا يمكن التراجع.')
+                ? translate(locale, 'xwhmMail.mailMarketing.templateDeletedCannotUndone')
+                : translate(locale, 'xwhmMail.mailMarketing.flowStopsDeletedCannotUndone')
             : ''
         }
         targetLabel={confirmDelete?.label}

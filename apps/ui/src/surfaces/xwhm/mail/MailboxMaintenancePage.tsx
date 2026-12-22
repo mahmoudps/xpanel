@@ -19,14 +19,14 @@ import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import { MailingListsSection } from './MailingListsSection.tsx';
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   type WorkspacePageProps,
 } from './shared.tsx';
+import './messages.ts';
 
 type MaintenanceOp = 'quota-recalc' | 'resync' | 'index';
 
@@ -105,7 +105,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Unable to inspect mailbox', 'تعذر فحص صندوق البريد'),
+        title: translate(locale, 'xwhmMail.mailboxMaintenance.unableInspectMailbox'),
         description: extractErrorMessage(err, locale).message,
       });
       setInspectingLogin(null);
@@ -128,17 +128,13 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
       );
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Maintenance job queued', 'تمت جدولة مهمة الصيانة'),
-        description: bi(
-          locale,
-          `Job ${res.job.id} (${res.job.status}) for ${formatNumber(targets.length, locale)} mailbox(es).`,
-          `المهمة ${res.job.id} (${res.job.status}) لـ ${formatNumber(targets.length, locale)} صندوق بريد.`,
-        ),
+        title: translate(locale, 'xwhmMail.mailboxMaintenance.maintenanceJobQueued'),
+        description: translate(locale, 'xwhmMail.mailboxMaintenance.jobIdStatusTargetscountMailbox', { id: res.job.id, status: res.job.status, targetsCount: formatNumber(targets.length, locale) }),
       });
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Maintenance job failed', 'فشلت مهمة الصيانة'),
+        title: translate(locale, 'xwhmMail.mailboxMaintenance.maintenanceJobFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     }
@@ -152,51 +148,47 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
       );
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Mailbox permission repair started', 'بدأ إصلاح أذونات صناديق البريد'),
-        description: bi(
-          locale,
-          `Queued ${formatNumber(res.jobs.length, locale)} job(s) across ${formatNumber(res.accounts, locale)} account(s) with mail.`,
-          `تمت جدولة ${formatNumber(res.jobs.length, locale)} مهمة عبر ${formatNumber(res.accounts, locale)} حساب لديه بريد.`,
-        ),
+        title: translate(locale, 'xwhmMail.mailboxMaintenance.mailboxPermissionRepairStarted'),
+        description: translate(locale, 'xwhmMail.mailboxMaintenance.queuedJobscountJobSAcross', { jobsCount: formatNumber(res.jobs.length, locale), accounts: formatNumber(res.accounts, locale) }),
       });
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Permission repair failed', 'فشل إصلاح الأذونات'),
+        title: translate(locale, 'xwhmMail.mailboxMaintenance.permissionRepairFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     }
   };
 
   const opLabel = (op: MaintenanceOp): string => {
-    if (op === 'quota-recalc') return bi(locale, 'Recalculate Dovecot quota', 'إعادة حساب حصة Dovecot');
-    if (op === 'resync') return bi(locale, 'Force mdbox/Maildir resync', 'إعادة مزامنة الفهرس');
-    return bi(locale, 'Rebuild FTS index', 'إعادة بناء فهرس البحث النصي');
+    if (op === 'quota-recalc') return translate(locale, 'xwhmMail.mailboxMaintenance.recalculateDovecotQuota');
+    if (op === 'resync') return translate(locale, 'xwhmMail.mailboxMaintenance.forceMdboxMaildirResync');
+    return translate(locale, 'xwhmMail.mailboxMaintenance.rebuildFtsIndex');
   };
 
   const columns: DataTableColumn<MailboxSummary>[] = [
     {
       id: 'login',
-      header: bi(locale, 'Mailbox', 'صندوق البريد'),
+      header: translate(locale, 'xwhmMail.mailboxMaintenance.mailbox'),
       sortValue: (r) => r.login,
       cell: (r) => <Bdi>{r.login}</Bdi>,
     },
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmMail.common.account'),
       sortValue: (r) => r.account,
       cell: (r) => <Bdi>{r.account}</Bdi>,
     },
     {
       id: 'quota',
-      header: bi(locale, 'Saved quota', 'الحصة المحفوظة'),
+      header: translate(locale, 'xwhmMail.mailboxMaintenance.savedQuota'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.savedQuotaMb ?? -1,
       cell: (r) =>
         r.savedQuotaMb !== null
           ? `${formatNumber(r.savedQuotaMb, locale)} MB`
-          : bi(locale, 'Unlimited', 'غير محدود'),
+          : translate(locale, 'xwhmMail.mailboxMaintenance.unlimited'),
     },
     {
       id: 'actions',
@@ -205,11 +197,11 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
       cell: (r) => (
         <div className="flex flex-wrap items-center gap-2 justify-end">
           <Button size="sm" variant="ghost" onClick={() => void handleInspect(r.login)}>
-            {bi(locale, 'Inspect', 'معاينة')}
+            {translate(locale, 'xwhmMail.common.inspect')}
           </Button>
           {data?.jobsAvailable ? (
             <ActionMenu
-              label={bi(locale, `Maintenance actions for ${r.login}`, `إجراءات صيانة ${r.login}`)}
+              label={translate(locale, 'xwhmMail.mailboxMaintenance.maintenanceActionsLogin', { login: r.login })}
               items={[
                 {
                   id: 'quota-recalc',
@@ -252,16 +244,16 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
               tone={data.fts === 'configured' ? 'ok' : data.fts === 'not_configured' ? 'info' : 'warn'}
               label={
                 data.fts === 'configured'
-                  ? bi(locale, 'FTS configured', 'البحث النصي مفعّل')
+                  ? translate(locale, 'xwhmMail.mailboxMaintenance.ftsConfigured')
                   : data.fts === 'not_configured'
-                    ? bi(locale, 'FTS not configured', 'البحث النصي غير مهيأ')
-                    : bi(locale, 'Host unavailable', 'الخادم غير متاح')
+                    ? translate(locale, 'xwhmMail.mailboxMaintenance.ftsNotConfigured')
+                    : translate(locale, 'xwhmMail.common.hostUnavailable')
               }
             />
           ) : undefined
         }
         primaryAction={{
-          label: bi(locale, 'Repair permissions', 'إصلاح الأذونات'),
+          label: translate(locale, 'xwhmMail.mailboxMaintenance.repairPermissions'),
           icon: <Wrench className="size-4" />,
           onClick: () => void handleRepairPermissions(),
         }}
@@ -281,10 +273,10 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
         items={[
           {
             value: 'mailboxes',
-            label: bi(locale, 'Mailboxes', 'صناديق البريد'),
+            label: translate(locale, 'xwhmMail.mailboxMaintenance.mailboxes'),
             content: error ? (
               <ErrorState
-                title={bi(locale, 'Unable to load mailbox inventory', 'تعذر تحميل جرد صناديق البريد')}
+                title={translate(locale, 'xwhmMail.mailboxMaintenance.unableLoadMailboxInventory')}
                 message={error}
                 onRetry={() => void loadList()}
               />
@@ -298,7 +290,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                 getRowLabel={(r) => r.login}
                 selectable={Boolean(data?.jobsAvailable)}
                 searchable
-                searchPlaceholder={bi(locale, 'Search mailbox or account', 'ابحث بصندوق البريد أو الحساب')}
+                searchPlaceholder={translate(locale, 'xwhmMail.mailboxMaintenance.searchMailboxAccount')}
                 searchMatcher={(r, q) =>
                   r.login.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
                 }
@@ -327,18 +319,14 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                       ]
                     : undefined
                 }
-                emptyTitle={bi(locale, 'No mailboxes found', 'لا توجد صناديق بريد')}
-                emptyDescription={bi(
-                  locale,
-                  'Mailboxes provisioned across hosting accounts appear here for quota, resync, and index maintenance.',
-                  'تظهر صناديق البريد المنشأة عبر حسابات الاستضافة هنا لصيانة الحصة والمزامنة والفهرسة.',
-                )}
+                emptyTitle={translate(locale, 'xwhmMail.mailboxMaintenance.noMailboxesFound')}
+                emptyDescription={translate(locale, 'xwhmMail.mailboxMaintenance.mailboxesProvisionedAcrossHostingAccounts')}
               />
             ),
           },
           {
             value: 'lists',
-            label: bi(locale, 'Mailing lists', 'القوائم البريدية'),
+            label: translate(locale, 'xwhmMail.mailboxMaintenance.mailingLists'),
             content: <MailingListsSection />,
           },
         ]}
@@ -359,24 +347,24 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
           <TableSkeleton rows={4} columns={3} />
         ) : !report ? (
           <EmptyState
-            title={bi(locale, 'Mailbox report unavailable', 'تقرير صندوق البريد غير متاح')}
-            description={bi(locale, 'Dovecot inspection returned no report.', 'لم يرجع فحص Dovecot تقريراً.')}
+            title={translate(locale, 'xwhmMail.mailboxMaintenance.mailboxReportUnavailable')}
+            description={translate(locale, 'xwhmMail.mailboxMaintenance.dovecotInspectionReturnedNoReport')}
             action={<LiveReadState state="unavailable" />}
           />
         ) : (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted">{bi(locale, 'Total messages', 'إجمالي الرسائل')}</span>
+              <span className="text-muted">{translate(locale, 'xwhmMail.mailboxMaintenance.totalMessages')}</span>
               <span>{formatNumber(report.folders.totalMessages, locale)}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted">{bi(locale, 'Total mailbox size', 'الحجم الإجمالي')}</span>
+              <span className="text-muted">{translate(locale, 'xwhmMail.mailboxMaintenance.totalMailboxSize')}</span>
               <span>{formatBytes(report.folders.totalVsizeBytes, locale)}</span>
             </div>
 
             {report.quota.resources.length > 0 ? (
               <div className="space-y-2">
-                <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Live Dovecot quota', 'الحصة المباشرة في Dovecot')}</h3>
+                <h3 className="text-[15px] font-semibold text-text">{translate(locale, 'xwhmMail.mailboxMaintenance.liveDovecotQuota')}</h3>
                 {report.quota.resources.map((res, idx) => (
                   <div key={`${res.root}-${res.type}-${idx}`} className="flex items-center justify-between gap-2">
                     <span>{`${res.root || 'User'} (${res.type})`}</span>
@@ -394,10 +382,10 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
             ) : null}
 
             <div className="space-y-2">
-              <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'IMAP folders', 'مجلدات IMAP')}</h3>
+              <h3 className="text-[15px] font-semibold text-text">{translate(locale, 'xwhmMail.mailboxMaintenance.imapFolders')}</h3>
               {report.folders.folders.length === 0 ? (
                 <p className="text-muted">
-                  {report.folders.reason ?? bi(locale, 'No folders observed.', 'لم تُرصد مجلدات.')}
+                  {report.folders.reason ?? translate(locale, 'xwhmMail.mailboxMaintenance.noFoldersObserved')}
                 </p>
               ) : (
                 report.folders.folders.map((folder) => (

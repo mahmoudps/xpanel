@@ -8,8 +8,9 @@ import { Input } from '../../../components/Input.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
-import { bi, extractErrorMessage } from './shared.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
+import { extractErrorMessage } from './shared.tsx'
+import './messages.ts'
 
 interface CatalogScan {
   readonly catalog: 'read' | 'absent'
@@ -41,7 +42,7 @@ export function HostnameRecordCard({ onSaved }: { readonly onSaved: () => Promis
       setSaved(await apiPost<HostnameRecord>('/api/server/dns-ops/hostname-a-record', ip.trim() ? { ip: ip.trim() } : {}))
       await onSaved()
     } catch (err) {
-      pushToast({ title: bi(locale, 'The hostname record was not saved', 'لم يُحفظ سجل اسم المضيف'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsUpkeep.hostnameRecordNotSaved'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setBusy(false)
     }
@@ -50,14 +51,14 @@ export function HostnameRecordCard({ onSaved }: { readonly onSaved: () => Promis
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'Server hostname record', 'سجل اسم مضيف الخادم')}
-        subtitle={bi(locale, 'Add or correct the A record of the server hostname.', 'إضافة سجل A لاسم مضيف الخادم أو تصحيحه.')}
+        title={translate(locale, 'xwhmMail.dnsUpkeep.serverHostnameRecord')}
+        subtitle={translate(locale, 'xwhmMail.dnsUpkeep.addCorrectRecordServerHostname')}
       />
       <CardBody>
         <div className="ds-form">
           <Field
-            label={bi(locale, 'IPv4 address', 'عنوان IPv4')}
-            hint={bi(locale, 'Leave empty to use the primary address of the server.', 'اتركه فارغاً لاستخدام العنوان الأساسي للخادم.')}
+            label={translate(locale, 'xwhmMail.dnsUpkeep.ipv4Address')}
+            hint={translate(locale, 'xwhmMail.dnsUpkeep.leaveEmptyUsePrimaryAddress')}
           >
             {({ id, describedBy }) => (
               <Input id={id} aria-describedby={describedBy} technicalLtr value={ip} onChange={event => setIp(event.target.value)} />
@@ -67,16 +68,16 @@ export function HostnameRecordCard({ onSaved }: { readonly onSaved: () => Promis
             <p className="text-[13px] text-text-2" role="status">
               <Bdi className="font-mono">{saved.hostname}</Bdi> · <Bdi className="font-mono">{saved.ip}</Bdi> ·{' '}
               {saved.verified === true
-                ? bi(locale, 'this server answers with it', 'يجيب هذا الخادم به')
+                ? translate(locale, 'xwhmMail.dnsUpkeep.serverAnswers')
                 : saved.verified === false
-                  ? bi(locale, 'saved, but this server does not answer with it yet', 'حُفظ، لكن هذا الخادم لا يجيب به بعد')
-                  : bi(locale, 'saved, but the answer could not be checked', 'حُفظ، لكن تعذر فحص الإجابة')}
+                  ? translate(locale, 'xwhmMail.dnsUpkeep.savedButServerDoesNot')
+                  : translate(locale, 'xwhmMail.dnsUpkeep.savedButAnswerCouldNot')}
             </p>
           )}
         </div>
       </CardBody>
       <CardFooter>
-        <Button variant="primary" loading={busy} onClick={() => void save()}>{bi(locale, 'Save record', 'حفظ السجل')}</Button>
+        <Button variant="primary" loading={busy} onClick={() => void save()}>{translate(locale, 'xwhmMail.dnsUpkeep.saveRecord')}</Button>
       </CardFooter>
     </Card>
   )
@@ -95,7 +96,7 @@ export function ZoneCatalogCard() {
     try {
       setScan(await apiGet<CatalogScan>('/api/server/dns-ops/cleanup'))
     } catch (err) {
-      pushToast({ title: bi(locale, 'The zone list could not be read', 'تعذرت قراءة قائمة المناطق'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsUpkeep.zoneListCouldNotRead'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setBusy(false)
     }
@@ -103,9 +104,9 @@ export function ZoneCatalogCard() {
 
   const groups: readonly (readonly [string, readonly string[]])[] = scan
     ? [
-        [bi(locale, 'Listed twice', 'مدرجة مرتين'), scan.duplicates],
-        [bi(locale, 'Listed without a saved zone', 'مدرجة بلا منطقة محفوظة'), scan.orphanStanzas],
-        [bi(locale, 'Zone files without a saved zone', 'ملفات مناطق بلا منطقة محفوظة'), scan.orphanFiles],
+        [translate(locale, 'xwhmMail.dnsUpkeep.listedTwice'), scan.duplicates],
+        [translate(locale, 'xwhmMail.dnsUpkeep.listedWithoutSavedZone'), scan.orphanStanzas],
+        [translate(locale, 'xwhmMail.dnsUpkeep.zoneFilesWithoutSavedZone'), scan.orphanFiles],
       ]
     : []
   const leftovers = groups.reduce((sum, [, names]) => sum + names.length, 0)
@@ -113,20 +114,20 @@ export function ZoneCatalogCard() {
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'Name server configuration', 'إعدادات خادم الأسماء')}
-        subtitle={bi(locale, 'Find duplicate entries and zone files that no saved zone uses.', 'البحث عن الإدخالات المكررة وملفات المناطق التي لا تستخدمها أي منطقة محفوظة.')}
+        title={translate(locale, 'xwhmMail.dnsUpkeep.nameServerConfiguration')}
+        subtitle={translate(locale, 'xwhmMail.dnsUpkeep.findDuplicateEntriesZoneFiles')}
       />
       <CardBody>
         {!scan ? (
-          <p className="text-[13px] text-muted">{bi(locale, 'Scan the configuration to see what is left over.', 'افحص الإعدادات لمعرفة ما تبقى فيها.')}</p>
+          <p className="text-[13px] text-muted">{translate(locale, 'xwhmMail.dnsUpkeep.scanConfigurationSeeWhatLeft')}</p>
         ) : (
           <div className="space-y-4 text-[13px]">
             <p className="text-text">
               {scan.catalog === 'absent'
-                ? bi(locale, 'The name server has no zone list on this server.', 'لا توجد قائمة مناطق لخادم الأسماء على هذا الخادم.')
+                ? translate(locale, 'xwhmMail.dnsUpkeep.nameServerHasNoZone')
                 : leftovers === 0
-                  ? bi(locale, `Nothing is left over in ${formatNumber(scan.stanzas, locale)} listed zones.`, `لا توجد بقايا في المناطق المدرجة، وعددها ${formatNumber(scan.stanzas, locale)}.`)
-                  : bi(locale, `Left over: ${formatNumber(leftovers, locale)}`, `البقايا: ${formatNumber(leftovers, locale)}`)}
+                  ? translate(locale, 'xwhmMail.dnsUpkeep.nothingLeftOverStanzasListed', { stanzas: formatNumber(scan.stanzas, locale) })
+                  : translate(locale, 'xwhmMail.dnsUpkeep.leftOverLeftovers', { leftovers: formatNumber(leftovers, locale) })}
             </p>
             {groups.filter(([, names]) => names.length > 0).map(([label, names]) => (
               <div key={label} className="space-y-1">
@@ -134,21 +135,21 @@ export function ZoneCatalogCard() {
                 <p className="wrap-anywhere font-mono text-text-2"><Bdi>{names.join(', ')}</Bdi></p>
               </div>
             ))}
-            {scan.truncated && <p className="text-muted">{bi(locale, 'The folder holds more files than one scan reads.', 'يحتوي المجلد على ملفات أكثر مما يقرأه فحص واحد.')}</p>}
+            {scan.truncated && <p className="text-muted">{translate(locale, 'xwhmMail.dnsUpkeep.folderHoldsMoreFilesOne')}</p>}
           </div>
         )}
       </CardBody>
       <CardFooter>
-        <Button variant="secondary" loading={busy} onClick={() => void read()}>{bi(locale, 'Scan configuration', 'فحص الإعدادات')}</Button>
-        {leftovers > 0 && <Button variant="danger" onClick={() => setConfirming(true)}>{bi(locale, 'Remove leftovers', 'إزالة البقايا')}</Button>}
+        <Button variant="secondary" loading={busy} onClick={() => void read()}>{translate(locale, 'xwhmMail.dnsUpkeep.scanConfiguration')}</Button>
+        {leftovers > 0 && <Button variant="danger" onClick={() => setConfirming(true)}>{translate(locale, 'xwhmMail.dnsUpkeep.removeLeftovers')}</Button>}
       </CardFooter>
       <ConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}
-        title={bi(locale, 'Remove name server leftovers', 'إزالة بقايا خادم الأسماء')}
-        description={bi(locale, 'The zone list is written again from the saved zones, and the unused zone files are deleted. This cannot be undone.', 'تُكتب قائمة المناطق من جديد من المناطق المحفوظة، وتُحذف ملفات المناطق غير المستخدمة. لا يمكن التراجع.')}
+        title={translate(locale, 'xwhmMail.dnsUpkeep.removeNameServerLeftovers')}
+        description={translate(locale, 'xwhmMail.dnsUpkeep.zoneListWrittenAgainSaved')}
         destructive
-        confirmLabel={bi(locale, 'Remove leftovers', 'إزالة البقايا')}
+        confirmLabel={translate(locale, 'xwhmMail.dnsUpkeep.removeLeftovers')}
         onConfirm={async () => {
           await apiPost('/api/server/dns-ops/cleanup', {})
           await read()

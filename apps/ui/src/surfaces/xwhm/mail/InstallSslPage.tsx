@@ -15,16 +15,16 @@ import { useToast } from '../../../components/Toast.tsx'
 import { Wizard } from '../../../components/Wizard.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
   Textarea,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 interface WorkspaceAccount {
   readonly id: string
@@ -165,23 +165,23 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
 
   const runPreflight = useCallback(async () => {
     if (!selectedUsername || !selectedDomain) {
-      return { ok: false, message: bi(locale, 'Choose an account and domain', 'اختر حساباً ونطاقاً') }
+      return { ok: false, message: translate(locale, 'xwhmMail.installSsl.chooseAccountDomain') }
     }
     if (sourceMode === 'store') {
       return storeCertId
-        ? { ok: true, message: bi(locale, 'Stored certificate selected', 'تم اختيار شهادة من المخزن') }
-        : { ok: false, message: bi(locale, 'Select a stored certificate', 'اختر شهادة محفوظة') }
+        ? { ok: true, message: translate(locale, 'xwhmMail.installSsl.storedCertificateSelected') }
+        : { ok: false, message: translate(locale, 'xwhmMail.installSsl.selectStoredCertificate') }
     }
     if (!certPem.includes('-----BEGIN CERTIFICATE-----')) {
-      return { ok: false, message: bi(locale, 'Certificate PEM missing', 'نص الشهادة PEM مفقود') }
+      return { ok: false, message: translate(locale, 'xwhmMail.installSsl.certificatePemMissing') }
     }
     if (/ENCRYPTED PRIVATE KEY|Proc-Type:/i.test(keyPem)) {
-      return { ok: false, message: bi(locale, 'Remove passphrase from private key', 'أزل عبارة المرور من المفتاح الخاص') }
+      return { ok: false, message: translate(locale, 'xwhmMail.installSsl.removePassphrasePrivateKey') }
     }
     if (!/-----BEGIN (?:RSA |EC )?PRIVATE KEY-----/.test(keyPem)) {
-      return { ok: false, message: bi(locale, 'Private key PEM missing', 'المفتاح الخاص PEM مفقود') }
+      return { ok: false, message: translate(locale, 'xwhmMail.installSsl.privateKeyPemMissing') }
     }
-    return { ok: true, message: bi(locale, 'PEM format looks ready', 'تنسيق PEM جاهز للتحقق') }
+    return { ok: true, message: translate(locale, 'xwhmMail.installSsl.pemFormatLooksReady') }
   }, [selectedUsername, selectedDomain, sourceMode, storeCertId, certPem, keyPem, locale])
 
   const handleInstall = async () => {
@@ -216,7 +216,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
       draft.markSaved()
       setInstalledResult(res.certificate)
       pushToast({
-        title: bi(locale, 'Certificate installed', 'تم تثبيت الشهادة'),
+        title: translate(locale, 'xwhmMail.installSsl.certificateInstalled'),
         description: selectedDomain,
         tone: 'ok',
       })
@@ -224,7 +224,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Certificate installation failed', 'فشل تثبيت الشهادة'),
+        title: translate(locale, 'xwhmMail.installSsl.certificateInstallationFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -264,18 +264,18 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
         <Card>
           <div className="space-y-4">
             <div className="flex items-center gap-3">
-              <StatusBadge tone="ok" label={bi(locale, 'Installed & bound', 'مُثبّتة ومرتبطة')} />
+              <StatusBadge tone="ok" label={translate(locale, 'xwhmMail.installSsl.installedBound')} />
               <h2 className="text-[20px] leading-[26px] font-semibold text-text">
                 <Bdi>{selectedDomain}</Bdi>
               </h2>
             </div>
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px]">
               <div>
-                <dt className="text-muted">{bi(locale, 'Covered names', 'الأسماء المغطاة')}</dt>
+                <dt className="text-muted">{translate(locale, 'xwhmMail.installSsl.coveredNames')}</dt>
                 <dd className="font-mono text-text"><Bdi>{installedResult.names.join(', ')}</Bdi></dd>
               </div>
               <div>
-                <dt className="text-muted">{bi(locale, 'Expires', 'تنتهي في')}</dt>
+                <dt className="text-muted">{translate(locale, 'xwhmMail.common.expires')}</dt>
                 <dd className="font-mono text-text"><Bdi data-ds-ts="true">{formatTimestamp(installedResult.notAfter, locale)}</Bdi></dd>
               </div>
               <div className="sm:col-span-2">
@@ -285,7 +285,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
             </dl>
             <div className="flex flex-wrap gap-3">
               <Link to="/whm/ssl" className="ds-btn ds-btn--primary">
-                {bi(locale, 'View all certificates', 'عرض كل الشهادات')}
+                {translate(locale, 'xwhmMail.installSsl.viewAllCertificates')}
               </Link>
               <button
                 type="button"
@@ -295,7 +295,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                   draft.discard()
                 }}
               >
-                {bi(locale, 'Install another certificate', 'تثبيت شهادة أخرى')}
+                {translate(locale, 'xwhmMail.installSsl.installAnotherCertificate')}
               </button>
             </div>
           </div>
@@ -306,30 +306,30 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
         <Wizard
           preflightKey={preflightKey}
           onPreflight={runPreflight}
-          submitLabel={bi(locale, 'Install certificate', 'تثبيت الشهادة')}
+          submitLabel={translate(locale, 'xwhmMail.installSsl.installCertificate')}
           submitting={submitting}
           onSubmit={handleInstall}
           summaryItems={[
-            { label: bi(locale, 'Account', 'الحساب'), value: <Bdi className="font-mono">{selectedUsername || '—'}</Bdi> },
-            { label: bi(locale, 'Domain', 'النطاق'), value: <Bdi className="font-mono">{selectedDomain || '—'}</Bdi> },
-            { label: bi(locale, 'Additional SANs', 'أسماء SAN إضافية'), value: formatNumber(requiredNames.length, locale) },
-            { label: bi(locale, 'Material source', 'مصدر الشهادة'), value: sourceMode === 'paste' ? bi(locale, 'Pasted PEM', 'لصق PEM') : bi(locale, 'Account SSL store', 'مخزن SSL للحساب') },
+            { label: translate(locale, 'xwhmMail.common.account'), value: <Bdi className="font-mono">{selectedUsername || '—'}</Bdi> },
+            { label: translate(locale, 'xwhmMail.common.domain'), value: <Bdi className="font-mono">{selectedDomain || '—'}</Bdi> },
+            { label: translate(locale, 'xwhmMail.installSsl.additionalSans'), value: formatNumber(requiredNames.length, locale) },
+            { label: translate(locale, 'xwhmMail.installSsl.materialSource'), value: sourceMode === 'paste' ? translate(locale, 'xwhmMail.installSsl.pastedPem') : translate(locale, 'xwhmMail.installSsl.accountSslStore') },
           ]}
           dryRunPlan={[
-            bi(locale, 'Validate X.509 leaf, chain order, validity window, and private key match', 'التحقق من شهادة X.509 وترتيب السلسلة والصلاحية وتطابق المفتاح الخاص'),
-            bi(locale, 'Verify all covered SANs belong to the selected account', 'التأكد من ملكية الحساب لجميع الأسماء المغطاة'),
-            bi(locale, 'Bind certificate to the target domain and trigger configuration reconcile', 'ربط الشهادة بالنطاق المستهدف وتطبيق الإعدادات'),
+            translate(locale, 'xwhmMail.installSsl.validateX509LeafChain'),
+            translate(locale, 'xwhmMail.installSsl.verifyAllCoveredSansBelong'),
+            translate(locale, 'xwhmMail.installSsl.bindCertificateTargetDomainTrigger'),
           ]}
           steps={[
             {
               id: 'target',
-              title: bi(locale, 'Domain & SAN coverage', 'النطاق والأسماء المغطاة'),
-              description: bi(locale, 'Select the hosting account, primary domain, and any additional SAN names the certificate must cover.', 'اختر حساب الاستضافة والنطاق الأساسي وأي أسماء إضافية يجب تغطيتها.'),
+              title: translate(locale, 'xwhmMail.installSsl.domainSanCoverage'),
+              description: translate(locale, 'xwhmMail.installSsl.selectHostingAccountPrimaryDomain'),
               validate: () => Boolean(selectedUsername && selectedDomain),
               content: (
                 <div className="ds-form">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <Field label={bi(locale, 'Account', 'الحساب')} required>
+                    <Field label={translate(locale, 'xwhmMail.common.account')} required>
                       {({ id, describedBy, invalid }) => (
                         <Select
                           id={id}
@@ -341,7 +341,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                         />
                       )}
                     </Field>
-                    <Field label={bi(locale, 'Hosted domain', 'النطاق المستضاف')} required>
+                    <Field label={translate(locale, 'xwhmMail.common.hostedDomain')} required>
                       {({ id, describedBy, invalid }) => (
                         <Select
                           id={id}
@@ -358,7 +358,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                   {candidateExtraNames.length > 0 && (
                     <div className="space-y-2">
                       <span className="text-[14px] leading-[22px] font-medium text-text">
-                        {bi(locale, 'Additional names to verify (optional)', 'أسماء إضافية للتحقق (اختياري)')}
+                        {translate(locale, 'xwhmMail.installSsl.additionalNamesVerifyOptional')}
                       </span>
                       <div className="flex flex-wrap gap-2">
                         {candidateExtraNames.map((name) => {
@@ -388,12 +388,12 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
             },
             {
               id: 'material',
-              title: bi(locale, 'Certificate & private key', 'الشهادة والمفتاح الخاص'),
-              description: bi(locale, 'Paste PEM blocks or select an existing certificate from the account SSL store.', 'الصق نصوص PEM أو اختر شهادة محفوظة في مخزن SSL للحساب.'),
+              title: translate(locale, 'xwhmMail.installSsl.certificatePrivateKey'),
+              description: translate(locale, 'xwhmMail.installSsl.pastePemBlocksSelectExisting'),
               validate: () => (sourceMode === 'store' ? Boolean(storeCertId) : Boolean(certPem.trim() && keyPem.trim())),
               content: (
                 <div className="ds-form">
-                  <Field label={bi(locale, 'Certificate source', 'مصدر الشهادة')}>
+                  <Field label={translate(locale, 'xwhmMail.installSsl.certificateSource')}>
                     {({ id, describedBy, invalid }) => (
                       <Select
                         id={id}
@@ -402,8 +402,8 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                         value={sourceMode}
                         onValueChange={v => setSourceMode(v as 'paste' | 'store')}
                         options={[
-                          { value: 'paste', label: bi(locale, 'Paste certificate & private key (PEM)', 'لصق الشهادة والمفتاح الخاص (PEM)') },
-                          { value: 'store', label: bi(locale, 'Install from account SSL store', 'التثبيت من مخزن SSL للحساب') },
+                          { value: 'paste', label: translate(locale, 'xwhmMail.installSsl.pasteCertificatePrivateKeyPem') },
+                          { value: 'store', label: translate(locale, 'xwhmMail.installSsl.installAccountSslStore') },
                         ]}
                       />
                     )}
@@ -411,7 +411,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
 
                   {sourceMode === 'paste' ? (
                     <>
-                      <Field label={bi(locale, 'Site certificate (PEM)', 'شهادة الموقع (PEM)')} required>
+                      <Field label={translate(locale, 'xwhmMail.installSsl.siteCertificatePem')} required>
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}
@@ -424,7 +424,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'CA bundle (optional PEM)', 'سلسلة المرجع CA (اختياري)')}>
+                      <Field label={translate(locale, 'xwhmMail.installSsl.caBundleOptionalPem')}>
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}
@@ -438,7 +438,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                         )}
                       </Field>
                       <Field
-                        label={bi(locale, 'Private key (unencrypted PEM)', 'المفتاح الخاص (PEM بدون عبارة مرور)')}
+                        label={translate(locale, 'xwhmMail.installSsl.privateKeyUnencryptedPem')}
                         required
                       >
                         {({ id, describedBy }) => (
@@ -449,14 +449,14 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                             rows={6}
                             value={keyPem}
                             onChange={e => setKeyPem(e.target.value)}
-                            placeholder={bi(locale, 'Paste PEM private key (PKCS#8 / RSA)', 'الصق المفتاح الخاص بصيغة PEM (PKCS#8 / RSA)')}
+                            placeholder={translate(locale, 'xwhmMail.installSsl.pastePemPrivateKeyPkcs')}
                           />
                         )}
                       </Field>
                     </>
                   ) : (
                     <>
-                      <Field label={bi(locale, 'Stored certificate', 'الشهادة المحفوظة')} required>
+                      <Field label={translate(locale, 'xwhmMail.installSsl.storedCertificate')} required>
                         {({ id, describedBy, invalid }) => (
                           <Select
                             id={id}
@@ -464,7 +464,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                             invalid={invalid}
                             value={storeCertId}
                             onValueChange={setStoreCertId}
-                            placeholder={bi(locale, 'No stored certificates found', 'لا توجد شهادات محفوظة')}
+                            placeholder={translate(locale, 'xwhmMail.installSsl.noStoredCertificatesFound')}
                             options={storeCerts.map(c => ({
                               value: c.id,
                               label: `${c.commonName ?? c.label ?? c.id} (${c.names.join(', ')})`,
@@ -472,7 +472,7 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Additional CA bundle (optional PEM)', 'سلسلة CA إضافية (اختياري)')}>
+                      <Field label={translate(locale, 'xwhmMail.installSsl.additionalCaBundleOptionalPem')}>
                         {({ id, describedBy }) => (
                           <Textarea
                             id={id}
@@ -491,15 +491,11 @@ export default function InstallSslPage({ surface, section, page }: WorkspacePage
             },
             {
               id: 'review',
-              title: bi(locale, 'Review & install', 'المراجعة والتثبيت'),
-              description: bi(locale, 'Confirm the target domain and certificate material before installing.', 'راجع النطاق المستهدف وبيانات الشهادة قبل التثبيت.'),
+              title: translate(locale, 'xwhmMail.installSsl.reviewInstall'),
+              description: translate(locale, 'xwhmMail.installSsl.confirmTargetDomainCertificateMaterial'),
               content: (
                 <p className="text-[14px] leading-[22px] text-text-2">
-                  {bi(
-                    locale,
-                    'The server will parse and verify every PEM block, ensure key strength (RSA >= 2048 or EC P-256/P-384), bind the certificate, and reconcile TLS configuration.',
-                    'سيقوم الخادم بالتحقق من الشهادة وسلسلة الثقة وقوة المفتاح ومطابقته ثم ربط الشهادة وتحديث إعدادات TLS.',
-                  )}
+                  {translate(locale, 'xwhmMail.installSsl.serverParseVerifyEveryPem')}
                 </p>
               ),
             },
