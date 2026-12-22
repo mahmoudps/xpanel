@@ -696,6 +696,8 @@
     "startDiscoverySession": "بدء جلسة اكتشاف",
     "sourceUrlHttps": "رابط الخادم المصدر (https)",
     "storedCredential": "الاعتماد المحفوظ",
+    "deleteCredential": "حذف بيانات اعتماد المصدر",
+    "credentialDeletedEnterAgain": "تُحذف بيانات الدخول المحفوظة من هذا الخادم، وللنقل من ذلك الخادم مرة أخرى تُدخلها من جديد.",
     "tlsSha256FingerprintOptional": "بصمة TLS SHA-256 (اختياري)",
     "liveTransferShortCutover": "نقل مباشر مع تحويل قصير",
     "sourceMustLinkedServerAfter": "يجب أن يكون المصدر خادماً مرتبطاً. بعد النسخة الأولى يُعلَّق كل حساب هناك ويُزامن مرة أخرى ثم يُحوَّل إلى هذا الخادم.",

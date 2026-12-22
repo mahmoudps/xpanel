@@ -184,13 +184,47 @@ function accountFiles(body, { mode, now }) {
 
 const AUDIENCES = [{ kind: 'all' }, { kind: 'accounts', usernames: ['northwind', 'olivepress'] }]
 const announcements = reply => ({ announcements: reply.announcements.map((item, i) => ({ ...item, audience: pick(AUDIENCES, i) })) })
+const ENHANCEMENTS = [['priority-support', 'Priority support', 'flag'], ['staging-sites', 'Staging sites', 'limit'], ['image-optimizer', 'Image optimizer', 'flag'], ['extra-snapshots', 'Extra snapshots', 'limit']]
 function enhancements(reply) {
-  const { definitions } = reply.document
+  // An id is a short name (is_id in account_enhancements.rs); a flag has no range.
+  const definitions = reply.document.definitions.map((item, i) => {
+    const [id, label, kind] = pick(ENHANCEMENTS, i), round = i < ENHANCEMENTS.length ? '' : Math.floor(i / ENHANCEMENTS.length) + 1
+    return { ...item, id: round ? `${id}-${round}` : id, label: `${label} ${round}`.trim(), kind, min: kind === 'limit' ? 1 : null, max: kind === 'limit' ? 50 : null }
+  })
   const values = i => Object.fromEntries(definitions.slice(0, 2).map(item => [item.id, item.kind === 'flag' ? true : 5 + i]))
   const by = (list, value) => Object.fromEntries(list.slice(0, 3).map((item, i) => [item.id, value(i)]))
   const { plans, accounts, resellers } = reply.directory
-  return { document: { ...reply.document, planAssignments: by(plans, values), accountAssignments: by(accounts, values), resellerLimits: by(resellers, i => ({ [definitions[0]?.id ?? 'sites']: 10 + i })) } }
+  return { document: { ...reply.document, definitions, planAssignments: by(plans, values), accountAssignments: by(accounts, values), resellerLimits: by(resellers, i => ({ [definitions[1]?.id ?? 'staging-sites']: 10 + i })) } }
 }
+// The five categories of log_cleanup.rs: always all of them, and the journal without a count of files.
+const LOG_CATEGORIES = [['web', '/var/log/nginx/access.log.2.gz', 41, 612], ['mail', '/var/log/mail.log.1', 12, 88], ['system', '/var/log/syslog.2.gz', 27, 240], ['site', '/var/log/xpanel/accounts/northwind/nginx/northwind.example.error.log', 64, 1490]]
+const logCleanup = (_, { mode }) => {
+  const share = { long: 1, short: 0.1, empty: 0 }[mode]
+  return {
+    categories: [
+      ...LOG_CATEGORIES.map(([id, path, files, mib]) => {
+        const bytes = Math.round(mib * share) * 2 ** 20
+        return { id, files: Math.round(files * share), bytes, largest: bytes ? [{ path, bytes: bytes / 4 }] : [] }
+      }),
+      { id: 'journal', files: null, bytes: 512 * 2 ** 20, largest: [] },
+    ],
+  }
+}
+// Who runs a process, and what classify_protection in host_monitoring.rs says about it.
+const PROCESSES = [
+  { comm: 'php-fpm8.4', stat: 'S', protection: null }, { comm: 'nginx', stat: 'S', user: 'www-data', uid: 33, account: null, protection: 'panel' },
+  { comm: 'mariadbd', stat: 'Ssl', user: 'mysql', uid: 112, account: null, protection: null }, { comm: 'node', stat: 'Rl', protection: null },
+  { comm: 'sshd', stat: 'Ss', user: 'root', uid: 0, account: null, protection: 'root' },
+]
+const processes = reply => ({ items: reply.items.map((item, i) => ({ ...item, ppid: 1, ...pick(PROCESSES, i) })) })
+// The times of the assistant are seconds, and its actions are those of ops_assistant/native.rs.
+const RUNS = [['mail-check', 'completed'], ['tls-check', 'completed'], ['backup-check', 'unavailable'], ['cache-purge', 'completed'], ['log-rotation-check', 'completed']]
+const assistantRuns = (reply, { now }) => ({
+  history: reply.history.map((item, i) => {
+    const [action, status] = pick(RUNS, i)
+    return { ...item, action, status, at: Math.floor((now - i * 5 * HOUR) / 1000), previousMode: null, rollback: null, advice: null }
+  }),
+})
 // The variables and counters of rust/crates/xpanel-agent/src/db_tuning.rs, and the Postfix parameters of mail_server.rs.
 const VARIABLES = {
   innodb_buffer_pool_size: 4 * GIB, max_connections: 300, tmp_table_size: 2 ** 26, max_heap_table_size: 2 ** 26, table_open_cache: 4000,
@@ -328,6 +362,9 @@ const RECORDS = [
   ['GET', /^\/api\/server\/tuning$/, reply => ({ plan: { ...reply.plan, items: reply.plan.items.map((item, i) => ({ ...item, current: 128 * (i % 4 + 1), recommended: 192 * (i % 4 + 1), unit: 'MiB' })) } })],
   ['GET', /^\/api\/server\/announcements$/, announcements],
   ['GET', /^\/api\/server\/account-enhancements$/, enhancements],
+  ['GET', /^\/api\/server\/host-tools\/log-cleanup$/, logCleanup],
+  ['GET', /^\/api\/server\/monitoring\/processes$/, processes],
+  ['GET', /^\/api\/server\/ops-assistant$/, assistantRuns],
   ['GET', /^\/api\/server\/databases\/tuning$/, databaseTuning],
   ['GET', /^\/api\/server\/mail-server\/outbound$/, outbound],
   ['GET', /^\/api\/server\/info$/, reply => ({
@@ -361,6 +398,11 @@ const RECORDS = [
   ['GET', /^\/api\/account\/web-stats$/, webStats],
   ['GET', /^\/api\/mail\/quarantine$/, quarantine],
   ['GET', /^\/api\/account\/terminal$/, () => ({ execution: { state: 'available' }, shell: 'jailed', audit: 'enabled' })],
+  ['GET', /^\/api\/server\/databases\/services\/(?:mysql|postgresql|redis|mongodb)$/, (reply, { path }) => ({ files: { ...reply.files, data: `/var/lib/${path.split('/').at(-1)}` } })],
+  ['GET', /^\/api\/server\/panel\/whmcs$/, (reply, { mode }) => ({
+    token: reply.token && { ...reply.token, hint: 'xpw_Qm7T…v2Kd' },
+    settings: { ...reply.settings, whmcsUrl: 'https://billing.example.com', allowedAddresses: some(mode, i => `203.0.113.${i + 20}`).slice(0, 3) },
+  })],
   ['GET', /^\/api\/server\/assistant$/, reply => ({
     history: reply.history.map((item, i) => ({ ...item, run: { ...item.run, status: pick(['done', 'failed', 'stopped'], i) } })),
   })],
@@ -371,6 +413,8 @@ const RECORDS = [
   })],
   ['GET', /^\/api\/server\/terminal$/, () => ({ execution: { state: 'available', idleTimeoutSeconds: 900, absoluteTimeoutSeconds: 28_800, maxInputBytes: 65_536 } })],
   ['GET', /^\/api\/(?:account\/)?alerting\/channels$/, channels],
+  // Saved times are always valid; a generated "Start 1" would show an error no account has.
+  ['GET', /^\/api\/(?:account\/)?alerting\/policy$/, reply => ({ ...reply, policy: { ...reply.policy, quiet: reply.policy.quiet && { ...reply.policy.quiet, start: '22:00', end: '07:00' } } })],
   ['GET', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)$/, senderVerification],
   ['POST', /^\/api\/(?:mail\/boxtrapper\/[^/]+|webmail\/boxtrapper)\/queue$/, heldQueue],
   ['GET', /^\/api\/domains$/, siteDomains],

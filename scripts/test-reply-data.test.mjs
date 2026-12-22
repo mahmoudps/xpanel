@@ -95,6 +95,14 @@ describe('generated replies of the interface audit', () => {
     assert.deepEqual([manifest.sections.length, manifest.excluded.length, summary.failedJobs.items.length], [6, 3, 10])
     const network = { hostname: { state: 'read', value: 'real-machine' }, pool: [{ address: '1.2.3.4', interfaceName: 'br-other' }] }
     assert.doesNotMatch(JSON.stringify(complete('xwhm', '/api/server/server-observation/network', network, 'long')), /real-machine|1\.2\.3\.4|br-other/)
+    const cleanup = complete('xwhm', '/api/server/host-tools/log-cleanup', undefined, 'short').categories
+    assert.deepEqual(cleanup.map(item => item.id), ['web', 'mail', 'system', 'site', 'journal'])
+    const { definitions } = complete('xwhm', '/api/server/account-enhancements', undefined, 'long').document
+    assert.equal(new Set(definitions.map(item => item.id)).size, 40)
+    assert.ok(definitions.every(item => /^[a-z][a-z0-9-]{0,47}$/.test(item.id) && (item.kind === 'flag') === (item.min === null)))
+    const { items } = complete('xwhm', '/api/server/monitoring/processes', undefined, 'long')
+    assert.ok(items.some(item => item.protection === null) && items.every(item => [null, 'panel', 'root'].includes(item.protection)))
+    assert.equal(complete('xwhm', '/api/server/ops-assistant', undefined, 'long').history[0].at, Math.floor(now / 1000))
     const list = op => records('POST', '/api/accounts/browserowner/files', { op, path: '/' }, { mode: 'long', now })
     assert.equal(list('list').entries.length, 40)
     assert.equal(list('list-trash').items.length, 40)

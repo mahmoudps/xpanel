@@ -16,7 +16,12 @@ export interface StatStripProps {
   readonly className?: string
 }
 
-const COLUMNS = ['@min-[44rem]:grid-cols-1', '@min-[44rem]:grid-cols-2', '@min-[44rem]:grid-cols-3', '@min-[44rem]:grid-cols-4', '@min-[44rem]:grid-cols-5']
+/** Two in a row, and from here on the columns of a wide strip; five of them need more room for their labels than four. */
+const UP_TO_FOUR = '@max-[44rem]:[&>:last-child:nth-child(odd)]:col-span-2'
+const COLUMNS = [
+  `${UP_TO_FOUR} @min-[44rem]:grid-cols-1`, `${UP_TO_FOUR} @min-[44rem]:grid-cols-2`, `${UP_TO_FOUR} @min-[44rem]:grid-cols-3`, `${UP_TO_FOUR} @min-[44rem]:grid-cols-4`,
+  '@max-[60rem]:[&>:last-child:nth-child(odd)]:col-span-2 @min-[60rem]:grid-cols-5',
+]
 
 /** The words of a value, through the elements around them. */
 function textOf(node: ReactNode): string {
@@ -47,7 +52,7 @@ export function StatStrip({ items, className = '' }: StatStripProps) {
   if (!items.length) return null
   return (
     <div className={`ds-stats min-w-0 ${className}`.trim()}>
-      <dl data-ds-kpi-strip="true" className={`grid grid-cols-2 gap-4 @max-[44rem]:[&>:last-child:nth-child(odd)]:col-span-2 ${COLUMNS[columnsFor(items.length) - 1]}`}>
+      <dl data-ds-kpi-strip="true" className={`grid grid-cols-2 gap-4 ${COLUMNS[columnsFor(items.length) - 1]}`}>
         {items.map(item => (
           <div key={item.id} className="ds-card ds-stat">
             <dt className="flex min-h-7 items-center text-[13px] leading-(--ds-lh-13) font-medium text-text-2">{item.label}</dt>

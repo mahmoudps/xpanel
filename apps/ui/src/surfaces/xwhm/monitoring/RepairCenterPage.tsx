@@ -339,20 +339,22 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                           />
                         }
                       />
-                      <CardBody className="flex flex-wrap items-center gap-2">
-                        {configResource.data.tests.map((test) => (
-                          <StatusBadge
-                            key={test.name}
-                            tone={test.state === 'passed' ? 'ok' : test.state === 'failed' ? 'bad' : 'neutral'}
-                            label={`${test.name}: ${stateLabel(locale, test.state)}`}
-                          />
-                        ))}
-                        {!configResource.data.canRepair && (
-                          <span className="text-[13px] text-muted">
-                            {stateLabel(locale, configResource.data.repairReason)}
-                          </span>
-                        )}
-                      </CardBody>
+                      {(configResource.data.tests.length > 0 || !configResource.data.canRepair) && (
+                        <CardBody className="flex flex-wrap items-center gap-2">
+                          {configResource.data.tests.map((test) => (
+                            <StatusBadge
+                              key={test.name}
+                              tone={test.state === 'passed' ? 'ok' : test.state === 'failed' ? 'bad' : 'neutral'}
+                              label={`${test.name}: ${stateLabel(locale, test.state)}`}
+                            />
+                          ))}
+                          {!configResource.data.canRepair && (
+                            <span className="text-[13px] text-muted">
+                              {stateLabel(locale, configResource.data.repairReason)}
+                            </span>
+                          )}
+                        </CardBody>
+                      )}
                     </Card>
 
                     <DataTable

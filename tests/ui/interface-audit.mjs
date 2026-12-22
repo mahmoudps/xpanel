@@ -1,5 +1,6 @@
 // Exercise registered routes in a disposable local Rust fixture. No external URL, stored session,
 // or pre-existing server is accepted. Report only public route names, layout metrics and rule IDs.
+import { setTimeout as sleep } from 'node:timers/promises'
 import { readdirSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { hostname, networkInterfaces } from 'node:os'
 import { resolve } from 'node:path'
@@ -126,7 +127,8 @@ async function completeReads(ctx, base, surface, mode) {
       const reply = json === false ? undefined : completeReply(surface, call, body, { mode, now })
       const text = JSON.stringify(reply ?? body ?? '')
       if (THIS_MACHINE.some(name => text.includes(name))) revealing.add(call)
-      await (reply === undefined ? route.fallback() : route.fulfill({ json: reply }))
+      // `null` is a reply too: the server sends it as JSON.
+      await (reply === undefined ? route.fallback() : route.fulfill({ contentType: 'application/json', body: JSON.stringify(reply) }))
     } catch (error) {
       // The page went on to another route, or the server closed the connection: the next read asks again.
       reads.delete(key)
@@ -135,6 +137,9 @@ async function completeReads(ctx, base, surface, mode) {
     }
   })
 }
+
+// A script that never ends leaves its page without an answer, and the run would wait for ever.
+const answered = (page, reading) => Promise.race([reading, sleep(120_000, null, { ref: false }).then(() => { throw new Error(`${page.url()} stopped answering`) })])
 
 async function signIn(browser, base, username, password) {
   const ctx = await localContext(browser, base, { lang: 'en', theme: 'light' })
@@ -147,7 +152,7 @@ async function signIn(browser, base, username, password) {
     await page.locator('[data-login-form] button[type="submit"]').first().click()
     if ((await result).status() !== 200) throw new Error('Local sign-in failed')
     await page.waitForURL(u => u.pathname !== '/login')
-    return await ctx.storageState()
+    return await answered(page, ctx.storageState())
   } finally { await ctx.close() }
 }
 
@@ -347,8 +352,8 @@ function measureSpace() {
       const space = round(Math.max(...ends.slice(1).map((value, i) => Math.abs(value - ends[i]))))
       // The space beside the last content of the page is the end of the page, not a gap in it.
       const last = Math.max(...ends) >= pageEnd - 1
-      // The summary beside a wizard's step is as tall as its content, however long the step.
-      if (space > 8 && !(last && wizard(el))) outer.push({ space, last, at: name(el) })
+      // The summary beside a wizard's step is as tall as its content, and follows the reader down a long step.
+      if (space > 8 && !wizard(el)) outer.push({ space, last, at: name(el) })
     }
     // Cards that stand side by side: peers are equal, and other neighbours are not equal by a few pixels less. A step
     // beside its summary and a form beside its code preview are not cards of one kind.
@@ -383,11 +388,14 @@ function measureSpace() {
   }
 
   // A word that a badge, a cell or a button breaks across two lines. Addresses, paths and codes may break.
+  // Text for screen readers only is clipped to a pixel, but a range over it has its full width and its lines.
+  const spoken = el => Boolean(el.closest('.sr-only')) || Math.min(el.getBoundingClientRect().width, el.getBoundingClientRect().height) <= 1
   const broken = []
   for (const el of area.querySelectorAll('.ds-badge, .ds-btn, button, td, th')) {
     if (!shown(el)) continue
     const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     for (let node = nodes.nextNode(); node && broken.length < 20; node = nodes.nextNode()) {
+      if (spoken(node.parentElement)) continue
       for (const { 0: word, index } of node.data.matchAll(/(?<=^|\s)\p{L}{3,24}(?=$|[\s.,:;!?…])/gu)) {
         const range = document.createRange()
         range.setStart(node, index)
@@ -413,15 +421,16 @@ function measureSpace() {
         const out = []
         const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
         for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
-          // A label for screen readers only is clipped to a pixel, but a range over it has its full width.
-          if (!node.data.trim() || node.parentElement.closest('.sr-only') || !node.parentElement.checkVisibility({ visibilityProperty: true })) continue
+          if (!node.data.trim() || spoken(node.parentElement) || !node.parentElement.checkVisibility({ visibilityProperty: true })) continue
           const range = document.createRange()
           range.selectNodeContents(node)
           out.push(range)
         }
         return out
       }
-      const controls = el => [...el.querySelectorAll('.ds-btn, .ds-badge, button, input, select, svg, img, meter, progress, [role="switch"]')].filter(shown)
+      const painted = el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'
+      const controls = el => [...el.querySelectorAll('*')].filter(part => shown(part)
+        && (part.matches('.ds-btn, .ds-badge, button, input, select, svg, img, meter, progress, [role="switch"]') || painted(part)))
       const title = extent(head, texts)
       const cells = rows.map(row => extent(row.children[i], el => [...texts(el), ...controls(el)])).filter(Boolean)
       if (!title || !cells.length) continue
@@ -478,7 +487,6 @@ const LIMITS = { inner: 24, hole: 120, outer: 120, end: 240, content: 1680 }
 const UNCONVERTED = {
   'xpanel/general': `/home?view=overview`,
   'xwhm/monitoring': `/whm/monitoring/processes`,
-  'xwhm/server': `/whm/panel/api-tokens`,
   'xmail/mail': `/mail/inbox /mail/compose /mail/folders /mail/later`,
   'xmail/pim': `/mail/calendar /mail/contacts /mail/settings/calendars`,
   'xmail/settings': `/mail/settings/filters /mail/settings/spam /mail/settings/autoresponder /mail/settings/forwarders /mail/overview
@@ -486,11 +494,35 @@ const UNCONVERTED = {
     /mail/settings/preferences /mail/settings/identities /mail/settings/security`,
   'router': `/account/password`,
 }
+// Gaps that a page keeps on purpose, each with the largest size it was measured at: a larger one, or another signal on
+// the same page, still fails. The run names every one it meets.
+const KEPT = [
+  { route: '/files/manager', signal: 'outer-gap', size: 367, reason: 'the folder tree is as tall as the folders it shows' },
+  { route: '/files/web-disk', signal: 'outer-gap', size: 372, reason: 'the cards keep their order, and the scripts are the last and shortest' },
+  { route: '/software/packages', signal: 'first-screen', size: 652, reason: 'the number tiles and the package search stand above the table' },
+  { route: '/whm/software/composer', signal: 'first-screen', size: 614, reason: 'the site is chosen above the packages it holds' },
+  { route: '/whm/software/php', signal: 'outer-gap', size: 216, reason: 'the preview of php.ini holds only the values that were changed' },
+  { route: '/mail/folders', signal: 'header-edge', size: 16, reason: 'a folder inside another one stands one step further in' },
+  { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
+  { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
+  { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
+  { route: '/whm/server/trusted-proxies', signal: 'outer-gap', size: 303, reason: 'no active range to list' },
+  { route: '/whm/server/terminal', signal: 'inner-gap', size: 397, reason: 'the console is empty before sign-in' },
+]
+const sizeOf = {
+  'inner-gap': ({ inner }) => Math.max(0, ...inner.flatMap(({ space, hole, height, peer }) => [space > (peer ? height / 2 : LIMITS.inner) ? space : 0, hole > LIMITS.hole ? hole : 0])),
+  'outer-gap': ({ outer }) => Math.max(0, ...outer.filter(({ space, last }) => space > (last ? LIMITS.end : LIMITS.outer)).map(({ space }) => space)),
+  'uneven-peers': ({ uneven }) => Math.max(0, ...uneven.map(({ height, width }) => Math.max(height, width > 1 && height <= 1 ? width : 0))),
+  'header-edge': ({ edges }) => Math.max(0, ...edges.map(({ start, end }) => Math.min(start, end))),
+  'first-screen': (_space, { tableTop }) => tableTop,
+}
 const PAGE_SPACE = ['inner-gap', 'outer-gap', 'orphan-card', 'uneven-peers', 'crowding', 'broken-word', 'nested-scroll']
 const waiting = new Set(Object.values(UNCONVERTED).flatMap(routes => routes.split(/\s+/)))
+const keptGap = (result, failure) => KEPT.find(({ route, signal, size }) => route === result.route && signal === failure && sizeOf[signal](result.space, result) <= size)
 // The standard theme shows the account overview at the address of the home.
 // Until every table declares its `rowActions`, a page whose actions jump from row to row is listed and does not fail.
-const accepted = ({ route, ui }, failure) => failure === 'action-edge' || PAGE_SPACE.includes(failure) && waiting.has(ui === 'standard' && route === '/home' ? '/home?view=overview' : route)
+const accepted = (result, failure) => failure === 'action-edge' || Boolean(keptGap(result, failure))
+  || PAGE_SPACE.includes(failure) && waiting.has(result.ui === 'standard' && result.route === '/home' ? '/home?view=overview' : result.route)
 function spaceFailures({ inner, outer, orphans, uneven, crowded, edges, jumping, scrolls, broken, content, navigationShort }) {
   return [
     // Peers and tiles take the height of their row: only one that is half empty is a finding.
@@ -525,7 +557,7 @@ async function checkMeasurement(browser) {
     const space = await page.evaluate(measureSpace)
     const found = JSON.stringify([...gaps(space), space.crowded.length, space.edges.map(edge => edge.column), space.jumping.map(item => item.action)])
     if (found !== '[[300],[[300,false],[30,false],[300,true]],[30],12,["Hits"],["Logs"]]') throw new Error(`The measurement is wrong: ${found}`)
-    // A form beside its code preview, and at the end of the page a wizard's step beside its summary. In the tables an
+    // A form beside its code preview, and two wizards' steps beside their summaries, the second at the end of the page. In the tables an
     // action that one row does not have and a switch with a hidden label; only the header of the second actions is off.
     const actions = (head, start) => `<table style="inline-size:900px"><thead><tr><th style="text-align:end">${head} on</th><th style="text-align:start;padding-inline-start:${start}px">${head}</th></tr></thead><tbody>
       ${['visible', 'hidden'].map(first => `<tr><td style="text-align:end"><span class="sr-only" style="position:absolute;inline-size:1px;overflow:hidden;white-space:nowrap">Use this rule for every account</span><button style="inline-size:44px"></button></td>
@@ -533,10 +565,13 @@ async function checkMeasurement(browser) {
     await page.setContent(`<style>* { margin: 0; box-sizing: border-box } .ds-card { padding: 24px } td, th { padding: 0 }</style><div><main>
       ${actions('Right', 0)}${actions('Wrong', 40)}
       ${band('start', card('Form', 130), card('Preview', 100).replace('class', 'data-code-block class'))}
-      <div data-ds-wizard>${band('start', card('Step', 400), card('Summary', 100))}</div></main></div>`)
+      ${`<div data-ds-wizard>${band('start', card('Step', 400), card('Summary', 100))}</div>`.repeat(2)}</main></div>`)
     const forms = await page.evaluate(measureSpace)
     const approved = JSON.stringify([...gaps(forms), forms.edges.map(edge => edge.column)])
     if (approved !== '[[],[[30,false]],[],["Wrong"]]') throw new Error(`An approved form is reported: ${approved}`)
+    const [{ route, signal, size }] = KEPT
+    const kept = space => Boolean(keptGap({ route, space: { outer: [{ space, last: true }] } }, signal))
+    if (!kept(size) || kept(size + 1)) throw new Error('A kept gap is not held to its size')
   } finally { await page.close() }
 }
 
@@ -556,6 +591,7 @@ async function exercise(browser, base, storage, surface, settings, paths) {
     const codes = new Set()
     const requests = new Set()
     page.setDefaultTimeout(30_000)
+    const ask = (...args) => answered(page, page.evaluate(...args))
     page.on('pageerror', e => errors.push(e.name))
     page.on('console', message => { if (/^\w*Error\b/.test(message.text())) thrown.push(message.text().slice(0, 300)) })
     page.on('response', r => {
@@ -572,9 +608,9 @@ async function exercise(browser, base, storage, surface, settings, paths) {
       const url = urlFor(base, route, settings)
       if (!i || !storage) {
         await page.goto(url, { waitUntil: 'domcontentloaded' })
-        await injectTestScript(page, axe)
+        await answered(page, injectTestScript(page, axe))
       } else {
-        await page.evaluate(href => {
+        await ask(href => {
           window.previousHeading = document.querySelector('main h1')
           history.pushState({ idx: (history.state?.idx ?? 0) + 1 }, '', href)
           dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
@@ -587,7 +623,7 @@ async function exercise(browser, base, storage, surface, settings, paths) {
         // Long enough for a busy machine; a page that is ready goes on at once.
         const limit = Date.now() + 30_000
         do {
-          const ready = await page.evaluate(async () => {
+          const ready = await ask(async () => {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
             const main = document.querySelector('main')
             return !window.previousHeading?.isConnected && main?.querySelector('h1')?.getClientRects().length &&
@@ -599,24 +635,26 @@ async function exercise(browser, base, storage, surface, settings, paths) {
         return false
       }
       let settled = await settle()
-      await page.evaluate(() => document.fonts.ready)
+      await ask(() => document.fonts.ready)
       const tabs = page.locator('main [role="tablist"]').first().locator('[role="tab"]:not([disabled])')
       const names = everyTab ? (await tabs.allTextContents()).slice(1) : []
       for (const [view, tab] of [null, ...names].entries()) {
         if (tab !== null) {
           await tabs.nth(view).click()
+          // A row under the pointer is painted: it would count as what its cells show.
+          await page.mouse.move(0, 0)
           settled = await settle()
         }
         for (const width of widths) {
           await page.setViewportSize({ width, height: width < 600 ? 844 : 900 })
-          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-          let metrics = await page.evaluate(inspectViewport, shownText)
+          await ask(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+          let metrics = await ask(inspectViewport, shownText)
           if (metrics.busy && !metrics.headings) {
             await page.locator('main h1').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
-            await page.evaluate(() => document.fonts.ready)
-            metrics = await page.evaluate(inspectViewport, shownText)
+            await ask(() => document.fonts.ready)
+            metrics = await ask(inspectViewport, shownText)
           }
-          const space = storage ? await page.evaluate(measureSpace) : null
+          const space = storage ? await ask(measureSpace) : null
           const failures = []
           if (!metrics.content) failures.push('blank')
           if (width >= 1200 && tab === null && (metrics.primaryTop
@@ -633,7 +671,7 @@ async function exercise(browser, base, storage, surface, settings, paths) {
           if (metrics.rawKeys) failures.push('raw-key')
           if (space) failures.push(...spaceFailures(space))
           const violations = rules && (width === widths[0] || (width === 1280 && settings.theme === 'light'))
-            ? await page.evaluate(async () => {
+            ? await ask(async () => {
               const report = await window.axe.run(document, {
                 runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
                 resultTypes: ['violations'],
@@ -720,7 +758,9 @@ try {
   writeFileSync(resolve(out, 'measurements.json'), JSON.stringify(results), { mode: 0o600 })
 }
 const failed = results.filter(r => r.failures.some(failure => !accepted(r, failure)))
-const later = new Set(results.filter(r => r.failures.some(failure => accepted(r, failure))).map(r => r.route))
+const kept = new Set(results.flatMap(r => r.failures.map(failure => keptGap(r, failure)).filter(Boolean)))
+for (const { route, signal, size, reason } of kept) console.log('kept:', route, signal, `up to ${size} pixels,`, reason)
+const later = new Set(results.filter(r => r.failures.some(failure => failure !== 'action-edge' && !keptGap(r, failure) && accepted(r, failure))).map(r => r.route))
 const jump = new Set(results.filter(r => r.failures.includes('action-edge')).map(r => `${r.surface} ${r.route}`))
 if (jump.size) console.log('action-edge:', [...jump].join(', '))
 console.log(results.length, 'measurements', failed.length, 'failed', later.size, 'routes with dead space not yet converted')

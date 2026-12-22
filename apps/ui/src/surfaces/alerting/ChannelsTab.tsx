@@ -235,7 +235,7 @@ export function ChannelsTab({ base, scope, view, onChanged }: {
           </>
         }
       >
-        <code className="block break-all rounded-control border border-line p-4 font-mono text-sm">
+        <code className="block wrap-anywhere rounded-control border border-line p-4 font-mono text-sm">
           <Bdi>{shownKey?.key ?? ''}</Bdi>
         </code>
       </Dialog>

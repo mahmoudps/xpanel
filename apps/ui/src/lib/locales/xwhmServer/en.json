@@ -696,6 +696,8 @@
     "startDiscoverySession": "Start discovery session",
     "sourceUrlHttps": "Source URL (https)",
     "storedCredential": "Stored credential",
+    "deleteCredential": "Delete source credential",
+    "credentialDeletedEnterAgain": "The saved sign-in is deleted from this server. To transfer from that server again, enter it once more.",
     "tlsSha256FingerprintOptional": "TLS SHA-256 fingerprint (optional)",
     "liveTransferShortCutover": "Live transfer with a short cutover",
     "sourceMustLinkedServerAfter": "The source must be a linked server. After the first copy each account is suspended there, synced again and cut over to this server.",

@@ -69,12 +69,13 @@ node tests/ui/interface-audit.mjs --surfaces=xwhm --routes=/whm/panel/branding -
 
 Dead space is measured from the rendered boxes and fails the run by name
 (rules in [the design system](../DESIGN-SYSTEM.md), section 4.3). Before each
-run the measurement is checked on a page with known gaps.
+run the measurement is checked on a page with known gaps. A page that gives no
+answer for 120 seconds ends the run with its address.
 
 | Failure | Measured |
 |---|---|
 | `inner-gap` | More than 24 pixels between the last visible content of a card, or of a bordered box, and its padding edge, or a hole of more than 120 pixels in it. A peer or a tile takes the height of its row and fails when half of it is blank. The end of a list that scrolls counts as content. |
-| `outer-gap` | More than 120 pixels between the ends of two neighbouring columns with more of the page below them, or more than 240 pixels at the end of the page. The summary beside a wizard's step is as tall as its content there. |
+| `outer-gap` | More than 120 pixels between the ends of two neighbouring columns with more of the page below them, or more than 240 pixels at the end of the page. The summary beside a wizard's step is left out: it is as tall as its content and follows the reader down a long step. |
 | `orphan-card` | A card alone on the last row of a grid. |
 | `uneven-peers` | Cards of a `peers` band or a number strip that differ by more than 1 pixel in width or height, or other neighbouring cards that differ by 2 to 48 pixels in height. A wizard's step beside its summary and a form beside its code preview are not cards of one kind. |
 | `crowding` | Less than 8 pixels between two cards. |
@@ -91,6 +92,9 @@ recorded and does not fail the run. Take a page off the list when you convert it
 and never add one. A page that shows its error state under a data mode fails as
 `render`, with the exception in `thrown`: either the generated reply is unlike a
 real one, which is fixed in the generator, or the page has a defect.
+
+The `KEPT` list names the gaps that a page keeps on purpose: its route, the signal, the largest size measured and the
+reason. A larger gap, or another signal on the same page, still fails. The run prints every kept gap it meets.
 
 Review measurements.json in the output directory. Each row records a route,
 language, layout, color scheme and width. A blank page, unresolved loading,

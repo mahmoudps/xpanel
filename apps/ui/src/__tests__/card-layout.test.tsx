@@ -16,7 +16,7 @@ describe('StatStrip', () => {
 
   it('never leaves one card alone in a row of a wide strip', () => {
     for (let count = 2; count <= 24; count++) {
-      const columns = Number(strip(count).match(/@min-\[44rem\]:grid-cols-(\d)/)?.[1])
+      const columns = Number(strip(count).match(/@min-\[(?:44|60)rem\]:grid-cols-(\d)/)?.[1])
       expect(columns, `${count} cards`).toBeGreaterThan(1)
       expect(count % columns, `${count} cards in ${columns} columns`).not.toBe(1)
     }
@@ -36,7 +36,10 @@ describe('StatStrip', () => {
   })
 
   it('keeps up to five cards in one row', () => {
-    for (let count = 2; count <= 5; count++) expect(strip(count)).toContain(`@min-[44rem]:grid-cols-${count}`)
+    for (let count = 2; count <= 4; count++) expect(strip(count)).toContain(`@min-[44rem]:grid-cols-${count}`)
+    // Five narrow cards cut their labels on a tablet: they stand two in a row there, the last over both columns.
+    expect(strip(5)).toContain('@min-[60rem]:grid-cols-5')
+    expect(strip(5)).toContain('@max-[60rem]:[&amp;&gt;:last-child:nth-child(odd)]:col-span-2')
   })
 })
 

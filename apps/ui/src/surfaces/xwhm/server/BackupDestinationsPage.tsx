@@ -613,7 +613,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             {createdKey?.publicKey && (
               <div className="rounded-control bg-subtle border border-line p-3 space-y-1">
                 <p className="text-[12px] font-semibold text-text">{createdKey.label}</p>
-                <code dir="ltr" className="block text-[12px] font-mono break-all text-text-2">
+                <code dir="ltr" className="block text-[12px] font-mono wrap-anywhere text-text-2">
                   {createdKey.publicKey}
                 </code>
               </div>
@@ -668,7 +668,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                       </div>
                     </div>
                     {prof.publicKey && (
-                      <code dir="ltr" className="block text-[12px] font-mono break-all text-muted">
+                      <code dir="ltr" className="block text-[12px] font-mono wrap-anywhere text-muted">
                         {prof.publicKey}
                       </code>
                     )}
