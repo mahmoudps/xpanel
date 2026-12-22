@@ -333,7 +333,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
                           <div className="grid grid-cols-1 gap-3 @min-[36rem]:grid-cols-3">
                             {publisherView.files.map(file => (
                               <div key={file.name} className="rounded-control border border-line bg-surface p-3 space-y-1">
-                                <div className="flex items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="font-mono text-[13px] font-medium text-text"><Bdi>{file.name}</Bdi></span>
                                   <StatusBadge
                                     tone={file.exists ? 'info' : 'neutral'}

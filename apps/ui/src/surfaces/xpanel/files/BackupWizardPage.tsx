@@ -473,6 +473,12 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     }
   }
 
+  const destinations = useMemo(() => [
+    { value: 'new-folder', label: translate(locale, 'xpanelFiles.backupWizard.extractNewXpanelrestoredFolderSafest') },
+    { value: 'in-place', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationSkipExistingFiles') },
+    { value: 'replace', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationReplaceExistingFiles') },
+  ], [locale])
+
   const wizardSteps = useMemo<WizardStep[]>(() => [
     {
       id: 'archive',
@@ -673,11 +679,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   setRestoreDestMode(val as 'new-folder' | 'in-place' | 'replace')
                   setRestorePreview(null)
                 }}
-                options={[
-                  { value: 'new-folder', label: translate(locale, 'xpanelFiles.backupWizard.extractNewXpanelrestoredFolderSafest') },
-                  { value: 'in-place', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationSkipExistingFiles') },
-                  { value: 'replace', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationReplaceExistingFiles') },
-                ]}
+                options={destinations}
               />
             )}
           </Field>
@@ -791,6 +793,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     browseDir,
     visibleArchiveEntries,
     selectedPaths,
+    destinations,
     restoreDestMode,
     restorePreview,
     restoreResult,
@@ -910,7 +913,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   },
                   {
                     label: translate(locale, 'xpanelFiles.backupWizard.destinationMode'),
-                    value: restoreDestMode,
+                    value: destinations.find(option => option.value === restoreDestMode)?.label,
                   },
                   {
                     label: translate(locale, 'xpanelFiles.backupWizard.mailboxSettings'),
