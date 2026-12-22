@@ -302,7 +302,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
                               {resellers.map((r) => {
                                 const checked = draftAclByReseller[r.id]?.has(item.key) ?? false
                                 return (
-                                  <td key={r.id} className="sm:text-center">
+                                  <td key={r.id} className="max-sm:-mb-1 sm:text-center">
                                     <label className="inline-flex items-center justify-center gap-2 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] cursor-pointer">
                                       <input
                                         type="checkbox"
