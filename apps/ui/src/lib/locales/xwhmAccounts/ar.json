@@ -422,7 +422,16 @@
     "deleteReseller": "حذف الموزع",
     "resellerDeletedNoLongerSign": "يُحذف الموزع ولن يتمكن من الدخول. يُرفض حذف موزع يملك حسابات حتى تُنقل إلى مالك آخر.",
     "resellerDeleted": "تم حذف الموزع",
-    "send": "إرسال"
+    "send": "إرسال",
+    "login": "تسجيل الدخول",
+    "loginAccount": "حساب استضافة قائم",
+    "loginOwn": "اسم دخول مستقل",
+    "loginAccountHint": "يدخل الحساب إلى xWHM باسمه وكلمة مروره، ويبقى دخوله إلى xPanel كما هو.",
+    "chooseAccount": "اختر حسابًا",
+    "noAccountToPromote": "لا يوجد حساب نشط بلا مالك وبلا صلاحية موزع.",
+    "signsInAsAccount": "يدخل باسم حسابه",
+    "cannotSignIn": "لا يمكنه الدخول: احذفه ثم أضفه من جديد",
+    "accessRemovedAccountStays": "يفقد الحساب دخوله إلى xWHM وتنتهي جلساته الآن. يبقى الحساب ومواقعه ودخوله إلى xPanel. يُرفض ذلك ما دام يملك حسابات أخرى."
   },
   "bandwidth": {
     "liveBandwidthMeteringDataUnavailable": "بيانات قياس النطاق الترددي المباشرة غير متاحة من وكيل الخادم.",

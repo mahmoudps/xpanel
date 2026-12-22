@@ -446,6 +446,13 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
                     return;
                 }
+                if head.starts_with("POST /state/apply ")
+                    && drop_log.with_file_name("apply-fails").exists()
+                {
+                    let body = r#"{"code":"SERVICE_UNAVAILABLE","detail":"the web server refused its configuration"}"#;
+                    let _ = stream.write_all(format!("HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/problem+json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    return;
+                }
                 let answer = match ssl_agent_answer(&drop_log, &head).await {
                     Some(a) => Some(a),
                     None => certificate_issue_answer(&drop_log, &head, &db)
@@ -622,7 +629,8 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("GET /accounts/alice/traffic-monitor")
                     || head.contains(" /host/nodes/")
                     || head.starts_with("POST /host/mail/queue/drain ")
-                    || head.starts_with("POST /generations/7/resolve-failed ");
+                    || head.starts_with("POST /generations/7/resolve-failed ")
+                    || head.starts_with("GET /accounts/rbmail/jobs/");
                 if host_db {
                     let mut log = std::fs::OpenOptions::new()
                         .create(true)
@@ -1607,11 +1615,22 @@ async fn setup_fixture(mfa_mode: MfaRuntimeMode) -> TestFixture {
                 &NewReseller {
                     id: Some(rid.clone()),
                     username: uname.into(),
-                    acl: vec![
-                        "create-account".into(),
-                        "manage-plans".into(),
-                        "manage-feature-lists".into(),
-                    ],
+                    // Every privilege but the ones tests withhold: plan changes, unlimited plans, oversell.
+                    acl: [
+                        "create-account",
+                        "edit-account",
+                        "suspend-account",
+                        "terminate-account",
+                        "manage-plans",
+                        "manage-feature-lists",
+                        "manage-dns",
+                        "manage-ssl",
+                        "change-password",
+                        "list-accounts",
+                        "transfer",
+                    ]
+                    .map(str::to_owned)
+                    .into(),
                     max_accounts: Limit::Bounded(20),
                     total_disk_mb: Limit::Bounded(20_480),
                     total_bandwidth_mb: Limit::Bounded(102_400),
@@ -3801,6 +3820,8 @@ async fn reseller_quota_caps_enforced_on_create_upgrade_and_limits() {
                 username: "resellerq".into(),
                 acl: vec![
                     "create-account".into(),
+                    "edit-account".into(),
+                    "change-plan".into(),
                     "manage-plans".into(),
                     "manage-feature-lists".into(),
                 ],
@@ -5418,6 +5439,706 @@ async fn reseller_create_login_suspend_update_and_delete_sync_principals() {
     let (login_after_del, _, _, _) =
         login_portal(&xwhm_router, EntryPoint::Xwhm, "capreseller", new_pw).await;
     assert_eq!(login_after_del, StatusCode::UNAUTHORIZED);
+}
+
+fn reseller_access(account_id: &str, acl: &[&str]) -> Value {
+    json!({
+        "accountId": account_id, "acl": acl, "maxAccounts": 5, "totalDiskMb": "unlimited",
+        "totalBandwidthMb": "unlimited", "oversell": { "disk": false, "bandwidth": false },
+        "nameservers": [], "delegatedIps": [],
+    })
+}
+
+/// An account root gives reseller access signs in to xWHM with its own login, sees only the
+/// accounts it owns, holds only the privileges it was given, and keeps its xPanel login after.
+#[tokio::test]
+async fn an_account_with_reseller_access_opens_xwhm_with_its_own_login() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let ep = EntryPoint::Xwhm;
+    let whm = build_router(fix.base_state.with_entry_point(ep));
+    let panel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let store = test_store(&fix);
+    let alice = store.get_account("alice").unwrap().unwrap().id;
+    let bob = store.get_account("bob").unwrap().unwrap().id;
+    let login_id = find_principal_by_username(fix.base_state.db.as_ref().unwrap(), "alice")
+        .unwrap()
+        .unwrap()
+        .id;
+
+    let (st, _, _, res) = login_portal(&whm, ep, "alice", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "an ordinary account: {res}");
+
+    let (st, res) = root(
+        Method::POST,
+        "/api/resellers".into(),
+        Some(reseller_access(&alice, &["list-accounts"])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+    assert_eq!(data(res)["reseller"]["id"], login_id);
+    let (_, listed) = root(Method::GET, "/api/resellers".into(), None).await;
+    let sign_ins: BTreeMap<String, String> = data(listed)["resellers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["username"].as_str().unwrap().to_owned(),
+                r["signIn"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(sign_ins["alice"], "account");
+    assert_eq!(sign_ins["resellerb"], "own");
+    let (st, res) = root(
+        Method::POST,
+        "/api/accounts/bulk-actions/owner".into(),
+        Some(json!({
+            "operationId": Uuid::new_v4(), "accounts": [{ "id": bob }], "ownerId": login_id,
+        })),
+    )
+    .await;
+    assert!(st.is_success(), "{res}");
+    assert_eq!(
+        store.get_account("bob").unwrap().unwrap().owner_id,
+        Some(login_id.clone())
+    );
+
+    let (st, cookie, csrf, signed_in) = login_portal(&whm, ep, "alice", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK, "{signed_in}");
+    assert_eq!(data(signed_in)["principal"]["kind"], "reseller");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let get = async |router: &Router, ep, path: &str, cookie: &str| {
+        authed_request(router, ep, Method::GET, path, cookie, None, None).await
+    };
+    let (st, listed) = get(&whm, ep, "/api/accounts", &cookie).await;
+    assert_eq!(st, StatusCode::OK, "{listed}");
+    let names: Vec<String> = data(listed)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["username"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["bob"], "only the accounts it owns");
+    for (method, path, body) in [
+        (
+            Method::POST,
+            "/api/accounts".to_owned(),
+            Some(json!({
+                "username": "carol", "primaryDomain": "carol.example.test",
+                "planId": fix.global_plan_id, "contactEmail": "carol@example.test",
+                "password": TEST_PASSWORD,
+            })),
+        ),
+        (Method::DELETE, format!("/api/accounts/{bob}"), None),
+        (
+            Method::PATCH,
+            format!("/api/accounts/{bob}"),
+            Some(json!({ "contactEmail": "taken@example.test" })),
+        ),
+        (
+            Method::POST,
+            format!("/api/accounts/{bob}/password"),
+            Some(json!({ "password": TEST_PASSWORD })),
+        ),
+        (Method::GET, "/api/dns/zones".to_owned(), None),
+        (
+            Method::DELETE,
+            format!("/api/plans/{}", fix.global_plan_id),
+            None,
+        ),
+        (
+            Method::POST,
+            "/api/resellers".to_owned(),
+            Some(reseller_access(&bob, &[])),
+        ),
+        (Method::GET, "/api/audit/integrity".to_owned(), None),
+        (Method::GET, "/api/server/ssh".to_owned(), None),
+    ] {
+        let (st, res) =
+            authed_request(&whm, ep, method.clone(), &path, &cookie, Some(&csrf), body).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{method} {path}: {res}");
+    }
+
+    // Reading the plans an account can be created on needs no privilege.
+    let (st, plans) = get(&whm, ep, "/api/plans", &cookie).await;
+    assert_eq!(st, StatusCode::OK, "{plans}");
+    assert!(store.get_account("carol").unwrap().is_none());
+
+    // The same login stays the account's on xPanel.
+    let xp = EntryPoint::Xpanel;
+    let (_, panel_cookie, _, _) = sign_in(&fix, xp, "alice");
+    let (st, me) = get(&panel, xp, "/api/auth/me", &panel_cookie.unwrap()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(data(me)["principal"]["accountId"], alice);
+
+    // Its account and its accounts block the removal; then the xWHM session ends at once.
+    let reseller = format!("/api/resellers/{login_id}");
+    let (st, res) = root(Method::DELETE, reseller.clone(), None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "it still owns an account: {res}");
+    let (st, res) = root(Method::DELETE, format!("/api/accounts/{alice}"), None).await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "it still has reseller access: {res}"
+    );
+    let mut freed = store.get_account("bob").unwrap().unwrap();
+    freed.owner_id = None;
+    store
+        .write_json(
+            &xpanel_state::paths::account_file("bob"),
+            &freed,
+            0o600,
+            &MutationOptions::default(),
+        )
+        .unwrap();
+    let (st, res) = root(Method::DELETE, reseller.clone(), None).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let (st, _) = get(&whm, ep, "/api/accounts", &cookie).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "the open xWHM session");
+    let (_, reopened, _, _) = sign_in(&fix, ep, "alice");
+    let (st, _) = get(&whm, ep, "/api/accounts", &reopened.unwrap()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "a new xWHM session");
+    let (_, panel_cookie, _, _) = sign_in(&fix, xp, "alice");
+    let (st, _) = get(&panel, xp, "/api/auth/me", &panel_cookie.unwrap()).await;
+    assert_eq!(st, StatusCode::OK, "xPanel stays open to the account");
+}
+
+/// Reseller access is the record root saved for that login and nothing else.
+#[tokio::test]
+async fn only_an_active_account_with_reseller_access_is_a_reseller() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let ep = EntryPoint::Xwhm;
+    let whm = build_router(fix.base_state.with_entry_point(ep));
+    let store = test_store(&fix);
+    let db = fix.base_state.db.clone().unwrap();
+    let alice = store.get_account("alice").unwrap().unwrap().id;
+    let accounts = async |username: &str| {
+        let (_, cookie, _, _) = sign_in(&fix, ep, username);
+        let (st, _) = authed_request(
+            &whm,
+            ep,
+            Method::GET,
+            "/api/accounts",
+            &cookie.unwrap(),
+            None,
+            None,
+        )
+        .await;
+        st
+    };
+
+    // A mailbox of the account shares its account id, never its reseller access.
+    let mailbox = format!("mbx{}", "a".repeat(28));
+    create_user_principal(&db, None, &mailbox, &fix.root_pw_hash, &alice, None, false).unwrap();
+    let (st, res) = root(
+        Method::POST,
+        "/api/resellers".into(),
+        Some(reseller_access(&alice, &["list-accounts", "manage-dns"])),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+    let id = data(res)["reseller"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(accounts("alice").await, StatusCode::OK);
+    assert_eq!(accounts(&mailbox).await, StatusCode::FORBIDDEN);
+
+    // A token acts in the role that issued it.
+    let body = json!({ "name": "both", "scopes": ["accounts:read"], "expiresInDays": 1 });
+    let mut secrets = Vec::new();
+    for issued_on in [EntryPoint::Xpanel, ep] {
+        let (st, res) = make_token(&fix, issued_on, "alice", body.clone()).await;
+        assert_eq!(st, StatusCode::CREATED, "{res}");
+        secrets.push((issued_on, res["secret"].as_str().unwrap().to_owned()));
+    }
+    let reads = async |on: EntryPoint, secret: &str| {
+        let router = build_router(fix.base_state.with_entry_point(on));
+        token_request(&router, on, Method::GET, "/api/accounts", secret, None)
+            .await
+            .0
+    };
+    for (issued_on, secret) in &secrets {
+        for on in [EntryPoint::Xpanel, ep] {
+            let expected = if on == *issued_on {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            assert_eq!(
+                reads(on, secret).await,
+                expected,
+                "issued on {issued_on:?}, used on {on:?}"
+            );
+        }
+    }
+
+    // Another reseller cannot own it: it could set the password and sign in with these privileges.
+    let (_, res) = root(Method::POST, "/api/accounts/bulk-actions/owner".into(),
+        Some(json!({
+            "operationId": Uuid::new_v4(), "accounts": [{ "id": alice }], "ownerId": fix.reseller_b_id,
+        })),
+    )
+    .await;
+    let kept = store.get_account("alice").unwrap().unwrap().owner_id;
+    assert_eq!(kept, None, "{res}");
+
+    // Suspended access and a suspended account both close xWHM.
+    let suspend = async |action: &str| {
+        let path = format!("/api/resellers/{id}/{action}");
+        let (st, res) = root(Method::POST, path.clone(), Some(json!({}))).await;
+        assert_eq!(st, StatusCode::OK, "{action}: {res}");
+    };
+    suspend("suspend").await;
+    assert_eq!(accounts("alice").await, StatusCode::FORBIDDEN);
+    let panel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
+    let (st, _) = authed_request(
+        &panel,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/auth/me",
+        &cookie.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "the account keeps xPanel");
+    suspend("unsuspend").await;
+    assert_eq!(accounts("alice").await, StatusCode::OK);
+    store
+        .suspend_account(&alice, "unpaid", &MutationOptions::default())
+        .unwrap();
+    assert_eq!(accounts("alice").await, StatusCode::FORBIDDEN);
+    store
+        .unsuspend_account(&alice, &MutationOptions::default())
+        .unwrap();
+
+    // So does the Trash, which keeps an account whose reseller access is not removed first.
+    let trash = "/api/server/account-trash";
+    let change = async |action: &str| {
+        let revision = store.authority().unwrap().revision;
+        let body = json!({ "action": action, "accountId": alice, "expectedRevision": revision });
+        let (st, res) = root(Method::POST, trash.into(), Some(body)).await;
+        assert_eq!(st, StatusCode::OK, "{action}: {res}");
+    };
+    change("trash").await;
+    assert_eq!(accounts("alice").await, StatusCode::FORBIDDEN);
+    let gone = json!({ "accounts": [{ "id": alice }] });
+    let (_, res) = root(Method::DELETE, trash.into(), Some(gone)).await;
+    assert_eq!(res["summary"]["refused"], 1, "{res}");
+    change("restore").await;
+    assert_eq!(accounts("alice").await, StatusCode::OK);
+
+    // Removing the access ends the reseller token and keeps the account's own.
+    let (st, res) = root(Method::DELETE, format!("/api/resellers/{id}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(reads(ep, &secrets[1].1).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reads(EntryPoint::Xpanel, &secrets[0].1).await,
+        StatusCode::OK
+    );
+}
+
+/// A login name belongs to one identity: a new reseller or account never saves without its login.
+#[tokio::test]
+async fn a_reseller_takes_a_free_login_name_and_refuses_an_accounts() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let alice = test_store(&fix).get_account("alice").unwrap().unwrap().id;
+    let own_login = |username: &str| json!({ "username": username, "password": TEST_PASSWORD, "acl": ["list-accounts"] });
+    let resellers = "/api/resellers";
+    let mut both = reseller_access(&alice, &[]);
+    both["password"] = json!(TEST_PASSWORD);
+    for (body, expected) in [
+        (own_login("alice"), StatusCode::CONFLICT),
+        (own_login("root"), StatusCode::BAD_REQUEST),
+        (both, StatusCode::BAD_REQUEST),
+        (
+            reseller_access("99999999-9999-4999-8999-999999999999", &[]),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (st, res) = root(Method::POST, resellers.into(), Some(body)).await;
+        assert_eq!(st, expected, "{res}");
+    }
+    let (st, res) = root(
+        Method::POST,
+        "/api/accounts".into(),
+        Some(json!({
+            "username": "resellera", "primaryDomain": "resellera.example.test",
+            "planId": fix.global_plan_id, "contactEmail": "a@example.test",
+            "password": TEST_PASSWORD,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "a reseller's name: {res}");
+
+    // A deleted reseller's name is free again, with a new login.
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (st, res) = root(Method::POST, resellers.into(), Some(own_login("dora"))).await;
+        assert_eq!(st, StatusCode::CREATED, "{res}");
+        ids.push(data(res)["reseller"]["id"].as_str().unwrap().to_owned());
+        let login = find_principal_by_username(fix.base_state.db.as_ref().unwrap(), "dora")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (login.id.as_str(), login.disabled),
+            (ids.last().unwrap().as_str(), false)
+        );
+        let path = format!("{resellers}/{}", login.id);
+        let (st, res) = root(Method::DELETE, path.clone(), None).await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+/// The audit log is searched, counted, exported and checked on the server, over the whole log.
+#[tokio::test]
+async fn the_audit_log_is_searched_exported_and_verified_on_the_server() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let db = fix.base_state.db.clone().unwrap();
+    let write = |actor: &str, action: &str, target: &str, ip: &str, outcome| {
+        xpanel_db::repos::audit::append_audit(
+            &db,
+            &xpanel_db::NewAuditEntry {
+                actor: actor.into(),
+                action: action.into(),
+                target: target.into(),
+                detail: BTreeMap::new(),
+                outcome,
+                principal_id: None,
+                ip: Some(ip.into()),
+            },
+            &Default::default(),
+        )
+        .unwrap();
+    };
+    use xpanel_core::AuditOutcome::{Failed, Ok as Done};
+    write(
+        "root",
+        "reseller.created",
+        "reseller:=dora",
+        "203.0.113.7",
+        Done,
+    );
+    for n in 0..120 {
+        write(
+            "resellerb",
+            "plan.updated",
+            &format!("plan:{n}"),
+            "198.51.100.1",
+            Done,
+        );
+    }
+    write("root", "plan.updated", "plan:last", "198.51.100.1", Failed);
+    let list = async |query: &str| {
+        let (st, res) = root(Method::GET, format!("/api/audit?{query}"), None).await;
+        assert_eq!(st, StatusCode::OK, "{query}: {res}");
+        res
+    };
+
+    // The oldest entry is found by its code, its name in either language, its target or address.
+    for q in [
+        "reseller.created",
+        "RESELLER.CREATED",
+        "created%20a%20reseller",
+        "%D8%A3%D9%86%D8%B4%D8%A3%20%D9%85%D9%88%D8%B2%D8%B9",
+        "%3Ddora",
+        "203.0.113.7",
+    ] {
+        let found = list(&format!("limit=10&q={q}")).await;
+        assert_eq!(found["total"], 1, "{q}: {found}");
+        assert_eq!(found["entries"][0]["action"], "reseller.created");
+    }
+    assert_eq!(list("q=plan.&outcome=failed").await["total"], 1);
+    let first = list("q=plan&limit=100").await;
+    assert_eq!(first["total"], 121);
+    let next = first["nextCursor"].as_str().unwrap();
+    let rest = list(&format!("q=plan&limit=100&cursor={next}")).await;
+    assert_eq!(rest["entries"].as_array().unwrap().len(), 21);
+    assert_eq!(rest["nextCursor"], Value::Null);
+    assert_eq!(rest["total"], 121, "the size of the list on every page");
+    let page = list("q=plan&limit=25&offset=100").await;
+    assert_eq!(page["entries"].as_array().unwrap().len(), 21);
+    for bad in ["outcome=maybe", "limit=x", "colour=red"] {
+        let (st, res) = root(Method::GET, format!("/api/audit?{bad}"), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}: {res}");
+    }
+
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let export = async |username: &str, query: &str| {
+        let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, username);
+        let resp = whm
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/audit/export?{query}"))
+                    .header(header::HOST, ORIGIN_XWHM.strip_prefix("https://").unwrap())
+                    .header(header::COOKIE, cookie.unwrap())
+                    .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+                    .header("x-forwarded-proto", "https")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    };
+    let (st, text) = export("root", "format=json&q=plan").await;
+    assert_eq!(st, StatusCode::OK);
+    let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert_eq!(rows.len(), 121, "every match, past one page");
+    assert!(rows[0]["entryHash"].is_string() && rows[0]["label"].is_string());
+    let (_, text) = export("root", "format=json&q=no-such-entry").await;
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&text).unwrap().len(), 0);
+    let (_, csv) = export("root", "format=csv&locale=ar&q=reseller.created").await;
+    let lines: Vec<&str> = csv.trim_end().lines().collect();
+    assert_eq!(lines.len(), 2, "{csv}");
+    assert!(lines[0].starts_with("\u{feff}id,at,actor"));
+    assert!(
+        lines[1].contains("\"أنشأ موزعاً\"") || lines[1].contains("\"أنشأ موزعًا\""),
+        "{csv}"
+    );
+    let (st, _) = export("root", "format=xml").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // A reseller exports what it did, never what root did.
+    let (st, text) = export("resellerb", "format=json").await;
+    assert_eq!(st, StatusCode::OK);
+    let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert!(rows.len() >= 120, "{}", rows.len());
+    assert!(rows.iter().all(|r| r["actor"] == "resellerb"));
+
+    let (st, res) = root(Method::GET, "/api/audit/integrity".into(), None).await;
+    assert_eq!(
+        (st, &res["chain"]["status"]),
+        (StatusCode::OK, &json!("verified")),
+        "{res}"
+    );
+    assert_eq!(
+        res["chain"]["entriesVerified"],
+        res["chain"]["totalEntries"]
+    );
+}
+
+/// An account's creation is a job from the save to its end; the list says how many jobs there are.
+#[tokio::test]
+async fn an_account_creation_leaves_a_job_with_its_steps_and_its_error() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let create = |username: &str| {
+        root(
+            Method::POST,
+            "/api/accounts".into(),
+            Some(json!({
+                "username": username, "primaryDomain": format!("{username}.example.test"),
+                "planId": fix.global_plan_id, "contactEmail": "new@example.test",
+                "password": TEST_PASSWORD,
+            })),
+        )
+    };
+    let jobs = async |query: &str| {
+        let (st, res) = root(Method::GET, format!("/api/jobs?{query}"), None).await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        res
+    };
+    let states = |job: &Value| -> Vec<String> {
+        let steps = job["steps"].as_array().unwrap();
+        steps
+            .iter()
+            .map(|s| s["state"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let (st, res) = create("carol").await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+    let done = jobs("kindPrefix=account.provision").await;
+    assert_eq!(done["total"], 1);
+    let job = &done["jobs"][0];
+    assert_eq!(
+        (&job["id"], &job["status"]),
+        (&res["operationId"], &json!("succeeded")),
+        "{job}"
+    );
+    assert_eq!(states(job), ["succeeded", "succeeded", "succeeded"]);
+    assert!(job["summary"].as_str().unwrap().contains("carol"));
+
+    // A refusal saves nothing and leaves no job.
+    let (st, res) = create("carol").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{res}");
+    assert_eq!(jobs("").await["total"], 1);
+
+    std::fs::write(fix._sandbox.root.join("apply-fails"), b"1").unwrap();
+    let (st, res) = create("dave").await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{res}");
+    let failed = jobs("status=failed").await;
+    let job = &failed["jobs"][0];
+    assert_eq!(job["id"], res["details"]["operationId"], "{res}");
+    assert_eq!(states(job), ["succeeded", "failed", "skipped"]);
+    let error = job["error"].as_str().unwrap();
+    assert!(
+        error.contains("the web server refused its configuration"),
+        "{error}"
+    );
+    assert!(
+        job["logBytes"].as_u64().unwrap() > error.len() as u64,
+        "{job}"
+    );
+
+    // The list is paged and searched on the server.
+    let first = jobs("limit=1").await;
+    assert_eq!(
+        (&first["total"], first["jobs"].as_array().unwrap().len()),
+        (&json!(2), 1)
+    );
+    let next = jobs(&format!(
+        "limit=1&cursor={}",
+        first["nextCursor"].as_str().unwrap()
+    ))
+    .await;
+    assert_eq!(next["nextCursor"], Value::Null);
+    assert_ne!(next["jobs"][0]["id"], first["jobs"][0]["id"]);
+    for (q, total) in [
+        ("carol", 1),
+        ("refused%20its", 1),
+        ("%D8%AD%D8%B3%D8%A7%D8%A8", 2),
+        ("nothing", 0),
+    ] {
+        assert_eq!(jobs(&format!("q={q}")).await["total"], total, "{q}");
+    }
+
+    // A reseller reads the creation it started and no other job.
+    let ep = EntryPoint::Xwhm;
+    let whm = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, _, _) = sign_in(&fix, ep, "resellerb");
+    let path = format!("/api/accounts/operations/{}", job["id"].as_str().unwrap());
+    let (st, res) =
+        authed_request(&whm, ep, Method::GET, &path, &cookie.unwrap(), None, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
+    let (st, _) = root(Method::GET, path, None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // The failed creation is a failed operation by its own name; a waiting upgrade is not one.
+    let db = fix.base_state.db.clone().unwrap();
+    for (action, outcome) in [
+        (
+            "upgrade.retirement_pending",
+            xpanel_core::AuditOutcome::Failed,
+        ),
+        ("accounts.trash", xpanel_core::AuditOutcome::Failed),
+    ] {
+        xpanel_db::repos::audit::append_audit(
+            &db,
+            &xpanel_db::NewAuditEntry {
+                actor: "root".into(),
+                action: action.into(),
+                target: "server".into(),
+                detail: BTreeMap::new(),
+                outcome,
+                principal_id: None,
+                ip: None,
+            },
+            &Default::default(),
+        )
+        .unwrap();
+    }
+    let (_, inbox) = root(Method::GET, "/api/admin/notifications".into(), None).await;
+    let titles: Vec<&str> = inbox["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert!(
+        titles.contains(&"Create the hosting account dave"),
+        "{titles:?}"
+    );
+    assert!(
+        titles.contains(&"Moved an account to the trash"),
+        "{titles:?}"
+    );
+    assert!(
+        titles
+            .iter()
+            .all(|t| !t.contains("retirement") && *t != "Recorded event"),
+        "{titles:?}"
+    );
+}
+
+/// A live session ends only at the panel's own request; the cookie of one that has ended goes.
+#[tokio::test]
+async fn signing_out_needs_the_origin_and_the_csrf_token_of_a_live_session() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xpanel;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "alice");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let sign_out = async |origin: Option<&str>, csrf: Option<&str>| {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/logout")
+            .header(
+                header::HOST,
+                ORIGIN_XPANEL.strip_prefix("https://").unwrap(),
+            )
+            .header(header::COOKIE, &cookie)
+            .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+            .header("x-forwarded-proto", "https");
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        if let Some(csrf) = csrf {
+            request = request.header("x-xpanel-csrf", csrf);
+        }
+        let resp = router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        (
+            resp.status(),
+            resp.headers().contains_key(header::SET_COOKIE),
+        )
+    };
+    let live = async || {
+        authed_request(
+            &router,
+            ep,
+            Method::GET,
+            "/api/auth/me",
+            &cookie,
+            None,
+            None,
+        )
+        .await
+        .0
+    };
+    let refused = (StatusCode::FORBIDDEN, false);
+    let own = Some(ORIGIN_XPANEL);
+    assert_eq!(
+        sign_out(Some("https://other.example.test"), Some(&csrf)).await,
+        refused
+    );
+    assert_eq!(sign_out(None, Some(&csrf)).await, refused);
+    assert_eq!(sign_out(own, None).await, refused);
+    assert_eq!(sign_out(own, Some("0".repeat(64).as_str())).await, refused);
+    assert_eq!(live().await, StatusCode::OK);
+    let done = (StatusCode::OK, true);
+    assert_eq!(sign_out(own, Some(&csrf)).await, done);
+    assert_eq!(live().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        sign_out(own, None).await,
+        done,
+        "the session has ended already"
+    );
+    assert_eq!(
+        sign_out(Some("https://other.example.test"), None).await,
+        refused
+    );
 }
 
 #[tokio::test]
@@ -10012,6 +10733,87 @@ async fn host_jobs_read_back_with_their_steps_for_root_only() {
     );
 }
 
+/// A reseller follows the jobs of its own accounts: another owner's and the server's are missing.
+#[tokio::test]
+async fn a_reseller_follows_the_jobs_of_its_own_accounts_only() {
+    use xpanel_db::repos::jobs::{EnqueueDurableJobInput, enqueue_durable_job};
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let db = fix.base_state.db.as_ref().unwrap().clone();
+    let alice = test_store(&fix).get_account("alice").unwrap().unwrap().id;
+    let job = |account_id: Option<String>| {
+        let input = EnqueueDurableJobInput {
+            id: None,
+            kind: "backup.create".into(),
+            account_id,
+            actor: "root".into(),
+            summary: Some("Back up an account".into()),
+            detail: BTreeMap::new(),
+            log_path: None,
+            idempotency_key: None,
+            request_fingerprint: None,
+            target_revision: None,
+            max_attempts: Some(1),
+        };
+        enqueue_durable_job(&db, &input).unwrap().job.id
+    };
+    let own = job(Some(seed_reseller_account(&fix)));
+    let refused = [job(Some(alice)), job(None)];
+
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let session = |username: &str| {
+        let (_, cookie, csrf, _) = sign_in(&fix, ep, username);
+        (cookie.unwrap(), csrf.unwrap())
+    };
+    let (owner, other, root) = (session("resellerb"), session("resellera"), session("root"));
+    let call = async |(cookie, csrf): &(String, String), method: Method, path: &str| {
+        let body = (method == Method::POST).then(|| json!({}));
+        authed_request(&router, ep, method, path, cookie, Some(csrf), body).await
+    };
+
+    let (st, list) = call(&owner, Method::GET, "/api/jobs?limit=1").await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    assert_eq!(
+        (&list["total"], &list["jobs"][0]["id"]),
+        (&json!(1), &json!(own))
+    );
+    assert_eq!(list["nextCursor"], Value::Null);
+    // The query string cannot widen the list.
+    for query in ["accountIds=", &format!("accountIds={}", refused[0])] {
+        let (_, list) = call(&owner, Method::GET, &format!("/api/jobs?{query}")).await;
+        assert!(list["total"].is_null() || list["total"] == 1, "{list}");
+    }
+    let (_, none) = call(&other, Method::GET, "/api/jobs").await;
+    assert_eq!(none["total"], 0, "{none}");
+    let (_, all) = call(&root, Method::GET, "/api/jobs").await;
+    assert_eq!(all["total"], 3, "{all}");
+
+    let path = format!("/api/jobs/{own}");
+    let (st, got) = call(&owner, Method::GET, &path).await;
+    assert_eq!((st, &got["job"]["id"]), (StatusCode::OK, &json!(own)));
+    let log = format!("{path}/log?offset=0&limit=64");
+    assert_eq!(call(&owner, Method::GET, &log).await.0, StatusCode::OK);
+    assert!(
+        agent_log(&fix).contains(&format!(
+            "GET /accounts/rbmail/jobs/{own}/log?limit=64&offset=0 "
+        )),
+        "{}",
+        agent_log(&fix)
+    );
+    for id in &refused {
+        for path in [format!("/api/jobs/{id}"), format!("/api/jobs/{id}/log")] {
+            let (st, res) = call(&owner, Method::GET, &path).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{path}: {res}");
+        }
+    }
+    assert_eq!(
+        call(&other, Method::GET, &log).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (st, res) = call(&owner, Method::POST, &format!("{path}/cancel")).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{res}");
+}
+
 #[tokio::test]
 async fn account_jobs_show_their_progress_to_their_owner_only() {
     use xpanel_db::repos::jobs::{EnqueueDurableJobInput, enqueue_durable_job, update_job_detail};
@@ -14371,7 +15173,11 @@ async fn config_as_code_exports_without_secrets_and_applies_previewed_changes() 
         files.keys().any(|k| k == "accounts/alice.json"),
         "{files:?}"
     );
-    let text = export.to_string().to_ascii_lowercase();
+    // The name of a reseller privilege is no secret.
+    let text = export
+        .to_string()
+        .to_ascii_lowercase()
+        .replace("change-password", "");
     assert!(
         !text.contains("password") && !text.contains("hash"),
         "no secret is exported"
@@ -25636,7 +26442,7 @@ async fn a_registered_application_shows_only_to_administrators_with_its_privileg
     };
     for (name, acls) in [
         ("billing", json!(["create-account"])),
-        ("mover", json!(["transfer"])),
+        ("mover", json!(["change-plan"])),
         ("stock", json!([])),
     ] {
         let (st, body) = register(name, acls).await;
@@ -33150,7 +33956,31 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     assert_eq!(st, StatusCode::OK, "{access}");
     assert_eq!(data(access)["role"], "reseller");
 
-    // This reseller can create accounts but has no list-accounts grant.
+    // Without the list-accounts grant neither its token nor its session lists accounts.
+    let store = test_store(&fix);
+    let held = store
+        .get_reseller_by_username("resellera")
+        .unwrap()
+        .unwrap();
+    let patch = xpanel_state::ResellerPatch {
+        acl: Some(vec!["create-account".into()]),
+        ..Default::default()
+    };
+    store
+        .update_reseller(&held.id, &patch, &MutationOptions::default())
+        .unwrap();
+    let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
+    let (st, _) = authed_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts",
+        &cookie.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _) = token_request(
         &whm,
         EntryPoint::Xwhm,

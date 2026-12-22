@@ -13,6 +13,8 @@ import {
   Field,
   Input,
   LiveFormNotice,
+  RunningBadge,
+  runningState,
   Select,
   StatusBadge,
   Switch,
@@ -351,19 +353,18 @@ export function WafPage(props: WorkspacePageProps) {
   )
 
   const obs = wafResp?.observation
+  // Why the engine cannot run; turning the saved choice off stays possible.
+  const gated = obs?.modsecurity?.state === 'host_gated' ? obs.modsecurity.message : undefined
 
   return (
     <SecurityPageShell
       {...props}
       statusPill={
         wafResp?.policy ? (
-          <StatusBadge
-            tone={wafResp.policy.modsecurity ? 'ok' : 'warn'}
-            label={
-              wafResp.policy.modsecurity
-                ? t('xwhmSecurity.waf.modsecurityActive')
-                : t('xwhmSecurity.waf.modsecurityOff')
-            }
+          <RunningBadge
+            state={runningState(wafResp.policy.modsecurity, obs?.active.modsecurity)}
+            running={t('xwhmSecurity.waf.modsecurityActive')}
+            off={t('xwhmSecurity.waf.modsecurityOff')}
           />
         ) : undefined
       }
@@ -401,10 +402,10 @@ export function WafPage(props: WorkspacePageProps) {
                       {
                         id: 'modsecurity',
                         label: 'ModSecurity',
-                        value: obs.modsecurity?.state === 'host_gated'
+                        value: gated
                           ? (
                               <span className="flex flex-wrap items-center gap-2">
-                                {obs.modsecurity.message}
+                                {gated}
                                 <Button size="sm" variant="secondary" onClick={() => navigate('/whm/software/catalog')}>
                                   {t('xwhmSecurity.common.install')}
                                 </Button>
@@ -447,6 +448,10 @@ export function WafPage(props: WorkspacePageProps) {
                           checked={modsecurity}
                           onCheckedChange={setModsecurity}
                           label={t('xwhmSecurity.waf.enableModsecurityWafEngine')}
+                          description={gated && (wafResp?.policy?.modsecurity
+                            ? t('xwhmSecurity.waf.savedOnNotRunning', { reason: gated })
+                            : gated)}
+                          disabled={Boolean(gated) && !modsecurity}
                         />
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           <Field label={t('xwhmSecurity.waf.requestsSecondPerIp')}>

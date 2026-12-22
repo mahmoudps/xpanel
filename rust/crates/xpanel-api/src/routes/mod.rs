@@ -585,6 +585,24 @@ pub fn ensure_no_query(raw_query: Option<&str>, message: &str) -> Result<(), Api
     Ok(())
 }
 
+/// The part of a job's log a request asks for, as the agent's query string.
+pub fn job_log_query(raw_query: Option<&str>) -> Result<String, ApiError> {
+    let query = ensure_allowed_single_query(
+        raw_query,
+        &["offset", "limit"],
+        "the job log takes offset and limit",
+    )?
+    .iter()
+    .map(|(k, v)| format!("{k}={}", crate::session::urlencoding_encode(v)))
+    .collect::<Vec<_>>()
+    .join("&");
+    Ok(if query.is_empty() {
+        query
+    } else {
+        format!("?{query}")
+    })
+}
+
 /// Validates that every query parameter belongs to `allowed` and appears at most once.
 pub fn ensure_allowed_single_query(
     raw_query: Option<&str>,

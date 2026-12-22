@@ -2359,7 +2359,9 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         GET,
         "/api/analytics/websites/{domainId}",
     ),
+    f("audit", "export", GET, "/api/audit/export"),
     f("audit", "get", GET, "/api/audit"),
+    f("audit", "integrity", GET, "/api/audit/integrity"),
     f("auth", "me", GET, "/api/auth/me"),
     f(
         "backups",

@@ -818,6 +818,14 @@ async fn handle_ssh_autoban(state: &AgentAppState, method: &str, body: &Value) -
             }
         }
     }
+    // The kernel refuses the banned addresses only while the panel's rules are loaded.
+    let host = crate::firewall_services::observe_firewall(&state.executor).await;
+    let enforcement = match (policy.enabled, host.state, host.bans) {
+        (false, ..) => "disabled",
+        (true, "read", true) => "enforced",
+        (true, "read", false) => "not_enforced",
+        _ => "unavailable",
+    };
     let source = if intrusion.get("state").and_then(Value::as_str) == Some("read") {
         "agent"
     } else {
@@ -825,7 +833,7 @@ async fn handle_ssh_autoban(state: &AgentAppState, method: &str, body: &Value) -
     };
     Ok(json!({
         "state": if saved || matches!(method, "PUT" | "POST") { "saved" } else { "default" },
-        "enforcement": if policy.enabled { "enforced" } else { "disabled" },
+        "enforcement": enforcement,
         "policy": policy,
         "revision": revision,
         "banned": banned,

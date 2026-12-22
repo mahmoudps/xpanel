@@ -643,6 +643,12 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
             let proxy = proxy_directives(point.backend);
             let assets_headers = static_security_headers("public, max-age=31536000, immutable");
             let index_headers = static_security_headers("no-store");
+            // Each panel has its own shell, so the title and colours are right before any script
+            // runs; a release rolled back to one built before them has only index.html.
+            let shell = match point.name.as_str() {
+                "xpanel" => "/index.html".to_owned(),
+                name => format!("/{name}.html /index.html"),
+            };
             format!(
                 "    root {spa_root};
     location = /_xpanel_gate {{
@@ -683,7 +689,7 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
     location / {{
         auth_request /_xpanel_gate;
         error_page 403 = @gate_proxy;
-        try_files $uri $uri/ /index.html;
+        try_files $uri {shell} =404;
 {index_headers}
     }}
     location /api/ {{
@@ -717,6 +723,13 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
     location ^~ /branding/ {{
         auth_request off;
 {proxy}
+    }}
+    # A page address has no dot: a name with one is a file, and a missing file is a 404.
+    location ~ ^/(?!api/).*\\. {{
+        auth_request /_xpanel_gate;
+        error_page 403 = @gate_proxy;
+        try_files $uri =404;
+{index_headers}
     }}",
                 backend = point.backend,
             )

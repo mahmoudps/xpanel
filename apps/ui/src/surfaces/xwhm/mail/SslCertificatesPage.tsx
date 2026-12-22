@@ -260,11 +260,6 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         ...(certificateId ? { certificateId } : {}),
       })
       setIssueOpen(false)
-      // Only root reads server jobs: a reseller's list shows the certificate once it is installed.
-      if (!isRoot) {
-        pushToast({ title: t('xwhmMail.sslCertificates.certificateRequested'), description: t('xwhmMail.sslCertificates.certificateRequestedBody'), tone: 'info' })
-        return
-      }
       await issueJob.follow(Promise.resolve(started))
       pushToast({
         title: certificateId ? translate(locale, 'xwhmMail.sslCertificates.certificateRenewed') : translate(locale, 'xwhmMail.sslCertificates.certificateIssued'),
@@ -668,7 +663,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       {autoSslJob.job && <JobProgress job={autoSslJob.job} />}
       {isRoot && <RunningJobs kindPrefix="ssl.autossl" except={autoSslJob.job?.id} />}
       {issueJob.job && <JobProgress job={issueJob.job} />}
-      {isRoot && <RunningJobs kindPrefix="ssl.issue" except={issueJob.job?.id} />}
+      <RunningJobs kindPrefix="ssl.issue" except={issueJob.job?.id} />
 
       {isRoot ? (
         <Tabs

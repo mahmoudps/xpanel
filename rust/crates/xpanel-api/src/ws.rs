@@ -1458,11 +1458,14 @@ mod tests {
         assert_eq!(event.kind, JOB_CHANGED);
         assert!(can_receive_live_event(&user("a1", None), &event));
         assert!(!can_receive_live_event(&user("a2", None), &event));
+        assert!(can_receive_live_event(&reseller("r1", &["a1"]), &event));
+        assert!(!can_receive_live_event(&reseller("r2", &["a2"]), &event));
         let host_job = job_changed_event(&xpanel_db::repos::jobs::JobChange {
             account_id: None,
             ..change
         });
         assert!(!can_receive_live_event(&user("a1", None), &host_job));
+        assert!(!can_receive_live_event(&reseller("r1", &["a1"]), &host_job));
     }
 
     #[test]

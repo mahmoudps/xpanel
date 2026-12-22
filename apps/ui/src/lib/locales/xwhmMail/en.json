@@ -809,9 +809,7 @@
     "installFailed": "Install failed",
     "useMail": "Use for mail",
     "serverSslStorage": "Server SSL storage",
-    "keysSigningRequestsCertificatesServer": "Keys, signing requests and certificates of the server itself.",
-    "certificateRequested": "Certificate requested",
-    "certificateRequestedBody": "The certificate list shows it once the certificate authority has issued it and it is installed."
+    "keysSigningRequestsCertificatesServer": "Keys, signing requests and certificates of the server itself."
   },
   "dnsZones": {
     "dnsToolsUnavailable": "DNS tools unavailable",

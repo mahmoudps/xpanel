@@ -1353,6 +1353,22 @@ impl StateStore {
             .find(|r| r.username == clean))
     }
 
+    /// The reseller the login `login_id` of the account acts as on xWHM, when it acts as one.
+    pub fn reseller_of_login(&self, login_id: &str, account_id: &str) -> Result<Option<Reseller>> {
+        let Some(reseller) = self.get_reseller(login_id)? else {
+            return Ok(None);
+        };
+        let resells = self.get_account_by_id(account_id)?.is_some_and(|a| {
+            xpanel_core::authz::account_login_resells(
+                login_id,
+                reseller.suspended == Some(true),
+                a.status,
+                a.owner_id.as_deref(),
+            )
+        });
+        Ok(resells.then_some(reseller))
+    }
+
     pub fn create_reseller(&self, input: &NewReseller, opts: &MutationOptions) -> Result<Reseller> {
         let id = match &input.id {
             Some(i) => assert_id(i, "id")?,
@@ -2074,6 +2090,15 @@ impl StateStore {
                 return Err(XpanelError::new(
                     ErrorCode::Forbidden,
                     "suspended reseller cannot receive accounts",
+                ));
+            }
+            // Its new owner could set its password and sign in with its reseller privileges.
+            if self
+                .get_reseller_by_username(&account.username)?
+                .is_some_and(|r| r.id != owner_id)
+            {
+                return Err(conflict(
+                    "the account has reseller access, so another reseller cannot own it",
                 ));
             }
             assert_cap_available(

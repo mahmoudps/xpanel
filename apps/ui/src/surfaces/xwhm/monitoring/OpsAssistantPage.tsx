@@ -12,9 +12,9 @@ import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { OpsWorkspace } from './OpsWorkspace.tsx'
 import { reportPath, type Operations } from './ops-actions.ts'
+import { OPS_ASSISTANT_TITLE } from './ops-assistant-route.ts'
 import './messages.ts'
 
-const title = 'xPanel Ops Assistant'
 const surfaces = ['xpanel', 'xwhm', 'xmail'] as const
 type Surface = typeof surfaces[number]
 type Check = Surface | 'disk' | 'memory' | 'api' | 'agent' | 'backup'
@@ -98,8 +98,8 @@ export default function OpsAssistantPage() {
   const report = !loading && !stale && !error ? data : null
   const overall = report?.overall
   return <div data-ds-template="dashboard" className="space-y-4">
-    <PageHeader title={title} breadcrumbs={[
-      { label: translate(locale, 'xwhmMonitoring.common.serverHealth'), to: '/whm/monitoring/health' }, { label: title },
+    <PageHeader title={OPS_ASSISTANT_TITLE} breadcrumbs={[
+      { label: translate(locale, 'xwhmMonitoring.common.serverHealth'), to: '/whm/monitoring/health' }, { label: OPS_ASSISTANT_TITLE },
     ]} primaryAction={{ label: translate(locale, 'common.refresh'), icon: <RefreshCw className="size-4" />, onClick: reload, disabled: loading }}
       statusPill={report && <>
         <StatusBadge tone={overall === 'critical' ? 'bad' : overall === 'ok' ? 'ok' : 'warn'} label={

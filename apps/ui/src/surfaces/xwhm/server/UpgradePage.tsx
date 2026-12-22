@@ -14,7 +14,6 @@ import {
   Field,
   Input,
   LiveFormNotice,
-  LiveReadState,
   PageHeader,
   Select,
   Skeleton,
@@ -75,12 +74,13 @@ function normalizeUpdatePreferences(raw: UpdatePreferencesResponse | null | unde
 }
 
 interface UpgradePlanResponse {
-  readonly currentVersion?: string
   readonly current?: { readonly version?: string; readonly revision?: string }
   readonly lastUpgrade?: { readonly toVersion?: string | null; readonly status?: string } | null
   readonly revision?: string
-  readonly available?: boolean
-  readonly reason?: string | null
+  /** Whether the service that installs a release answers, and why not. */
+  readonly availability: { readonly available: boolean; readonly reason?: string | null }
+  /** The key a release's signature is checked against. */
+  readonly trust: { readonly publicKeyPresent: boolean }
   /** Releases extracted on this server that are newer than the running one, newest first. */
   readonly staged?: readonly string[]
   readonly updater?: {
@@ -139,7 +139,7 @@ interface ReleasePackagesResponse {
 }
 
 export default function UpgradePage(props: WorkspacePageProps) {
-  const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
+  const { locale, t, pageTitle, breadcrumbs } = usePageIdentity(props)
   const tierOptions = useMemo(
     () => [
       { value: 'long-term', label: translate(locale, 'xwhmServer.upgrade.patchesRunningMinorVersion') },
@@ -164,8 +164,6 @@ export default function UpgradePage(props: WorkspacePageProps) {
       upgradeStatus: statusRes.status === 'fulfilled' ? statusRes.value : null,
       generations: genRes.status === 'fulfilled' ? genRes.value : null,
       packagesInfo: pkgRes.status === 'fulfilled' ? pkgRes.value : null,
-      hostProbeUnavailable:
-        planRes.status === 'rejected' || statusRes.status === 'rejected' || pkgRes.status === 'rejected',
     }
   })
   const prefs = data?.prefs ?? null
@@ -173,7 +171,6 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const upgradeStatus = data?.upgradeStatus ?? null
   const generations = data?.generations ?? null
   const packagesInfo = data?.packagesInfo ?? null
-  const hostProbeUnavailable = data?.hostProbeUnavailable ?? false
   const error = loadError ? extractErrorInfo(loadError, locale) : null
 
   const savedPrefs = useMemo(() => {
@@ -364,6 +361,24 @@ export default function UpgradePage(props: WorkspacePageProps) {
     return 'idle'
   }, [upgradeStatus])
 
+  // Whether an upgrade can run now, as the server reports it.
+  const readiness = useMemo(() => {
+    if (!upgradePlan) return { ready: false, read: false, label: translate(locale, 'xwhmServer.upgrade.readinessUnread'), reason: null }
+    if (!upgradePlan.trust.publicKeyPresent) {
+      return {
+        ready: false, read: true, label: translate(locale, 'xwhmServer.upgrade.noPublisherKey'),
+        reason: translate(locale, 'xwhmServer.upgrade.noPublisherKeyReason'),
+      }
+    }
+    if (!upgradePlan.availability.available) {
+      return {
+        ready: false, read: true, label: translate(locale, 'xwhmServer.upgrade.upgradesCannotRun'),
+        reason: upgradePlan.availability.reason ?? null,
+      }
+    }
+    return { ready: true, read: true, label: translate(locale, 'xwhmServer.upgrade.upgradesReady'), reason: null }
+  }, [upgradePlan, locale])
+
   const generationColumns = useMemo<DataTableColumn<GenerationRow>[]>(
     () => [
       {
@@ -429,7 +444,14 @@ export default function UpgradePage(props: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={<LiveReadState state={hostProbeUnavailable ? 'host-gated' : capabilityState} />}
+        statusPill={!loading && (
+          <span role="status" className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+            <StatusBadge tone={readiness.ready ? 'ok' : readiness.read ? 'bad' : 'warn'} label={readiness.label} />
+            {readiness.reason && (
+              <span className="min-w-0 wrap-anywhere text-[13px] leading-(--ds-lh-13) text-text-2"><bdi>{readiness.reason}</bdi></span>
+            )}
+          </span>
+        )}
         primaryAction={{
           label: translate(locale, 'xwhmServer.upgrade.saveUpdatePreferences'),
           icon: <Save className="size-4" />,
@@ -482,7 +504,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                 id: 'current-gen',
                 label: translate(locale, 'xwhmServer.upgrade.activeGeneration'),
                 value: activeGenerationId != null ? `#${formatCount(activeGenerationId, locale)}` : '—',
-                helper: upgradePlan?.currentVersion ?? upgradePlan?.current?.version ?? undefined,
+                helper: upgradePlan?.current?.version,
               },
               {
                 id: 'upgrade-state',
@@ -629,10 +651,6 @@ export default function UpgradePage(props: WorkspacePageProps) {
                         )}
                       </Field>
 
-                      {upgradePlan?.reason ? (
-                        <p className="text-[13px] text-text-2">{upgradePlan.reason}</p>
-                      ) : null}
-
                       {typeof preflightOutput === 'string' ? (
                         <CodeBlock title={translate(locale, 'xwhmServer.upgrade.upgradePreflight')} language="JSON" code={preflightOutput} />
                       ) : preflightOutput ? (
@@ -651,7 +669,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                       <Button
                         variant="primary"
                         leadingIcon={<ArrowUpCircle className="size-4" />}
-                        disabled={!targetVersion.trim()}
+                        disabled={!targetVersion.trim() || !readiness.ready}
                         onClick={() => setConfirmStartOpen(true)}
                       >
                         {translate(locale, 'xwhmServer.upgrade.startUpgrade')}
@@ -674,7 +692,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                   />
                 ),
               },
-              { value: 'changes', label: translate(locale, 'xwhmServer.upgrade.changeLog'), content: <ChangeLog installed={upgradePlan?.currentVersion} /> },
+              { value: 'changes', label: translate(locale, 'xwhmServer.upgrade.changeLog'), content: <ChangeLog installed={upgradePlan?.current?.version} /> },
               { value: 'files', label: translate(locale, 'xwhmServer.upgrade.installedFiles'), content: <InstalledFiles /> },
             ]}
           />

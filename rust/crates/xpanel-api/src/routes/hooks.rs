@@ -865,7 +865,7 @@ async fn events_recent(
             id: id.clone(),
             username: username.clone(),
         },
-        Principal::Reseller { id, username } => {
+        Principal::Reseller { id, username, .. } => {
             let owned = state
                 .list_reseller_active_account_ids(id)
                 .await

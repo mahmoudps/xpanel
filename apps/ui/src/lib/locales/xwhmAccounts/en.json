@@ -422,7 +422,16 @@
     "deleteReseller": "Delete reseller",
     "resellerDeletedNoLongerSign": "The reseller is deleted and can no longer sign in. A reseller who owns accounts is refused until they move to another owner.",
     "resellerDeleted": "Reseller deleted",
-    "send": "Send"
+    "send": "Send",
+    "login": "Sign-in",
+    "loginAccount": "A hosting account's own login",
+    "loginOwn": "A separate login",
+    "loginAccountHint": "The account opens xWHM with its own username and password, and keeps xPanel.",
+    "chooseAccount": "Choose an account",
+    "noAccountToPromote": "No active account without an owner or reseller access.",
+    "signsInAsAccount": "Account login",
+    "cannotSignIn": "Cannot sign in: delete it and add it again",
+    "accessRemovedAccountStays": "The account no longer opens xWHM and its open sessions end now. The account, its sites and its xPanel login stay. This is refused while it owns other accounts."
   },
   "bandwidth": {
     "liveBandwidthMeteringDataUnavailable": "Live bandwidth metering data is unavailable from the host agent.",

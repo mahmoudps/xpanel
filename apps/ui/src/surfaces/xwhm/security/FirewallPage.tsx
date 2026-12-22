@@ -14,6 +14,8 @@ import {
   Input,
   LiveFormNotice,
   Select,
+  RunningBadge,
+  runningState,
   StatusBadge,
   Switch,
   Tabs,
@@ -28,7 +30,7 @@ import { confirmChange, hasPendingState, useConfirmationWindow, type PendingChan
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FirewallImportDialog, StagedRulesCard, type StagedRules } from './FirewallDraft.tsx'
 import { HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
-import type { WorkspacePageProps } from './types.ts'
+import { readFirewall, type FirewallObservation, type WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
 interface FirewallRule {
@@ -54,12 +56,16 @@ interface FirewallStateResponse {
   readonly prefixLists: readonly PrefixList[]
   readonly revision: string
   readonly enabled: boolean
+  readonly observation: FirewallObservation | null
   readonly blockPing: boolean
   readonly session: { readonly ip: string | null }
   readonly pending: PendingChange | null
   readonly confirmWindowSeconds: number
   readonly staged: StagedRules | null
 }
+
+/** The answer to a change: what is saved. The page reads the host's own state again after it. */
+type FirewallChangeResponse = Omit<FirewallStateResponse, 'observation'>
 
 interface FirewallBanEntry {
   readonly address: string
@@ -90,6 +96,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     return { fw: fwRes.value, bans: bansRes.status === 'fulfilled' ? bansRes.value : null }
   })
   const fw = data?.fw ?? null
+  const kernel = readFirewall(fw?.observation)
   const bans = data?.bans ?? null
   const pending = fw?.pending
   const { canConfirm, notice } = useConfirmationWindow(pending, 'rules', loadData)
@@ -169,7 +176,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (rulesLocked) return
     setSaving(true)
     try {
-      const res = await apiPut<FirewallStateResponse>('/api/firewall/policy', {
+      const res = await apiPut<FirewallChangeResponse>('/api/firewall/policy', {
         enabled,
         blockPing,
         expectedRevision: policyForm.values.revision,
@@ -197,7 +204,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (rulesLocked) return
     setSaving(true)
     try {
-      await apiPost<FirewallStateResponse>('/api/firewall/rules', {
+      await apiPost<FirewallChangeResponse>('/api/firewall/rules', {
         kind: ruleKind,
         action: ruleAction,
         protocol: ruleKind === 'port' ? ruleProtocol : null,
@@ -231,7 +238,7 @@ export function FirewallPage(props: WorkspacePageProps) {
 
   const handleDeleteRule = async () => {
     if (rulesLocked || !deleteTarget) return
-    await apiDelete<FirewallStateResponse>(`/api/firewall/rules/${encodeURIComponent(deleteTarget.id)}`, {
+    await apiDelete<FirewallChangeResponse>(`/api/firewall/rules/${encodeURIComponent(deleteTarget.id)}`, {
       expectedRevision: fw.revision,
     })
     await loadData()
@@ -245,7 +252,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (rulesLocked) return
     setSaving(true)
     try {
-      await apiPost<FirewallStateResponse>(`/api/firewall/rules/${encodeURIComponent(row.id)}/move`, {
+      await apiPost<FirewallChangeResponse>(`/api/firewall/rules/${encodeURIComponent(row.id)}/move`, {
         position,
         expectedRevision: fw.revision,
       })
@@ -284,7 +291,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (rulesLocked) return
     setSaving(true)
     try {
-      await apiPut<FirewallStateResponse>(
+      await apiPut<FirewallChangeResponse>(
         `/api/firewall/prefix-lists/${encodeURIComponent(listName.trim())}`,
         {
           entries: parseLineList(listEntriesText),
@@ -465,9 +472,10 @@ export function FirewallPage(props: WorkspacePageProps) {
       {...props}
       statusPill={
         fw && !stale ? (
-          <StatusBadge
-            tone={fw.enabled ? 'ok' : 'warn'}
-            label={fw.enabled ? t('xwhmSecurity.firewall.activeNftables') : t('common.disabled')}
+          <RunningBadge
+            state={runningState(fw.enabled, kernel?.filtering)}
+            running={t('xwhmSecurity.firewall.activeNftables')}
+            off={t('common.disabled')}
           />
         ) : <StatusBadge tone="warn" label={t('xwhmSecurity.common.unverified')} />
       }

@@ -527,6 +527,18 @@ fn nginx_http2_detection_and_management_rendering() {
     assert!(conf.contains("location ^~ /hook/ {"));
     assert!(conf.contains("location ^~ /branding/ {"));
     assert!(conf.contains("Content-Security-Policy"));
+    // Each listener falls back to its own shell; a path with a dot is a file or a 404, and only
+    // after the API and the credential links took theirs.
+    for shell in [
+        "try_files $uri /index.html =404;",
+        "try_files $uri /xwhm.html /index.html =404;",
+        "try_files $uri /xmail.html /index.html =404;",
+    ] {
+        assert_eq!(conf.matches(shell).count(), 1, "{shell}");
+    }
+    let files = r"location ~ ^/(?!api/).*\. {";
+    assert_eq!(conf.matches(files).count(), 3);
+    assert!(conf.find("location ~ ^/(?:share|") < conf.find(files));
 
     let listen_http2 = ManagementTlsState {
         http2: NginxHttp2Style::Listen,

@@ -1,3 +1,5 @@
+import { runningState, type RunningState } from '../../../components/RunningBadge.tsx'
+import { readFirewall, type FirewallObservation } from './types.ts'
 import { apiPost, apiPut } from '../../../lib/api-client.ts'
 import { hasPendingState, type PendingChange } from './firewall-confirmation.ts'
 
@@ -37,6 +39,17 @@ export interface FloodResponse {
   readonly confirmWindowSeconds: number
   readonly dryRun?: boolean
   readonly traffic?: TrafficReport
+  readonly observation?: FirewallObservation | null
+}
+
+/** Whether the limits run: the kernel answers for packets and connections; web limits are nginx's. */
+export function floodRunning(data: FloodResponse): RunningState {
+  const { effective, policy } = data
+  const kernel = Boolean(policy.networkReviewed) && networkLimits.some(key => effective[key] !== null)
+  return runningState(
+    effective.enabled,
+    kernel ? readFirewall(data.observation)?.trafficLimits : effective.enabled,
+  )
 }
 
 export type FloodChange = { readonly expectedRevision: string; readonly policy?: FloodPolicy; readonly adapt?: Adjustment }

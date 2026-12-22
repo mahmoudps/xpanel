@@ -5,3 +5,6 @@ export function opsAssistantRoute(surface: Surface, me: AuthMeResponse | null): 
     ? '/whm/monitoring/health/ops-assistant'
     : null
 }
+
+/** A product name, the same in every language. */
+export const OPS_ASSISTANT_TITLE = 'xPanel Ops Assistant'

@@ -64,6 +64,19 @@ The `xpanel-api` executable creates three immutable application profiles in one 
 
 xMail admits mailbox identities only. A verified `user@domain` login creates a mailbox-bound user principal and a sealed mailbox session; authorization treats that binding as a mailbox principal. Owner, reseller and root credentials and sessions are refused on xMail, and a mailbox identity is refused on xPanel and xWHM.
 
+A reseller signs in to xWHM with a login of its own, or root gives an existing hosting account reseller access
+(`POST /api/resellers` with `accountId`): the reseller record then carries the id of the account's login. That account
+keeps one login, password and second factor. On xPanel it is the account, on xWHM the reseller, with only its accounts and
+the privileges root granted. Each route names the privilege it needs (`policy_for_request`), and a session is held to
+it as a token is; reading plans, feature lists and the reseller's own jobs needs none. Every xWHM request reads the
+record again, so suspending or removing the access ends it at once, and all of the login's open sessions end with it.
+A suspended or trashed account does not open xWHM, and neither does one that another reseller owns, because that owner
+could set its password. An API token acts only in the role that issued it. The agent applies the same rule to the
+`x-xpanel-entry-point` the API names.
+
+Each listener serves its own HTML shell (`index.html`, `xwhm.html`, `xmail.html`, one page with that panel's title and
+colours). A path with a dot names a file, so a missing file answers 404; `/robots.txt` refuses indexing.
+
 The three products are separate. Each listener renders only its own public origin: sign-in, status, menu and navigation pages contain no link, redirect, switcher or address of another panel, and the xMail document carries only mailbox data. Production startup requires three distinct hostnames, because browsers share cookies across the ports of one host.
 
 ### One-time panel handoff
@@ -127,7 +140,7 @@ Creation requires a password and an explicit usable IPv4 or an actually configur
 
 A validated agent response can acknowledge `configuration_applied` with `scope: global_configuration`, `targetVerified: false` and `verificationRequired: true`. It is not a target-bound completion receipt. The client keeps the result pending and prevents duplicate submission when state or host outcome is uncertain.
 
-`POST /api/accounts` answers its refusals directly. Once the operation reaches its host step it answers HTTP 202 with `{ operation: { id, reference, status: 'running', needsAttention }, account, primaryDomain }` and `Location: /api/accounts/operations/<id>`. The durable `account.provision` job then runs to its recorded end on the server, whether or not the client stays connected. `GET /api/accounts/operations/:id` (root, or the reseller that started it) returns the same view while it runs, and at the end the answer the POST would have given: `result` (the creation body) or `problem` (its problem document). After an API restart the job alone answers, with its recorded native observation; a running job whose lease lapsed reads as `interrupted`. In the agent, an admitted host operation is checked in full before its first host primitive and again when it acknowledges; once a primitive has started, a lapsed credential, a dropped request or a terminated account no longer stops it half way, so a client that leaves never holds the host for an operator.
+`POST /api/accounts` answers its refusals directly and leaves no job for them. Once the account is saved, a durable `account.provision` job records its creation on the server and the copy of the skeleton, with each step's outcome; the creation runs to that recorded end whether or not the client stays connected, and the reply names the job in `operationId`. `GET /api/accounts/operations/:id` answers root, or the reseller that started it. A creation still running when the API starts is recorded as failed with an unknown outcome. In the agent, an admitted host operation is checked in full before its first host primitive and again when it acknowledges; once a primitive has started, a lapsed credential, a dropped request or a terminated account no longer stops it half way, so a client that leaves never holds the host for an operator.
 
 DELETE authorizes the current target and re-reads it. It returns HTTP 412 with `target_bound_purge_unavailable` before changes unless the agent advertises the `target-bound-userdel` contract. With that contract it marks the account terminating and requests purge; only a positive purge reply permits linked identity and account/index removal. A failed purge returns a verification-required failure and retains the terminating account. Deleting the user is the point of no return: the terminate generation stops the account units and removes its configuration, runs every config test, health probe and DNS observation, and commits; only then are the quota, user, home and databases removed. A failure after the commit is not rolled back: the account stays terminating, the API answers HTTP 503 `account_retirement_incomplete` with `userRemoved` and the named `failedStep`, and a later reconciliation resumes at that step without deleting a confirmed-removed user again ([decision](decisions/2026-11-06-account-termination.md)). A PATCH containing only `contactEmail` writes account metadata and its contact index, with compensating metadata rollback if the index write fails; the failure reports whether state may have changed. Both paths remain administrative operations. These contracts and fixtures do not establish native purge, crash recovery or production account completion.
 

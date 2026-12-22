@@ -374,6 +374,7 @@ async fn entry_point_isolation_blocks_cross_portal_routes_and_principals() {
     let reseller = Principal::Reseller {
         id: "00000000-0000-4000-8000-000000000002".into(),
         username: "reseller".into(),
+        account_id: None,
     };
     let owner = Principal::User {
         id: "00000000-0000-4000-8000-000000000003".into(),

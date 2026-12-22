@@ -3475,7 +3475,7 @@
           "module": "accounts"
         },
         "x-xpanel-idempotent": false,
-        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-reseller-acl": "change-password",
         "x-xpanel-roles": [
           "root",
           "reseller"
@@ -7305,37 +7305,6 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "chain": {
-                      "properties": {
-                        "brokenAtSeq": {
-                          "type": [
-                            "number",
-                            "null"
-                          ]
-                        },
-                        "entriesVerified": {
-                          "type": "number"
-                        },
-                        "lastSeq": {
-                          "type": [
-                            "number",
-                            "null"
-                          ]
-                        },
-                        "status": {
-                          "examples": [
-                            "broken",
-                            "unverified",
-                            "verified"
-                          ],
-                          "type": "string"
-                        },
-                        "totalEntries": {
-                          "type": "number"
-                        }
-                      },
-                      "type": "object"
-                    },
                     "entries": {
                       "items": {
                         "properties": {
@@ -7385,10 +7354,14 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "total": {
+                      "type": "number"
                     }
                   },
                   "required": [
-                    "entries"
+                    "entries",
+                    "total"
                   ],
                   "type": "object"
                 }
@@ -7422,6 +7395,127 @@
           "root",
           "reseller"
         ],
+        "x-xpanel-scope": "audit:read"
+      }
+    },
+    "/api/audit/export": {
+      "get": {
+        "operationId": "audit_export",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "audit:read"
+            ]
+          }
+        ],
+        "summary": "Audit: export",
+        "tags": [
+          "audit"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "export",
+          "module": "audit"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "list-accounts",
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "audit:read"
+      }
+    },
+    "/api/audit/integrity": {
+      "get": {
+        "operationId": "audit_integrity",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "chain": {
+                      "properties": {
+                        "brokenAtSeq": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "entriesVerified": {
+                          "type": "number"
+                        },
+                        "lastSeq": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "examples": [
+                            "broken",
+                            "unverified",
+                            "verified"
+                          ],
+                          "type": "string"
+                        },
+                        "totalEntries": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "chain"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "audit:read"
+            ]
+          }
+        ],
+        "summary": "Audit: integrity",
+        "tags": [
+          "audit"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "integrity",
+          "module": "audit"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
         "x-xpanel-scope": "audit:read"
       }
     },
@@ -15830,7 +15924,6 @@
           "module": "feature-lists"
         },
         "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "manage-feature-lists",
         "x-xpanel-roles": [
           "root",
           "reseller"
@@ -16090,6 +16183,33 @@
                     "enabled": {
                       "type": "boolean"
                     },
+                    "observation": {
+                      "properties": {
+                        "bans": {
+                          "type": "boolean"
+                        },
+                        "filtering": {
+                          "type": "boolean"
+                        },
+                        "observedAt": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "examples": [
+                            "read",
+                            "unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "trafficLimits": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
                     "pending": {
                       "properties": {
                         "canConfirm": {
@@ -16301,8 +16421,8 @@
                     }
                   },
                   "required": [
-                    "blockPing",
                     "enabled",
+                    "observation",
                     "rules"
                   ],
                   "type": "object"
@@ -19853,6 +19973,9 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "total": {
+                      "type": "number"
                     }
                   },
                   "required": [
@@ -19886,9 +20009,9 @@
         },
         "x-xpanel-idempotent": true,
         "x-xpanel-roles": [
-          "root"
+          "root",
+          "reseller"
         ],
-        "x-xpanel-root-only": true,
         "x-xpanel-scope": "jobs:read"
       }
     },
@@ -20183,9 +20306,9 @@
         },
         "x-xpanel-idempotent": true,
         "x-xpanel-roles": [
-          "root"
+          "root",
+          "reseller"
         ],
-        "x-xpanel-root-only": true,
         "x-xpanel-scope": "jobs:read"
       }
     },
@@ -20569,9 +20692,9 @@
         },
         "x-xpanel-idempotent": true,
         "x-xpanel-roles": [
-          "root"
+          "root",
+          "reseller"
         ],
-        "x-xpanel-root-only": true,
         "x-xpanel-scope": "jobs:read"
       }
     },
@@ -23281,7 +23404,6 @@
           "module": "plans"
         },
         "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "manage-plans",
         "x-xpanel-roles": [
           "root",
           "reseller"
@@ -23737,6 +23859,14 @@
                               "null"
                             ]
                           },
+                          "signIn": {
+                            "examples": [
+                              "account",
+                              "none",
+                              "own"
+                            ],
+                            "type": "string"
+                          },
                           "suspended": {
                             "type": "boolean"
                           },
@@ -23795,6 +23925,9 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "accountId": {
+                    "type": "string"
+                  },
                   "acl": {
                     "items": {
                       "examples": [
@@ -23856,10 +23989,8 @@
                   "maxAccounts",
                   "nameservers",
                   "oversell",
-                  "password",
                   "totalBandwidthMb",
-                  "totalDiskMb",
-                  "username"
+                  "totalDiskMb"
                 ]
               }
             }
@@ -59320,8 +59451,6 @@
                     }
                   },
                   "required": [
-                    "canChange",
-                    "requiredStrength",
                     "secondFactor"
                   ],
                   "type": "object"
@@ -62605,6 +62734,33 @@
                       "type": "boolean"
                     },
                     "effective": {},
+                    "observation": {
+                      "properties": {
+                        "bans": {
+                          "type": "boolean"
+                        },
+                        "filtering": {
+                          "type": "boolean"
+                        },
+                        "observedAt": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "examples": [
+                            "read",
+                            "unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "trafficLimits": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
                     "pending": {
                       "properties": {
                         "canConfirm": {
@@ -62629,22 +62785,7 @@
                         "null"
                       ]
                     },
-                    "policy": {
-                      "anyOf": [
-                        {},
-                        {
-                          "properties": {
-                            "enabled": {
-                              "type": "boolean"
-                            }
-                          },
-                          "type": [
-                            "object",
-                            "null"
-                          ]
-                        }
-                      ]
-                    },
+                    "policy": {},
                     "revision": {
                       "type": "string"
                     },
@@ -62658,7 +62799,12 @@
                     "traffic": {}
                   },
                   "required": [
-                    "policy"
+                    "confirmWindowSeconds",
+                    "effective",
+                    "pending",
+                    "policy",
+                    "revision",
+                    "state"
                   ],
                   "type": "object"
                 }
@@ -62739,6 +62885,33 @@
                       "type": "boolean"
                     },
                     "effective": {},
+                    "observation": {
+                      "properties": {
+                        "bans": {
+                          "type": "boolean"
+                        },
+                        "filtering": {
+                          "type": "boolean"
+                        },
+                        "observedAt": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "examples": [
+                            "read",
+                            "unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "trafficLimits": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
                     "pending": {
                       "properties": {
                         "canConfirm": {
@@ -65133,6 +65306,12 @@
                           "properties": {
                             "active": {
                               "properties": {
+                                "engine": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
                                 "modsecurity": {
                                   "type": [
                                     "boolean",
@@ -65141,9 +65320,26 @@
                                 }
                               },
                               "type": "object"
+                            },
+                            "modsecurity": {
+                              "properties": {
+                                "message": {
+                                  "type": "string"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "type": [
+                                "object",
+                                "null"
+                              ]
                             }
                           },
-                          "type": "object"
+                          "type": [
+                            "object",
+                            "null"
+                          ]
                         },
                         {
                           "properties": {
@@ -65223,12 +65419,6 @@
                           "properties": {
                             "modsecurity": {
                               "type": "boolean"
-                            },
-                            "requestsPerSecond": {
-                              "type": [
-                                "number",
-                                "null"
-                              ]
                             }
                           },
                           "type": [
@@ -72789,138 +72979,149 @@
                       "type": "array"
                     },
                     "host": {
-                      "properties": {
-                        "observedAt": {
-                          "type": "string"
-                        },
-                        "openSessions": {
-                          "properties": {
-                            "count": {
-                              "type": [
-                                "number",
-                                "null"
-                              ]
-                            },
-                            "state": {
-                              "examples": [
-                                "read",
-                                "unavailable"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "service": {
-                          "properties": {
-                            "active": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "enabled": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "substate": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "today": {
-                          "properties": {
-                            "accepted": {
-                              "type": "number"
-                            },
-                            "complete": {
-                              "type": "boolean"
-                            },
-                            "failed": {
-                              "type": "number"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "total": {
-                          "properties": {
-                            "accepted": {
-                              "type": "number"
-                            },
-                            "complete": {
-                              "type": "boolean"
-                            },
-                            "failed": {
-                              "type": "number"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      },
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "settings": {
                       "anyOf": [
                         {
                           "properties": {
-                            "passwordAuth": {
-                              "type": "boolean"
-                            },
-                            "rootLogin": {
-                              "type": "string"
+                            "signIn": {
+                              "properties": {
+                                "passwordAuth": {
+                                  "type": "boolean"
+                                },
+                                "rootLogin": {
+                                  "type": "string"
+                                }
+                              },
+                              "type": [
+                                "object",
+                                "null"
+                              ]
                             }
                           },
-                          "type": "object"
+                          "type": [
+                            "object",
+                            "null"
+                          ]
                         },
                         {
                           "properties": {
-                            "loginAlarm": {
-                              "type": "boolean"
-                            },
-                            "passwordAuth": {
-                              "type": "boolean"
-                            },
-                            "port": {
-                              "type": "number"
-                            },
-                            "previousPort": {
-                              "type": [
-                                "number",
-                                "null"
-                              ]
-                            },
-                            "pubkeyAuth": {
-                              "type": "boolean"
-                            },
-                            "revision": {
+                            "observedAt": {
                               "type": "string"
                             },
-                            "rootLogin": {
-                              "examples": [
-                                "forced-commands-only",
-                                "no",
-                                "prohibit-password",
-                                "yes"
-                              ],
-                              "type": "string"
+                            "openSessions": {
+                              "properties": {
+                                "count": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "state": {
+                                  "examples": [
+                                    "read",
+                                    "unavailable"
+                                  ],
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "service": {
+                              "properties": {
+                                "active": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "enabled": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "substate": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "today": {
+                              "properties": {
+                                "accepted": {
+                                  "type": "number"
+                                },
+                                "complete": {
+                                  "type": "boolean"
+                                },
+                                "failed": {
+                                  "type": "number"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "total": {
+                              "properties": {
+                                "accepted": {
+                                  "type": "number"
+                                },
+                                "complete": {
+                                  "type": "boolean"
+                                },
+                                "failed": {
+                                  "type": "number"
+                                }
+                              },
+                              "type": "object"
                             }
                           },
-                          "type": "object"
+                          "type": [
+                            "object",
+                            "null"
+                          ]
                         }
                       ]
+                    },
+                    "settings": {
+                      "properties": {
+                        "loginAlarm": {
+                          "type": "boolean"
+                        },
+                        "passwordAuth": {
+                          "type": "boolean"
+                        },
+                        "port": {
+                          "type": "number"
+                        },
+                        "previousPort": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "pubkeyAuth": {
+                          "type": "boolean"
+                        },
+                        "revision": {
+                          "type": "string"
+                        },
+                        "rootLogin": {
+                          "examples": [
+                            "forced-commands-only",
+                            "no",
+                            "prohibit-password",
+                            "yes"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
                     }
                   },
                   "required": [
-                    "settings"
+                    "host"
                   ],
                   "type": "object"
                 }
@@ -77139,8 +77340,19 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "available": {
-                      "type": "boolean"
+                    "availability": {
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
                     },
                     "current": {
                       "properties": {
@@ -77152,9 +77364,6 @@
                         }
                       },
                       "type": "object"
-                    },
-                    "currentVersion": {
-                      "type": "string"
                     },
                     "lastUpgrade": {
                       "properties": {
@@ -77173,12 +77382,6 @@
                         "null"
                       ]
                     },
-                    "reason": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
                     "revision": {
                       "type": "string"
                     },
@@ -77187,6 +77390,14 @@
                         "type": "string"
                       },
                       "type": "array"
+                    },
+                    "trust": {
+                      "properties": {
+                        "publicKeyPresent": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
                     },
                     "updater": {
                       "properties": {
@@ -77236,6 +77447,10 @@
                       ]
                     }
                   },
+                  "required": [
+                    "availability",
+                    "trust"
+                  ],
                   "type": "object"
                 }
               }

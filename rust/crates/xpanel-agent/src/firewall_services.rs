@@ -72,14 +72,85 @@ pub fn parse_ban_set(stdout: &str) -> Option<Vec<BanEntry>> {
     Some(out)
 }
 
-pub async fn read_bans(executor: &LinuxHostExecutor) -> BanObservation {
-    let observed_at = now_iso_utc();
-    let mut bans = Vec::new();
-    let nft = if std::path::Path::new(NFT_BINARY).exists() {
+/// What the kernel filters now, read from the table the panel loads, whatever is saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallObservation {
+    /// `read`, or `unavailable` when nftables did not answer; the rest is false then.
+    pub state: &'static str,
+    /// Incoming traffic no rule accepts is dropped.
+    pub filtering: bool,
+    /// Packet and connection limits per address are loaded.
+    pub traffic_limits: bool,
+    /// Banned addresses are refused.
+    pub bans: bool,
+    pub observed_at: String,
+}
+
+/// Reads `nft -j list chain inet xpanel input`; `None` when the output is not that chain.
+fn input_chain(stdout: &str) -> Option<(bool, bool, bool)> {
+    let doc: serde_json::Value = serde_json::from_str(stdout).ok()?;
+    let items = doc["nftables"].as_array()?;
+    let chain = items.iter().find_map(|item| item.get("chain"))?;
+    let rules: String = items
+        .iter()
+        .filter_map(|item| item.get("rule"))
+        .map(ToString::to_string)
+        .collect();
+    Some((
+        chain["policy"] == "drop",
+        rules.contains("\"@xp_"),
+        rules.contains("\"@xpanel_banned\""),
+    ))
+}
+
+pub async fn observe_firewall(executor: &LinuxHostExecutor) -> FirewallObservation {
+    let answer = executor
+        .run_command(
+            &[
+                nft_binary(),
+                "-j",
+                "list",
+                "chain",
+                "inet",
+                NFT_TABLE,
+                "input",
+            ]
+            .map(str::to_owned),
+        )
+        .await;
+    let seen = match &answer {
+        Ok(out) if out.ok => input_chain(&out.stdout),
+        // nftables answered that the table is not loaded: nothing is filtered.
+        Ok(out) if out.stderr.contains("No such file or directory") => Some((false, false, false)),
+        _ => None,
+    };
+    let (filtering, traffic_limits, bans) = seen.unwrap_or_default();
+    FirewallObservation {
+        state: if seen.is_some() {
+            "read"
+        } else {
+            "unavailable"
+        },
+        filtering,
+        traffic_limits,
+        bans,
+        observed_at: now_iso_utc(),
+    }
+}
+
+fn nft_binary() -> &'static str {
+    if std::path::Path::new(NFT_BINARY).exists() {
         NFT_BINARY
     } else {
         "/usr/bin/nft"
-    };
+    }
+}
+
+pub async fn read_bans(executor: &LinuxHostExecutor) -> BanObservation {
+    let observed_at = now_iso_utc();
+    let mut bans = Vec::new();
+    let nft = nft_binary();
     for set_name in BAN_SETS {
         let Ok(res) = executor
             .run_command(&[
@@ -611,6 +682,24 @@ pub async fn execute_service_manager_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kernel_chain_says_what_filters() {
+        let chain = |policy: &str, rules: &str| {
+            format!(
+                r#"{{"nftables":[{{"metainfo":{{"version":"1.0.9"}}}},{{"chain":{{"family":"inet","table":"xpanel","name":"input","type":"filter","hook":"input","prio":0,"policy":"{policy}"}}}}{rules}]}}"#
+            )
+        };
+        let banned = r#",{"rule":{"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"saddr"}},"right":"@xpanel_banned"}},{"drop":null}]}}"#;
+        let limited = r#",{"rule":{"expr":[{"set":{"op":"update","elem":{"payload":{"protocol":"ip","field":"saddr"}},"set":"@xp_tcp_ip"}}]}}"#;
+        assert_eq!(input_chain(&chain("drop", "")), Some((true, false, false)));
+        assert_eq!(
+            input_chain(&chain("accept", &format!("{banned}{limited}"))),
+            Some((false, true, true))
+        );
+        assert_eq!(input_chain(r#"{"nftables":[]}"#), None);
+        assert_eq!(input_chain("nft: command not found"), None);
+    }
 
     fn failed(unit: &str) -> ServiceManagerRow {
         ServiceManagerRow {

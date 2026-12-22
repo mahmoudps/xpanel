@@ -17,7 +17,7 @@ use xpanel_db::repos::{
         PanelHandoffIssuer, PanelHandoffIssuerEntryPoint, PanelHandoffLanding, PanelHandoffRecord,
         PanelHandoffTarget, consume_panel_handoff, issue_panel_handoff,
     },
-    principals::{PrincipalKind, find_principal_by_username, get_principal},
+    principals::{PrincipalKind, PrincipalRecord, find_principal_by_username, get_principal},
     sessions::{
         AuthenticatedSessionInput, NewSession, SessionImpersonator, create_authenticated_session,
     },
@@ -808,17 +808,14 @@ async fn verify_handoff_record_authority(
             account_id,
             principal_id,
         } => {
-            if !matches!(issuer.kind, PrincipalKind::Root | PrincipalKind::Reseller) {
-                return false;
-            }
             let Ok(Some(acct)) = state.read_account_by_id(account_id).await else {
                 return false;
             };
             if acct.status != AccountStatus::Active {
                 return false;
             }
-            if issuer.kind == PrincipalKind::Reseller
-                && acct.owner_id.as_deref() != Some(issuer.id.as_str())
+            if issuer.kind != PrincipalKind::Root
+                && !resells_account(state, &issuer, acct.owner_id.as_deref()).await
             {
                 return false;
             }
@@ -893,11 +890,16 @@ pub async fn verify_live_impersonation_authority(
     if acct.status != AccountStatus::Active {
         return false;
     }
-    match issuer.kind {
-        PrincipalKind::Root => true,
-        PrincipalKind::Reseller => acct.owner_id.as_deref() == Some(issuer.id.as_str()),
-        PrincipalKind::User => issuer.account_id.as_deref() == Some(acct.id.as_str()),
-    }
+    issuer.kind == PrincipalKind::Root
+        || issuer.account_id.as_deref() == Some(acct.id.as_str())
+        || resells_account(state, &issuer, acct.owner_id.as_deref()).await
+}
+
+/// Whether the sign-in is the reseller that owns the account, by its own login or by the login
+/// of an account with reseller access.
+async fn resells_account(state: &AppState, issuer: &PrincipalRecord, owner: Option<&str>) -> bool {
+    owner == Some(issuer.id.as_str())
+        && (issuer.kind == PrincipalKind::Reseller || state.resells(issuer).await.unwrap_or(false))
 }
 
 pub async fn temporary_login_active(state: &AppState, login: &str) -> bool {

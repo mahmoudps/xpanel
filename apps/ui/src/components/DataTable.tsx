@@ -27,8 +27,19 @@ export interface DataTableBulkAction<T> {
   readonly onAction: (selectedRows: readonly T[]) => void
 }
 
+/** A list the server pages and searches: `rows` is the page it answered. */
+export interface DataTableServerPage {
+  readonly page: number
+  readonly pageSize: number
+  readonly total: number
+  readonly query: string
+  readonly onChange: (next: { readonly page: number; readonly pageSize: number; readonly query: string }) => void
+}
+
 export interface DataTableProps<T> {
   readonly rows: readonly T[]
+  /** Present when the server pages the list. The columns then do not sort: only the server sees every row. */
+  readonly serverPage?: DataTableServerPage
   readonly columns: readonly DataTableColumn<T>[]
   readonly getRowId: (row: T) => string
   readonly getRowLabel?: (row: T) => string
@@ -51,8 +62,12 @@ export interface DataTableProps<T> {
   readonly className?: string
 }
 
+/** How long typing pauses before the server is asked. */
+const SEARCH_DELAY_MS = 300
+
 export function DataTable<T>({
   rows,
+  serverPage,
   columns,
   getRowId,
   getRowLabel,
@@ -74,7 +89,7 @@ export function DataTable<T>({
   const { locale, dir, t } = useI18n()
   const tableId = useId()
   const tableLabel = scrollRegionLabel || columns[0]?.header || t('table.scrollRegionLabel')
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(serverPage?.query ?? '')
   const [sortCol, setSortCol] = useState<string | null>(null)
   const [sortDir, setSortDir] = useState<SortDirection>('asc')
   const [page, setPage] = useState(1)
@@ -83,17 +98,35 @@ export function DataTable<T>({
   const search = useRef<HTMLInputElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const anchor = useRef<string | null>(null)
-  const sortable = columns.filter(col => col.sortValue)
+  const sortable = serverPage ? [] : columns.filter(col => col.sortValue)
+  const server = useRef(serverPage)
+  server.current = serverPage
+  const paged = serverPage !== undefined
+  useEffect(() => {
+    if (!paged) return
+    const timer = window.setTimeout(() => {
+      const asked = server.current
+      if (asked && query.trim() !== asked.query) {
+        asked.onChange({ page: 1, pageSize: asked.pageSize, query: query.trim() })
+      }
+    }, SEARCH_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [query, paged])
+  const askedQuery = serverPage?.query
+  useEffect(() => {
+    // The page cleared or changed the search itself.
+    if (askedQuery !== undefined) setQuery(prev => (prev.trim() === askedQuery ? prev : askedQuery))
+  }, [askedQuery])
   // Quantities share the physical right edge in both languages. Text follows the reader.
   const alignment = (column: DataTableColumn<T>) =>
     (column.numeric ? dir === 'ltr' : column.align === 'end') ? 'text-end' : 'text-start'
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return rows
+    if (!q || paged) return rows
     if (searchMatcher) return rows.filter(row => searchMatcher(row, q))
     return rows.filter(row => getRowId(row).toLowerCase().includes(q) || (getRowLabel?.(row).toLowerCase().includes(q) ?? false))
-  }, [rows, query, searchMatcher, getRowId, getRowLabel])
+  }, [rows, query, paged, searchMatcher, getRowId, getRowLabel])
 
   const sorted = useMemo(() => {
     if (!sortCol) return filtered
@@ -114,9 +147,10 @@ export function DataTable<T>({
   const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize))
   const currentPage = Math.min(page, totalPages)
   const pagedRows = useMemo(() => {
+    if (paged) return sorted
     const start = (currentPage - 1) * pageSize
     return sorted.slice(start, start + pageSize)
-  }, [sorted, currentPage, pageSize])
+  }, [sorted, currentPage, pageSize, paged])
 
   const visibleRowIds = useMemo(() => pagedRows.map(getRowId), [pagedRows, getRowId])
   const allVisibleSelected = visibleRowIds.length > 0 && visibleRowIds.every(id => selectedIds.has(id))
@@ -143,7 +177,7 @@ export function DataTable<T>({
   useEffect(() => {
     anchor.current = null
     if (scroller.current) scroller.current.scrollTop = 0
-  }, [currentPage, pageSize, sortCol, sortDir, query, selectionScope, selectable])
+  }, [currentPage, serverPage?.page, pageSize, sortCol, sortDir, query, selectionScope, selectable])
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -381,7 +415,7 @@ export function DataTable<T>({
                     aria-sort={ariaSort}
                     className={`${alignClass} ${col.className ?? ''}`.trim()}
                   >
-                    {col.sortValue ? (
+                    {sortable.includes(col) ? (
                       <button
                         type="button"
                         onClick={() => toggleSort(col.id)}
@@ -484,12 +518,16 @@ export function DataTable<T>({
 
       <Pagination
         controls={tableId}
-        page={currentPage}
-        pageSize={pageSize}
-        total={sorted.length}
+        page={serverPage?.page ?? currentPage}
+        pageSize={serverPage?.pageSize ?? pageSize}
+        total={serverPage?.total ?? sorted.length}
         pageSizeOptions={[initialPageSize, 10, 25]}
-        onPageChange={setPage}
+        onPageChange={next => (serverPage ? serverPage.onChange({ ...serverPage, page: next }) : setPage(next))}
         onPageSizeChange={(nextSize) => {
+          if (serverPage) {
+            serverPage.onChange({ ...serverPage, page: 1, pageSize: nextSize })
+            return
+          }
           setPageSize(nextSize)
           setPage(1)
         }}

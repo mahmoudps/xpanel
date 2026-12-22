@@ -240,7 +240,9 @@ export interface JobProgressProps {
  */
 export function JobProgress({ job, title }: JobProgressProps) {
   const { t } = useI18n()
-  const { surface } = useAuth()
+  const { surface, principal } = useAuth()
+  // On the server's panel only root stops a job; a reseller follows the jobs of its accounts.
+  const mayStop = surface !== 'xwhm' || principal?.kind === 'root'
   const { pushToast } = useToast()
   const [asked, setAsked] = useState(false)
   const jobTitle = (view: JobView) => {
@@ -264,7 +266,7 @@ export function JobProgress({ job, title }: JobProgressProps) {
       meter={job.meter}
       error={job.error}
       percent={job.progress}
-      onCancel={job.cancellable ? () => void stop() : undefined}
+      onCancel={job.cancellable && mayStop ? () => void stop() : undefined}
       cancelRequested={job.cancelRequested || (asked && !isFinished(job.status))}
       stepTitles={Object.fromEntries(job.steps.map(step => [step.id, step.title]))}
     >

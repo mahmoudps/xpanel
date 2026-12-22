@@ -693,35 +693,90 @@ pub fn finish_job(
     })
 }
 
-pub fn list_jobs(
-    db: &Db,
-    account_id: Option<&str>,
-    status: Option<JobStatus>,
-    limit: Option<usize>,
-) -> Result<Vec<JobRecord>> {
-    let lim = clamp_limit(limit, 50, 500)?;
+/// Which jobs a list shows.
+#[derive(Debug, Clone, Default)]
+pub struct JobQuery {
+    pub account_id: Option<Id>,
+    /// Only jobs of these accounts, for a reader that is not root.
+    pub account_ids: Option<Vec<Id>>,
+    pub status: Option<JobStatus>,
+    pub kind_prefix: Option<String>,
+    pub search: Option<JobSearch>,
+    pub limit: Option<usize>,
+    pub offset: usize,
+}
+
+/// A text looked up in the reference, kind, summary, actor and error of each job.
+#[derive(Debug, Clone, Default)]
+pub struct JobSearch {
+    pub text: String,
+    /// The summary messages whose translation holds the text.
+    pub named_summaries: Vec<String>,
+}
+
+const JOB_REFERENCE_SQL: &str = "(SELECT r.reference_code FROM official_reference_ledger r
+   WHERE r.entity_id=j.id AND r.kind='job' AND r.publication_state='issued' AND r.tombstoned_at IS NULL)";
+
+/// The `WHERE` clause of `q` and its values.
+fn jobs_where(q: &JobQuery) -> Result<(String, Vec<Value>)> {
     let mut clauses: Vec<String> = Vec::new();
     let mut params: Vec<Value> = Vec::new();
-    if let Some(aid) = account_id {
+    if let Some(aid) = q.account_id.as_deref() {
         params.push(Value::Text(assert_id(aid, "accountId")?));
-        clauses.push(format!("account_id = ?{}", params.len()));
+        clauses.push(format!("j.account_id = ?{}", params.len()));
     }
-    if let Some(st) = status {
-        params.push(Value::Text(st.as_str().to_string()));
-        clauses.push(format!("status = ?{}", params.len()));
+    if let Some(ids) = &q.account_ids {
+        params.push(Value::Text(
+            serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned()),
+        ));
+        clauses.push(format!(
+            "j.account_id IN (SELECT value FROM json_each(?{}))",
+            params.len()
+        ));
     }
-    params.push(Value::Integer(lim as i64));
+    if let Some(status) = q.status {
+        params.push(Value::Text(status.as_str().to_string()));
+        clauses.push(format!("j.status = ?{}", params.len()));
+    }
+    if let Some(prefix) = &q.kind_prefix {
+        params.push(Value::Text(prefix.clone()));
+        clauses.push(format!("instr(j.kind, ?{}) = 1", params.len()));
+    }
+    if let Some(search) = q.search.as_ref().filter(|s| !s.text.trim().is_empty()) {
+        params.push(Value::Text(search.text.trim().to_lowercase()));
+        let text = params.len();
+        params.push(Value::Text(
+            serde_json::to_string(&search.named_summaries).unwrap_or_else(|_| "[]".to_owned()),
+        ));
+        let named = params.len();
+        clauses.push(format!(
+            "(instr(lower(j.kind), ?{text}) OR instr(lower(j.summary), ?{text})
+              OR instr(lower(j.actor), ?{text}) OR instr(lower(coalesce(j.error, '')), ?{text})
+              OR instr(j.id, ?{text}) = 1 OR instr(lower(coalesce({JOB_REFERENCE_SQL}, '')), ?{text})
+              OR json_extract(j.detail, '$.{SUMMARY_MESSAGE_KEY}.id')
+                 IN (SELECT value FROM json_each(?{named})))"
+        ));
+    }
     let where_sql = if clauses.is_empty() {
         String::new()
     } else {
         format!("WHERE {}", clauses.join(" AND "))
     };
+    Ok((where_sql, params))
+}
+
+/// The jobs `q` asks for, newest first.
+pub fn list_jobs(db: &Db, q: &JobQuery) -> Result<Vec<JobRecord>> {
+    let limit = clamp_limit(q.limit, 50, 500)?;
+    let (where_sql, mut params) = jobs_where(q)?;
+    params.push(Value::Integer(limit as i64));
+    let limit_at = params.len();
+    params.push(Value::Integer(i64::try_from(q.offset).unwrap_or(i64::MAX)));
     let sql = format!(
         "SELECT j.id, j.kind, j.account_id, j.actor, j.status, j.progress, j.summary, j.detail,
                 j.error, j.log_path, j.created_at, j.started_at, j.finished_at, j.updated_at,
-                (SELECT r.reference_code FROM official_reference_ledger r
-                 WHERE r.entity_id=j.id AND r.kind='job' AND r.publication_state='issued' AND r.tombstoned_at IS NULL) AS reference_code
-         FROM jobs j {where_sql} ORDER BY created_at DESC LIMIT ?{}",
+                {JOB_REFERENCE_SQL} AS reference_code
+         FROM jobs j {where_sql} ORDER BY j.created_at DESC, j.id LIMIT ?{limit_at} OFFSET ?{}",
         params.len()
     );
     let mode = db.migration_mode();
@@ -731,12 +786,73 @@ pub fn list_jobs(
         let rows = stmt
             .query_map(params_from_iter(params), job_from_row)
             .map_db()?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_db()?);
-        }
-        Ok(out)
+        rows.collect::<rusqlite::Result<_>>().map_db()
     })
+}
+
+/// How many jobs `q` matches, whatever its limit and offset.
+pub fn count_jobs(db: &Db, q: &JobQuery) -> Result<u64> {
+    let (where_sql, params) = jobs_where(q)?;
+    db.with_conn(|conn| {
+        conn.query_row(
+            &format!("SELECT count(*) FROM jobs j {where_sql}"),
+            params_from_iter(params),
+            |row| row.get::<_, i64>(0),
+        )
+        .map_db()
+    })
+    .map(|n| u64::try_from(n).unwrap_or(0))
+}
+
+/// The messages the job summaries were written from.
+pub fn job_summary_messages(db: &Db) -> Result<Vec<String>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT DISTINCT json_extract(detail, '$.{SUMMARY_MESSAGE_KEY}.id') FROM jobs"
+            ))
+            .map_db()?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, Option<String>>(0))
+            .map_db()?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_db()?
+            .into_iter()
+            .flatten()
+            .collect())
+    })
+}
+
+/// What a job's record says happened: each step with how it ended, then the error. It is the log
+/// of a job whose work captured no output.
+pub fn recorded_log(detail: &serde_json::Value, error: Option<&str>) -> String {
+    let steps = detail["steps"]
+        .as_array()
+        .filter(|s| !s.is_empty())
+        .or_else(|| detail["meter"]["steps"].as_array());
+    let mut out = String::new();
+    for step in steps.into_iter().flatten() {
+        let name = step["title"].as_str().or_else(|| step["id"].as_str());
+        let (Some(name), Some(state)) = (name, step["state"].as_str()) else {
+            continue;
+        };
+        if let Some(at) = step["finishedAt"]
+            .as_str()
+            .or_else(|| step["startedAt"].as_str())
+        {
+            out.push_str(&format!("[{at}] "));
+        }
+        out.push_str(&format!("{name}: {state}"));
+        if let Some(code) = step["exitCode"].as_i64() {
+            out.push_str(&format!(" (exit {code})"));
+        }
+        out.push('\n');
+    }
+    if let Some(error) = error.filter(|e| !e.is_empty()) {
+        out.push_str(&format!("Error: {error}\n"));
+    }
+    out
 }
 
 /// One job row's live facts: what a `job.changed` event announces.
@@ -781,7 +897,14 @@ pub fn list_jobs_changed_after(db: &Db, after: &str, limit: usize) -> Result<Vec
 }
 
 pub fn host_operation_in_flight(db: &Db) -> Result<bool> {
-    let running = list_jobs(db, None, Some(JobStatus::Running), Some(500))?;
+    let running = list_jobs(
+        db,
+        &JobQuery {
+            status: Some(JobStatus::Running),
+            limit: Some(500),
+            ..JobQuery::default()
+        },
+    )?;
     let now = now_iso();
     for job in running {
         if let Some(held) = get_durable_job(db, &job.id)?
@@ -1037,6 +1160,25 @@ mod tests {
         CreateUpgradeInput, UpgradePhase, create_upgrade, set_upgrade_phase,
     };
     use xpanel_core::ErrorCode;
+
+    #[test]
+    fn a_job_without_output_has_the_log_of_its_record() {
+        let detail = serde_json::json!({ "steps": [
+            { "id": "save", "title": "Save the account", "state": "succeeded", "exitCode": null,
+              "finishedAt": "2026-12-22T00:00:00.000Z" },
+            { "id": "host", "title": "Create the account on the server", "state": "failed", "exitCode": 1 },
+        ] });
+        assert_eq!(
+            recorded_log(&detail, Some("the web server refused")),
+            "[2026-12-22T00:00:00.000Z] Save the account: succeeded\n\
+             Create the account on the server: failed (exit 1)\n\
+             Error: the web server refused\n"
+        );
+        let meter =
+            serde_json::json!({ "meter": { "steps": [{ "id": "archive", "state": "done" }] } });
+        assert_eq!(recorded_log(&meter, None), "archive: done\n");
+        assert_eq!(recorded_log(&serde_json::json!({}), None), "");
+    }
 
     fn queued(db: &Db) -> DurableJobRecord {
         enqueue_durable_job(

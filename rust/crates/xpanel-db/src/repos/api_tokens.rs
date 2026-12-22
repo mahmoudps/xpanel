@@ -21,7 +21,12 @@ static SCOPE_RE: LazyLock<Regex> =
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum TokenSubject {
-    Principal {},
+    Principal {
+        /// Issued on xWHM by an account that has reseller access. The account's one login holds
+        /// both roles, so such a token acts only as the reseller and any other only as the account.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reseller: bool,
+    },
     Team {
         member_id: Id,
         account_id: Id,

@@ -507,6 +507,7 @@ pub fn principal_from_parts(
         "reseller" => Ok(Principal::Reseller {
             id: id.to_owned(),
             username: username.to_owned(),
+            account_id: account_id.map(str::to_owned),
         }),
         "user" => {
             let aid = account_id.ok_or_else(|| {

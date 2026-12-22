@@ -1114,7 +1114,7 @@ async fn account_home(
         state.store_read("account.databases", json!({ "accountId": account.id, "username": account.username, "includeTrashed": false })),
         state.store_read("service_users.list", json!({ "accountId": account.id })),
         state.db_op(Some(&caller), "sessions.list_for_principal", json!({ "principalId": caller.principal_id() })),
-        state.db_op(Some(&caller), "audit.list_scoped", json!({ "limit": 8 })),
+        state.db_op(Some(&caller), "audit.page", json!({ "query": "limit=8" })),
         state.db_op(Some(&caller), "generations.latest_active", json!({})),
         state.store_read("certificates.list", json!({ "accountId": account.id })),
         state.store_read("domains.list", json!({ "accountId": account.id })),
@@ -5018,7 +5018,10 @@ async fn account_jobs_list(
         .split('&')
         .filter(|pair| {
             let key = pair.split_once('=').map_or(*pair, |(k, _)| k);
-            matches!(key, "status" | "kindPrefix" | "limit")
+            matches!(
+                key,
+                "status" | "kindPrefix" | "limit" | "offset" | "cursor" | "q"
+            )
         })
         .map(str::to_owned)
         .collect();
@@ -5082,20 +5085,7 @@ async fn account_job_log(
         "jobs.read",
     )
     .await?;
-    let query: String = ensure_allowed_single_query(
-        q.as_deref(),
-        &["offset", "limit"],
-        "the job log takes offset and limit",
-    )?
-    .iter()
-    .map(|(k, v)| format!("{k}={}", crate::session::urlencoding_encode(v)))
-    .collect::<Vec<_>>()
-    .join("&");
-    let query = if query.is_empty() {
-        query
-    } else {
-        format!("?{query}")
-    };
+    let query = super::job_log_query(q.as_deref())?;
     let res = state
         .forward_agent_json(
             Some(&caller),

@@ -3,7 +3,8 @@
 
 use crate::validation::is_uuid;
 use crate::{
-    EntryPoint, ErrorCode, Limit, Principal, Result, TeamPrincipal, TeamRole, XpanelError,
+    AccountStatus, EntryPoint, ErrorCode, Limit, Principal, Result, TeamPrincipal, TeamRole,
+    XpanelError,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -149,6 +150,21 @@ pub fn validate_reseller_acl_list(name: &str, acl: &[&str]) -> Result<ResellerAc
         name: name.to_string(),
         acl: assert_reseller_acl(acl)?,
     })
+}
+
+/// Whether the login `login_id` of a hosting account acts as a reseller on xWHM. Root gave the
+/// account reseller access, so a reseller record carries the login's id (`suspended` is that
+/// record's). An account that is not active does not, nor one that another reseller holds: that
+/// reseller may set the account's password, and would sign in with its privileges.
+pub fn account_login_resells(
+    login_id: &str,
+    suspended: bool,
+    account_status: AccountStatus,
+    account_owner: Option<&str>,
+) -> bool {
+    !suspended
+        && account_status == AccountStatus::Active
+        && account_owner.is_none_or(|owner| owner == login_id)
 }
 
 // ---- Account visibility & Reseller ACL enforcement ------------------------------------------
@@ -2017,8 +2033,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     if pathname == "/api/accounts/repair/run" {
         return Ok(p("accounts", None, None, true, &[]));
     }
+    // Every reseller follows the jobs of its own accounts; stopping one stays with root.
     if pathname == "/api/jobs" || pathname.starts_with("/api/jobs/") {
-        return Ok(p("jobs", None, None, true, &[]));
+        return Ok(p("jobs", None, None, !read, &[]));
     }
     if pathname == "/api/server/mail-log/delivery" {
         return Ok(p(
@@ -2077,16 +2094,14 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
         return Ok(p("server", None, None, true, &[]));
     }
     if pathname == "/api/feature-lists" || pathname.starts_with("/api/feature-lists/") {
-        return Ok(p(
-            "feature-lists",
-            None,
-            Some(ResellerAcl::ManageFeatureLists),
-            false,
-            &[],
-        ));
+        // Reading them needs no privilege: a plan is made from one.
+        let acl = (!read).then_some(ResellerAcl::ManageFeatureLists);
+        return Ok(p("feature-lists", None, acl, false, &[]));
     }
     if pathname == "/api/plans" || pathname.starts_with("/api/plans/") {
-        return Ok(p("plans", None, Some(ResellerAcl::ManagePlans), false, &[]));
+        // Reading them needs no privilege: an account is created on one.
+        let acl = (!read).then_some(ResellerAcl::ManagePlans);
+        return Ok(p("plans", None, acl, false, &[]));
     }
     if pathname == "/api/resellers/web-stats" {
         return Ok(p(
@@ -2195,6 +2210,8 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             ResellerAcl::ListAccounts
         } else if pathname.ends_with("/suspend") || pathname.ends_with("/unsuspend") {
             ResellerAcl::SuspendAccount
+        } else if pathname.ends_with("/password") {
+            ResellerAcl::ChangePassword
         } else if method == "DELETE" {
             ResellerAcl::TerminateAccount
         } else if pathname == "/api/accounts" && method == "POST" {
@@ -2575,7 +2592,10 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             return Ok(p(prefix, None, None, true, &[]));
         }
     }
-    if pathname == "/api/audit" {
+    if pathname == "/api/audit/integrity" {
+        return Ok(p("audit", None, None, true, &[]));
+    }
+    if pathname == "/api/audit" || pathname == "/api/audit/export" {
         return Ok(p(
             "audit",
             None,

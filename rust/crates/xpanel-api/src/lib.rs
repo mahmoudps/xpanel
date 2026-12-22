@@ -5,6 +5,7 @@ mod account_git;
 pub(crate) mod account_health;
 mod account_mailx;
 mod account_moves;
+mod account_provision;
 mod account_skeleton;
 mod account_templates;
 pub(crate) mod admin_home;
@@ -14,6 +15,7 @@ mod announcements;
 mod api_platform;
 mod api_shell;
 mod assistant;
+mod audit_log;
 pub mod auth;
 pub mod cli_socket;
 pub mod config;
@@ -121,12 +123,16 @@ use xpanel_db::repos::{
     },
     audit::{AuditQuery, AuditWriteOptions, append_audit, list_audit, verify_audit_log_status},
     generations::{latest_active_generation, list_generations, previous_generation},
-    jobs::{JobStatus, get_job, list_jobs},
+    jobs::{
+        JobQuery, JobSearch, JobStatus, count_jobs, get_job, job_summary_messages, list_jobs,
+        recorded_log,
+    },
     mailbox_sessions::get_mailbox_session,
     principals::{
-        CreatePrincipalInput, PrincipalKind, consume_totp_step, create_reseller_principal,
-        find_principal_by_account_id, find_principal_by_username, get_principal,
-        revoke_account_sessions_and_tokens, set_password_hash, set_principal_disabled,
+        CreatePrincipalInput, PrincipalKind, PrincipalRecord, consume_totp_step,
+        create_reseller_principal, find_principal_by_account_id, find_principal_by_username,
+        get_principal, revoke_account_sessions_and_tokens, set_password_hash,
+        set_principal_disabled,
     },
     reindex::{SearchEntityKind, reindex_from_state, search_index},
     sessions::{
@@ -193,7 +199,7 @@ use terminal_ws::{
     handle_terminal_ws_upgrade_from_routes,
 };
 use ws::{LiveEventHub, handle_ws_upgrade_from_routes};
-use xpanel_core::authz::entry_point_allows_api_route;
+use xpanel_core::authz::{entry_point_allows_api_route, policy_for_request};
 
 tokio::task_local! {
     pub static LISTENER_ENTRY_POINT: EntryPoint;
@@ -351,6 +357,64 @@ pub struct AppState {
     trusted_proxies_set: Arc<HashSet<String>>,
 }
 
+fn login_not_saved() -> ApiError {
+    let mut err = ApiError::unchanged(
+        ErrorCode::ServiceUnavailable,
+        "the reseller was saved but its login was not; delete the reseller and add it again",
+    );
+    err.detail
+        .insert("stateChanged".to_owned(), Value::Bool(true));
+    err
+}
+
+/// Frees a login name for a new account or reseller: a deleted one leaves its disabled login
+/// behind, and that goes. A login in use keeps its name.
+fn release_login_name(db: &Db, store: &StateStore, name: &str) -> xpanel_core::Result<()> {
+    let Some(login) = find_principal_by_username(db, name)? else {
+        return Ok(());
+    };
+    let in_use = match login.kind {
+        PrincipalKind::Root => true,
+        PrincipalKind::Reseller => store.get_reseller(&login.id)?.is_some(),
+        PrincipalKind::User => match login.account_id.as_deref() {
+            Some(id) => store.get_account_by_id(id)?.is_some(),
+            None => false,
+        },
+    };
+    if in_use {
+        return Err(XpanelError::new(
+            ErrorCode::Conflict,
+            "the sign-in name is already taken",
+        ));
+    }
+    xpanel_db::repos::principals::delete_principal(db, &login.id)
+}
+
+/// Closes a reseller's xWHM sessions and, when it has its own login, that login. The login of an
+/// account with reseller access stays: it opens xPanel, and the reseller record alone decides
+/// whether it opens xWHM.
+fn suspend_reseller_login(
+    db: &Db,
+    login: &PrincipalRecord,
+    suspend: bool,
+) -> xpanel_core::Result<()> {
+    if login.kind == PrincipalKind::Reseller {
+        set_principal_disabled(db, &login.id, suspend)?;
+    }
+    if suspend {
+        revoke_all_sessions_for_principal(db, &login.id)?;
+    }
+    Ok(())
+}
+
+/// The agent client that speaks for the callers of one listener.
+fn speaking_for(agent: &AgentClient, entry_point: Option<EntryPoint>) -> Arc<AgentClient> {
+    Arc::new(match entry_point {
+        Some(ep) => agent.clone().for_entry_point(ep),
+        None => agent.clone(),
+    })
+}
+
 impl AppState {
     pub fn from_parts(
         config: ApiConfig,
@@ -373,7 +437,7 @@ impl AppState {
             entry_point,
             db,
             store,
-            agent,
+            agent: speaking_for(&agent, entry_point),
             hub: Arc::new(LiveEventHub::new(ws::WS_MAX_HISTORY_LEN)),
             admission: Arc::new(LifecycleAdmissionController::new()),
             terminal_tickets: Arc::new(TerminalTickets::default()),
@@ -395,7 +459,7 @@ impl AppState {
             entry_point: Some(entry_point),
             db: self.db.clone(),
             store: self.store.clone(),
-            agent: self.agent.clone(),
+            agent: speaking_for(&self.agent, Some(entry_point)),
             hub: self.hub.clone(),
             admission: self.admission.clone(),
             terminal_tickets: self.terminal_tickets.clone(),
@@ -747,6 +811,17 @@ impl AppState {
         if let Some(reads) = demo_mode::request_reads(method, uri.path()) {
             self.assert_demo_mode_admits(&caller, uri.path(), reads)?;
         }
+        // A token's privileges were checked with its scopes. The sign-in routes and the listener's
+        // gate ask only who the caller is; they are the ones that allow an unverified second factor.
+        if caller.is_reseller()
+            && caller.api_token_id.is_none()
+            && !opts.allow_unverified_mfa
+            && let Ok(policy) = policy_for_request(uri.path(), method.as_str())
+            && policy.acl.is_some()
+        {
+            self.assert_reseller_privilege(&caller.principal, policy.acl)
+                .await?;
+        }
         Ok(caller)
     }
 
@@ -868,15 +943,12 @@ impl AppState {
                     .ok_or_else(|| {
                         ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable")
                     })?;
-
-                if let Some(ep) = entry_point
-                    && !entry_point_admits_principal(ep, rec.kind.as_str(), &rec.username)
-                {
-                    return Err(ApiError::unchanged(
+                let rec = self.admitted(rec).await?.ok_or_else(|| {
+                    ApiError::unchanged(
                         ErrorCode::Forbidden,
                         "principal not permitted on this entry point",
-                    ));
-                }
+                    )
+                })?;
                 let mut caller = CallerContext {
                     principal: principal_from_parts(
                         rec.kind.as_str(),
@@ -979,15 +1051,12 @@ impl AppState {
                 .ok_or_else(|| {
                     ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable")
                 })?;
-
-            if let Some(ep) = entry_point
-                && !entry_point_admits_principal(ep, rec.kind.as_str(), &rec.username)
-            {
-                return Err(ApiError::unchanged(
+            let rec = self.admitted(rec).await?.ok_or_else(|| {
+                ApiError::unchanged(
                     ErrorCode::Forbidden,
                     "principal not permitted on this entry point",
-                ));
-            }
+                )
+            })?;
 
             let impersonator = if let Some(ref imp_pid) = sess.impersonator_principal_id {
                 let imp_login = sess.impersonator_login.clone().unwrap_or_default();
@@ -1245,6 +1314,42 @@ impl AppState {
         })
     }
 
+    /// The sign-in `rec` as this listener knows it; `None` when it may not use the listener. An
+    /// account with reseller access keeps its one login: on xWHM it is the reseller whose record
+    /// carries the login's id, on xPanel the account.
+    pub(crate) async fn admitted(
+        &self,
+        mut rec: PrincipalRecord,
+    ) -> std::result::Result<Option<PrincipalRecord>, ApiError> {
+        let Some(ep) = self.entry_point() else {
+            return Ok(Some(rec));
+        };
+        if ep == EntryPoint::Xwhm && self.resells(&rec).await? {
+            rec.kind = PrincipalKind::Reseller;
+        }
+        Ok(entry_point_admits_principal(ep, rec.kind.as_str(), &rec.username).then_some(rec))
+    }
+
+    /// Whether the login of a hosting account has reseller access now.
+    pub(crate) async fn resells(
+        &self,
+        rec: &PrincipalRecord,
+    ) -> std::result::Result<bool, ApiError> {
+        let Some(account_id) = rec.account_id.clone().filter(|_| {
+            rec.kind == PrincipalKind::User && !is_mailbox_principal_username(&rec.username)
+        }) else {
+            return Ok(false);
+        };
+        let (store, login_id) = (self.store.clone(), rec.id.clone());
+        tokio::task::spawn_blocking(move || store.reseller_of_login(&login_id, &account_id))
+            .await
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "reseller lookup failed")
+            })?
+            .map(|reseller| reseller.is_some())
+            .map_err(ApiError::from_xpanel)
+    }
+
     async fn authenticate_cli_peer(
         &self,
         peer: &cli_socket::CliPeer,
@@ -1386,16 +1491,20 @@ impl AppState {
                     }
                     let db_r = db.clone();
                     let rname = act_as.name.clone();
-                    tokio::task::spawn_blocking(move || find_principal_by_username(&db_r, &rname))
-                        .await
-                        .map_err(|_| {
-                            ApiError::unchanged(
-                                ErrorCode::ServiceUnavailable,
-                                "principal read failed",
-                            )
-                        })?
-                        .map_err(ApiError::from_xpanel)?
-                        .filter(|p| !p.disabled && p.kind == PrincipalKind::Reseller)
+                    let named = tokio::task::spawn_blocking(move || {
+                        find_principal_by_username(&db_r, &rname)
+                    })
+                    .await
+                    .map_err(|_| {
+                        ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal read failed")
+                    })?
+                    .map_err(ApiError::from_xpanel)?;
+                    let named = match named {
+                        Some(p) if !p.disabled => self.admitted(p).await?,
+                        _ => None,
+                    };
+                    named
+                        .filter(|p| p.kind == PrincipalKind::Reseller)
                         .ok_or_else(|| {
                             ApiError::unchanged(
                                 ErrorCode::Unauthenticated,
@@ -2313,6 +2422,11 @@ impl AppState {
             }
         }
 
+        // An operation that covers several settings names the one it changed.
+        let target = match params.get("path").and_then(Value::as_str) {
+            Some(path) if op.ends_with(".dispatch") => format!("state:{op}:{path}"),
+            _ => format!("state:{op}"),
+        };
         let prepared = self
             .prepare_store_mutation_with_auth(caller, op, params)
             .await?;
@@ -2395,7 +2509,7 @@ impl AppState {
                 NewAuditEntry {
                     actor: caller.username().to_owned(),
                     action: op.to_owned(),
-                    target: format!("state:{op}"),
+                    target,
                     detail,
                     outcome: xpanel_core::AuditOutcome::Ok,
                     principal_id: Some(caller.principal_id().to_owned()),
@@ -2408,6 +2522,11 @@ impl AppState {
             // The saved state is only half the change: apply it to the host before answering.
             let transition = matches!(op, "accounts.trash" | "accounts.restore");
             let account_id = res["account"]["id"].as_str().unwrap_or_default().to_owned();
+            let creation = if op == "accounts.create" {
+                account_provision::begin(self, caller, &res["account"]).await
+            } else {
+                None
+            };
             let sessions_closed = if transition {
                 let db = self.require_db()?;
                 let aid = account_id.clone();
@@ -2513,7 +2632,15 @@ impl AppState {
                 }
                 err.detail
                     .insert("stateChanged".to_owned(), Value::Bool(!restored));
+                if let Some(job) = creation {
+                    account_provision::step_done(self, &job, "host", Some(&err)).await;
+                    err.detail.insert("operationId".to_owned(), json!(job));
+                }
                 return Err(err);
+            }
+            if let Some(job) = creation {
+                account_provision::step_done(self, &job, "host", None).await;
+                res["operationId"] = json!(job);
             }
             if matches!(op, "accounts.trash" | "accounts.restore") {
                 res["reconcile"] = json!("applied");
@@ -2775,7 +2902,47 @@ impl AppState {
                     obj.insert("_passwordUpdated".to_owned(), Value::Bool(true));
                 }
             }
+            "resellers.create" if body.get("accountId").is_some() => {
+                let (id, username) = self.account_login_to_promote(&body).await?;
+                if let Some(target) = params.get_mut("body").and_then(Value::as_object_mut) {
+                    target.remove("accountId");
+                    target.insert("id".to_owned(), Value::String(id));
+                    target.insert("username".to_owned(), Value::String(username));
+                }
+            }
             "accounts.create" | "resellers.create" | "resellers.update" => {
+                if op == "resellers.create" && body.get("id").is_some() {
+                    return Err(ApiError::unchanged(
+                        ErrorCode::Validation,
+                        "the reseller id is set by the server",
+                    ));
+                }
+                if op == "resellers.update"
+                    && body.get("password").is_some()
+                    && let Some(id) = params.get("id").and_then(Value::as_str)
+                {
+                    let (db, store, id) = (self.require_db()?, self.store.clone(), id.to_owned());
+                    tokio::task::spawn_blocking(move || match get_principal(&db, &id)? {
+                        Some(login) if login.kind == PrincipalKind::User => Err(XpanelError::new(
+                            ErrorCode::Conflict,
+                            "this reseller signs in with its account's password; change it on the account",
+                        )),
+                        Some(_) => Ok(()),
+                        // Its first login takes the reseller's name.
+                        None => match store.get_reseller(&id)? {
+                            Some(reseller) => release_login_name(&db, &store, &reseller.username),
+                            None => Ok(()),
+                        },
+                    })
+                    .await
+                    .map_err(|_| {
+                        ApiError::unchanged(
+                            ErrorCode::ServiceUnavailable,
+                            "principal lookup failed",
+                        )
+                    })?
+                    .map_err(ApiError::from_xpanel)?;
+                }
                 let pw = body
                     .get("password")
                     .and_then(Value::as_str)
@@ -2790,6 +2957,33 @@ impl AppState {
                         ErrorCode::Validation,
                         "password must be at least 8 characters",
                     ));
+                }
+                // A name already in use is refused before anything is saved.
+                if op != "resellers.update"
+                    && let Some(name) = body.get("username").and_then(Value::as_str)
+                    && let Some(db) = self.db.clone()
+                {
+                    let (store, name) = (self.store.clone(), name.trim().to_owned());
+                    let new_reseller = op == "resellers.create";
+                    tokio::task::spawn_blocking(move || {
+                        match store.get_account(&name)? {
+                            Some(_) if new_reseller => Err(XpanelError::new(
+                                ErrorCode::Conflict,
+                                "a hosting account uses this name; give that account reseller access instead",
+                            )),
+                            // Creating the account answers that it exists.
+                            Some(_) => Ok(()),
+                            None => release_login_name(&db, &store, &name),
+                        }
+                    })
+                    .await
+                    .map_err(|_| {
+                        ApiError::unchanged(
+                            ErrorCode::ServiceUnavailable,
+                            "principal lookup failed",
+                        )
+                    })?
+                    .map_err(ApiError::from_xpanel)?;
                 }
                 if let Some(pw) = pw {
                     let hashed = hash_password_argon2id(pw).await?;
@@ -2870,6 +3064,55 @@ impl AppState {
         Ok(params)
     }
 
+    /// The login of the hosting account that gets reseller access: the reseller takes the login's
+    /// id and name, so the account signs in to xWHM with the password and second factor it has.
+    async fn account_login_to_promote(
+        &self,
+        body: &Value,
+    ) -> std::result::Result<(String, String), ApiError> {
+        if ["username", "password", "id"]
+            .iter()
+            .any(|key| body.get(key).is_some())
+        {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "an account with reseller access keeps its own username and password",
+            ));
+        }
+        let account_id = body["accountId"].as_str().unwrap_or_default();
+        let account = self
+            .read_account_by_id(account_id)
+            .await?
+            .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "account not found"))?;
+        if account.status != AccountStatus::Active {
+            return Err(ApiError::unchanged(
+                ErrorCode::Conflict,
+                "the account is not active",
+            ));
+        }
+        let (db, username) = (self.require_db()?, account.username.clone());
+        let login = tokio::task::spawn_blocking(move || find_principal_by_username(&db, &username))
+            .await
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed")
+            })?
+            .map_err(ApiError::from_xpanel)?
+            .filter(|p| !p.disabled && p.account_id.as_deref() == Some(account.id.as_str()))
+            .ok_or_else(|| {
+                ApiError::unchanged(
+                    ErrorCode::PreconditionFailed,
+                    "the account has no xPanel login",
+                )
+            })?;
+        if account.owner_id.as_deref().is_some_and(|o| o != login.id) {
+            return Err(ApiError::unchanged(
+                ErrorCode::Conflict,
+                "the account belongs to another reseller, who can set its password; take it over first",
+            ));
+        }
+        Ok((login.id, account.username))
+    }
+
     async fn finalize_store_mutation_in_db(
         &self,
         caller: &CallerContext,
@@ -2902,23 +3145,28 @@ impl AppState {
                         .and_then(Value::as_str)
                         .map(str::to_owned);
                     let keeps_password = moved.is_some();
+                    let store = self.store.clone();
                     let made = tokio::task::spawn_blocking(move || {
-                        if find_principal_by_username(&db, &uname)?.is_none() {
-                            xpanel_db::repos::principals::create_principal(
-                                &db,
-                                &CreatePrincipalInput {
-                                    id: None,
-                                    kind: PrincipalKind::User,
-                                    username: uname,
-                                    password_hash: ph,
-                                    force_password_change: Some(force == Some(true)),
-                                    account_id: Some(aid),
-                                    disabled: false,
-                                    moved_password_hash: moved,
-                                },
-                            )?;
+                        if find_principal_by_username(&db, &uname)?
+                            .is_some_and(|p| p.account_id.as_deref() == Some(aid.as_str()))
+                        {
+                            return Ok(());
                         }
-                        Ok::<_, XpanelError>(())
+                        release_login_name(&db, &store, &uname)?;
+                        xpanel_db::repos::principals::create_principal(
+                            &db,
+                            &CreatePrincipalInput {
+                                id: None,
+                                kind: PrincipalKind::User,
+                                username: uname,
+                                password_hash: ph,
+                                force_password_change: Some(force == Some(true)),
+                                account_id: Some(aid),
+                                disabled: false,
+                                moved_password_hash: moved,
+                            },
+                        )
+                        .map(|_| ())
                     })
                     .await;
                     match made {
@@ -2994,93 +3242,55 @@ impl AppState {
                 }
             }
             "resellers.create" => {
+                // An account given reseller access has its login already.
                 if let (Some(rid), Some(username), Some(pw_hash)) = (
-                    res.get("reseller")
-                        .and_then(|v| v.get("id"))
-                        .and_then(Value::as_str),
-                    res.get("reseller")
-                        .and_then(|v| v.get("username"))
-                        .and_then(Value::as_str),
-                    res.get("_initialPasswordHash").and_then(Value::as_str),
+                    res["reseller"]["id"].as_str().map(str::to_owned),
+                    res["reseller"]["username"].as_str().map(str::to_owned),
+                    res["_initialPasswordHash"].as_str().map(str::to_owned),
                 ) {
-                    let rid_owned = rid.to_owned();
-                    let uname = username.to_owned();
-                    let ph = pw_hash.to_owned();
-                    let disabled = res
-                        .get("reseller")
-                        .and_then(|v| v.get("suspended"))
-                        .and_then(Value::as_bool)
-                        == Some(true);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if find_principal_by_username(&db, &uname)?.is_none() {
-                            create_reseller_principal(
-                                &db,
-                                Some(rid_owned),
-                                &uname,
-                                &ph,
-                                Some(false),
-                                disabled,
-                            )?;
-                        }
-                        Ok::<_, XpanelError>(())
+                    let disabled = res["reseller"]["suspended"] == json!(true);
+                    tokio::task::spawn_blocking(move || {
+                        create_reseller_principal(
+                            &db,
+                            Some(rid),
+                            &username,
+                            &pw_hash,
+                            Some(false),
+                            disabled,
+                        )
                     })
-                    .await;
+                    .await
+                    .map_err(|_| login_not_saved())?
+                    .map_err(|e| {
+                        tracing::warn!(op, error = %e.message, "the reseller's login was not saved");
+                        login_not_saved()
+                    })?;
                 }
             }
             "resellers.update" => {
-                if let (Some(rid), Some(username)) = (
-                    res.get("reseller")
-                        .and_then(|v| v.get("id"))
-                        .and_then(Value::as_str),
-                    res.get("reseller")
-                        .and_then(|v| v.get("username"))
-                        .and_then(Value::as_str),
-                ) {
-                    let rid_owned = rid.to_owned();
-                    let uname = username.to_owned();
-                    let pw_hash = res
-                        .get("_initialPasswordHash")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    let suspended = res
-                        .get("reseller")
-                        .and_then(|v| v.get("suspended"))
-                        .and_then(Value::as_bool);
+                if let Some(rid) = res["reseller"]["id"].as_str().map(str::to_owned) {
+                    let username = res["reseller"]["username"].as_str().map(str::to_owned);
+                    let pw_hash = res["_initialPasswordHash"].as_str().map(str::to_owned);
+                    let suspended = res["reseller"]["suspended"] == json!(true);
                     let _ = tokio::task::spawn_blocking(move || {
-                        let existing_pid = if get_principal(&db, &rid_owned)?.is_some() {
-                            Some(rid_owned.clone())
-                        } else {
-                            find_principal_by_username(&db, &uname)?.map(|p| p.id)
-                        };
-                        match (existing_pid, pw_hash) {
-                            (Some(pid), Some(ph)) => {
-                                let _ = set_password_hash(&db, &pid, &ph, false, true, None);
-                                if let Some(susp) = suspended {
-                                    let _ = set_principal_disabled(&db, &pid, susp);
-                                    if susp {
-                                        let _ = revoke_all_sessions_for_principal(&db, &pid);
-                                    }
+                        match (get_principal(&db, &rid)?, pw_hash, username) {
+                            (Some(login), hash, _) => {
+                                if let Some(hash) = hash {
+                                    set_password_hash(&db, &login.id, &hash, false, true, None)?;
                                 }
+                                suspend_reseller_login(&db, &login, suspended)?;
                             }
-                            (Some(pid), None) => {
-                                if let Some(susp) = suspended {
-                                    let _ = set_principal_disabled(&db, &pid, susp);
-                                    if susp {
-                                        let _ = revoke_all_sessions_for_principal(&db, &pid);
-                                    }
-                                }
-                            }
-                            (None, Some(ph)) => {
-                                let _ = create_reseller_principal(
+                            (None, Some(hash), Some(username)) => {
+                                create_reseller_principal(
                                     &db,
-                                    Some(rid_owned),
-                                    &uname,
-                                    &ph,
+                                    Some(rid),
+                                    &username,
+                                    &hash,
                                     Some(false),
-                                    suspended == Some(true),
-                                );
+                                    suspended,
+                                )?;
                             }
-                            (None, None) => {}
+                            (None, ..) => {}
                         }
                         Ok::<_, XpanelError>(())
                     })
@@ -3088,30 +3298,21 @@ impl AppState {
                 }
             }
             "resellers.suspend" | "resellers.unsuspend" => {
-                if let Some(rid) = res
-                    .get("reseller")
-                    .and_then(|v| v.get("id"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                {
-                    let disable = op == "resellers.suspend";
-                    let suspended: Vec<String> = if disable {
-                        res.get("_changedAccountIds")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                if let Some(rid) = res["reseller"]["id"].as_str().map(str::to_owned) {
+                    let suspend = op == "resellers.suspend";
+                    let accounts: Vec<String> = res["_changedAccountIds"]
+                        .as_array()
+                        .filter(|_| suspend)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
                     let _ = tokio::task::spawn_blocking(move || {
-                        let _ = set_principal_disabled(&db, &rid, disable);
-                        if disable {
-                            let _ = revoke_all_sessions_for_principal(&db, &rid);
+                        if let Ok(Some(login)) = get_principal(&db, &rid) {
+                            let _ = suspend_reseller_login(&db, &login, suspend);
                         }
-                        for aid in suspended {
+                        for aid in accounts {
                             let _ = revoke_account_sessions_and_tokens(&db, &aid);
                         }
                     })
@@ -3119,19 +3320,20 @@ impl AppState {
                 }
             }
             "resellers.delete" => {
-                if let Some(rid) = res
-                    .get("deletedId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                {
+                if let Some(rid) = res["deletedId"].as_str().map(str::to_owned) {
                     let _ = tokio::task::spawn_blocking(move || {
-                        let _ = set_principal_disabled(&db, &rid, true);
-                        let _ = revoke_all_sessions_for_principal(&db, &rid);
-                        if let Ok(tokens) = list_api_tokens_for_principal(&db, &rid) {
-                            for tok in tokens {
-                                let _ = revoke_api_token(&db, &tok.id, Some(&rid));
+                        let Some(login) = get_principal(&db, &rid)? else {
+                            return Ok(());
+                        };
+                        suspend_reseller_login(&db, &login, true)?;
+                        for token in list_api_tokens_for_principal(&db, &rid)? {
+                            if login.kind == PrincipalKind::Reseller
+                                || token.subject == (TokenSubject::Principal { reseller: true })
+                            {
+                                revoke_api_token(&db, &token.id, Some(&rid))?;
                             }
                         }
+                        Ok::<_, XpanelError>(())
                     })
                     .await;
                 }
@@ -4028,7 +4230,11 @@ fn job_view(job: &xpanel_db::repos::jobs::JobRecord, locale: Locale) -> Value {
         }
     }
     view["steps"] = steps;
-    view["logBytes"] = detail.get("logBytes").cloned().unwrap_or_else(|| json!(0));
+    // A job that captured no output has the log its record makes: its steps and its error.
+    view["logBytes"] = match detail.get("logBytes").and_then(Value::as_u64) {
+        Some(bytes) if bytes > 0 => json!(bytes),
+        _ => json!(recorded_log(&json!(detail), job.error.as_deref()).len()),
+    };
     view["failureClass"] = detail.get("failureClass").cloned().unwrap_or(Value::Null);
     view["verification"] = detail.get("verification").cloned().unwrap_or(Value::Null);
     view["cancelRequested"] = json!(
@@ -4065,16 +4271,11 @@ fn reader_locale_param(params: &Value) -> Locale {
         .unwrap_or(Locale::En)
 }
 
+/// The query string's values, percent-decoded; the last of a repeated key wins.
 fn parse_query_map(query: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for pair in query.trim_start_matches('?').split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        map.insert(k.to_owned(), v.to_owned());
-    }
-    map
+    routes::parse_query_pairs(Some(query.trim_start_matches('?')))
+        .into_iter()
+        .collect()
 }
 
 fn sha256_hex_bytes(bytes: &[u8]) -> String {
@@ -6504,6 +6705,19 @@ fn remove_certificate(
     }))
 }
 
+/// A reseller record lives by the login of its account, so the access goes before the account.
+fn assert_no_reseller_access(store: &StateStore, account_id: &str) -> xpanel_core::Result<()> {
+    if let Some(account) = store.get_account_by_id(account_id)?
+        && store.get_reseller_by_username(&account.username)?.is_some()
+    {
+        return Err(XpanelError::new(
+            ErrorCode::Conflict,
+            "the account has reseller access; remove it on the Resellers page first",
+        ));
+    }
+    Ok(())
+}
+
 fn dispatch_store_mutate(
     store: &StateStore,
     caller: &CallerContext,
@@ -6858,6 +7072,7 @@ fn dispatch_store_mutate(
         }
         "accounts.trash.delete" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
+            assert_no_reseller_access(store, aid)?;
             store.purge_account(aid, &opts)?;
             Ok(json!({ "ok": true, "accountId": aid }))
         }
@@ -6872,6 +7087,7 @@ fn dispatch_store_mutate(
                     "account is in the trash",
                 ));
             }
+            assert_no_reseller_access(store, aid)?;
             live_transfer::forget(store, aid)?;
             store.delete_account(aid, &opts)?;
             Ok(json!({ "ok": true, "accountId": aid }))
@@ -10864,75 +11080,33 @@ fn dispatch_db_op(
                 });
                 entries.truncate(limit);
             }
-            let integrity = if c.is_root() {
-                verify_audit_log_status(db).ok()
-            } else {
-                None
-            };
-            Ok(json!({ "entries": entries, "integrity": integrity }))
+            Ok(json!({ "entries": entries }))
         }
-        "audit.list" | "audit.list_scoped" | "panel_access.temporary.activity" => {
-            if matches!(op, "audit.list" | "panel_access.temporary.activity")
-                && !caller.is_some_and(|c| c.is_root())
-            {
+        "audit.page" => {
+            let c = caller.ok_or_else(|| {
+                XpanelError::new(ErrorCode::Unauthenticated, "caller context is required")
+            })?;
+            audit_log::page(db, c, params["query"].as_str().unwrap_or_default())
+        }
+        "audit.integrity" | "panel_access.temporary.activity" => {
+            if !caller.is_some_and(|c| c.is_root()) {
                 return Err(XpanelError::new(
                     ErrorCode::Forbidden,
                     "root administrator access is required",
                 ));
             }
-            if op == "audit.list_scoped" {
-                let Some(c) = caller else {
-                    return Err(XpanelError::new(
-                        ErrorCode::Unauthenticated,
-                        "caller context is required",
-                    ));
-                };
-                if c.is_mailbox || is_mailbox_principal_username(c.username()) {
-                    return Err(XpanelError::new(
-                        ErrorCode::Forbidden,
-                        "mailbox accounts cannot view audit logs",
-                    ));
-                }
+            if op == "audit.integrity" {
+                return Ok(json!({ "chain": verify_audit_log_status(db)? }));
             }
-            let qmap = parse_query_map(params.get("query").and_then(Value::as_str).unwrap_or(""));
-            let limit = params
-                .get("limit")
-                .and_then(Value::as_u64)
-                .or_else(|| qmap.get("limit").and_then(|s| s.parse::<u64>().ok()))
-                .map(|n| n.clamp(1, 500) as usize);
-            let before_id = params
-                .get("beforeId")
-                .and_then(Value::as_i64)
-                .or_else(|| qmap.get("before").and_then(|s| s.parse::<i64>().ok()));
-            let mentions = if caller.is_some_and(|c| c.is_root()) {
-                opt_str_param(params, "mentions")
-            } else if op == "audit.list_scoped" {
-                caller.map(|c| c.username().to_owned())
-            } else {
-                None
-            };
+            let id = req_str_param(params, "id", "the link id is required")?;
             let entries = list_audit(
                 db,
                 &AuditQuery {
-                    limit,
-                    before_id,
-                    actor: if op == "panel_access.temporary.activity" {
-                        Some("temporary:".to_owned())
-                    } else {
-                        qmap.get("actor").cloned()
-                    },
-                    target: qmap.get("target").cloned(),
-                    action: qmap.get("action").cloned(),
-                    mentions,
+                    actor: Some(handoff::temporary_actor(id)),
                     ..AuditQuery::default()
                 },
             )?;
-            let integrity = if caller.is_some_and(|c| c.is_root()) {
-                verify_audit_log_status(db).ok()
-            } else {
-                None
-            };
-            Ok(json!({ "entries": entries, "integrity": integrity }))
+            Ok(json!({ "entries": entries }))
         }
         "team.audit" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
@@ -10994,27 +11168,87 @@ fn dispatch_db_op(
         }
         "jobs.list" => {
             let qmap = parse_query_map(params.get("query").and_then(Value::as_str).unwrap_or(""));
-            let aid = qmap.get("accountId").map(String::as_str);
-            let status = qmap.get("status").and_then(|s| match s.as_str() {
-                "queued" => Some(JobStatus::Queued),
-                "running" => Some(JobStatus::Running),
-                "succeeded" => Some(JobStatus::Succeeded),
-                "failed" => Some(JobStatus::Failed),
-                "cancelled" => Some(JobStatus::Cancelled),
-                _ => None,
-            });
-            let limit = qmap.get("limit").and_then(|s| s.parse::<usize>().ok());
-            let kind_prefix = qmap.get("kindPrefix");
-            let jobs: Vec<Value> = list_jobs(db, aid, status, limit)?
+            let status = match qmap.get("status").map(String::as_str) {
+                None | Some("") => None,
+                Some("queued") => Some(JobStatus::Queued),
+                Some("running") => Some(JobStatus::Running),
+                Some("succeeded") => Some(JobStatus::Succeeded),
+                Some("failed") => Some(JobStatus::Failed),
+                Some("cancelled") => Some(JobStatus::Cancelled),
+                Some(_) => {
+                    return Err(XpanelError::new(
+                        ErrorCode::Validation,
+                        "status must be queued, running, succeeded, failed or cancelled",
+                    ));
+                }
+            };
+            let number = |key: &str| {
+                qmap.get(key)
+                    .map(|v| {
+                        v.parse::<usize>().map_err(|_| {
+                            XpanelError::new(
+                                ErrorCode::Validation,
+                                format!("{key} must be a whole number"),
+                            )
+                        })
+                    })
+                    .transpose()
+            };
+            let search = match qmap.get("q").filter(|text| !text.trim().is_empty()) {
+                Some(text) => {
+                    let needle = text.trim().to_lowercase();
+                    let ar = xpanel_core::translator(Locale::Ar);
+                    Some(JobSearch {
+                        text: text.clone(),
+                        named_summaries: job_summary_messages(db)?
+                            .into_iter()
+                            .filter(|id| {
+                                ar.translation(id)
+                                    .is_some_and(|name| name.to_lowercase().contains(&needle))
+                            })
+                            .collect(),
+                    })
+                }
+                None => None,
+            };
+            let query = JobQuery {
+                account_id: qmap.get("accountId").cloned(),
+                // Set by the route for a reseller, never from the query string.
+                account_ids: params["accountIds"].as_array().map(|ids| {
+                    ids.iter()
+                        .filter_map(|id| id.as_str().map(str::to_owned))
+                        .collect()
+                }),
+                status,
+                kind_prefix: qmap.get("kindPrefix").cloned(),
+                search,
+                limit: number("limit")?,
+                offset: match number("cursor")? {
+                    Some(offset) => offset,
+                    None => number("offset")?.unwrap_or(0),
+                },
+            };
+            let total = count_jobs(db, &query)?;
+            let jobs: Vec<Value> = list_jobs(db, &query)?
                 .iter()
-                .filter(|j| kind_prefix.is_none_or(|p| j.kind.starts_with(p.as_str())))
                 .map(|j| job_view(j, reader_locale_param(params)))
                 .collect();
-            Ok(json!({ "jobs": jobs }))
+            let read = query.offset + jobs.len();
+            let next = (!jobs.is_empty() && (read as u64) < total).then(|| read.to_string());
+            Ok(json!({ "jobs": jobs, "total": total, "nextCursor": next }))
         }
         "jobs.get" | "accounts.operation.get" => {
             let id = req_str_param(params, "id", "job id is required")?;
             let job = get_job(db, id)?
+                // Root reads every job here, a reseller the accounts it created.
+                .filter(|job| {
+                    op == "jobs.get"
+                        || caller.is_some_and(|c| {
+                            c.is_root()
+                                || (job.kind == account_provision::KIND
+                                    && job.actor == c.username())
+                        })
+                })
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "job not found"))?;
             let view = job_view(&job, reader_locale_param(params));
             Ok(json!({ "job": view, "operation": view }))
@@ -11900,6 +12134,8 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         .spawn_event_subscriber(base_state.hub.clone(), shutdown_rx.clone());
     spawn_job_watch(base_state.clone(), shutdown_rx.clone());
     tokio::spawn(transfer_runs::resume_interrupted(base_state.clone()));
+    // Before the listeners open, so a creation of this process is never taken for a stopped one.
+    account_provision::settle_interrupted(base_state.clone()).await;
     ops_assistant::spawn(base_state.clone(), shutdown_rx.clone()).await;
     server_nodes::spawn_pin_watch(base_state.clone(), shutdown_rx.clone());
     firewall_workspace::resume_pending(&base_state);

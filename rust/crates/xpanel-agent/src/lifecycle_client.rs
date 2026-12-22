@@ -21,7 +21,7 @@ use crate::backups::BackupRunController;
 use crate::crypto_util::{base64_decode, constant_time_eq, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
-use crate::peer_auth::assert_root_owned_agent_path;
+use crate::peer_auth::assert_root_owned_agent_file;
 use crate::ports::{AgentDbPort, DurableJobRecord, now_iso_millis_utc, now_iso_utc};
 use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
 use crate::{DEFAULT_LIFECYCLE_OPERATOR_SOCK, DEFAULT_LIFECYCLE_UPGRADE_SOCK};
@@ -816,7 +816,7 @@ impl LifecycleClient {
                 "Lifecycle worker signature length must be 64 bytes",
             ));
         }
-        assert_root_owned_agent_path(&self.launcher_pub_path)?;
+        assert_root_owned_agent_file(&self.launcher_pub_path)?;
 
         let mut unsigned = raw_payload.clone();
         if let Some(obj) = unsigned.as_object_mut() {
@@ -934,8 +934,9 @@ impl LifecycleClient {
         Ok(format!("{}:{rev}", self.current_version))
     }
 
+    /// The publisher key an upgrade is checked against, and where it lies.
     fn inspect_trust_material(&self) -> serde_json::Value {
-        let pub_present = assert_root_owned_agent_path(&self.launcher_pub_path).is_ok();
+        let pub_present = assert_root_owned_agent_file(&self.launcher_pub_path).is_ok();
         let pub_sha = fs::read(&self.launcher_pub_path)
             .ok()
             .map(|b| sha256_hex(&b));

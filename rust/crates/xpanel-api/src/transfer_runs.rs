@@ -257,7 +257,13 @@ fn finish_run_job(db: &Db, s: &Session) -> Result<()> {
 /// A job of a run this process does not drive was left running by a restart: it ends failed with
 /// an unknown outcome and the reason its session gives.
 fn settle_jobs(db: &Db, store: &StateStore) {
-    let rows = match jobs::list_jobs(db, None, Some(JobStatus::Running), Some(500)) {
+    let running = jobs::JobQuery {
+        status: Some(JobStatus::Running),
+        kind_prefix: Some(JOB_KIND.to_owned()),
+        limit: Some(500),
+        ..jobs::JobQuery::default()
+    };
+    let rows = match jobs::list_jobs(db, &running) {
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!("the interrupted transfer jobs were not read: {}", e.message);

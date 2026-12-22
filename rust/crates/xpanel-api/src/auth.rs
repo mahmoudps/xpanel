@@ -40,7 +40,6 @@ use xpanel_db::repos::{
     },
 };
 
-use crate::config::entry_point_admits_principal;
 use crate::csrf::{constant_time_eq, derive_csrf_token};
 use crate::handoff::{issue_xmail_handoff, issue_xpanel_handoff};
 use crate::routes::{ApiError, CallerContext, json_response, json_status};
@@ -1726,23 +1725,20 @@ async fn handle_auth_login(
         ));
     }
 
-    if let Some(surface) = ep {
-        let kind_str = principal.kind.as_str();
-        if !entry_point_admits_principal(surface, kind_str, &principal.username) {
-            record_failed_login(
-                state,
-                LoginSurface::Panel,
-                &login_lower,
-                &ip,
-                "wrong_entry_point",
-            )
-            .await;
-            return Err(ApiError::unchanged(
-                ErrorCode::Forbidden,
-                "this account cannot sign in on this entry point",
-            ));
-        }
-    }
+    let Some(principal) = state.admitted(principal).await? else {
+        record_failed_login(
+            state,
+            LoginSurface::Panel,
+            &login_lower,
+            &ip,
+            "wrong_entry_point",
+        )
+        .await;
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "this account cannot sign in on this entry point",
+        ));
+    };
 
     if !panel_second_factor_enrolled(state, &principal) {
         crate::security_questions::check_sign_in(state, headers, &principal, &login_lower, obj)
@@ -2279,10 +2275,17 @@ async fn handle_team_password_set(
 
 async fn handle_auth_logout(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
     let ep = state.entry_point();
-    if let Ok(caller) = state
+    let caller = match state
         .authenticate_allow_unverified(headers, &axum::http::Method::POST, "/api/auth/logout")
         .await
     {
+        Ok(caller) => Some(caller),
+        // The session has ended: its cookie goes.
+        Err(e) if e.code == ErrorCode::Unauthenticated.as_str() => None,
+        // A live session ends only at this panel's own request, like every other change.
+        Err(e) => return Err(e),
+    };
+    if let Some(caller) = caller {
         if let Some(sid) = caller.session_id.clone()
             && let Some(db) = state.db.as_ref()
         {

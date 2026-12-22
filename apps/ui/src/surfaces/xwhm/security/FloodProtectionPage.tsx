@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react'
 import {
-  Bdi, Button, Card, CardBody, CardFooter, Dialog, Field, Input, LiveFormNotice, StatusBadge, Switch, useToast,
+  Bdi, Button, Card, CardBody, CardFooter, Dialog, Field, Input, LiveFormNotice, RunningBadge, StatusBadge, Switch,
+  useToast,
 } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
 import { formatDeadline } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { confirmChange, useConfirmationWindow } from './firewall-confirmation.ts'
 import {
-  floodDraft, floodPath, hasFloodState, limitNames, needsNetworkReview, requestFloodChange, validateLimits,
+  floodDraft, floodPath, floodRunning, hasFloodState, limitNames, needsNetworkReview, requestFloodChange, validateLimits,
   trafficChange, type Adjustment, type FloodChange, type FloodPolicy, type FloodResponse, type LimitName,
 } from './flood-policy.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
@@ -199,12 +200,18 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
   const expired = currentReview && data && !sameProposal(currentReview.change, data, now)
   const status = !data || stale ? t('xwhmSecurity.common.unverified')
     : pending?.kind === 'flood' ? t('xwhmSecurity.floodProtection.awaitingConfirmation')
-    : data.effective.enabled ? t('xwhmSecurity.floodProtection.enabled') : t('xwhmSecurity.floodProtection.disabled')
+    : null
   const reviewLabel = t('xwhmSecurity.floodProtection.reviewChanges')
   return (
     <SecurityPageShell
       {...props}
-      statusPill={<StatusBadge tone={!data || stale || pending ? 'warn' : data.effective.enabled ? 'ok' : 'neutral'} label={status} />}
+      statusPill={!data || status
+        ? <StatusBadge tone="warn" label={status ?? unavailable} />
+        : <RunningBadge
+            state={floodRunning(data)}
+            running={t('xwhmSecurity.floodProtection.enabled')}
+            off={t('xwhmSecurity.floodProtection.disabled')}
+          />}
       loading={loading}
       error={error ?? (!loading && (!data || stale) ? new Error(unavailable) : null)}
       onRetry={() => void reload()}

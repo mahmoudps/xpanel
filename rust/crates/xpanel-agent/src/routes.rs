@@ -306,6 +306,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(host_mail_quality_no_mail_handler),
         )
         // Host security, SSH, firewall, configuration & repair
+        .route("/host/firewall/status", get(firewall_status_handler))
         .route("/host/firewall/bans", get(firewall_bans_handler))
         .route("/host/firewall/bans/unban", post(firewall_unban_handler))
         .route("/host/service-manager", get(service_manager_handler))
@@ -5268,6 +5269,21 @@ async fn terminal_close_delete_handler(
 // ============================================================================
 // Firewall, Service Manager, Security, SSL, Host Mail & Control Snapshots
 // ============================================================================
+
+async fn firewall_status_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let seen = crate::firewall_services::observe_firewall(&state.executor).await;
+        Ok(json_response(StatusCode::OK, &seen))
+    })
+    .await
+}
 
 async fn firewall_bans_handler(
     State(state): State<Arc<AgentAppState>>,
@@ -12154,6 +12170,47 @@ pub(crate) mod tests {
             route_timeout_ms: 5_000,
         });
         (state, raw_db)
+    }
+
+    /// On xWHM the login of an account is the reseller root made of it, or nobody.
+    #[tokio::test]
+    async fn an_accounts_login_is_a_reseller_on_xwhm_only_with_reseller_access() {
+        const BOB: &str = "55555555-5555-4555-8555-555555555555";
+        let dir = crate::test_dir::TestDir::new("xpanel-route-test");
+        let (state, _raw_db) = test_state(&dir);
+        let role_on = async |entry_point: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-xpanel-principal-id", HeaderValue::from_static(BOB));
+            headers.insert(
+                "x-xpanel-entry-point",
+                HeaderValue::from_static(entry_point),
+            );
+            crate::peer_auth::authenticate_caller(&headers, state.db.as_ref(), state.store.as_ref())
+                .await
+                .map(|c| (c.role.as_str(), c.reseller_id, c.account_id.is_some()))
+                .map_err(|e| e.code)
+        };
+        let account = Ok(("user", None, true));
+        assert_eq!(role_on("xpanel").await, account);
+        assert_eq!(role_on("xwhm").await, Err(ErrorCode::Unauthenticated));
+
+        let save = |id: &str, suspended: bool| {
+            let file = dir.join("resellers/bob/reseller.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let record = serde_json::json!({ "id": id, "username": "bob", "suspended": suspended });
+            std::fs::write(file, record.to_string()).unwrap();
+        };
+        save(BOB, false);
+        assert_eq!(
+            role_on("xwhm").await,
+            Ok(("reseller", Some(BOB.to_owned()), false))
+        );
+        assert_eq!(role_on("xpanel").await, account);
+        save(BOB, true);
+        assert_eq!(role_on("xwhm").await, Err(ErrorCode::Unauthenticated));
+        // A record of the same name that is not this login's.
+        save("66666666-6666-4666-8666-666666666666", false);
+        assert_eq!(role_on("xwhm").await, Err(ErrorCode::Unauthenticated));
     }
 
     #[tokio::test]

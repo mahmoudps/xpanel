@@ -809,9 +809,7 @@
     "installFailed": "فشل التثبيت",
     "useMail": "تعيين للبريد",
     "serverSslStorage": "مخزن شهادات الخادم",
-    "keysSigningRequestsCertificatesServer": "مفاتيح الخادم نفسه وطلبات التوقيع والشهادات.",
-    "certificateRequested": "طُلبت الشهادة",
-    "certificateRequestedBody": "تظهر الشهادة في القائمة بعد أن تصدرها جهة إصدار الشهادات وتُثبَّت."
+    "keysSigningRequestsCertificatesServer": "مفاتيح الخادم نفسه وطلبات التوقيع والشهادات."
   },
   "dnsZones": {
     "dnsToolsUnavailable": "تعذر تحميل أدوات DNS",

@@ -287,6 +287,10 @@ pub enum Principal {
     Reseller {
         id: Id,
         username: String,
+        /// The hosting account whose own login this is, when root gave that account reseller
+        /// access; absent for a reseller with a separate login.
+        #[serde(rename = "accountId", default, skip_serializing_if = "Option::is_none")]
+        account_id: Option<Id>,
     },
     User {
         id: Id,
@@ -294,6 +298,19 @@ pub enum Principal {
         #[serde(rename = "accountId")]
         account_id: Id,
     },
+}
+
+impl Principal {
+    /// A hosting account's own login, acting as the reseller root made of that account.
+    pub const fn is_account_reseller(&self) -> bool {
+        matches!(
+            self,
+            Self::Reseller {
+                account_id: Some(_),
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

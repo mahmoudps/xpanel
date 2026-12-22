@@ -12,6 +12,7 @@ import {
   Field,
   Input,
   LiveFormNotice,
+  RunningBadge,
   StatusBadge,
   Switch,
   Tabs,
@@ -23,7 +24,7 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
-import type { WorkspacePageProps } from './types.ts'
+import { autobanState, type AutobanEnforcement, type WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
 interface SshAutobanEntry {
@@ -36,6 +37,7 @@ interface SshAutobanEntry {
 
 interface SshAutobanResponse {
   readonly state: 'default' | 'saved' | 'invalid'
+  readonly enforcement: AutobanEnforcement
   readonly policy: {
     readonly enabled: boolean
     readonly failures: number
@@ -334,13 +336,10 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
       {...props}
       statusPill={
         !stale && autoban?.policy ? (
-          <StatusBadge
-            tone={autoban.policy.enabled ? 'ok' : 'warn'}
-            label={
-              autoban.policy.enabled
-                ? t('xwhmSecurity.intrusionDetection.sshAutobanEnabled')
-                : t('xwhmSecurity.intrusionDetection.sshAutobanDisabled')
-            }
+          <RunningBadge
+            state={autobanState[autoban.enforcement]}
+            running={t('xwhmSecurity.intrusionDetection.sshAutobanEnabled')}
+            off={t('xwhmSecurity.intrusionDetection.sshAutobanDisabled')}
           />
         ) : <StatusBadge tone="neutral" label={loading ? t('xwhmSecurity.intrusionDetection.checkingSshPolicy') : t('xwhmSecurity.intrusionDetection.sshPolicyUnavailable')} />
       }
