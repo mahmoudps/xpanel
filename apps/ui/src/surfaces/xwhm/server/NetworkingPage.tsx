@@ -285,14 +285,13 @@ export default function NetworkingPage(props: WorkspacePageProps) {
           onClick: () => {
             void handleSaveRemoteIps()
           },
+        } : tab === 'forwards' ? {
+          label: translate(locale, 'xwhmServer.networking.addDomainForward'),
+          icon: <Plus className="size-4" />,
+          disabled: loading,
+          onClick: () => setForwardDrawer(true),
         } : undefined}
         secondaryActions={[
-          {
-            id: 'add-forward',
-            label: translate(locale, 'xwhmServer.networking.addDomainForward'),
-            icon: <Plus className="size-4" />,
-            onSelect: () => setForwardDrawer(true),
-          },
           {
             id: 'refresh',
             label: t('common.refresh'),
