@@ -181,6 +181,8 @@
   },
   "table": {
     "jumpToPage": "Go to page",
+    "onlyFirstShown": "Only the first {count} are shown",
+    "olderLinesNotRead": "Older log lines were not read",
     "sortColumn": "Sort by",
     "ascending": "Ascending",
     "descending": "Descending",

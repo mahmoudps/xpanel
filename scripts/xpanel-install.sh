@@ -17,7 +17,9 @@ RELEASE_DIR="/root/xpanel-release"
 OS_RELEASE_FILE="/etc/os-release"
 # The publisher's Ed25519 public keys, one to eight: "<key id> <base64 DER SubjectPublicKeyInfo>".
 # A release signed by a key missing here is refused.
-PUBLISHER_KEYS=()
+PUBLISHER_KEYS=(
+  'xpanel-publisher-2026 MCowBQYDK2VwAyEAVog+bUjtqFuHDfbxje8SGedkGlut0Q4NVxARmlzckCQ='
+)
 ARCHIVE_KEY_ASSET="xpanel-release-archive.key"
 
 die() {
