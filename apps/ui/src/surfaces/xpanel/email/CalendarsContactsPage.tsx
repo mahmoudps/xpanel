@@ -468,7 +468,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     {
       id: 'endpoints',
       header: t('xpanelEmail.calendarsContacts.caldavCarddavUris'),
-      mobileRole: 'secondary',
+      className: 'max-sm:col-span-full',
       cell: row =>
         row.principal ? (
           <div className="space-y-1.5 text-[12px]">
