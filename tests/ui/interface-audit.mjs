@@ -1,5 +1,6 @@
 // Exercise registered routes in a disposable local Rust fixture. No external URL, stored session,
 // or pre-existing server is accepted. Report only public route names, layout metrics and rule IDs.
+import { setTimeout as sleep } from 'node:timers/promises'
 import { readdirSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { hostname, networkInterfaces } from 'node:os'
 import { resolve } from 'node:path'
@@ -136,6 +137,9 @@ async function completeReads(ctx, base, surface, mode) {
   })
 }
 
+// A script that never ends leaves its page without an answer, and the run would wait for ever.
+const answered = (page, reading) => Promise.race([reading, sleep(120_000, null, { ref: false }).then(() => { throw new Error(`${page.url()} stopped answering`) })])
+
 async function signIn(browser, base, username, password) {
   const ctx = await localContext(browser, base, { lang: 'en', theme: 'light' })
   try {
@@ -147,7 +151,7 @@ async function signIn(browser, base, username, password) {
     await page.locator('[data-login-form] button[type="submit"]').first().click()
     if ((await result).status() !== 200) throw new Error('Local sign-in failed')
     await page.waitForURL(u => u.pathname !== '/login')
-    return await ctx.storageState()
+    return await answered(page, ctx.storageState())
   } finally { await ctx.close() }
 }
 
@@ -558,6 +562,7 @@ async function exercise(browser, base, storage, surface, settings, paths) {
     const codes = new Set()
     const requests = new Set()
     page.setDefaultTimeout(30_000)
+    const ask = (...args) => answered(page, page.evaluate(...args))
     page.on('pageerror', e => errors.push(e.name))
     page.on('console', message => { if (/^\w*Error\b/.test(message.text())) thrown.push(message.text().slice(0, 300)) })
     page.on('response', r => {
@@ -574,9 +579,9 @@ async function exercise(browser, base, storage, surface, settings, paths) {
       const url = urlFor(base, route, settings)
       if (!i || !storage) {
         await page.goto(url, { waitUntil: 'domcontentloaded' })
-        await injectTestScript(page, axe)
+        await answered(page, injectTestScript(page, axe))
       } else {
-        await page.evaluate(href => {
+        await ask(href => {
           window.previousHeading = document.querySelector('main h1')
           history.pushState({ idx: (history.state?.idx ?? 0) + 1 }, '', href)
           dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
@@ -589,7 +594,7 @@ async function exercise(browser, base, storage, surface, settings, paths) {
         // Long enough for a busy machine; a page that is ready goes on at once.
         const limit = Date.now() + 30_000
         do {
-          const ready = await page.evaluate(async () => {
+          const ready = await ask(async () => {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
             const main = document.querySelector('main')
             return !window.previousHeading?.isConnected && main?.querySelector('h1')?.getClientRects().length &&
@@ -601,7 +606,7 @@ async function exercise(browser, base, storage, surface, settings, paths) {
         return false
       }
       let settled = await settle()
-      await page.evaluate(() => document.fonts.ready)
+      await ask(() => document.fonts.ready)
       const tabs = page.locator('main [role="tablist"]').first().locator('[role="tab"]:not([disabled])')
       const names = everyTab ? (await tabs.allTextContents()).slice(1) : []
       for (const [view, tab] of [null, ...names].entries()) {
@@ -611,14 +616,14 @@ async function exercise(browser, base, storage, surface, settings, paths) {
         }
         for (const width of widths) {
           await page.setViewportSize({ width, height: width < 600 ? 844 : 900 })
-          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-          let metrics = await page.evaluate(inspectViewport, shownText)
+          await ask(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+          let metrics = await ask(inspectViewport, shownText)
           if (metrics.busy && !metrics.headings) {
             await page.locator('main h1').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
-            await page.evaluate(() => document.fonts.ready)
-            metrics = await page.evaluate(inspectViewport, shownText)
+            await ask(() => document.fonts.ready)
+            metrics = await ask(inspectViewport, shownText)
           }
-          const space = storage ? await page.evaluate(measureSpace) : null
+          const space = storage ? await ask(measureSpace) : null
           const failures = []
           if (!metrics.content) failures.push('blank')
           if (width >= 1200 && tab === null && (metrics.primaryTop
@@ -635,7 +640,7 @@ async function exercise(browser, base, storage, surface, settings, paths) {
           if (metrics.rawKeys) failures.push('raw-key')
           if (space) failures.push(...spaceFailures(space))
           const violations = rules && (width === widths[0] || (width === 1280 && settings.theme === 'light'))
-            ? await page.evaluate(async () => {
+            ? await ask(async () => {
               const report = await window.axe.run(document, {
                 runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
                 resultTypes: ['violations'],

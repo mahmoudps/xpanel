@@ -69,7 +69,8 @@ node tests/ui/interface-audit.mjs --surfaces=xwhm --routes=/whm/panel/branding -
 
 Dead space is measured from the rendered boxes and fails the run by name
 (rules in [the design system](../DESIGN-SYSTEM.md), section 4.3). Before each
-run the measurement is checked on a page with known gaps.
+run the measurement is checked on a page with known gaps. A page that gives no
+answer for 120 seconds ends the run with its address.
 
 | Failure | Measured |
 |---|---|
