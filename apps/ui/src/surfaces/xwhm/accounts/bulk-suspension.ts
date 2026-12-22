@@ -5,6 +5,7 @@ import { translate } from '../../../lib/i18n.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { BULK_LIMIT, type BulkResult } from './BulkChangeDialog.tsx'
 import { extractErrorMessage, type AccountRecord } from './shared.tsx'
+import './messages.ts'
 
 type Chosen = Pick<AccountRecord, 'id' | 'username'>
 
