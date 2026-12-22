@@ -500,6 +500,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted">{translate(locale, 'xwhmMail.mailQueue.forcedExpire')}</span>
               <StatusBadge
+                className="shrink-0"
                 tone={selectedRow.forcedExpire ? 'warn' : 'neutral'}
                 label={selectedRow.forcedExpire ? translate(locale, 'common.yes') : translate(locale, 'common.no')}
               />

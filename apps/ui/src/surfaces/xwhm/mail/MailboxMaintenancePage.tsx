@@ -374,6 +374,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                   <div key={`${res.root}-${res.type}-${idx}`} className="flex items-center justify-between gap-2">
                     <span>{`${res.root || 'User'} (${res.type})`}</span>
                     <StatusBadge
+                      className="shrink-0"
                       tone={res.percent !== null && res.percent >= 90 ? 'warn' : 'info'}
                       label={
                         res.limit > 0

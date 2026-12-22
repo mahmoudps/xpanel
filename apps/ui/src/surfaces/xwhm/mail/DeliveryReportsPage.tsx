@@ -442,6 +442,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                               ) : null}
                             </div>
                             <StatusBadge
+                              className="shrink-0"
                               tone={step.state === 'passed' ? 'ok' : 'bad'}
                               label={
                                 step.state === 'passed'
@@ -494,7 +495,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <div key={`${rec.address}-${idx}`} className="ds-card p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <Bdi>{rec.address}</Bdi>
-                    <StatusBadge tone={statusTone(rec.status)} label={stateLabel(locale, rec.status)} />
+                    <StatusBadge className="shrink-0" tone={statusTone(rec.status)} label={stateLabel(locale, rec.status)} />
                   </div>
                   {rec.relay ? (
                     <span className="text-muted text-[12px]">
@@ -512,7 +513,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <div key={`${ev.at}-${idx}`} className="ds-card p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-muted text-[12px]">{formatTimestamp(ev.at, locale)}</span>
-                    <StatusBadge tone="neutral" label={`${ev.source}:${ev.kind}`} />
+                    <StatusBadge className="shrink-0" tone="neutral" label={`${ev.source}:${ev.kind}`} />
                   </div>
                   <p className="text-[12px]">{ev.text}</p>
                 </div>

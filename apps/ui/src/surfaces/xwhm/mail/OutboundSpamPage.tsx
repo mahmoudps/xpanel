@@ -596,6 +596,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                             </span>
                           </div>
                           <StatusBadge
+                            className="shrink-0"
                             tone={
                               item.state === 'match'
                                 ? 'ok'

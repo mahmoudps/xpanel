@@ -547,6 +547,7 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                               </span>
                             </div>
                             <StatusBadge
+                              className="shrink-0"
                               tone={svc.state === 'match' ? 'ok' : svc.state === 'drift' ? 'warn' : 'neutral'}
                               label={stateLabel(locale, svc.state)}
                             />

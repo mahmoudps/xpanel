@@ -483,6 +483,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                               <li key={item.address} className="flex items-center justify-between gap-2">
                                 <Bdi>{item.address}</Bdi>
                                 <StatusBadge
+                                  className="shrink-0"
                                   tone="info"
                                   label={formatNumber(item.messages, locale)}
                                 />
@@ -509,6 +510,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                               <li key={item.domain} className="flex items-center justify-between gap-2">
                                 <Bdi>{item.domain}</Bdi>
                                 <StatusBadge
+                                  className="shrink-0"
                                   tone="neutral"
                                   label={formatNumber(item.recipients, locale)}
                                 />
@@ -534,11 +536,11 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                         <ul className="grid gap-x-16 gap-y-2 @min-[50rem]/page:grid-cols-2">
                           {monitor.summary.deferralReasons.map((item, idx) => (
                             <li key={`${item.dsn}-${idx}`} className="flex items-center justify-between gap-2">
-                              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                              <div className="flex min-w-0 items-baseline gap-x-2">
                                 <Bdi>{item.dsn || '-'}</Bdi>
                                 {item.reason && <span className="text-muted text-[12px]">{item.reason}</span>}
                               </div>
-                              <StatusBadge tone="warn" label={formatNumber(item.count, locale)} />
+                              <StatusBadge className="shrink-0" tone="warn" label={formatNumber(item.count, locale)} />
                             </li>
                           ))}
                         </ul>
