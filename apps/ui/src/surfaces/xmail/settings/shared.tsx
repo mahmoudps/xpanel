@@ -122,7 +122,7 @@ export function SettingsLoadError({
 export function TechnicalValue({ value }: { readonly value: string | null | undefined }) {
   if (!value) return <span className="text-muted">—</span>
   return (
-    <Bdi className="font-mono text-[13px] leading-[20px] text-text break-all">
+    <Bdi className="font-mono text-[13px] leading-[20px] text-text">
       {toAsciiDigits(value)}
     </Bdi>
   )
@@ -186,7 +186,7 @@ export function KeyValueRow({
     <div className="flex flex-wrap items-center gap-3 py-3 border-b border-line last:border-b-0">
       <div className="min-w-0 grow basis-40 space-y-2">
         <div className="text-[13px] leading-[20px] font-medium text-text-2">{label}</div>
-        <div className="text-[14px] leading-[22px] text-text break-all">{value}</div>
+        <div className="text-[14px] leading-[22px] text-text wrap-anywhere">{value}</div>
       </div>
       {actions && <div className="min-w-0 max-w-full">{actions}</div>}
     </div>

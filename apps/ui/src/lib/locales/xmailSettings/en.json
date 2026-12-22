@@ -23,7 +23,9 @@
     "messageSize": "Message size",
     "deliveryDetails": "Delivery details",
     "relay": "Relay:",
-    "journalTimeline": "Journal timeline"
+    "journalTimeline": "Journal timeline",
+    "otherRecipients": "Other recipients of this message, not listed here: {count}",
+    "earlierEvents": "Earlier entries, not listed here: {count}"
   },
   "overview": {
     "mailboxStorage": "Mailbox storage",
