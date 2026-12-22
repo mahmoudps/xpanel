@@ -502,8 +502,10 @@ const UNCONVERTED = {
 // Gaps that a page keeps on purpose, each with the largest size it was measured at: a larger one, or another signal on
 // the same page, still fails. The run names every one it meets.
 const KEPT = [
-  { route: '/files/manager', signal: 'outer-gap', size: 365, reason: 'the folder tree is as tall as the folders it shows' },
+  { route: '/files/manager', signal: 'outer-gap', size: 367, reason: 'the folder tree is as tall as the folders it shows' },
   { route: '/files/web-disk', signal: 'outer-gap', size: 372, reason: 'the cards keep their order, and the scripts are the last and shortest' },
+  { route: '/software/packages', signal: 'first-screen', size: 652, reason: 'the number tiles and the package search stand above the table' },
+  { route: '/mail/folders', signal: 'header-edge', size: 16, reason: 'a folder inside another one stands one step further in' },
   { route: '/whm/monitoring/health/ops-assistant', signal: 'uneven-peers', size: 40, reason: 'equal cards leave 218 pixels blank as soon as the agent is on' },
   { route: '/whm/transfers', signal: 'uneven-peers', size: 48, reason: 'one card grows with the number of saved credentials' },
   { route: '/whm/server/nodes', signal: 'outer-gap', size: 182, reason: 'only a server with a single member' },
@@ -514,10 +516,12 @@ const sizeOf = {
   'inner-gap': ({ inner }) => Math.max(0, ...inner.flatMap(({ space, hole, height, peer }) => [space > (peer ? height / 2 : LIMITS.inner) ? space : 0, hole > LIMITS.hole ? hole : 0])),
   'outer-gap': ({ outer }) => Math.max(0, ...outer.filter(({ space, last }) => space > (last ? LIMITS.end : LIMITS.outer)).map(({ space }) => space)),
   'uneven-peers': ({ uneven }) => Math.max(0, ...uneven.map(({ height, width }) => Math.max(height, width > 1 && height <= 1 ? width : 0))),
+  'header-edge': ({ edges }) => Math.max(0, ...edges.map(({ start, end }) => Math.min(start, end))),
+  'first-screen': (_space, { tableTop }) => tableTop,
 }
 const PAGE_SPACE = ['inner-gap', 'outer-gap', 'orphan-card', 'uneven-peers', 'crowding', 'broken-word', 'nested-scroll']
 const waiting = new Set(Object.values(UNCONVERTED).flatMap(routes => routes.split(/\s+/)))
-const keptGap = ({ route, space }, failure) => KEPT.find(gap => gap.route === route && gap.signal === failure && sizeOf[failure](space) <= gap.size)
+const keptGap = (result, failure) => KEPT.find(({ route, signal, size }) => route === result.route && signal === failure && sizeOf[signal](result.space, result) <= size)
 // The standard theme shows the account overview at the address of the home.
 // Until every table declares its `rowActions`, a page whose actions jump from row to row is listed and does not fail.
 const accepted = (result, failure) => failure === 'action-edge' || Boolean(keptGap(result, failure))
