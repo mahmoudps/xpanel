@@ -13,13 +13,14 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   formatApiError,
   SettingsLoadError,
   SettingsTableLoading,
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface MailboxMailingListRow {
   readonly id: string
@@ -75,8 +76,8 @@ export function MailingListsPage(props: WorkspacePageProps) {
       await loadLists()
       pushToast({
         title: subscribed
-          ? bi(locale, 'Subscribed to mailing list', 'تم الاشتراك في القائمة البريدية')
-          : bi(locale, 'Unsubscribed from mailing list', 'تم إلغاء الاشتراك من القائمة البريدية'),
+          ? translate(locale, 'xmailSettings.mailingLists.subscribedMailingList')
+          : translate(locale, 'xmailSettings.mailingLists.unsubscribedMailingList'),
         tone: 'ok',
       })
     } catch (err) {
@@ -99,9 +100,9 @@ export function MailingListsPage(props: WorkspacePageProps) {
       setAdminMembers(res.members)
       if (op === 'add') {
         setNewMember('')
-        pushToast({ title: bi(locale, 'Member added', 'تمت إضافة العضو'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailSettings.mailingLists.memberAdded'), tone: 'ok' })
       } else if (op === 'remove') {
-        pushToast({ title: bi(locale, 'Member removed', 'تمت إزالة العضو'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailSettings.mailingLists.memberRemoved'), tone: 'ok' })
       }
     } catch (err) {
       setAdminError(formatApiError(err, locale))
@@ -115,7 +116,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
     if (adminBusy) return
     if (!adminListAddr.trim() || !adminPassword) {
       setAdminError({
-        message: bi(locale, 'List address and administrator password are required.', 'عنوان القائمة وكلمة مرور المسؤول مطلوبان.'),
+        message: translate(locale, 'xmailSettings.mailingLists.listAddressAdministratorPasswordRequired'),
         unknownOutcome: false,
       })
       return
@@ -126,7 +127,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<MailboxMailingListRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Mailing list', 'القائمة البريدية'),
+      header: translate(locale, 'xmailSettings.mailingLists.mailingList'),
       mobileRole: 'primary',
       sortValue: row => row.address,
       cell: row => (
@@ -138,29 +139,29 @@ export function MailingListsPage(props: WorkspacePageProps) {
     },
     {
       id: 'policies',
-      header: bi(locale, 'Policies', 'السياسات'),
+      header: translate(locale, 'xmailSettings.mailingLists.policies'),
       mobileRole: 'secondary',
       cell: row => (
         <div className="flex flex-wrap items-center gap-2 text-[12px] leading-[18px] text-text-2">
           <span>
             {row.subscriptionPolicy === 'open'
-              ? bi(locale, 'Open join', 'انضمام مفتوح')
-              : bi(locale, 'Closed join', 'انضمام مغلق')}
+              ? translate(locale, 'xmailSettings.mailingLists.openJoin')
+              : translate(locale, 'xmailSettings.mailingLists.closedJoin')}
           </span>
           <span>·</span>
           <span>
             {row.postingPolicy === 'open'
-              ? bi(locale, 'Open posting', 'إرسال مفتوح')
+              ? translate(locale, 'xmailSettings.mailingLists.openPosting')
               : row.postingPolicy === 'members'
-                ? bi(locale, 'Members only', 'للأعضاء فقط')
-                : bi(locale, 'Moderated', 'خاضع للإشراف')}
+                ? translate(locale, 'xmailSettings.mailingLists.membersOnly')
+                : translate(locale, 'xmailSettings.mailingLists.moderated')}
           </span>
         </div>
       ),
     },
     {
       id: 'membership',
-      header: bi(locale, 'Membership', 'العضوية'),
+      header: translate(locale, 'xmailSettings.mailingLists.membership'),
       mobileRole: 'metric',
       sortValue: row => row.membership,
       cell: row => (
@@ -174,10 +175,10 @@ export function MailingListsPage(props: WorkspacePageProps) {
           }
           label={
             row.membership === 'subscribed'
-              ? bi(locale, 'Subscribed', 'مشترك')
+              ? translate(locale, 'xmailSettings.mailingLists.subscribed')
               : row.membership === 'review_required'
-                ? bi(locale, 'Review required', 'يتطلب مراجعة')
-                : bi(locale, 'Not subscribed', 'غير مشترك')
+                ? translate(locale, 'xmailSettings.common.reviewRequired')
+                : translate(locale, 'xmailSettings.mailingLists.notSubscribed')
           }
         />
       ),
@@ -200,7 +201,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                 void handleToggleSubscription(row, false)
               }}
             >
-              {bi(locale, 'Unsubscribe', 'إلغاء الاشتراك')}
+              {translate(locale, 'xmailSettings.mailingLists.unsubscribe')}
             </Button>
           )
         }
@@ -215,7 +216,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                 void handleToggleSubscription(row, true)
               }}
             >
-              {bi(locale, 'Subscribe', 'اشتراك')}
+              {translate(locale, 'xmailSettings.mailingLists.subscribe')}
             </Button>
           )
         }
@@ -233,14 +234,14 @@ export function MailingListsPage(props: WorkspacePageProps) {
           view ? (
             <StatusBadge
               tone="info"
-              label={bi(locale, 'Configuration only', 'إعدادات فقط')}
+              label={translate(locale, 'xmailSettings.mailingLists.configurationOnly')}
             />
           ) : undefined
         }
         secondaryActions={[
           {
             id: 'list-admin',
-            label: bi(locale, 'Manage list with password', 'إدارة قائمة بكلمة المرور'),
+            label: translate(locale, 'xmailSettings.mailingLists.manageListPassword'),
             icon: <KeyRound className="size-4" />,
             onSelect: () => {
               setAdminError(null)
@@ -263,12 +264,8 @@ export function MailingListsPage(props: WorkspacePageProps) {
           getRowLabel={row => row.address}
           searchable
           searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.address.toLowerCase().includes(q)}
-          emptyTitle={bi(locale, 'No visible mailing lists', 'لا توجد قوائم بريدية متاحة')}
-          emptyDescription={bi(
-            locale,
-            'Open mailing lists on your domain or lists you are subscribed to will appear here.',
-            'ستظهر هنا القوائم البريدية المفتوحة على نطاقك أو القوائم التي اشتركت فيها.',
-          )}
+          emptyTitle={translate(locale, 'xmailSettings.mailingLists.noVisibleMailingLists')}
+          emptyDescription={translate(locale, 'xmailSettings.mailingLists.openMailingListsDomainLists')}
         />
       ) : null}
 
@@ -277,12 +274,8 @@ export function MailingListsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!adminBusy) setAdminOpen(open)
         }}
-        title={bi(locale, 'Mailing list administration', 'إدارة القائمة البريدية')}
-        description={bi(
-          locale,
-          'Sign in with the list administrator password to view or update members.',
-          'سجّل الدخول بكلمة مرور مسؤول القائمة لعرض الأعضاء أو تحديثهم.',
-        )}
+        title={translate(locale, 'xmailSettings.mailingLists.mailingListAdministration')}
+        description={translate(locale, 'xmailSettings.mailingLists.signListAdministratorPasswordView')}
         footer={
           <Button variant="secondary" onClick={() => setAdminOpen(false)} disabled={adminBusy}>
             {t('common.close')}
@@ -293,7 +286,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
           {adminError && <ErrorState message={adminError.message} unknownOutcome={adminError.unknownOutcome} />}
 
           <form className="ds-form" onSubmit={(e) => { void handleAdminSubmit(e) }} noValidate>
-            <Field label={bi(locale, 'List address', 'عنوان القائمة')} required>
+            <Field label={translate(locale, 'xmailSettings.mailingLists.listAddress')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -309,7 +302,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'List password', 'كلمة مرور القائمة')} required>
+            <Field label={translate(locale, 'xmailSettings.mailingLists.listPassword')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -323,7 +316,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
             </Field>
             <div className="flex justify-end">
               <Button type="submit" variant="primary" loading={adminBusy} disabled={adminBusy}>
-                {bi(locale, 'Load members', 'تحميل الأعضاء')}
+                {translate(locale, 'xmailSettings.mailingLists.loadMembers')}
               </Button>
             </div>
           </form>
@@ -332,7 +325,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
             <div className="pt-4 border-t border-line space-y-3">
               <div className="flex items-end gap-2">
                 <div className="flex-1">
-                  <Field label={bi(locale, 'Add member email', 'إضافة بريد عضو')}>
+                  <Field label={translate(locale, 'xmailSettings.mailingLists.addMemberEmail')}>
                     {({ id }) => (
                       <Input
                         id={id}
@@ -360,7 +353,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
 
               {adminMembers.length === 0 ? (
                 <p className="text-[13px] leading-[20px] text-muted">
-                  {bi(locale, 'This list currently has no members.', 'لا يوجد أعضاء في هذه القائمة حاليًا.')}
+                  {translate(locale, 'xmailSettings.mailingLists.listCurrentlyHasNoMembers')}
                 </p>
               ) : (
                 <ul className="p-0 list-none divide-y divide-line max-h-56 overflow-y-auto">

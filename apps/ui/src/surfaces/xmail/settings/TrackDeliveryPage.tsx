@@ -12,7 +12,6 @@ import { apiGet } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import {
-  bi,
   formatApiError,
   KeyValueRow,
   SettingsLoadError,
@@ -22,6 +21,8 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type DeliveryStatus = 'sent' | 'deferred' | 'bounced' | 'expired' | 'rejected' | 'queued'
 
@@ -106,7 +107,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<MailboxDeliveryMessage>[]>(() => [
     {
       id: 'queueId',
-      header: bi(locale, 'Queue ID & sender', 'معرّف الطابور والمرسل'),
+      header: translate(locale, 'xmailSettings.trackDelivery.queueIdSender'),
       mobileRole: 'primary',
       sortValue: row => row.queueId,
       cell: row => (
@@ -120,16 +121,16 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
     },
     {
       id: 'role',
-      header: bi(locale, 'Direction', 'الاتجاه'),
+      header: translate(locale, 'xmailSettings.trackDelivery.direction'),
       mobileRole: 'secondary',
       sortValue: row => row.role,
       cell: row => (
         <span className="text-[13px] leading-[20px] text-text-2">
           {row.role === 'sender'
-            ? bi(locale, 'Outbound', 'صادر')
+            ? translate(locale, 'xmailSettings.trackDelivery.outbound')
             : row.role === 'recipient'
-              ? bi(locale, 'Inbound', 'وارد')
-              : bi(locale, 'Self', 'ذاتي')}
+              ? translate(locale, 'xmailSettings.trackDelivery.inbound')
+              : translate(locale, 'xmailSettings.trackDelivery.self')}
         </span>
       ),
     },
@@ -147,7 +148,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
     },
     {
       id: 'lastSeen',
-      header: bi(locale, 'Last event', 'آخر حدث'),
+      header: translate(locale, 'xmailSettings.trackDelivery.lastEvent'),
       sortValue: row => row.lastSeen,
       cell: row => (
         <Bdi className="text-[13px] leading-[20px] text-text-2 tabular-nums">
@@ -184,10 +185,10 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
               tone={data.state === 'unavailable' ? 'warn' : data.complete ? 'ok' : 'info'}
               label={
                 data.state === 'unavailable'
-                  ? bi(locale, 'Host log unavailable', 'سجل الخادم غير متاح')
+                  ? translate(locale, 'xmailSettings.trackDelivery.hostLogUnavailable')
                   : data.complete
                     ? t('states.verified')
-                    : bi(locale, 'Partial window', 'نطاق جزئي')
+                    : translate(locale, 'xmailSettings.trackDelivery.partialWindow')
               }
             />
           ) : undefined
@@ -209,8 +210,8 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
         <SettingsLoadError error={loadError} onRetry={() => { void reload() }} />
       ) : data && data.state === 'unavailable' ? (
         <ErrorState
-          title={bi(locale, 'Delivery log unavailable', 'سجل التسليم غير متاح')}
-          message={data.reason ?? bi(locale, 'The mail delivery journal is unavailable on this host.', 'سجل تسليم البريد غير متاح على هذا الخادم.')}
+          title={translate(locale, 'xmailSettings.trackDelivery.deliveryLogUnavailable')}
+          message={data.reason ?? translate(locale, 'xmailSettings.trackDelivery.mailDeliveryJournalUnavailableHost')}
           onRetry={() => {
             void reload()
           }}
@@ -222,7 +223,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
           getRowId={row => `${row.queueId}-${row.firstSeen}`}
           getRowLabel={row => row.queueId}
           searchable
-          searchPlaceholder={bi(locale, 'Search queue ID, sender, DSN...', 'ابحث بمعرّف الطابور أو المرسل أو DSN...')}
+          searchPlaceholder={translate(locale, 'xmailSettings.trackDelivery.searchQueueIdSenderDsn')}
           searchMatcher={(row, q) =>
             row.queueId.toLowerCase().includes(q)
             || (row.sender ?? '').toLowerCase().includes(q)
@@ -234,13 +235,13 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
               <Select
-                ariaLabel={bi(locale, 'Time window', 'النطاق الزمني')}
+                ariaLabel={translate(locale, 'xmailSettings.trackDelivery.timeWindow')}
                 value={windowHours}
                 onValueChange={val => setWindowHours(val as '24' | '72' | '168')}
                 options={[
-                  { value: '24', label: bi(locale, 'Last 24 hours', 'آخر 24 ساعة') },
-                  { value: '72', label: bi(locale, 'Last 3 days', 'آخر 3 أيام') },
-                  { value: '168', label: bi(locale, 'Last 7 days', 'آخر 7 أيام') },
+                  { value: '24', label: translate(locale, 'xmailSettings.trackDelivery.last24Hours') },
+                  { value: '72', label: translate(locale, 'xmailSettings.trackDelivery.last3Days') },
+                  { value: '168', label: translate(locale, 'xmailSettings.trackDelivery.last7Days') },
                 ]}
               />
               <Select
@@ -259,12 +260,8 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
               />
             </div>
           }
-          emptyTitle={bi(locale, 'No delivery events in this window', 'لا توجد أحداث تسليم في هذا النطاق')}
-          emptyDescription={bi(
-            locale,
-            'No Postfix journal entries matched your mailbox during the selected period.',
-            'لم تطابق أي سجلات تسليم صندوق بريدك خلال الفترة المحددة.',
-          )}
+          emptyTitle={translate(locale, 'xmailSettings.trackDelivery.noDeliveryEventsWindow')}
+          emptyDescription={translate(locale, 'xmailSettings.trackDelivery.noPostfixJournalEntriesMatched')}
         />
       ) : null}
 
@@ -273,21 +270,21 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setSelectedRow(null)
         }}
-        title={bi(locale, 'Delivery trace', 'تتبع التسليم')}
+        title={translate(locale, 'xmailSettings.trackDelivery.deliveryTrace')}
         description={selectedRow?.queueId}
       >
         {selectedRow && (
           <div className="space-y-6">
             <div>
-              <KeyValueRow label={bi(locale, 'Queue ID', 'معرّف الطابور')} value={<TechnicalValue value={selectedRow.queueId} />} />
-              <KeyValueRow label={bi(locale, 'Sender', 'المرسل')} value={<TechnicalValue value={selectedRow.sender} />} />
+              <KeyValueRow label={translate(locale, 'xmailSettings.trackDelivery.queueId')} value={<TechnicalValue value={selectedRow.queueId} />} />
+              <KeyValueRow label={translate(locale, 'xmailSettings.trackDelivery.sender')} value={<TechnicalValue value={selectedRow.sender} />} />
               <KeyValueRow
                 label={t('common.status')}
                 value={<StatusBadge tone={statusTone(selectedRow.status)} label={stateLabel(locale, selectedRow.status)} />}
               />
               <KeyValueRow label="DSN" value={<TechnicalValue value={selectedRow.dsn} />} />
               <KeyValueRow
-                label={bi(locale, 'Message size', 'حجم الرسالة')}
+                label={translate(locale, 'xmailSettings.trackDelivery.messageSize')}
                 value={selectedRow.size !== null ? formatBytes(selectedRow.size, locale) : '—'}
               />
             </div>
@@ -295,7 +292,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
             {selectedRow.recipients.length > 0 && (
               <div className="space-y-2">
                 <h3 className="text-[16px] leading-[24px] font-semibold text-text">
-                  {bi(locale, 'Delivery details', 'تفاصيل التسليم')}
+                  {translate(locale, 'xmailSettings.trackDelivery.deliveryDetails')}
                 </h3>
                 {selectedRow.recipients.map((rec, idx) => (
                   <div key={idx} className="rounded-control border border-line bg-subtle p-3 space-y-1 text-[13px] leading-[20px]">
@@ -305,7 +302,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
                     </div>
                     {rec.relay && (
                       <div className="text-muted">
-                        {bi(locale, 'Relay:', 'الممرر:')} <Bdi className="font-mono">{rec.relay}</Bdi>
+                        {translate(locale, 'xmailSettings.trackDelivery.relay')} <Bdi className="font-mono">{rec.relay}</Bdi>
                       </div>
                     )}
                     {rec.response && (
@@ -321,7 +318,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
             {selectedRow.events.length > 0 && (
               <div className="space-y-2">
                 <h3 className="text-[16px] leading-[24px] font-semibold text-text">
-                  {bi(locale, 'Journal timeline', 'الجدول الزمني')}
+                  {translate(locale, 'xmailSettings.trackDelivery.journalTimeline')}
                 </h3>
                 <ul className="p-0 list-none divide-y divide-line">
                   {selectedRow.events.map((ev, idx) => (

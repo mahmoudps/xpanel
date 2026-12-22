@@ -20,7 +20,6 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
-  bi,
   formatApiError,
   RoutingBadge,
   SettingsLoadError,
@@ -29,6 +28,8 @@ import {
   type MailRoutingRecordState,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type ConditionField = 'from' | 'to' | 'subject' | 'header' | 'size' | 'body'
 type ConditionComparator = 'contains' | 'is' | 'matches' | 'over' | 'under'
@@ -104,11 +105,11 @@ interface EditableAction {
 
 const STRING_COMPARATORS: readonly ConditionComparator[] = ['contains', 'is', 'matches']
 const COMPARATOR_LABELS: Record<ConditionComparator, (locale: LocaleCode) => string> = {
-  contains: (locale) => bi(locale, 'contains', 'يحتوي على'),
-  is: (locale) => bi(locale, 'is', 'يساوي'),
-  matches: (locale) => bi(locale, 'matches (wildcard)', 'يطابق (نمط)'),
-  over: (locale) => bi(locale, 'over', 'أكبر من'),
-  under: (locale) => bi(locale, 'under', 'أصغر من'),
+  contains: (locale) => translate(locale, 'xmailSettings.filters.contains'),
+  is: (locale) => translate(locale, 'xmailSettings.filters.is'),
+  matches: (locale) => translate(locale, 'xmailSettings.filters.matchesWildcard'),
+  over: (locale) => translate(locale, 'xmailSettings.filters.over'),
+  under: (locale) => translate(locale, 'xmailSettings.filters.under'),
 }
 const SIZE_COMPARATORS: readonly ConditionComparator[] = ['over', 'under']
 const TARGETED_ACTIONS: readonly ActionType[] = ['fileinto', 'redirect', 'reject']
@@ -214,26 +215,26 @@ export function FiltersPage(props: WorkspacePageProps) {
     if (mutating) return
     const trimmedName = ruleName.trim()
     if (!trimmedName) {
-      setFormError({ message: bi(locale, 'Filter name is required.', 'اسم عامل التصفية مطلوب.'), unknownOutcome: false })
+      setFormError({ message: translate(locale, 'xmailSettings.filters.filterNameRequired'), unknownOutcome: false })
       return
     }
     if (actions.length === 0) {
-      setFormError({ message: bi(locale, 'At least one action is required.', 'يلزم تحديد إجراء واحد على الأقل.'), unknownOutcome: false })
+      setFormError({ message: translate(locale, 'xmailSettings.filters.leastOneActionRequired'), unknownOutcome: false })
       return
     }
     for (const cond of conditions) {
       if (cond.field === 'header' && !cond.headerName.trim()) {
-        setFormError({ message: bi(locale, 'Header name is required for header conditions.', 'اسم الترويسة مطلوب عند اختيار شرط الترويسة.'), unknownOutcome: false })
+        setFormError({ message: translate(locale, 'xmailSettings.filters.headerNameRequiredHeaderConditions'), unknownOutcome: false })
         return
       }
       if (!cond.value.trim()) {
-        setFormError({ message: bi(locale, 'Every condition requires a comparison value.', 'كل شرط يتطلب قيمة للمقارنة.'), unknownOutcome: false })
+        setFormError({ message: translate(locale, 'xmailSettings.filters.everyConditionRequiresComparisonValue'), unknownOutcome: false })
         return
       }
     }
     for (const act of actions) {
       if (TARGETED_ACTIONS.includes(act.type) && !act.target.trim()) {
-        setFormError({ message: bi(locale, 'Selected action requires a target value.', 'الإجراء المحدد يتطلب قيمة هدف.'), unknownOutcome: false })
+        setFormError({ message: translate(locale, 'xmailSettings.filters.selectedActionRequiresTargetValue'), unknownOutcome: false })
         return
       }
     }
@@ -261,7 +262,7 @@ export function FiltersPage(props: WorkspacePageProps) {
           actions: payloadActions,
           expectedRevision: editorRevision ?? undefined,
         })
-        pushToast({ title: bi(locale, 'Filter updated', 'تم تحديث عامل التصفية'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailSettings.filters.filterUpdated'), tone: 'ok' })
       } else {
         await apiPost<FiltersResponse>('/api/webmail/filters', {
           name: trimmedName,
@@ -271,7 +272,7 @@ export function FiltersPage(props: WorkspacePageProps) {
           actions: payloadActions,
           ...(editorRevision ? { expectedRevision: editorRevision } : {}),
         })
-        pushToast({ title: bi(locale, 'Filter created', 'تم إنشاء عامل التصفية'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailSettings.filters.filterCreated'), tone: 'ok' })
       }
       await loadFilters()
       setEditorOpen(false)
@@ -293,8 +294,8 @@ export function FiltersPage(props: WorkspacePageProps) {
       await loadFilters()
       pushToast({
         title: nextEnabled
-          ? bi(locale, 'Filter enabled', 'تم تفعيل عامل التصفية')
-          : bi(locale, 'Filter disabled', 'تم تعطيل عامل التصفية'),
+          ? translate(locale, 'xmailSettings.filters.filterEnabled')
+          : translate(locale, 'xmailSettings.filters.filterDisabled'),
         tone: 'ok',
       })
     } catch (err) {
@@ -322,7 +323,7 @@ export function FiltersPage(props: WorkspacePageProps) {
         expectedRevision: data.revision,
       })
       await loadFilters()
-      pushToast({ title: bi(locale, 'Filter order updated', 'تم تحديث ترتيب عوامل التصفية'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailSettings.filters.filterOrderUpdated'), tone: 'ok' })
     } catch (err) {
       const parsed = formatApiError(err, locale)
       pushToast({ title: parsed.message, tone: 'bad' })
@@ -337,7 +338,7 @@ export function FiltersPage(props: WorkspacePageProps) {
       expectedRevision: data.revision,
     })
     await loadFilters()
-    pushToast({ title: bi(locale, 'Filter deleted', 'تم حذف عامل التصفية'), tone: 'ok' })
+    pushToast({ title: translate(locale, 'xmailSettings.filters.filterDeleted'), tone: 'ok' })
   }
 
   const handleRunTest = async (e: FormEvent) => {
@@ -349,7 +350,7 @@ export function FiltersPage(props: WorkspacePageProps) {
       const trimmedSize = testSize.trim()
       const parsedSize = trimmedSize ? Number(trimmedSize) : undefined
       if (trimmedSize && (!Number.isSafeInteger(parsedSize) || (parsedSize ?? -1) < 0)) {
-        setTestError(bi(locale, 'Message size must be a whole number of bytes.', 'يجب أن يكون حجم الرسالة عددًا صحيحًا بالبايت.'))
+        setTestError(translate(locale, 'xmailSettings.filters.messageSizeMustWholeNumber'))
         setTesting(false)
         return
       }
@@ -383,7 +384,7 @@ export function FiltersPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<FilterRuleItem>[]>(() => [
     {
       id: 'priority',
-      header: bi(locale, 'Order', 'الترتيب'),
+      header: translate(locale, 'xmailSettings.filters.order'),
       numeric: true,
       mobileRole: 'metric',
       sortValue: row => row.priority ?? 9999,
@@ -399,7 +400,7 @@ export function FiltersPage(props: WorkspacePageProps) {
               size="sm"
               iconOnly
               disabled={mutating || idx <= 0}
-              aria-label={bi(locale, 'Move up', 'تحريك لأعلى')}
+              aria-label={translate(locale, 'xmailSettings.filters.moveUp')}
               onClick={() => {
                 void handleMove(idx, -1)
               }}
@@ -411,7 +412,7 @@ export function FiltersPage(props: WorkspacePageProps) {
               size="sm"
               iconOnly
               disabled={mutating || idx < 0 || idx >= filters.length - 1}
-              aria-label={bi(locale, 'Move down', 'تحريك لأسفل')}
+              aria-label={translate(locale, 'xmailSettings.filters.moveDown')}
               onClick={() => {
                 void handleMove(idx, 1)
               }}
@@ -424,23 +425,23 @@ export function FiltersPage(props: WorkspacePageProps) {
     },
     {
       id: 'name',
-      header: bi(locale, 'Rule', 'القاعدة'),
+      header: translate(locale, 'xmailSettings.filters.rule'),
       mobileRole: 'primary',
       sortValue: row => row.name ?? '',
       cell: row => (
         <div className="space-y-0.5">
-          <div className="font-medium text-text">{row.name ?? bi(locale, 'Unnamed rule', 'قاعدة بدون اسم')}</div>
+          <div className="font-medium text-text">{row.name ?? translate(locale, 'xmailSettings.filters.unnamedRule')}</div>
           <div className="text-[12px] leading-[18px] text-muted">
             {row.matchAll === false
-              ? bi(locale, 'Match any condition', 'مطابقة أي شرط')
-              : bi(locale, 'Match all conditions', 'مطابقة كل الشروط')}
+              ? translate(locale, 'xmailSettings.filters.matchAnyCondition')
+              : translate(locale, 'xmailSettings.filters.matchAllConditions')}
           </div>
         </div>
       ),
     },
     {
       id: 'conditions',
-      header: bi(locale, 'Conditions & actions', 'الشروط والإجراءات'),
+      header: translate(locale, 'xmailSettings.filters.conditionsActions'),
       mobileRole: 'secondary',
       cell: row => (
         <div className="space-y-1 text-[13px] leading-[20px]">
@@ -451,7 +452,7 @@ export function FiltersPage(props: WorkspacePageProps) {
                     {toAsciiDigits(formatConditionSummary(c))}
                   </Bdi>
                 ))
-              : bi(locale, 'Always matches', 'ينطبق دائمًا')}
+              : translate(locale, 'xmailSettings.filters.alwaysMatches')}
           </div>
           <div className="text-muted">
             {row.actions.map((a, idx) => (
@@ -469,7 +470,7 @@ export function FiltersPage(props: WorkspacePageProps) {
       cell: row => (
         <div className="flex flex-wrap items-center gap-2">
           <Switch
-            label={bi(locale, 'Active', 'مفعّل')}
+            label={translate(locale, 'xmailSettings.filters.active')}
             checked={Boolean(row.enabled)}
             disabled={mutating || row.validation?.status === 'invalid'}
             onCheckedChange={(checked) => {
@@ -477,7 +478,7 @@ export function FiltersPage(props: WorkspacePageProps) {
             }}
           />
           {row.validation?.status === 'invalid' ? (
-            <StatusBadge tone="bad" label={bi(locale, 'Invalid rule', 'قاعدة غير صالحة')} />
+            <StatusBadge tone="bad" label={translate(locale, 'xmailSettings.filters.invalidRule')} />
           ) : (
             <RoutingBadge state={row.application?.state} locale={locale} />
           )}
@@ -519,8 +520,8 @@ export function FiltersPage(props: WorkspacePageProps) {
       tone={data.compilation.status === 'ready' ? 'ok' : 'warn'}
       label={
         data.compilation.status === 'ready'
-          ? bi(locale, 'Sieve ready', 'Sieve جاهز')
-          : bi(locale, 'Review required', 'يتطلب مراجعة')
+          ? translate(locale, 'xmailSettings.filters.sieveReady')
+          : translate(locale, 'xmailSettings.common.reviewRequired')
       }
     />
   ) : undefined
@@ -532,7 +533,7 @@ export function FiltersPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={compilationBadge}
         primaryAction={{
-          label: bi(locale, 'Create filter', 'إنشاء عامل تصفية'),
+          label: translate(locale, 'xmailSettings.filters.createFilter'),
           icon: <Plus className="size-4" />,
           onClick: openCreate,
           disabled: loading || Boolean(loadError),
@@ -540,7 +541,7 @@ export function FiltersPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'test-filters',
-            label: bi(locale, 'Test filter rules', 'اختبار القواعد'),
+            label: translate(locale, 'xmailSettings.filters.testFilterRules'),
             icon: <FlaskConical className="size-4" />,
             disabled: loading || Boolean(loadError),
             onSelect: () => {
@@ -551,7 +552,7 @@ export function FiltersPage(props: WorkspacePageProps) {
           },
           {
             id: 'view-sieve',
-            label: bi(locale, 'View compiled Sieve', 'عرض نص Sieve المجمّع'),
+            label: translate(locale, 'xmailSettings.common.viewCompiledSieve'),
             icon: <Code2 className="size-4" />,
             disabled: !data?.compiledSieve,
             onSelect: () => setSieveOpen(true),
@@ -575,15 +576,11 @@ export function FiltersPage(props: WorkspacePageProps) {
             || row.conditions.some(c => c.value.toLowerCase().includes(q) || c.field.toLowerCase().includes(q))
             || row.actions.some(a => a.type.toLowerCase().includes(q) || (a.target ?? '').toLowerCase().includes(q))
           }
-          emptyTitle={bi(locale, 'No email filters yet', 'لا توجد عوامل تصفية بعد')}
-          emptyDescription={bi(
-            locale,
-            'Create Sieve rules to sort incoming messages into folders, mark them read, or forward copies automatically.',
-            'أنشئ قواعد Sieve لفرز الرسائل الواردة في مجلدات أو تمييزها كمقروءة أو إعادة توجيهها تلقائيًا.',
-          )}
+          emptyTitle={translate(locale, 'xmailSettings.filters.noEmailFiltersYet')}
+          emptyDescription={translate(locale, 'xmailSettings.filters.createSieveRulesSortIncoming')}
           emptyAction={
             <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={openCreate}>
-              {bi(locale, 'Create filter', 'إنشاء عامل تصفية')}
+              {translate(locale, 'xmailSettings.filters.createFilter')}
             </Button>
           }
         />
@@ -596,8 +593,8 @@ export function FiltersPage(props: WorkspacePageProps) {
         }}
         title={
           editingRule
-            ? bi(locale, 'Edit email filter', 'تعديل عامل التصفية')
-            : bi(locale, 'Create email filter', 'إنشاء عامل تصفية')
+            ? translate(locale, 'xmailSettings.filters.editEmailFilter')
+            : translate(locale, 'xmailSettings.filters.createEmailFilter')
         }
         footer={
           <>
@@ -619,21 +616,21 @@ export function FiltersPage(props: WorkspacePageProps) {
         <form id="xmail-filter-form" className="ds-form" onSubmit={(e) => { void handleSaveRule(e) }} noValidate>
           {formError && <ErrorState message={formError.message} unknownOutcome={formError.unknownOutcome} />}
 
-          <Field label={bi(locale, 'Filter name', 'اسم عامل التصفية')} required>
+          <Field label={translate(locale, 'xmailSettings.filters.filterName')} required>
             {({ id, invalid }) => (
               <Input
                 id={id}
                 value={ruleName}
                 onChange={e => setRuleName(e.target.value)}
                 aria-invalid={invalid || undefined}
-                placeholder={bi(locale, 'Invoices to Billing', 'الفواتير إلى مجلد الفوترة')}
+                placeholder={translate(locale, 'xmailSettings.filters.invoicesBilling')}
                 disabled={mutating}
               />
             )}
           </Field>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Condition matching', 'مطابقة الشروط')}>
+            <Field label={translate(locale, 'xmailSettings.filters.conditionMatching')}>
               {({ id }) => (
                 <Select
                   id={id}
@@ -641,15 +638,15 @@ export function FiltersPage(props: WorkspacePageProps) {
                   onValueChange={val => setMatchAll(val === 'all')}
                   disabled={mutating}
                   options={[
-                    { value: 'all', label: bi(locale, 'Match all conditions (AND)', 'مطابقة كل الشروط (و)') },
-                    { value: 'any', label: bi(locale, 'Match any condition (OR)', 'مطابقة أي شرط (أو)') },
+                    { value: 'all', label: translate(locale, 'xmailSettings.filters.matchAllConditionsLabel') },
+                    { value: 'any', label: translate(locale, 'xmailSettings.filters.matchAnyConditionLabel') },
                   ]}
                 />
               )}
             </Field>
             <div className="flex items-end pb-1">
               <Switch
-                label={bi(locale, 'Enable rule', 'تفعيل القاعدة')}
+                label={translate(locale, 'xmailSettings.filters.enableRule')}
                 checked={ruleEnabled}
                 onCheckedChange={setRuleEnabled}
                 disabled={mutating}
@@ -660,7 +657,7 @@ export function FiltersPage(props: WorkspacePageProps) {
           <div className="space-y-3 pt-2 border-t border-line">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[14px] leading-[22px] font-semibold text-text">
-                {bi(locale, 'Conditions', 'الشروط')}
+                {translate(locale, 'xmailSettings.filters.conditions')}
               </span>
               <Button
                 variant="secondary"
@@ -669,7 +666,7 @@ export function FiltersPage(props: WorkspacePageProps) {
                 onClick={() => setConditions(prev => [...prev, { ...DEFAULT_CONDITION }])}
                 disabled={mutating || conditions.length >= 50}
               >
-                {bi(locale, 'Add condition', 'إضافة شرط')}
+                {translate(locale, 'xmailSettings.filters.addCondition')}
               </Button>
             </div>
 
@@ -681,7 +678,7 @@ export function FiltersPage(props: WorkspacePageProps) {
               return (
                 <div key={idx} className="rounded-card border border-line bg-subtle p-3 space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <Field label={bi(locale, 'Field', 'الحقل')}>
+                    <Field label={translate(locale, 'xmailSettings.filters.field')}>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -700,18 +697,18 @@ export function FiltersPage(props: WorkspacePageProps) {
                             )
                           }}
                           options={[
-                            { value: 'from', label: bi(locale, 'From', 'المرسل') },
-                            { value: 'to', label: bi(locale, 'To', 'المستلم') },
-                            { value: 'subject', label: bi(locale, 'Subject', 'الموضوع') },
-                            { value: 'body', label: bi(locale, 'Body', 'النص') },
-                            { value: 'header', label: bi(locale, 'Header', 'ترويسة مخصصة') },
-                            { value: 'size', label: bi(locale, 'Size', 'الحجم') },
+                            { value: 'from', label: translate(locale, 'xmailSettings.filters.from') },
+                            { value: 'to', label: translate(locale, 'xmailSettings.filters.to') },
+                            { value: 'subject', label: translate(locale, 'xmailSettings.filters.subject') },
+                            { value: 'body', label: translate(locale, 'xmailSettings.filters.body') },
+                            { value: 'header', label: translate(locale, 'xmailSettings.filters.header') },
+                            { value: 'size', label: translate(locale, 'xmailSettings.common.size') },
                           ]}
                         />
                       )}
                     </Field>
 
-                    <Field label={bi(locale, 'Comparator', 'المعامل')}>
+                    <Field label={translate(locale, 'xmailSettings.filters.comparator')}>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -728,7 +725,7 @@ export function FiltersPage(props: WorkspacePageProps) {
                   </div>
 
                   {cond.field === 'header' && (
-                    <Field label={bi(locale, 'Header name', 'اسم الترويسة')} required>
+                    <Field label={translate(locale, 'xmailSettings.filters.headerName')} required>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -748,8 +745,8 @@ export function FiltersPage(props: WorkspacePageProps) {
                       <Field
                         label={
                           cond.field === 'size'
-                            ? bi(locale, 'Size (e.g. 10M or 512K)', 'الحجم (مثل 10M أو 512K)')
-                            : bi(locale, 'Value', 'القيمة')
+                            ? translate(locale, 'xmailSettings.filters.sizeEG10m512k')
+                            : translate(locale, 'xmailSettings.filters.value')
                         }
                         required
                       >
@@ -785,7 +782,7 @@ export function FiltersPage(props: WorkspacePageProps) {
           <div className="space-y-3 pt-2 border-t border-line">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[14px] leading-[22px] font-semibold text-text">
-                {bi(locale, 'Actions', 'الإجراءات')}
+                {translate(locale, 'xmailSettings.filters.actions')}
               </span>
               <Button
                 variant="secondary"
@@ -794,7 +791,7 @@ export function FiltersPage(props: WorkspacePageProps) {
                 onClick={() => setActions(prev => [...prev, { type: 'stop', target: '' }])}
                 disabled={mutating || actions.length >= 10}
               >
-                {bi(locale, 'Add action', 'إضافة إجراء')}
+                {translate(locale, 'xmailSettings.filters.addAction')}
               </Button>
             </div>
 
@@ -802,7 +799,7 @@ export function FiltersPage(props: WorkspacePageProps) {
               <div key={idx} className="rounded-card border border-line bg-subtle p-3 space-y-3">
                 <div className="flex items-end gap-2">
                   <div className="flex-1">
-                    <Field label={bi(locale, 'Action type', 'نوع الإجراء')}>
+                    <Field label={translate(locale, 'xmailSettings.filters.actionType')}>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -817,13 +814,13 @@ export function FiltersPage(props: WorkspacePageProps) {
                             )
                           }}
                           options={[
-                            { value: 'fileinto', label: bi(locale, 'File into folder', 'نقل إلى مجلد') },
-                            { value: 'redirect', label: bi(locale, 'Redirect to email', 'إعادة توجيه إلى بريد') },
-                            { value: 'mark-read', label: bi(locale, 'Mark as read', 'تمييز كمقروء') },
-                            { value: 'keep', label: bi(locale, 'Keep in Inbox', 'الإبقاء في الوارد') },
-                            { value: 'discard', label: bi(locale, 'Discard silently', 'تجاهل بصمت') },
-                            { value: 'reject', label: bi(locale, 'Reject with message', 'رفض مع رسالة') },
-                            { value: 'stop', label: bi(locale, 'Stop processing rules', 'إيقاف معالجة القواعد') },
+                            { value: 'fileinto', label: translate(locale, 'xmailSettings.filters.fileFolder') },
+                            { value: 'redirect', label: translate(locale, 'xmailSettings.filters.redirectEmail') },
+                            { value: 'mark-read', label: translate(locale, 'xmailSettings.filters.markRead') },
+                            { value: 'keep', label: translate(locale, 'xmailSettings.filters.keepInbox') },
+                            { value: 'discard', label: translate(locale, 'xmailSettings.filters.discardSilently') },
+                            { value: 'reject', label: translate(locale, 'xmailSettings.filters.rejectMessage') },
+                            { value: 'stop', label: translate(locale, 'xmailSettings.filters.stopProcessingRules') },
                           ]}
                         />
                       )}
@@ -846,10 +843,10 @@ export function FiltersPage(props: WorkspacePageProps) {
                   <Field
                     label={
                       act.type === 'fileinto'
-                        ? bi(locale, 'Target folder', 'المجلد الهدف')
+                        ? translate(locale, 'xmailSettings.filters.targetFolder')
                         : act.type === 'redirect'
-                          ? bi(locale, 'Redirect address', 'عنوان إعادة التوجيه')
-                          : bi(locale, 'Rejection reason', 'سبب الرفض')
+                          ? translate(locale, 'xmailSettings.filters.redirectAddress')
+                          : translate(locale, 'xmailSettings.filters.rejectionReason')
                     }
                     required
                   >
@@ -877,12 +874,8 @@ export function FiltersPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={bi(locale, 'Delete email filter', 'حذف عامل التصفية')}
-        description={bi(
-          locale,
-          'The filter no longer acts on new mail. Messages it already sorted stay where they are. This cannot be undone.',
-          'لن يعمل عامل التصفية على البريد الجديد، وتبقى الرسائل التي رتّبها في مكانها. لا يمكن التراجع.',
-        )}
+        title={translate(locale, 'xmailSettings.filters.deleteEmailFilter')}
+        description={translate(locale, 'xmailSettings.filters.filterNoLongerActsNew')}
         targetLabel={deleteTarget?.name ?? deleteTarget?.id}
         confirmLabel={t('common.delete')}
         destructive
@@ -894,32 +887,28 @@ export function FiltersPage(props: WorkspacePageProps) {
       <Dialog
         open={sieveOpen}
         onOpenChange={setSieveOpen}
-        title={bi(locale, 'Compiled Sieve script', 'نص Sieve المجمّع')}
+        title={translate(locale, 'xmailSettings.filters.compiledSieveScript')}
         footer={
           <Button variant="secondary" onClick={() => setSieveOpen(false)}>
             {t('common.close')}
           </Button>
         }
       >
-        <CodeBlock title={bi(locale, 'Mail filters', 'قواعد تصفية البريد')} language="Sieve" code={data?.compiledSieve ?? ''} />
+        <CodeBlock title={translate(locale, 'xmailSettings.filters.mailFilters')} language="Sieve" code={data?.compiledSieve ?? ''} />
       </Dialog>
 
       <Dialog
         open={testOpen}
         onOpenChange={setTestOpen}
-        title={bi(locale, 'Test filter rules', 'اختبار قواعد التصفية')}
-        description={bi(
-          locale,
-          'Run a dry-run trace against a sample message without modifying your mailbox.',
-          'أجرِ اختبارًا تجريبيًا على رسالة نموذجية دون تعديل صندوق البريد.',
-        )}
+        title={translate(locale, 'xmailSettings.filters.testFilterRulesTitle')}
+        description={translate(locale, 'xmailSettings.filters.runDryrunTraceAgainstSample')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setTestOpen(false)} disabled={testing}>
               {t('common.close')}
             </Button>
             <Button type="submit" form="xmail-filter-test-form" variant="primary" loading={testing} disabled={testing}>
-              {bi(locale, 'Run trace', 'تشغيل الاختبار')}
+              {translate(locale, 'xmailSettings.filters.runTrace')}
             </Button>
           </>
         }
@@ -928,22 +917,22 @@ export function FiltersPage(props: WorkspacePageProps) {
           <form id="xmail-filter-test-form" className="ds-form" onSubmit={(e) => { void handleRunTest(e) }} noValidate>
             {testError && <ErrorState message={testError} />}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={bi(locale, 'From', 'من')}>
+              <Field label={translate(locale, 'xmailSettings.filters.fromLabel')}>
                 {({ id }) => <Input id={id} value={testFrom} onChange={e => setTestFrom(e.target.value)} technicalLtr placeholder="sender@example.com" />}
               </Field>
-              <Field label={bi(locale, 'To', 'إلى')}>
+              <Field label={translate(locale, 'xmailSettings.filters.toLabel')}>
                 {({ id }) => <Input id={id} value={testTo} onChange={e => setTestTo(e.target.value)} technicalLtr placeholder="user@example.com" />}
               </Field>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Subject', 'الموضوع')}>
+              <Field label={translate(locale, 'xmailSettings.filters.subject')}>
                 {({ id }) => <Input id={id} value={testSubject} onChange={e => setTestSubject(e.target.value)} />}
               </Field>
-              <Field label={bi(locale, 'Size (bytes)', 'الحجم (بايت)')}>
+              <Field label={translate(locale, 'xmailSettings.filters.sizeBytes')}>
                 {({ id }) => <Input id={id} value={testSize} onChange={e => setTestSize(e.target.value)} technicalLtr placeholder="2048" />}
               </Field>
             </div>
-            <Field label={bi(locale, 'Body text', 'نص الرسالة')}>
+            <Field label={translate(locale, 'xmailSettings.filters.bodyText')}>
               {({ id }) => (
                 <textarea
                   id={id}
@@ -958,16 +947,16 @@ export function FiltersPage(props: WorkspacePageProps) {
           {testResult && (
             <Card>
               <CardHeader
-                title={bi(locale, 'Trace outcome', 'نتيجة الاختبار')}
+                title={translate(locale, 'xmailSettings.filters.traceOutcome')}
                 actions={
                   <StatusBadge
                     tone={testResult.outcome.rejected !== null || testResult.outcome.discarded ? 'warn' : 'info'}
                     label={
                       testResult.outcome.rejected !== null
-                        ? bi(locale, 'Rejected', 'مرفوضة')
+                        ? translate(locale, 'xmailSettings.filters.rejected')
                         : testResult.outcome.discarded
-                          ? bi(locale, 'Discarded', 'مهملة')
-                          : bi(locale, 'Delivered', 'مسلّمة')
+                          ? translate(locale, 'xmailSettings.filters.discarded')
+                          : translate(locale, 'xmailSettings.filters.delivered')
                     }
                   />
                 }
@@ -977,16 +966,16 @@ export function FiltersPage(props: WorkspacePageProps) {
                   {testResult.rules.map((step, idx) => (
                     <div key={`${step.id ?? 'hidden'}-${idx}`} className="flex items-center justify-between gap-2 py-1 border-b border-line last:border-b-0">
                       <span className="font-medium text-text">
-                        {step.hidden ? bi(locale, 'Account-wide rule', 'قاعدة على مستوى الحساب') : (step.name ?? step.id)}
+                        {step.hidden ? translate(locale, 'xmailSettings.filters.accountwideRule') : (step.name ?? step.id)}
                       </span>
                       <StatusBadge
                         tone={step.matched ? 'ok' : 'neutral'}
-                        label={step.matched ? bi(locale, 'Matched', 'مطابق') : bi(locale, 'Skipped', 'متجاوز')}
+                        label={step.matched ? translate(locale, 'xmailSettings.filters.matched') : translate(locale, 'xmailSettings.filters.skipped')}
                       />
                     </div>
                   ))}
                   {testResult.rules.length === 0 && (
-                    <p className="text-muted">{bi(locale, 'No active rules evaluated.', 'لم تُقيّم أي قواعد نشطة.')}</p>
+                    <p className="text-muted">{translate(locale, 'xmailSettings.filters.noActiveRulesEvaluated')}</p>
                   )}
                 </div>
               </CardBody>

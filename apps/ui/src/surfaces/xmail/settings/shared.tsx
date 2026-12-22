@@ -7,9 +7,10 @@ import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import type { LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { getDefaultHomeRoute } from '../../manifests.ts'
+import './messages.ts'
 
 export interface WorkspacePageProps {
   readonly surface: Surface
@@ -25,10 +26,6 @@ export interface MailRoutingRecordState {
 }
 
 /** Bilingual text helper ensuring strict ASCII 0-9 digits across EN and AR. */
-export function bi(locale: LocaleCode, en: string, ar: string): string {
-  return toAsciiDigits(locale === 'ar' ? ar : en)
-}
-
 export function useXmailPageMeta({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
   const pageTitle = tPage(surface, page.id, page.name)
@@ -60,7 +57,7 @@ export function formatApiError(err: unknown, locale: LocaleCode): { message: str
     return { message: toAsciiDigits(err.message), unknownOutcome: false, hostGated: false }
   }
   return {
-    message: bi(locale, 'An unexpected error prevented completing the request.', 'حدث خطأ غير متوقع حال دون إتمام الطلب.'),
+    message: translate(locale, 'xmailSettings.shared.unexpectedErrorPreventedCompletingRequest'),
     unknownOutcome: false,
     hostGated: false,
   }
@@ -74,10 +71,10 @@ function routingTone(state: MailRoutingState | undefined): StatusTone {
 }
 
 function routingLabel(state: MailRoutingState | undefined, locale: LocaleCode): string {
-  if (state === 'applied') return bi(locale, 'Applied on host', 'مطبّق على الخادم')
-  if (state === 'pending') return bi(locale, 'Pending sync', 'بانتظار المزامنة')
-  if (state === 'failed') return bi(locale, 'Sync failed', 'فشلت المزامنة')
-  return bi(locale, 'Unverified', 'غير مؤكد')
+  if (state === 'applied') return translate(locale, 'xmailSettings.shared.appliedHost')
+  if (state === 'pending') return translate(locale, 'xmailSettings.shared.pendingSync')
+  if (state === 'failed') return translate(locale, 'xmailSettings.shared.syncFailed')
+  return translate(locale, 'xmailSettings.shared.unverified')
 }
 
 export function RoutingBadge({ state, locale }: { readonly state: MailRoutingState | undefined; readonly locale: LocaleCode }) {
@@ -133,7 +130,7 @@ export function TechnicalValue({ value }: { readonly value: string | null | unde
 
 export function formatMegabytesLabel(mb: number | 'unlimited' | null | undefined, locale: LocaleCode): string {
   if (mb === null || mb === undefined) return '—'
-  if (mb === 'unlimited') return bi(locale, 'Unlimited', 'غير محدود')
+  if (mb === 'unlimited') return translate(locale, 'xmailSettings.common.unlimited')
   return `${formatNumber(mb, locale, { maximumFractionDigits: 1 })} MB`
 }
 
@@ -165,11 +162,11 @@ export function CopyButton({
         className="ds-btn ds-btn--secondary ds-btn--sm"
         aria-label={label}
       >
-        {bi(locale, 'Copy', 'نسخ')}
+        {translate(locale, 'xmailSettings.shared.copy')}
       </button>
       {failed && (
         <p role="status" className="text-[13px] leading-(--ds-lh-13) text-bad">
-          {bi(locale, 'Select the value and copy it manually.', 'حدّد القيمة وانسخها يدويًا.')}
+          {translate(locale, 'xmailSettings.shared.selectValueCopyManually')}
         </p>
       )}
     </div>
