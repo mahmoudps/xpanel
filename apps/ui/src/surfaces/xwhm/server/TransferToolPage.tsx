@@ -588,7 +588,14 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         '/api/transfers/cpanel-imports/ssh/settings/apply',
         { ...sshSource(), digest: sshSettings.digest, items },
       )
-      pushToast({ title: translate(locale, 'xwhmServer.transferTool.appliedcountSettingsTaken', { appliedCount: formatCount(res.applied.length, locale) }), tone: 'ok' })
+      const left = rows.filter(row => !res.applied.includes(row.id))
+      pushToast({
+        title: translate(locale, 'xwhmServer.transferTool.appliedcountSettingsTaken', { appliedCount: formatCount(res.applied.length, locale) }),
+        description: left.length > 0
+          ? translate(locale, 'xwhmServer.transferTool.selectedSettingsLeft', { settings: left.map(row => settingLabel(row, locale)).join(translate(locale, 'common.listSeparator')) })
+          : undefined,
+        tone: left.length > 0 ? 'warn' : 'ok',
+      })
       setSshSettings(await apiPost<CpanelSettingsReview>('/api/transfers/cpanel-imports/ssh/settings', sshSource()))
       loadAll()
     } catch (err) {

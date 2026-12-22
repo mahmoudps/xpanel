@@ -14,6 +14,7 @@ import {
   type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { sendInBatches } from '../../../lib/batches.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
@@ -39,23 +40,31 @@ const KEEP = 'keep'
 const NONE = 'none'
 const FROM_RANGE = 'range:'
 
-/** The requests that bring the selected accounts to the chosen addresses, in order. */
-export function addressRequests(
-  accounts: readonly SiteAccount[],
-  ipv4: string,
-  ipv6: string,
-): readonly { readonly path: string; readonly body: unknown }[] {
-  const rangeId = ipv6.startsWith(FROM_RANGE) ? ipv6.slice(FROM_RANGE.length) : null
+/** The most accounts one change names (`change_account_ips`). */
+const CHANGE_LIMIT = 256
+
+/**
+ * Brings the selected accounts to the chosen addresses: fixed ones many at a time, the next free address of a range one
+ * account after the other. `left` are the accounts without a confirmed result. When nothing is confirmed, it throws.
+ */
+export async function changeAddresses(accounts: readonly SiteAccount[], ipv4: string, ipv6: string): Promise<{ readonly left: readonly SiteAccount[]; readonly error?: unknown }> {
   const change = {
     ...(ipv4 !== KEEP && { ipv4 }),
-    ...(ipv6 !== KEEP && !rangeId && { ipv6: ipv6 === NONE ? null : ipv6 }),
+    ...(ipv6 !== KEEP && !ipv6.startsWith(FROM_RANGE) && { ipv6: ipv6 === NONE ? null : ipv6 }),
   }
-  return [
-    ...(Object.keys(change).length > 0
-      ? [{ path: '/api/ips/change-many', body: { changes: accounts.map(({ id }) => ({ accountId: id, ...change })) } }]
-      : []),
-    ...(rangeId ? accounts.map(({ id }) => ({ path: `/api/accounts/${id}/ipv6`, body: { rangeId } })) : []),
-  ]
+  const fixed = Object.keys(change).length === 0 ? null : await sendInBatches(accounts, CHANGE_LIMIT, batch =>
+    apiPost('/api/ips/change-many', { changes: batch.map(({ id }) => ({ accountId: id, ...change })) }))
+  if (!ipv6.startsWith(FROM_RANGE)) return fixed ?? { left: [] }
+  if (fixed?.error !== undefined) return { left: accounts, error: fixed.error }
+  const rangeId = ipv6.slice(FROM_RANGE.length)
+  try {
+    return await sendInBatches(accounts, 1, async batch => {
+      for (const { id } of batch) await apiPost(`/api/accounts/${id}/ipv6`, { rangeId })
+    })
+  } catch (error) {
+    if (!fixed) throw error
+    return { left: accounts, error }
+  }
 }
 
 /** The address each account's sites answer on, changed for one account, for many, or for a whole address. */
@@ -70,6 +79,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
     signal => apiGet<{ accounts: readonly SiteAccount[] }>('/api/accounts', { signal }),
   )
   const [targets, setTargets] = useState<readonly SiteAccount[] | null>(null)
+  const [single, setSingle] = useState(false)
   const [moving, setMoving] = useState(false)
   const [ipv4, setIpv4] = useState(KEEP)
   const [ipv6, setIpv6] = useState(KEEP)
@@ -92,23 +102,21 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
     setIpv4(only?.ipv4 ?? KEEP)
     setIpv6(only ? only.ipv6 ?? NONE : KEEP)
     setFailure(null)
+    setSingle(accounts.length === 1)
     setTargets(accounts)
   }
 
-  const only = targets?.length === 1 ? targets[0] : undefined
-  const requests = targets
-    ? addressRequests(
-        targets,
-        only && ipv4 === only.ipv4 ? KEEP : ipv4,
-        only && ipv6 === (only.ipv6 ?? NONE) ? KEEP : ipv6,
-      )
-    : []
+  const only = single ? targets?.[0] : undefined
+  const chosenIpv4 = only && ipv4 === only.ipv4 ? KEEP : ipv4
+  const chosenIpv6 = only && ipv6 === (only.ipv6 ?? NONE) ? KEEP : ipv6
 
-  const run = async (work: () => Promise<void>, done: string) => {
+  /** `work` answers why it is not finished, when only a part of it is done. */
+  const run = async (work: () => Promise<ParsedErrorInfo | null>, done: string) => {
     setBusy(true)
     setFailure(null)
     try {
-      await work()
+      const unfinished = await work()
+      if (unfinished) return setFailure(unfinished)
       setTargets(null)
       setMoving(false)
       pushToast({ title: done, tone: 'ok' })
@@ -207,9 +215,23 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
             <Button
               variant="primary"
               loading={busy}
-              disabled={requests.length === 0 || failure?.unknownOutcome}
+              disabled={(chosenIpv4 === KEEP && chosenIpv6 === KEEP) || failure?.unknownOutcome}
               onClick={() => void run(async () => {
-                for (const request of requests) await apiPost(request.path, request.body)
+                if (!targets) return null
+                const { left, error } = await changeAddresses(targets, chosenIpv4, chosenIpv6)
+                if (left.length === 0) return null
+                // Only they stay selected, so another try sends no confirmed change again.
+                setTargets(left)
+                const stopped = extractErrorInfo(error, locale)
+                return {
+                  ...stopped,
+                  message: translate(locale, 'xwhmServer.accountAddresses.notEveryAccountChanged', {
+                    changed: formatCount(targets.length - left.length, locale),
+                    all: formatCount(targets.length, locale),
+                    accounts: left.map(account => account.username).join(translate(locale, 'common.listSeparator')),
+                    reason: stopped.message,
+                  }),
+                }
               }, translate(locale, 'xwhmServer.accountAddresses.siteAddressChanged'))}
             >
               {t('common.save')}
@@ -267,6 +289,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
               disabled={!from || !to || failure?.unknownOutcome}
               onClick={() => void run(async () => {
                 await apiPost('/api/ips/migrate', { mappings: [{ from, to }] })
+                return null
               }, translate(locale, 'xwhmServer.accountAddresses.addressReplaced'))}
             >
               {translate(locale, 'xwhmServer.accountAddresses.replaceAddressButton')}
