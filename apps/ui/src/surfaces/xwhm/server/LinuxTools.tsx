@@ -20,7 +20,8 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { PackageLogs, PackageResult } from '../software/package-jobs.tsx'
+import { JobProgress } from '../../../components/ProgressMeter.tsx'
+import { useJobRun } from '../../../lib/jobs.ts'
 import { RecordList, type RecordsView } from './RecordList.tsx'
 import { extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
 import './messages.ts'
@@ -96,15 +97,14 @@ export function SwapCard() {
   const saved = useMemo(() => (data ? { size: String(data.sizeMb) } : null), [data])
   const form = useLiveForm(saved, { size: '0' })
   const [saving, setSaving] = useState(false)
-  const [job, setJob] = useState<string | null>(null)
-  const [log, setLog] = useState<string | null>(null)
+  const run = useJobRun()
   if (!data) return <Waiting error={error} reload={reload} />
   const save = async () => {
     setSaving(true)
     try {
-      const answer = await apiPut<{ job: { id: string } }>('/api/server/host-tools/swap', { sizeMb: Number(form.values.size) })
+      const answer = await apiPut<{ readonly job: { readonly id: string } }>('/api/server/host-tools/swap', { sizeMb: Number(form.values.size) })
       form.markSaved()
-      setJob(answer.job.id)
+      void run.follow(Promise.resolve(answer)).catch(() => {}).finally(() => void reload())
     } catch (err) {
       pushToast({ tone: 'bad', title: translate(locale, 'xwhmServer.linuxTools.swapFileNotChanged'), description: extractErrorInfo(err, locale).message })
     } finally {
@@ -141,12 +141,11 @@ export function SwapCard() {
             <Input id={id} aria-describedby={describedBy} type="number" min={0} max={data.maxMb} technicalLtr value={form.values.size} onChange={(event) => form.set('size', event.target.value)} />
           )}
         </Field>
-        {job && <PackageResult id={job} onLog={setLog} />}
+        {run.job && <JobProgress job={run.job} />}
       </CardBody>
       <CardFooter>
         <Button variant="primary" loading={saving} disabled={!form.dirty} onClick={() => void save()}>{t('common.save')}</Button>
       </CardFooter>
-      {log && <PackageLogs id={log} onClose={() => setLog(null)} />}
     </Card>
   )
 }

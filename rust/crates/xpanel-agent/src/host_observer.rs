@@ -179,13 +179,14 @@ pub fn spawn(
                 continue;
             }
             // Nobody listens: skip the sample and start fresh when somebody does.
-            if state.reconciler.events_tx.receiver_count() == 0 {
+            let listeners = &state.reconciler.host_changes;
+            if listeners.receiver_count() == 0 {
                 previous = None;
                 continue;
             }
             let next = sample(&state.executor).await;
             for facet in changed_facets(previous.as_ref(), &next) {
-                state.reconciler.emit_event(host_changed_event(facet));
+                let _ = listeners.send(host_changed_event(facet));
             }
             previous = Some(next);
         }

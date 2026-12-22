@@ -2,13 +2,6 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub fn now_epoch_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 pub fn now_epoch_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -154,27 +147,4 @@ pub fn parse_iso_millis(s: &str) -> Option<i64> {
     let ss: u8 = hms[6..8].parse().ok()?;
     let secs = utc_ymdhms_to_epoch_secs(y, m, d, hh, mm, ss)? - offset_secs;
     Some(secs * 1000 + millis)
-}
-
-/// Validates strict `YYYY-MM-DDTHH:MM:SS(.sss)?Z` ISO UTC instant, returning epoch millis.
-pub fn parse_strict_utc_instant_millis(s: &str) -> Option<i64> {
-    if !s.ends_with('Z') || s.len() < 20 || s.len() > 24 {
-        return None;
-    }
-    if let Some((_, frac)) = s[..s.len() - 1].split_once('.')
-        && (frac.is_empty() || frac.len() > 3 || !frac.bytes().all(|c| c.is_ascii_digit()))
-    {
-        return None;
-    }
-    parse_iso_millis(s)
-}
-
-pub fn format_compact_utc_stamp(epoch_secs: i64) -> String {
-    let days = epoch_secs.div_euclid(86_400);
-    let rem = epoch_secs.rem_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
-    let hh = rem / 3600;
-    let mm = (rem % 3600) / 60;
-    let ss = rem % 60;
-    format!("{y:04}{m:02}{d:02}T{hh:02}{mm:02}{ss:02}Z")
 }

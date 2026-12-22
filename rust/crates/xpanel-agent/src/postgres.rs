@@ -291,13 +291,18 @@ pub async fn live(exec: &LinuxHostExecutor, acc: &AccountRecord) -> Result<Value
         ),
     )
     .await?;
+    Ok(live_view(&out))
+}
+
+/// The `live` rows; a size PostgreSQL did not report as a number is unknown (null), never 0.
+fn live_view(out: &str) -> Value {
     let (mut version, mut databases, mut roles) = (None, Vec::new(), Vec::new());
     for line in out.lines() {
         let cols: Vec<&str> = line.split('\t').collect();
         match cols[..] {
             ["v", v, _, _] => version = Some(v.to_owned()),
             ["d", name, owner, size] => databases.push(json!({
-                "name": name, "owner": owner, "sizeBytes": size.parse::<u64>().unwrap_or(0)
+                "name": name, "owner": owner, "sizeBytes": size.parse::<u64>().ok()
             })),
             ["r", name, login, _] => {
                 roles.push(json!({ "name": name, "canLogin": login == "true" }))
@@ -305,7 +310,7 @@ pub async fn live(exec: &LinuxHostExecutor, acc: &AccountRecord) -> Result<Value
             _ => {}
         }
     }
-    Ok(json!({ "version": version, "databases": databases, "roles": roles }))
+    json!({ "version": version, "databases": databases, "roles": roles })
 }
 
 /// Drops databases (forcing connections closed) and roles of the account on the server.
@@ -393,5 +398,15 @@ mod tests {
         assert!(sql.contains("IS 'xpanel-trash:2026-12-16T00:00:00Z'"));
         assert_eq!(ident("a\"b"), "\"a\"\"b\"");
         assert_eq!(lit("o'k"), "'o''k'");
+    }
+
+    #[test]
+    fn a_size_postgresql_did_not_report_is_unknown() {
+        let view =
+            live_view("v\t17.2\t\t\nd\tal_a\tal_r\t8192\nd\tal_b\tal_r\t\nr\tal_r\ttrue\t\n");
+        assert_eq!(view["version"], "17.2");
+        assert_eq!(view["databases"][0]["sizeBytes"], 8192);
+        assert_eq!(view["databases"][1]["sizeBytes"], Value::Null);
+        assert_eq!(view["roles"][0]["canLogin"], true);
     }
 }

@@ -618,11 +618,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTplTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTplTarget(null) }}
         title={translate(locale, 'xwhmAccounts.templates.deleteTemplate')}
         description={translate(locale, 'xwhmAccounts.templates.templateDeletedCannotUndoneExisting')}
-        targetLabel={deleteTplTarget?.name}
+        targetLabel={deleteTplTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -636,11 +637,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       />
 
       <ConfirmDialog
+        reversible={false}
         open={deleteSkelTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteSkelTarget(null) }}
         title={translate(locale, 'xwhmAccounts.templates.removeSkeletonFile')}
         description={translate(locale, 'xwhmAccounts.templates.newAccountsNoLongerGet')}
-        targetLabel={deleteSkelTarget?.path}
+        targetLabel={deleteSkelTarget?.path ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

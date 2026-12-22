@@ -464,13 +464,14 @@ export default function LanguagesPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteCopyTag !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteCopyTag(null)
         }}
         title={translate(locale, 'xwhmServer.languages.deleteLocaleCopy')}
         description={translate(locale, 'xwhmServer.languages.languageAllTranslationsDeletedCannot')}
-        targetLabel={deleteCopyTag ?? undefined}
+        targetLabel={deleteCopyTag ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteCopy}

@@ -135,6 +135,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
   const { data, loading, error: rawLoadError, reload: loadWebDisk } = useLiveResource(async (signal) => {
     const [webDisk, dav] = await Promise.all([
       apiGet<WebDiskView>('/api/account/web-disk', { signal }),
+      // Optional: without it the page only leaves out the calendar profile download link.
       apiGet<DavConfigView>('/api/account/calendars-contacts/connection', { silentAuth: true, signal }).catch(() => null),
     ])
     return { view: webDisk, davProfileUrl: dav?.principals.find(p => p.kind === 'main')?.profile ?? null }
@@ -697,6 +698,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -707,7 +709,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
             ? translate(locale, 'xpanelFiles.webDisk.loginNoLongerUseWeb')
             : translate(locale, 'xpanelFiles.webDisk.webDiskAccountDeletedLogin')
         }
-        targetLabel={deleteTarget?.login}
+        targetLabel={deleteTarget?.login ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleConfirmDelete}

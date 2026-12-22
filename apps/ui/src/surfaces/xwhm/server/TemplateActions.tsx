@@ -94,6 +94,7 @@ export function TemplateActions({ event, revision, dirty, onReset }: TemplateAct
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={resetting}
         onOpenChange={setResetting}
         title={translate(locale, 'xwhmServer.templateActions.restoreOriginalText')}

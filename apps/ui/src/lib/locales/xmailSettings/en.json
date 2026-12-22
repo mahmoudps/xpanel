@@ -107,7 +107,7 @@
     "htmlSignatureOptional": "HTML signature (optional)",
     "defaultSenderIdentity": "Default sender identity",
     "deleteSenderIdentity": "Delete sender identity",
-    "senderProfileSignatureDeletedCannot": "The sender profile and its signature are deleted. This cannot be undone.",
+    "senderProfileSignatureDeletedCannot": "The sender profile and its signature are deleted.",
     "identityDeleted": "Identity deleted"
   },
   "preferences": {
@@ -247,7 +247,7 @@
     "redirectAddress": "Redirect address",
     "rejectionReason": "Rejection reason",
     "deleteEmailFilter": "Delete email filter",
-    "filterNoLongerActsNew": "The filter no longer acts on new mail. Messages it already sorted stay where they are. This cannot be undone.",
+    "filterNoLongerActsNew": "The filter no longer acts on new mail. Messages it already sorted stay where they are.",
     "compiledSieveScript": "Compiled Sieve script",
     "mailFilters": "Mail filters",
     "testFilterRulesTitle": "Test filter rules",

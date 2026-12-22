@@ -159,11 +159,12 @@ export function RegisteredAppsSection() {
         )}
       </Dialog>
       <ConfirmDialog
+        reversible
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={translate(locale, 'xwhmServer.registeredAppsSection.removeApplication')}
         description={translate(locale, 'xwhmServer.registeredAppsSection.linkDisappearsXwhmHomeAdd')}
-        targetLabel={removing?.displayName}
+        targetLabel={removing?.displayName ?? ''}
         destructive
         onConfirm={async () => {
           if (!removing) return

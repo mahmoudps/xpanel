@@ -649,13 +649,14 @@ export function SshPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(removeKeyTarget)}
         onOpenChange={(open) => {
           if (!open) setRemoveKeyTarget(null)
         }}
         title={t('xwhmSecurity.ssh.removeRootSshKey')}
         description={t('xwhmSecurity.ssh.whoeverUsesKeyNoLonger')}
-        targetLabel={removeKeyTarget?.fingerprint}
+        targetLabel={removeKeyTarget?.fingerprint ?? ''}
         destructive
         confirmLabel={t('xwhmSecurity.common.remove')}
         onConfirm={handleRemoveKey}

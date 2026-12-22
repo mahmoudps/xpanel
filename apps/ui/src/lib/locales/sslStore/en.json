@@ -24,6 +24,6 @@
   "pemContent": "PEM content",
   "copiedClipboard": "Copied to clipboard",
   "copyPem": "Copy PEM",
-  "sslFileDeletedStoreCannot": "This SSL file is deleted from the store. This cannot be undone.",
+  "sslFileDeletedStoreCannot": "This SSL file is deleted from the store.",
   "deleted": "Deleted"
 }

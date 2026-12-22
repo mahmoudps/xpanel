@@ -5,6 +5,7 @@ import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -100,7 +101,7 @@ interface QuotaPayload {
 }
 
 export function DatabasesPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [busy, setBusy] = useState(false)
@@ -126,16 +127,22 @@ export function DatabasesPage(props: WorkspacePageProps) {
 
   const { data, loading, error: loadError, reload } = useLiveResource(
     async (signal) => {
-      const [ov, qt] = await Promise.all([
+      const [ov, qt] = await Promise.allSettled([
         apiGet<OverviewPayload>('/api/server/databases/overview', { signal }),
-        apiGet<QuotaPayload>('/api/server/databases/quota', { signal }).catch(() => null),
+        apiGet<QuotaPayload>('/api/server/databases/quota', { signal }),
       ])
-      return { overview: ov, quotaData: qt }
+      if (ov.status === 'rejected') throw ov.reason
+      return {
+        overview: ov.value,
+        quotaData: qt.status === 'fulfilled' ? qt.value : null,
+        quotaFailure: qt.status === 'rejected' ? (qt.reason as unknown) : null,
+      }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
   const overview = data?.overview ?? null
   const quotaData = data?.quotaData ?? null
+  const quotaError = data?.quotaFailure ? parseApiFailure(data.quotaFailure, locale) : null
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = async () => {
     setError(null)
@@ -347,7 +354,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
       id: 'size',
       header: translate(locale, 'xwhmSoftware.common.size'),
       numeric: true,
-      cell: row => (row.sizeBytes !== null ? <Bdi className="tabular-nums">{formatBytes(row.sizeBytes, locale)}</Bdi> : <span className="text-muted">—</span>),
+      cell: row => (row.sizeBytes !== null ? <Bdi className="tabular-nums">{formatBytes(row.sizeBytes, locale)}</Bdi> : <span className="text-muted">{t('states.notMeasured')}</span>),
       sortValue: row => row.sizeBytes ?? -1,
       mobileRole: 'metric',
     },
@@ -368,11 +375,13 @@ export function DatabasesPage(props: WorkspacePageProps) {
           <StatusBadge tone="bad" label={translate(locale, 'xwhmSoftware.dbOverview.writesBlocked')} />
         ) : row.limitMb === null ? (
           <span className="text-muted">—</span>
+        ) : row.sizeBytes === null ? (
+          <span className="text-muted">{t('states.notMeasured')}</span>
         ) : (
           <StatusBadge tone="ok" label={translate(locale, 'xwhmSoftware.dbOverview.withinLimit')} />
         ),
     },
-  ], [locale])
+  ], [locale, t])
 
   const runMaintenance = async () => {
     if (!maintDb) return
@@ -619,7 +628,15 @@ export function DatabasesPage(props: WorkspacePageProps) {
             {
               value: 'quotas',
               label: translate(locale, 'xwhmSoftware.dbOverview.sizeQuotas'),
-              content: (
+              content: quotaError ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={quotaError.message}
+                  unknownOutcome={quotaError.unknownOutcome}
+                  onRetry={() => void load()}
+                />
+              ) : (
                 <div className="space-y-4">
                   <Card>
                     <CardHeader title={translate(locale, 'xwhmSoftware.dbOverview.databaseSizeLimit')} />
@@ -680,6 +697,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={confirmRepair}
         onOpenChange={setConfirmRepair}
         title={translate(locale, 'xwhmSoftware.dbOverview.runRepairTable')}
@@ -713,7 +731,7 @@ interface AccessHostsPayload {
 }
 
 export function DatabaseUsersPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [busy, setBusy] = useState(false)
@@ -723,15 +741,21 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
 
   const { data: loaded, loading, error: loadError, reload } = useLiveResource(
     async (signal) => {
-      const [usersRes, hostsRes] = await Promise.all([
+      const [usersRes, hostsRes] = await Promise.allSettled([
         apiGet<DbUsersPayload>('/api/server/databases/users', { signal }),
-        apiGet<AccessHostsPayload>('/api/server/databases/access-hosts', { signal }).catch(() => null),
+        apiGet<AccessHostsPayload>('/api/server/databases/access-hosts', { signal }),
       ])
-      return { users: usersRes, hosts: hostsRes }
+      if (usersRes.status === 'rejected') throw usersRes.reason
+      return {
+        users: usersRes.value,
+        hosts: hostsRes.status === 'fulfilled' ? hostsRes.value : null,
+        hostsFailure: hostsRes.status === 'rejected' ? (hostsRes.reason as unknown) : null,
+      }
     },
   )
   const data = loaded?.users ?? null
   const hostsData = loaded?.hosts ?? null
+  const hostsError = loaded?.hostsFailure ? parseApiFailure(loaded.hostsFailure, locale) : null
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = async () => {
     setError(null)
@@ -913,7 +937,15 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
             {
               value: 'hosts',
               label: translate(locale, 'xwhmSoftware.dbOverview.additionalAccessHosts'),
-              content: (
+              content: hostsError ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={hostsError.message}
+                  unknownOutcome={hostsError.unknownOutcome}
+                  onRetry={() => void load()}
+                />
+              ) : (
                 <Card>
                   <CardHeader
                     title={translate(locale, 'xwhmSoftware.dbOverview.globalDatabaseAccessHosts')}
@@ -956,6 +988,8 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        targetLabel={hostsText.split('\n').map(line => line.trim()).filter(Boolean).join('\n')}
+        reversible={false}
         open={confirmPush}
         onOpenChange={setConfirmPush}
         title={translate(locale, 'xwhmSoftware.dbOverview.pushAccessHostsEveryAccount')}
@@ -1182,6 +1216,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={killTarget !== null}
         onOpenChange={open => {
           if (!open) setKillTarget(null)
@@ -1192,7 +1227,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
             : translate(locale, 'xwhmSoftware.dbOverview.terminateDatabaseConnection')
         }
         description={translate(locale, 'xwhmSoftware.dbOverview.programUsingGetsErrorUnfinished')}
-        targetLabel={killTarget ? `${killTarget.row.id} (${killTarget.row.user})` : undefined}
+        targetLabel={killTarget ? `${killTarget.row.id} (${killTarget.row.user})` : ''}
         destructive
         confirmLabel={
           killTarget?.mode === 'query'

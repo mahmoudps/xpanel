@@ -145,11 +145,9 @@
     "targetVersionRequired": "Target version is required",
     "upgradePreflightCompleted": "Upgrade preflight completed",
     "preflightFailed": "Preflight failed",
-    "upgradeJobQueued": "Upgrade job queued",
     "generationRollbackStarted": "Generation rollback started",
     "hostReconciliationTriggered": "Host reconciliation triggered",
     "reconcileFailed": "Reconcile failed",
-    "packageRepairQueued": "Package repair queued",
     "retryFailed": "Retry failed",
     "generation": "Generation",
     "rollback": "Rollback",
@@ -355,7 +353,7 @@
     "uploadedFavicon": "Uploaded favicon",
     "uploadFavicon": "Upload favicon",
     "resetPanelBranding": "Reset panel branding",
-    "brandingTextColorsImagesDeleted": "Your branding text, colors and images are deleted and the panel uses its defaults. This cannot be undone."
+    "brandingTextColorsImagesDeleted": "Your branding text, colors and images are deleted and the panel uses its defaults."
   },
   "serverNodes": {
     "setPublicXwhmAddressServer": "Set the public xWHM address of this server before linking.",
@@ -486,7 +484,7 @@
     "exampleEngbArsa": "Example: en-GB or ar-SA",
     "baseCatalogSource": "Base catalog source",
     "deleteLocaleCopy": "Delete locale copy",
-    "languageAllTranslationsDeletedCannot": "This language and all its translations are deleted. This cannot be undone."
+    "languageAllTranslationsDeletedCannot": "This language and all its translations are deleted."
   },
   "daemonList": {
     "running": "Running",
@@ -705,7 +703,7 @@
     "discoveryConflictReviewRunHere": "Discovery and the conflict review run here. Running the copy is not available on this server.",
     "noTransferSessions": "No transfer sessions",
     "removeTransferSession": "Remove transfer session",
-    "sessionResultsDeletedCopiedAccounts": "The session and its results are deleted. Copied accounts stay on this server. This cannot be undone.",
+    "sessionResultsDeletedCopiedAccounts": "The session and its results are deleted. Copied accounts stay on this server.",
     "transferSessionRemoved": "Transfer session removed"
   },
   "restoreAccounts": {
@@ -771,11 +769,11 @@
     "previewDiff": "Preview diff",
     "applyBundle": "Apply bundle",
     "restoreControlSnapshot": "Restore control snapshot",
-    "savedPanelDataReplacesCurrent": "The saved panel data replaces the current data. This cannot be undone.",
-    "savedFilesMissingNowCome": "Saved files that are missing now come back. Files that exist stay as they are. This cannot be undone.",
+    "savedPanelDataReplacesCurrent": "The saved panel data replaces the current data.",
+    "savedFilesMissingNowCome": "Saved files that are missing now come back. Files that exist stay as they are.",
     "restoreSnapshot": "Restore snapshot",
     "deleteControlSnapshot": "Delete control snapshot",
-    "snapshotDeletedNoLongerRestored": "The snapshot is deleted and can no longer be restored. This cannot be undone.",
+    "snapshotDeletedNoLongerRestored": "The snapshot is deleted and can no longer be restored.",
     "restoredSkipped": "Restored {restored}, skipped {skipped}.",
     "restoredSkippedReviewLog": "Restored {restored}, skipped {skipped}. Review the configuration log before relying on it."
   },
@@ -872,7 +870,7 @@
     "addTask": "Add task",
     "noScheduledTasks": "No scheduled tasks",
     "taskRunsRootScheduleHand": "A task runs as root on a schedule, by hand, or after another task.",
-    "taskStopsRunningBackupsAlready": "The task stops running. Backups it already made stay on the server. This cannot be undone.",
+    "taskStopsRunningBackupsAlready": "The task stops running. Backups it already made stay on the server.",
     "language": "Language",
     "arguments": "Arguments",
     "lastOutputLine": "Last output line is",
@@ -883,7 +881,7 @@
     "addScript": "Add script",
     "scriptLibraryEmpty": "The script library is empty",
     "tasksWebhooksRunScriptsLibrary": "Tasks and webhooks run scripts from this library as root.",
-    "scriptDeletedCannotUndoneScript": "The script is deleted and this cannot be undone. A script that a task or webhook uses is refused.",
+    "scriptDeletedCannotUndoneScript": "The script is deleted. A script that a task or webhook uses is refused.",
     "afterTask": "After this task",
     "whenOutput": "When its output",
     "text": "This text",
@@ -901,7 +899,7 @@
     "addWebhook": "Add webhook",
     "noWebhooks": "No webhooks",
     "anotherSystemCallsWebhookKey": "Another system calls a webhook with its key to run one library script.",
-    "addressKeyStopWorkingOnce": "Its address and key stop working at once. This cannot be undone.",
+    "addressKeyStopWorkingOnce": "Its address and key stop working at once.",
     "copyKeyNow": "Copy the key now",
     "serverKeepsOnlyDigestKey": "The server keeps only its digest, so the key is not shown again.",
     "call": "Call it",
@@ -975,7 +973,7 @@
     "copyLinkNowCannotRetrieved": "Copy this link now. It cannot be retrieved again after closing.",
     "copiedClipboard": "Copied to clipboard",
     "revokeShareLink": "Revoke share link",
-    "linkStopsWorkingOnceEveryone": "The link stops working at once for everyone who has it. This cannot be undone.",
+    "linkStopsWorkingOnceEveryone": "The link stops working at once for everyone who has it.",
     "linkRevoked": "Link revoked"
   },
   "systemMailCard": {
@@ -1078,7 +1076,7 @@
     "newBackupsNoLongerSent": "New backups are no longer sent there. Copies already stored there stay. This cannot be undone, but you can add the destination again.",
     "destinationDeleted": "Destination deleted",
     "deleteCredentialProfile": "Delete credential profile",
-    "profileSecretRemovedServerSsh": "The profile and its secret are removed from this server; an SSH key pair is deleted. A profile a destination still uses is refused. This cannot be undone.",
+    "profileSecretRemovedServerSsh": "The profile and its secret are removed from this server; an SSH key pair is deleted. A profile a destination still uses is refused.",
     "credentialProfileDeleted": "Credential profile deleted",
     "emptyDescription": "Add an S3, Backblaze B2, SFTP, rsync, FTP or separate local disk destination.",
     "endpointLabel": "Endpoint"
@@ -1482,13 +1480,13 @@
     "addRamDisk": "Add RAM disk",
     "noRamDisks": "No RAM disks",
     "ramDiskFastFolderMemory": "A RAM disk is a fast folder in memory. Its files are lost when the server restarts.",
-    "allFilesRamDiskLost": "All files on this RAM disk are lost. This cannot be undone.",
+    "allFilesRamDiskLost": "All files on this RAM disk are lost.",
     "terminal": "Terminal",
     "insert": "Insert",
     "saveCommand": "Save a command",
     "noSavedCommands": "No saved commands",
     "keepCommandsUseOftenInsert": "Keep the commands you use often, then insert them into the open terminal.",
-    "onlySavedTextRemovedCannot": "Only the saved text is removed. This cannot be undone."
+    "onlySavedTextRemovedCannot": "Only the saved text is removed."
   },
   "serverMigration": {
     "oneHour": "One hour",
@@ -1535,8 +1533,6 @@
     "takeChosenSettings": "Take the chosen settings",
     "lastTaken": "Last taken",
     "putPreviousSettingsBack": "Put the previous settings back",
-    "settingsLastTakeReplacedCome": "The settings the last take replaced come back exactly, and the taken ones are removed. A file changed here since then is not overwritten. You can take the settings again.",
-    "putBack": "Put back",
     "labelReadAccountsHereCopy": "{label} can read the accounts here, copy their content and read the portable server settings. It cannot change anything here.",
     "allow": "Allow",
     "howLong": "For how long",
@@ -1647,9 +1643,7 @@
     "settingsChangedReloadCurrentProfile": "Settings changed. Reload the current profile.",
     "noServiceChangesNeeded": "No service changes needed",
     "changescountRoleTransitionSStaged": "{changesCount} role transition(s) staged",
-    "applyingServerRoleProfile": "Applying server role profile…",
     "profileSavedManageRemainingServices": "Profile saved. Manage the remaining services in Service Manager.",
-    "serverRoleProfileSaved": "Server role profile saved.",
     "serverRoleProfileUpdated": "Server role profile updated",
     "roleProfileUpdateFailed": "Role profile update failed",
     "serviceDaemonsUpdated": "Service daemons updated",
@@ -1823,7 +1817,7 @@
     "removeHook": "Remove this hook?",
     "programNoLongerRunsEvent": "The program no longer runs at this event. Its file stays on the server, and you can add the hook again.",
     "deleteSavedHooks": "Delete the saved hooks?",
-    "unreadableListReplacedEmptyOne": "The unreadable list is replaced by an empty one. The program files stay on the server. This cannot be undone.",
+    "unreadableListReplacedEmptyOne": "The unreadable list is replaced by an empty one. The program files stay on the server.",
     "points": {
       "accountCreate": "Account created",
       "accountSuspend": "Account suspended",
@@ -2068,7 +2062,6 @@
     "noPending": "No changes await approval",
     "enableApproval": "Enable the assistant before approving a change. You can still reject proposals.",
     "confirmApply": "This runs the proposed operation on the server now. Check the target and arguments before confirming.",
-    "confirmReject": "Reject this proposal without running the operation?",
     "proposal": {
       "pending": "Awaiting approval",
       "rejected": "Rejected",

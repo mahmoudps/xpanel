@@ -66,14 +66,16 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const { data, loading, error, reload: loadConfig } = useLiveResource(async (signal) => {
-    const [mailRes, davRes] = await Promise.all([
+    const [mailRes, davRes] = await Promise.allSettled([
       apiGet<DeviceSetupView>('/api/webmail/connect-devices', { signal }),
-      apiGet<WebmailDavConfigView>('/api/webmail/dav-config', { signal }).catch(() => null),
+      apiGet<WebmailDavConfigView>('/api/webmail/dav-config', { signal }),
     ])
-    return { mailSetup: mailRes, davSetup: davRes }
+    if (mailRes.status === 'rejected') throw mailRes.reason
+    return { mailSetup: mailRes.value, dav: davRes }
   })
   const mailSetup = data?.mailSetup ?? null
-  const davSetup = data?.davSetup ?? null
+  const davSetup = data?.dav.status === 'fulfilled' ? data.dav.value : null
+  const davError = data?.dav.status === 'rejected' ? formatApiError(data.dav.reason, locale) : null
   const loadError = error ? formatApiError(error, locale) : null
 
   const savedTarget = useMemo(() => (mailSetup ? { targetEmail: mailSetup.mailbox } : null), [mailSetup])
@@ -352,7 +354,14 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                   </CardBody>
                 </Card>
               ) : (
-                <ErrorState message={translate(locale, 'xmailSettings.connectDevices.caldavCarddavDetailsUnavailableMailbox')} />
+                <ErrorState
+                  tone="warn"
+                  title={translate(locale, 'xmailSettings.connectDevices.caldavCarddavDetailsUnavailableMailbox')}
+                  message={davError?.message ?? ''}
+                  unknownOutcome={davError?.unknownOutcome}
+                  hostGated={davError?.hostGated}
+                  onRetry={loadConfig}
+                />
               ),
             },
           ]}

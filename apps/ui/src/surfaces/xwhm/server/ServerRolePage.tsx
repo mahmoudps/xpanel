@@ -82,17 +82,23 @@ export default function ServerRolePage(props: WorkspacePageProps) {
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(
     async (signal) => {
-      const [profileRes, obsRes] = await Promise.all([
+      const [profileRes, obsRes] = await Promise.allSettled([
         apiGet<RoleProfileResponse>('/api/server/role-profile', { signal }),
-        apiGet<RoleObservationResponse>('/api/server/server-observation/role', { signal }).catch(() => null),
+        apiGet<RoleObservationResponse>('/api/server/server-observation/role', { signal }),
       ])
-      return { roleData: profileRes, obsData: obsRes }
+      if (profileRes.status === 'rejected') throw profileRes.reason
+      return {
+        roleData: profileRes.value,
+        obsData: obsRes.status === 'fulfilled' ? obsRes.value : null,
+        obsFailure: obsRes.status === 'rejected' ? (obsRes.reason as unknown) : null,
+      }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
   const roleData = data?.roleData ?? null
   const obsData = data?.obsData ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const obsError = data?.obsFailure ? extractErrorInfo(data.obsFailure, locale) : null
 
   const savedProfile = useMemo(
     () =>
@@ -139,7 +145,6 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       : review.changes.map(c => `${c.change === 'enable' ? '+' : '-'} ${stateLabel(locale, c.role)}`)
   const [submittingProfile, setSubmittingProfile] = useState(false)
   const [savingDaemons, setSavingDaemons] = useState(false)
-  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed' | 'warning'; message: string } | null>(null)
 
   const handleProfileChange = (nextProfile: ServerProfileId) => {
     setProfile(nextProfile)
@@ -177,10 +182,6 @@ export default function ServerRolePage(props: WorkspacePageProps) {
   const handleSubmitProfile = async () => {
     if (!roleData || !canApply || !review || submittingProfile) return
     setSubmittingProfile(true)
-    setJobProgress({
-      status: 'running',
-      message: translate(locale, 'xwhmServer.serverRole.applyingServerRoleProfile'),
-    })
     try {
       const saved = await apiPut<{ revision: string; savedOnly: readonly unknown[] }>('/api/server/role-profile', {
         profile,
@@ -191,20 +192,16 @@ export default function ServerRolePage(props: WorkspacePageProps) {
         throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
       }
       profileForm.markSaved()
-      setJobProgress({
-        status: 'succeeded',
-        message: saved.savedOnly.length
-          ? translate(locale, 'xwhmServer.serverRole.profileSavedManageRemainingServices')
-          : translate(locale, 'xwhmServer.serverRole.serverRoleProfileSaved'),
-      })
       pushToast({
         tone: 'ok',
         title: translate(locale, 'xwhmServer.serverRole.serverRoleProfileUpdated'),
+        description: saved.savedOnly.length
+          ? translate(locale, 'xwhmServer.serverRole.profileSavedManageRemainingServices')
+          : undefined,
       })
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
-      setJobProgress({ status: parsed.unknownOutcome ? 'warning' : 'failed', message: parsed.message })
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
         title: parsed.unknownOutcome ? t('states.unknownOutcomeTitle') : translate(locale, 'xwhmServer.serverRole.roleProfileUpdateFailed'),
@@ -390,7 +387,6 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                   submitDisabled={!canApply}
                   onPreflight={handlePreflight}
                   dryRunPlan={dryRunPlan}
-                  jobProgress={jobProgress}
                   submitLabel={translate(locale, 'xwhmServer.serverRole.applyRoleProfile')}
                   onSubmit={handleSubmitProfile}
                   submitting={submittingProfile}
@@ -452,7 +448,15 @@ export default function ServerRolePage(props: WorkspacePageProps) {
             {
               value: 'services',
               label: translate(locale, 'xwhmServer.serverRole.observedRoleServices'),
-              content: (
+              content: obsError ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={obsError.message}
+                  unknownOutcome={obsError.unknownOutcome}
+                  onRetry={() => void loadAll()}
+                />
+              ) : (
                 <DataTable
                   rows={[...(obsData?.services.items ?? [])]}
                   columns={serviceColumns}

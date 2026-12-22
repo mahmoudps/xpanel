@@ -131,6 +131,7 @@ export function AdminGroup() {
         ]}
       />
       <ConfirmDialog
+        reversible
         open={pending !== null}
         onOpenChange={(next) => { if (!next) setPending(null) }}
         title={pending?.action === 'add' ? translate(locale, 'xwhmSecurity.accessPolicies.giveAccountRootAccess') : translate(locale, 'xwhmSecurity.accessPolicies.removeRootAccess')}
@@ -142,7 +143,7 @@ export function AdminGroup() {
         destructive
         onConfirm={async () => {
           if (!pending) return
-          await apiPost(GROUP, { ...pending, confirmUsername: pending.username })
+          await apiPost(GROUP, pending)
           setPicked('')
           pushToast({ tone: 'ok', title: translate(locale, 'xwhmSecurity.accessPolicies.administratorGroupChanged'), description: pending.username })
           await reload()

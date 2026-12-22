@@ -262,7 +262,7 @@
     "suspendingUsernameRevokesActiveSessions": "Suspending {username} revokes active sessions immediately.",
     "noteOptional": "Note (optional)",
     "removeTeamMember": "Remove team member",
-    "teamMemberRemovedTheirSessions": "The team member is removed, their sessions end and they can no longer sign in. This cannot be undone.",
+    "teamMemberRemovedTheirSessions": "The team member is removed, their sessions end and they can no longer sign in.",
     "roleDefs": {
       "administrator": {
         "name": "Administrator",
@@ -314,7 +314,7 @@
     "homerelativeDirectory": "Home-relative directory",
     "examplePublicHtml": "Example: public_html",
     "deleteServiceUser": "Delete service user",
-    "loginEveryServiceUsesEmail": "The login and every service it uses (email, FTP, Web Disk) stop working. This cannot be undone."
+    "loginEveryServiceUsesEmail": "The login and every service it uses (email, FTP, Web Disk) stop working."
   },
   "siteHealth": {
     "httpResponse": "HTTP response",

@@ -1449,11 +1449,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     emptyTitle={translate(locale, 'xwhmServer.transferTool.noCpanelImportsYet')}
                   />
                   <ConfirmDialog
+                    reversible={false}
                     open={Boolean(syncReview)}
                     onOpenChange={open => { if (!open) setReviewRevision(null) }}
                     title={translate(locale, 'xwhmServer.transferTool.reviewInterruptedSync')}
                     description={translate(locale, 'xwhmServer.transferTool.retryingLastSuccessfulCopyDuplicate')}
-                    targetLabel={syncReview?.targetUsername || syncReview?.filename}
+                    targetLabel={syncReview?.targetUsername || (syncReview?.filename ?? '')}
                     confirmLabel={translate(locale, 'xwhmServer.transferTool.retrySync')}
                     destructive
                     onConfirm={() => syncReview && (syncReview.origin === 'account'
@@ -1576,11 +1577,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   )}
 
                   <ConfirmDialog
+                    reversible={false}
                     open={removeSession !== null}
                     onOpenChange={(open) => { if (!open) setRemoveSession(null) }}
                     title={translate(locale, 'xwhmServer.transferTool.removeTransferSession')}
                     description={translate(locale, 'xwhmServer.transferTool.sessionResultsDeletedCopiedAccounts')}
-                    targetLabel={removeSession?.summary.source || removeSession?.session.id}
+                    targetLabel={removeSession?.summary.source || (removeSession?.session.id ?? '')}
                     confirmLabel={t('common.delete')}
                     destructive
                     onConfirm={async () => {

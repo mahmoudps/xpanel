@@ -515,6 +515,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={pendingAction !== null}
         onOpenChange={(open) => {
           if (!open) setPendingAction(null);
@@ -532,7 +533,7 @@ export function MailQueuePage({ surface, section, page }: WorkspacePageProps) {
             ? pendingAction.action === 'delete' ? translate(locale, 'xwhmMail.mailQueue.messagesDeletedNeverDeliveredCannot') : translate(locale, 'xwhmMail.mailQueue.heldMessagesGoOutOnce')
             : ''
         }
-        targetLabel={pendingAction?.rows.map((r) => r.queueId).join(', ')}
+        targetLabel={pendingAction?.rows.map((r) => r.queueId).join(', ') ?? ''}
         confirmLabel={pendingAction ? actionLabel(pendingAction.action) : undefined}
       />
     </div>

@@ -22,6 +22,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
@@ -366,9 +367,15 @@ export default function FileSharingPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={translate(locale, 'xwhmServer.fileSharing.absoluteFilePath')} required>
-            {({ id }) => <Input id={id} technicalLtr value={filePath} onChange={(e) => setFilePath(e.target.value)} placeholder="/home/account/archive.tar.gz" />}
-          </Field>
+          <FolderPathField
+            label={translate(locale, 'xwhmServer.fileSharing.absoluteFilePath')}
+            value={filePath}
+            onChange={setFilePath}
+            expect="file"
+            server
+            placeholder="/home/account/archive.tar.gz"
+            required
+          />
           <Field label={translate(locale, 'xwhmServer.fileSharing.expiresHours')} required>
             {({ id }) => <Input id={id} type="number" min={1} max={168} technicalLtr value={expiresHours} onChange={(e) => setExpiresHours(e.target.value)} />}
           </Field>
@@ -387,9 +394,13 @@ export default function FileSharingPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={translate(locale, 'xwhmServer.fileSharing.directoryPath')} required>
-            {({ id }) => <Input id={id} technicalLtr value={nfsPath} onChange={(e) => setNfsPath(e.target.value)} />}
-          </Field>
+          <FolderPathField
+            label={translate(locale, 'xwhmServer.fileSharing.directoryPath')}
+            value={nfsPath}
+            onChange={setNfsPath}
+            server
+            required
+          />
           <Field label={translate(locale, 'xwhmServer.fileSharing.clientIpCidr')} required>
             {({ id }) => <Input id={id} technicalLtr value={nfsHost} onChange={(e) => setNfsHost(e.target.value)} />}
           </Field>
@@ -439,13 +450,14 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(revokeTarget)}
         onOpenChange={(open) => {
           if (!open) setRevokeTarget(null)
         }}
         title={translate(locale, 'xwhmServer.fileSharing.revokeShareLink')}
         description={translate(locale, 'xwhmServer.fileSharing.linkStopsWorkingOnceEveryone')}
-        targetLabel={revokeTarget?.file}
+        targetLabel={revokeTarget?.file ?? ''}
         destructive
         confirmLabel={translate(locale, 'xwhmServer.fileSharing.revoke')}
         onConfirm={async () => {

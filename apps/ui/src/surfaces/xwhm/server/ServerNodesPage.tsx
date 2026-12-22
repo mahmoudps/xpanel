@@ -635,13 +635,14 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={unlinkTarget !== null}
         onOpenChange={(open) => {
           if (!open) setUnlinkTarget(null)
         }}
         title={translate(locale, 'xwhmServer.serverNodes.unlinkServerNode')}
         description={translate(locale, 'xwhmServer.serverNodes.twoServersStopWorkingTogether')}
-        targetLabel={unlinkTarget?.label}
+        targetLabel={unlinkTarget?.label ?? ''}
         confirmLabel={translate(locale, 'xwhmServer.serverNodes.unlinkNode')}
         destructive
         onConfirm={async () => {
@@ -649,13 +650,14 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         }}
       />
       <ConfirmDialog
+        reversible={false}
         open={forceTarget !== null}
         onOpenChange={(open) => {
           if (!open) setForceTarget(null)
         }}
         title={translate(locale, 'xwhmServer.serverNodes.peerCouldNotTold')}
         description={translate(locale, 'xwhmServer.serverNodes.peerDidNotAnswerUnlinked')}
-        targetLabel={forceTarget?.label}
+        targetLabel={forceTarget?.label ?? ''}
         confirmLabel={translate(locale, 'xwhmServer.serverNodes.unlinkHereOnly')}
         destructive
         onConfirm={async () => {

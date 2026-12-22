@@ -494,11 +494,12 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={resetTargets !== null}
         onOpenChange={(open) => { if (!open) setResetTargets(null) }}
         title={translate(locale, 'xwhmAccounts.bandwidth.resetCustomBandwidthLimits')}
         description={translate(locale, 'xwhmAccounts.bandwidth.customLimitsDeletedAccountsUse')}
-        targetLabel={resetTargets?.map(r => r.username).join(', ')}
+        targetLabel={resetTargets?.map(r => r.username).join(', ') ?? ''}
         confirmLabel={translate(locale, 'xwhmAccounts.bandwidth.reset')}
         onConfirm={async () => {
           if (!resetTargets) return

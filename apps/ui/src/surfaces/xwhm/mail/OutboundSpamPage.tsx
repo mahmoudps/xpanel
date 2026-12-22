@@ -696,6 +696,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={holdAction !== null}
         onOpenChange={(open) => {
           if (!open) setHoldAction(null);
@@ -712,7 +713,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
             ? holdAction.action === 'release' ? translate(locale, 'xwhmMail.outboundSpam.heldMessagesGoOutOnce') : translate(locale, 'xwhmMail.outboundSpam.heldMessagesDeletedNeverDelivered')
             : ''
         }
-        targetLabel={holdAction?.hold.key}
+        targetLabel={holdAction?.hold.key ?? ''}
         confirmLabel={holdAction?.action === 'release' ? translate(locale, 'xwhmMail.outboundSpam.release') : t('common.delete')}
       />
     </div>

@@ -364,7 +364,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const handleRestoreFromTrash = async (account: RetainedAccount, revision: number) => {
     setRestoringId(account.id)
     try {
-      await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action: 'restore', expectedRevision: revision })
+      await apiPost(trashPath, { accountId: account.id, action: 'restore', expectedRevision: revision })
       pushToast({ title: translate(locale, 'xwhmAccounts.accounts.accountRestored'), description: account.username, tone: 'ok' })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
@@ -912,18 +912,19 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       )}
 
       <ConfirmDialog
+        reversible
         open={canTrash && change !== null}
         onOpenChange={open => { if (!open) setChange(null) }}
         title={translate(locale, 'xwhmAccounts.accounts.moveAccountTrash')}
         description={translate(locale, 'xwhmAccounts.accounts.websitesMailPanelAccessStop')}
-        targetLabel={change?.account.username}
+        targetLabel={change?.account.username ?? ''}
         destructive
         confirmLabel={translate(locale, 'xwhmAccounts.accounts.moveTrash')}
         onConfirm={async () => {
           if (!change) return
           const { account, revision } = change
           try {
-            await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action: 'trash', expectedRevision: revision })
+            await apiPost(trashPath, { accountId: account.id, action: 'trash', expectedRevision: revision })
             pushToast({ title: translate(locale, 'xwhmAccounts.accounts.accountMovedTrash'), description: account.username, tone: 'ok' })
           } finally {
             await Promise.all([load(), trash.reload()])
@@ -932,16 +933,17 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       />
 
       <ConfirmDialog
+        reversible={false}
         open={terminateTarget !== null}
         onOpenChange={(open) => { if (!open) setTerminateTarget(null) }}
         title={translate(locale, 'xwhmAccounts.accounts.terminateAccount')}
         description={translate(locale, 'xwhmAccounts.accounts.accountWebsitesMailboxesDatabasesDeleted')}
-        targetLabel={terminateTarget?.username}
+        targetLabel={terminateTarget?.username ?? ''}
         destructive
         confirmLabel={translate(locale, 'xwhmAccounts.accounts.terminate')}
         onConfirm={async () => {
           if (!terminateTarget) return
-          await apiDelete(`/api/accounts/${terminateTarget.id}`, { confirmUsername: terminateTarget.username })
+          await apiDelete(`/api/accounts/${terminateTarget.id}`)
           pushToast({
             title: translate(locale, 'xwhmAccounts.accounts.accountTerminated'),
             description: terminateTarget.username,

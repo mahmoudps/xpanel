@@ -1,6 +1,7 @@
 // Only synthetic inventories and the two expected sync requests are served offline.
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
+import { headerAlertReplies } from './fixtures/header-alerts.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const dist = resolve(root, 'apps/ui/dist')
@@ -20,6 +21,7 @@ async function checkSelection(browser, language) {
   }))
   const syncs = []
   const responses = {
+    ...headerAlertReplies,
     '/api/auth/context': {
       ...auth, defaultLocale: language, externalProviders: [], offlineMode: false,
       branding: { productName: 'xWHM', defaultTheme: 'light', defaultDensity: 'comfortable' },

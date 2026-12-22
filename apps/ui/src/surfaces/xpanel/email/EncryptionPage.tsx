@@ -520,13 +520,14 @@ export function EncryptionPage(props: WorkspacePageProps) {
 
       {/* Delete Key Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={t('xpanelEmail.encryption.deleteOpenpgpKey')}
         description={t('xpanelEmail.encryption.keyDeletedPrivatePartHas')}
-        targetLabel={deleteTarget?.fingerprint}
+        targetLabel={deleteTarget?.fingerprint ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

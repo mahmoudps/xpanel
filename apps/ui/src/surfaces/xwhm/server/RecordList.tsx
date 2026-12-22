@@ -259,6 +259,7 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={translate(locale, 'xwhmServer.recordList.removeEntry')}
@@ -268,7 +269,7 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
         destructive
         onConfirm={async () => {
           if (!removing) return
-          await apiDelete(pathOf(removing), { expectedRevision: data.revision, confirm: nameOf(removing) })
+          await apiDelete(pathOf(removing), { expectedRevision: data.revision })
           await reload()
         }}
       />

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Method};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use serde_json::{Value, json};
 use xpanel_core::ErrorCode;
@@ -15,7 +15,7 @@ use xpanel_db::NewAuditEntry;
 
 use crate::AppState;
 use crate::routes::{
-    ApiError, CallerContext, is_canonical_uuid, json_response, parse_json_object,
+    ApiError, CallerContext, agent_reply, is_canonical_uuid, json_response, parse_json_object,
     reject_unknown_keys, xwhm::require_root_admin,
 };
 use crate::session::RequestMeta;
@@ -104,7 +104,7 @@ pub(crate) async fn verify(
 ) -> Result<Response, ApiError> {
     let caller = act_caller(&state, &headers, meta, &id, "verify").await?;
     no_fields(&body)?;
-    act(&state, &caller, &id, "verify", json!({})).await
+    act(&state, &caller, &headers, &id, "verify", json!({})).await
 }
 
 /// `POST /api/server/inplace/runs/{id}/rollback`: the old panel comes back and xPanel stops.
@@ -117,7 +117,7 @@ pub(crate) async fn rollback(
 ) -> Result<Response, ApiError> {
     let caller = act_caller(&state, &headers, meta, &id, "rollback").await?;
     no_fields(&body)?;
-    act(&state, &caller, &id, "rollback", json!({})).await
+    act(&state, &caller, &headers, &id, "rollback", json!({})).await
 }
 
 /// `POST /api/server/inplace/runs/{id}/cleanup`: `{dryRun: true}` lists what the cleanup removes
@@ -149,7 +149,15 @@ pub(crate) async fn cleanup(
             .await?;
         return Ok(json_response(res));
     }
-    act(&state, &caller, &id, "cleanup", json!({ "dryRun": false })).await
+    act(
+        &state,
+        &caller,
+        &headers,
+        &id,
+        "cleanup",
+        json!({ "dryRun": false }),
+    )
+    .await
 }
 
 async fn act_caller(
@@ -177,6 +185,7 @@ async fn act_caller(
 async fn act(
     state: &AppState,
     caller: &CallerContext,
+    headers: &HeaderMap,
     id: &str,
     action: &str,
     body: Value,
@@ -208,7 +217,7 @@ async fn act(
             None,
         )
         .await;
-    Ok(json_response(res?))
+    agent_reply(state, caller, headers, res?, StatusCode::OK).await
 }
 
 /// The caller of an account's state routes: the engine, which runs `xwhmapi` as root on this

@@ -97,7 +97,6 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   )
   const [restoring, setRestoring] = useState(false)
   const submitting = restoring || listing.pending
-  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed' | 'warning'; message: string } | null>(null)
   const canRestore = Boolean(listing.data && preview && filesReady(preview, listing.data.archive, selectedPaths, destinationMode))
   const previewRows = preview?.rows ?? []
 
@@ -110,7 +109,6 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
 
   useEffect(() => {
     setSelectedPaths([])
-    setJobProgress(null)
     restoreJob.clear()
   }, [selectedUser, selectedArchive])
 
@@ -125,7 +123,6 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   const browseArchive = async () => {
     if (!selectedUser || !selectedArchive || submitting) return
     setSelectedPaths([])
-    setJobProgress(null)
     await listing.inspect(async signal => {
       const res = await apiPost<FileListing>(
         `/api/backups/files/${encodeURIComponent(selectedUser)}/browse`,
@@ -165,7 +162,6 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   const handleRestore = async () => {
     if (submitting || !canRestore || !preview) return
     setRestoring(true)
-    setJobProgress(null)
     try {
       const res = await restoreJob.follow<RestoreResult>(apiPost<JobStarted>(
         `/api/backups/files/${encodeURIComponent(selectedUser)}/restore`,
@@ -175,12 +171,10 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
       const restored = formatCount(res.counts.restored, locale)
       const kept = formatCount(res.counts['skipped-exists'], locale)
       const message = translate(locale, 'xwhmServer.restoreFiles.restoredRestoredKeptKeptExisting', { restored, kept })
-      setJobProgress({ status: 'succeeded', message })
       pushToast({ title: message, tone: 'ok' })
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       const review = info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
-      setJobProgress({ status: review ? 'warning' : 'failed', message: review ? t('states.unknownOutcomeBody') : info.message })
       pushToast({ title: review ? t('states.unknownOutcomeTitle') : t('states.errorDefaultTitle'), description: info.message, tone: review ? 'warn' : 'bad' })
     } finally {
       // The restore can change both quota and the destinations that existed during review.
@@ -374,7 +368,6 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
             { label: translate(locale, 'xwhmServer.restoreFiles.selectedFiles'), value: formatCount(selectedPaths.length, locale) },
             { label: translate(locale, 'xwhmServer.restoreFiles.mode'), value: destinationMode },
           ]}
-          jobProgress={jobProgress}
           submitting={submitting}
           submitLabel={translate(locale, 'xwhmServer.restoreFiles.restoreSelectedFiles')}
           onSubmit={handleRestore}

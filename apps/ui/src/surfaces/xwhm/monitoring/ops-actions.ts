@@ -48,7 +48,6 @@ export interface Entry {
 }
 
 export interface Operations {
-  simulation?: boolean
   profile?: Mode | 'custom'
   hermes?: {
     state: 'ready' | 'disabled' | 'unavailable' | 'blocked' | 'revoked'
@@ -151,7 +150,6 @@ export function previousPolicy(ops: Operations, entry: Entry) {
 
 // Keep a confirmation bound to the exact revision or approval the operator saw.
 export function payload(ops: Operations, request: Request, now: number) {
-  if (ops.simulation) return null
   switch (request.kind) {
     case 'policy':
     case 'preview':
@@ -162,13 +160,13 @@ export function payload(ops: Operations, request: Request, now: number) {
         if (!current || current.profile !== scope.profile || mode === current.profile || redundantProfile(current, mode) ||
           Object.keys(current.revisions).length !== Object.keys(scope.revisions).length ||
           Object.entries(current.revisions).some(([id, revision]) => scope.revisions[id] !== revision)) return null
-        return { mode, confirm: 'all', revisions: current.revisions }
+        return { mode, revisions: current.revisions }
       }
       const { action, revision, mode } = request.policy
       const current = ops.policies.find(p => p.action === action)
       if (!current?.granted || current.revision !== revision || current.mode !== mode) return null
       if (request.kind === 'policy') {
-        const change = { action, mode: request.mode, revision, confirm: action }
+        const change = { action, mode: request.mode, revision }
         if (request.scheduleProposals !== undefined) {
           if (current.trigger !== 'condition' || request.mode !== 'approval' ||
             current.proposalsScheduled !== request.policy.proposalsScheduled ||
@@ -194,7 +192,7 @@ export function payload(ops: Operations, request: Request, now: number) {
         const source = ops.history.find(e => e.id === rollbackOf)
         if (source?.rollback !== action || !permitted(ops, source.action)) return null
       } else if (!ops.policies.some(p => p.action === action && p.mode === 'approval')) return null
-      return { preview, confirm: action }
+      return { preview }
     }
     case 'rollback': {
       const { id, rollback } = request.entry
@@ -205,7 +203,7 @@ export function payload(ops: Operations, request: Request, now: number) {
     case 'acknowledge': {
       const { id, action } = request.entry
       return ops.history.some(e => e.id === id && e.action === action && unresolved(e))
-        ? { id, confirm: action } : null
+        ? { id } : null
     }
     case 'cycle':
       return ops.policies.some(p => (p.trigger === 'condition' || (p.trigger === 'scheduled' && p.mode === 'automatic')) &&

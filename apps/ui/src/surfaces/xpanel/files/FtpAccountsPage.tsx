@@ -141,6 +141,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
     const [suRes, domRes, home] = await Promise.all([
       apiGet<{ serviceUsers: ServiceUserRow[] }>('/api/service-users', { signal }),
       canReadDomains ? apiGet<{ domains: DomainItem[] }>('/api/domains', { signal }) : { domains: [] },
+      // Optional: without the account summary the FTP host shown is the account's first domain.
       apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true, signal }).catch(() => null),
     ])
     return {
@@ -201,19 +202,23 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
   } = useLiveResource(async (signal) => {
     if (!anonymousOpened) return null
     const [anon, rep] = await Promise.all([
-      canUseAnonymous ? apiGet<AnonymousFtpView>('/api/account/ftp/anonymous', { signal }).catch(() => null) : null,
+      canUseAnonymous
+        ? apiGet<AnonymousFtpView>('/api/account/ftp/anonymous', { signal })
+            .then(view => ({ view, error: null }), (error: unknown) => ({ view: null, error }))
+        : null,
       canReadReports
         ? apiGet<FtpMonthlyReport>(`/api/account/ftp/monthly-report?month=${encodeURIComponent(appliedMonth)}`, { signal })
             .then(report => ({ report, error: null }), (error: unknown) => ({ report: null, error }))
         : null,
     ])
-    return { anon, report: rep?.report ?? null, reportError: rep?.error ?? null }
+    return { anon: anon?.view ?? null, anonError: anon?.error ?? null, report: rep?.report ?? null, reportError: rep?.error ?? null }
   }, { topics: ['state', 'job'], deps: [anonymousOpened, appliedMonth, canUseAnonymous, canReadReports] })
   const loadAnonymousAndReport = async (month: string) => {
     setAppliedMonth(month)
     await reloadAnonymousAndReport()
   }
   const anonView = anonymousData?.anon ?? null
+  const anonReadProblem = anonymousData?.anonError ? formatApiError(anonymousData.anonError, locale) : null
   const report = anonymousData?.report ?? null
   const reportProblem = anonymousData?.reportError
     ? formatApiError(anonymousData.reportError, locale).message
@@ -696,6 +701,8 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                           </Button>
                         </div>
                       </>
+                    ) : anonReadProblem ? (
+                      <FilesLoadError error={anonReadProblem} onRetry={reloadAnonymousAndReport} />
                     ) : (
                       <p className="text-[13px] text-muted">
                         {translate(locale, 'xpanelFiles.ftpAccounts.anonymousFtpConfigurationUnavailableAccount')}
@@ -976,6 +983,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -986,13 +994,15 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
             ? translate(locale, 'xpanelFiles.ftpAccounts.loginNoLongerUseFtp')
             : translate(locale, 'xpanelFiles.ftpAccounts.ftpAccountDeletedLoginStops')
         }
-        targetLabel={deleteTarget?.login}
+        targetLabel={deleteTarget?.login ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleConfirmDelete}
       />
 
       <ConfirmDialog
+        targetLabel={disconnectTarget === 'all' ? t('ftpSessions.all') : `PID ${disconnectTarget ?? ''}`}
+        reversible={false}
         open={disconnectTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDisconnectTarget(null)

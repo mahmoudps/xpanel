@@ -144,6 +144,8 @@ export function ZoneCatalogCard() {
         {leftovers > 0 && <Button variant="danger" onClick={() => setConfirming(true)}>{translate(locale, 'xwhmMail.dnsUpkeep.removeLeftovers')}</Button>}
       </CardFooter>
       <ConfirmDialog
+        targetLabel={groups.flatMap(([, names]) => names).join('\n')}
+        reversible={false}
         open={confirming}
         onOpenChange={setConfirming}
         title={translate(locale, 'xwhmMail.dnsUpkeep.removeNameServerLeftovers')}

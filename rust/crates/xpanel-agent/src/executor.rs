@@ -31,6 +31,8 @@ pub const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000;
 pub const ACCOUNT_DATA_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
+/// The file `/etc/os-release` links to on every supported system; `read_file` follows no link.
+pub(crate) const OS_RELEASE: &str = "/usr/lib/os-release";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -717,6 +719,9 @@ impl LinuxHostExecutor {
         self.run_command(&test.argv).await
     }
 
+    /// Reads a regular file of at most `MAX_READ_FILE_BYTES`. `Ok(None)` means only that the
+    /// file does not exist: a symbolic link, a refused or failed read, a file that is not regular
+    /// or one over the limit is an error, never an absent file.
     pub async fn read_file(&self, path: &str) -> Result<Option<String>> {
         let p = Path::new(path);
         if !p.is_absolute() || path.contains('\0') {
@@ -726,30 +731,9 @@ impl LinuxHostExecutor {
             ));
         }
         let path_owned = path.to_string();
-        tokio::task::spawn_blocking(move || {
-            let mut opts = OpenOptions::new();
-            opts.read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-            let mut f = match opts.open(&path_owned) {
-                Ok(f) => f,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(_) => return Ok(None),
-            };
-            let meta = match f.metadata() {
-                Ok(m) => m,
-                Err(_) => return Ok(None),
-            };
-            if !meta.is_file() || meta.len() > MAX_READ_FILE_BYTES as u64 {
-                return Ok(None);
-            }
-            let mut buf = Vec::with_capacity(meta.len() as usize);
-            if f.read_to_end(&mut buf).is_err() {
-                return Ok(None);
-            }
-            Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
-        })
-        .await
-        .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "readFile task failed"))?
+        tokio::task::spawn_blocking(move || read_regular_file(Path::new(&path_owned)))
+            .await
+            .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "readFile task failed"))?
     }
 
     pub(crate) async fn create_missing_config(
@@ -1449,6 +1433,51 @@ fn account_umask(cmd: &mut Command, argv: &[String]) {
     }
 }
 
+fn read_regular_file(path: &Path) -> Result<Option<String>> {
+    let unreadable = |why: &str| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            format!("{} could not be read: {why}", path.display()),
+        )
+    };
+    let mut f = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(unreadable("it is a symbolic link"));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(unreadable("permission denied"));
+        }
+        Err(_) => return Err(unreadable("it could not be opened")),
+    };
+    let meta = f
+        .metadata()
+        .map_err(|_| unreadable("its metadata could not be read"))?;
+    if !meta.is_file() {
+        return Err(unreadable("it is not a regular file"));
+    }
+    let limit = MAX_READ_FILE_BYTES as u64;
+    let too_large = || unreadable(&format!("it is larger than {} MiB", limit >> 20));
+    if meta.len() > limit {
+        return Err(too_large());
+    }
+    // /proc and cgroup files report a length of 0, so the limit also holds on the bytes read.
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    (&mut f)
+        .take(limit + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| unreadable("the read failed"))?;
+    if buf.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::LinuxHostExecutor;
@@ -1498,6 +1527,52 @@ mod tests {
             );
             assert_eq!(other.unwrap_err().code, xpanel_core::ErrorCode::Conflict);
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_missing_file_reads_as_absent() {
+        use std::{
+            fs,
+            os::unix::fs::{PermissionsExt, symlink},
+        };
+        let dir = std::env::temp_dir().join(format!("xpanel-read-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+        fs::write(dir.join("plain"), "value").unwrap();
+        symlink(dir.join("plain"), dir.join("link")).unwrap();
+        fs::File::create(dir.join("large"))
+            .unwrap()
+            .set_len(super::MAX_READ_FILE_BYTES as u64 + 1)
+            .unwrap();
+        fs::write(dir.join("locked"), "secret").unwrap();
+        fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+        let exec = LinuxHostExecutor::default();
+
+        assert_eq!(
+            exec.read_file(&path("plain")).await.unwrap().as_deref(),
+            Some("value")
+        );
+        assert_eq!(exec.read_file(&path("absent")).await.unwrap(), None);
+        assert!(
+            exec.read_file(super::OS_RELEASE)
+                .await
+                .unwrap()
+                .unwrap()
+                .contains("PRETTY_NAME=")
+        );
+        for refused in ["link", "large", "."] {
+            let err = exec.read_file(&path(refused)).await.unwrap_err();
+            assert_eq!(
+                err.code,
+                xpanel_core::ErrorCode::ServiceUnavailable,
+                "{refused}"
+            );
+        }
+        if !nix::unistd::geteuid().is_root() {
+            let err = exec.read_file(&path("locked")).await.unwrap_err();
+            assert!(err.message.contains("permission denied"), "{}", err.message);
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

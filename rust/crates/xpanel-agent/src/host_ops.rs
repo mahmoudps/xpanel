@@ -341,10 +341,10 @@ pub async fn account_ssh_keys(
     Ok(ssh_keys_view(store, account, raw.as_deref(), dir, status))
 }
 
-/// Failed sshd logins from `journalctl --output=json` lines, newest first, at most 200:
+/// The latest 200 failed sshd logins of a `journalctl --output=json --reverse` read:
 /// `Failed <method> for [invalid user ]<user> from <address> port <port> ssh2`.
 pub fn sshd_failures(journal_json: &str) -> Vec<Value> {
-    let mut out: Vec<Value> = journal_json
+    journal_json
         .lines()
         .filter_map(|line| {
             let v: Value = serde_json::from_str(line).ok()?;
@@ -367,10 +367,8 @@ pub fn sshd_failures(journal_json: &str) -> Vec<Value> {
                 "method": clean(method),
             }))
         })
-        .collect();
-    out.reverse();
-    out.truncate(200);
-    out
+        .take(200)
+        .collect()
 }
 
 /// The SSH daemon's unit: Debian names it `ssh`, RHEL `sshd`.
@@ -488,6 +486,7 @@ pub async fn ssh_counters(executor: &LinuxHostExecutor) -> Result<Value> {
             unit.to_string(),
             "--no-pager".to_string(),
             "--output=cat".to_string(),
+            "--reverse".to_string(),
             format!("--lines={SSH_COUNT_LINES}"),
         ];
         if today {
@@ -540,6 +539,7 @@ pub async fn host_security_ssh(
             "--output=json".to_string(),
             "--output-fields=MESSAGE".to_string(),
             "--no-pager".to_string(),
+            "--reverse".to_string(),
             "-n".to_string(),
             "5000".to_string(),
         ])
@@ -671,14 +671,6 @@ fn configuration_repair_target(
     let obj = body
         .as_object()
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "a JSON object is required"))?;
-    if let Some(c) = obj.get("confirmation")
-        && c != "REPAIR CONFIGURATION"
-    {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            "confirmation must be REPAIR CONFIGURATION",
-        ));
-    }
     let target = obj
         .get("target")
         .and_then(Value::as_str)
@@ -1087,9 +1079,9 @@ mod tests {
     #[test]
     fn failed_ssh_logins_come_from_the_journal() {
         let journal = [
-            r#"{"__REALTIME_TIMESTAMP":"1765879200000000","MESSAGE":"Failed password for invalid user admin from 198.51.100.7 port 51234 ssh2"}"#,
-            r#"{"__REALTIME_TIMESTAMP":"1765879260500000","MESSAGE":"Failed publickey for root from 2001:db8::7 port 22 ssh2"}"#,
             r#"{"__REALTIME_TIMESTAMP":"1765879270000000","MESSAGE":"Accepted publickey for root from 203.0.113.1 port 22 ssh2"}"#,
+            r#"{"__REALTIME_TIMESTAMP":"1765879260500000","MESSAGE":"Failed publickey for root from 2001:db8::7 port 22 ssh2"}"#,
+            r#"{"__REALTIME_TIMESTAMP":"1765879200000000","MESSAGE":"Failed password for invalid user admin from 198.51.100.7 port 51234 ssh2"}"#,
         ]
         .join("\n");
         let items = sshd_failures(&journal);
@@ -1125,9 +1117,6 @@ mod tests {
                 .code,
             ErrorCode::Conflict
         );
-        let mut confirm = body.clone();
-        confirm["confirmation"] = json!("yes");
-        assert!(configuration_repair_target(&view(true), &confirm).is_err());
         let mut other = body.clone();
         other["target"] = json!("/etc/passwd");
         assert_eq!(

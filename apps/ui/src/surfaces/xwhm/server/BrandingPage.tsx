@@ -519,6 +519,8 @@ export default function BrandingPage(props: WorkspacePageProps) {
       </div>
 
       <ConfirmDialog
+        targetLabel={data?.branding.productName || data?.branding.companyName || ''}
+        reversible={false}
         open={resetOpen}
         onOpenChange={setResetOpen}
         title={translate(locale, 'xwhmServer.branding.resetPanelBranding')}

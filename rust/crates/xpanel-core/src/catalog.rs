@@ -101,14 +101,6 @@ pub enum PageTemplate {
     Editor,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CatalogPageDisposition {
-    Live,
-    HostGated,
-    Unavailable,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogGroup {
@@ -241,7 +233,6 @@ struct RawManifest {
     spec_acceptance: BTreeMap<String, String>,
     navigation: Vec<NavSurface>,
     aliases: Vec<DocumentAlias>,
-    page_dispositions: BTreeMap<String, CatalogPageDisposition>,
     workspace_core_tools: BTreeMap<String, String>,
     profile_exclusions: BTreeMap<String, ProfileExclusion>,
     unimplemented_tool_reasons: BTreeMap<String, String>,
@@ -276,7 +267,6 @@ pub struct Catalog {
     spec_acceptance: BTreeMap<String, String>,
     navigation: Vec<NavSurface>,
     aliases: Vec<DocumentAlias>,
-    page_dispositions: BTreeMap<String, CatalogPageDisposition>,
     workspace_core_tools: BTreeMap<String, String>,
     profile_exclusions: BTreeMap<String, ProfileExclusion>,
     unimplemented_tool_reasons: BTreeMap<String, String>,
@@ -385,7 +375,6 @@ impl Catalog {
             spec_acceptance: manifest.spec_acceptance,
             navigation: manifest.navigation,
             aliases: manifest.aliases,
-            page_dispositions: manifest.page_dispositions,
             workspace_core_tools: manifest.workspace_core_tools,
             profile_exclusions: manifest.profile_exclusions,
             unimplemented_tool_reasons: manifest.unimplemented_tool_reasons,
@@ -461,11 +450,6 @@ impl Catalog {
         Some(&self.navigation[s_idx].sections[sec_idx].pages[p_idx])
     }
 
-    pub fn page_disposition(&self, route: &str) -> Option<CatalogPageDisposition> {
-        let canonical = self.canonical_navigation_route(route);
-        self.page_dispositions.get(canonical).copied()
-    }
-
     pub fn tool_by_id(&self, id: &str) -> Option<&ToolDefinition> {
         self.tool_by_id.get(id).map(|&idx| &self.tools[idx])
     }
@@ -476,10 +460,6 @@ impl Catalog {
 
     pub fn spec_acceptance(&self, id: &str) -> Option<&str> {
         self.spec_acceptance.get(id).map(String::as_str)
-    }
-
-    pub fn unimplemented_tool_reason(&self, id: &str) -> Option<&str> {
-        self.unimplemented_tool_reasons.get(id).map(String::as_str)
     }
 
     pub fn profile_exclusion(&self, id: &str) -> Option<&ProfileExclusion> {
@@ -700,51 +680,6 @@ impl Catalog {
         }
     }
 
-    pub fn tool_disposition(
-        &self,
-        tool_id: &str,
-        observations: &[CapabilityEvidence],
-        target: Option<&VerificationTarget>,
-    ) -> Option<ToolDisposition> {
-        let tool = self.tool_by_id(tool_id)?;
-        let acceptance = self.spec_acceptance(tool_id).unwrap_or("");
-        let delivery = self.assess_delivery(tool, acceptance, observations, target);
-        Some(ToolDisposition {
-            tool_id: tool.id.clone(),
-            delivery,
-            unimplemented_reason: self.unimplemented_tool_reasons.get(tool_id).cloned(),
-            profile_exclusion: self.profile_exclusions.get(tool_id).cloned(),
-        })
-    }
-
-    pub fn build_delivery_catalog(
-        &self,
-        observations: &[CapabilityEvidence],
-        target: Option<&VerificationTarget>,
-    ) -> Vec<CatalogTool> {
-        self.tools
-            .iter()
-            .map(|tool| {
-                let acceptance = self.spec_acceptance(&tool.id).unwrap_or("");
-                let delivery = self.assess_delivery(tool, acceptance, observations, target);
-                CatalogTool {
-                    id: tool.id.clone(),
-                    surface: tool.surface,
-                    group_id: tool.group_id.clone(),
-                    name: tool.name.clone(),
-                    summary: tool.summary.clone(),
-                    feature_key: tool.feature_key.clone(),
-                    reseller_acl: tool.reseller_acl,
-                    root_only: tool.root_only,
-                    entity: tool.entity.clone(),
-                    status: delivery.status,
-                    out_of_scope_reason: tool.out_of_scope_reason.clone(),
-                    delivery,
-                }
-            })
-            .collect()
-    }
-
     pub fn allows_page_role(page: &NavPage, ctx: &VisibilityContext<'_>) -> bool {
         match ctx.principal {
             Principal::User { .. } => {
@@ -772,49 +707,6 @@ impl Catalog {
                 false
             }),
         }
-    }
-
-    pub fn can_open_registered_route(&self, route: &str, ctx: &VisibilityContext<'_>) -> bool {
-        self.page_by_route(route)
-            .is_some_and(|page| Self::allows_page_role(page, ctx))
-    }
-
-    pub fn visible_registered_navigation(&self, ctx: &VisibilityContext<'_>) -> Vec<NavSurface> {
-        self.navigation
-            .iter()
-            .filter_map(|surface| {
-                let sections: Vec<NavSection> = surface
-                    .sections
-                    .iter()
-                    .filter_map(|section| {
-                        let pages: Vec<NavPage> = section
-                            .pages
-                            .iter()
-                            .filter(|p| Self::allows_page_role(p, ctx))
-                            .cloned()
-                            .collect();
-                        if pages.is_empty() {
-                            None
-                        } else {
-                            Some(NavSection {
-                                id: section.id.clone(),
-                                name: section.name.clone(),
-                                icon: section.icon.clone(),
-                                pages,
-                            })
-                        }
-                    })
-                    .collect();
-                if sections.is_empty() {
-                    None
-                } else {
-                    Some(NavSurface {
-                        surface: surface.surface,
-                        sections,
-                    })
-                }
-            })
-            .collect()
     }
 
     pub fn visible_navigation(

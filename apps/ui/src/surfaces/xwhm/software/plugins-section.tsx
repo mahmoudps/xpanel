@@ -228,11 +228,12 @@ export function PluginsSection() {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={translate(locale, 'xwhmSoftware.pluginsSection.removePlugin')}
         description={translate(locale, 'xwhmSoftware.pluginsSection.linksDisappearEveryAccountCannot')}
-        targetLabel={removing?.name}
+        targetLabel={removing?.name ?? ''}
         destructive
         onConfirm={async () => {
           if (!removing) return

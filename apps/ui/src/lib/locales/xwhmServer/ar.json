@@ -145,11 +145,9 @@
     "targetVersionRequired": "الإصدار المستهدف مطلوب",
     "upgradePreflightCompleted": "اكتمل الفحص التمهيدي للترقية",
     "preflightFailed": "فشل الفحص التمهيدي",
-    "upgradeJobQueued": "تمت جدولة عملية الترقية",
     "generationRollbackStarted": "بدأ التراجع إلى الجيل المحدد",
     "hostReconciliationTriggered": "تم تشغيل مزامنة الخادم",
     "reconcileFailed": "فشلت المزامنة",
-    "packageRepairQueued": "تمت جدولة إعادة تثبيت الحزم",
     "retryFailed": "فشلت إعادة المحاولة",
     "generation": "الجيل",
     "rollback": "تراجع",
@@ -355,7 +353,7 @@
     "uploadedFavicon": "أيقونة الموقع المرفوعة",
     "uploadFavicon": "رفع أيقونة",
     "resetPanelBranding": "إعادة ضبط العلامة التجارية",
-    "brandingTextColorsImagesDeleted": "تُحذف نصوص علامتك وألوانها وصورها وتعود اللوحة إلى القيم الافتراضية. لا يمكن التراجع."
+    "brandingTextColorsImagesDeleted": "تُحذف نصوص علامتك وألوانها وصورها وتعود اللوحة إلى القيم الافتراضية."
   },
   "serverNodes": {
     "setPublicXwhmAddressServer": "اضبط عنوان xWHM العام لهذا الخادم قبل الربط.",
@@ -486,7 +484,7 @@
     "exampleEngbArsa": "مثال: en-GB أو ar-SA",
     "baseCatalogSource": "القاموس الأساسي المصدر",
     "deleteLocaleCopy": "حذف نسخة اللغة",
-    "languageAllTranslationsDeletedCannot": "تُحذف هذه اللغة وجميع ترجماتها، ولا يمكن التراجع."
+    "languageAllTranslationsDeletedCannot": "تُحذف هذه اللغة وجميع ترجماتها."
   },
   "daemonList": {
     "running": "يعمل",
@@ -705,7 +703,7 @@
     "discoveryConflictReviewRunHere": "يعمل الاكتشاف ومراجعة التعارضات هنا. تشغيل النسخ غير متاح على هذا الخادم.",
     "noTransferSessions": "لا توجد جلسات نقل",
     "removeTransferSession": "حذف جلسة النقل",
-    "sessionResultsDeletedCopiedAccounts": "تُحذف الجلسة ونتائجها. تبقى الحسابات المنسوخة على هذا الخادم. لا يمكن التراجع.",
+    "sessionResultsDeletedCopiedAccounts": "تُحذف الجلسة ونتائجها. تبقى الحسابات المنسوخة على هذا الخادم.",
     "transferSessionRemoved": "تم حذف جلسة النقل"
   },
   "restoreAccounts": {
@@ -771,11 +769,11 @@
     "previewDiff": "معاينة الفروقات",
     "applyBundle": "تطبيق الحزمة",
     "restoreControlSnapshot": "استعادة لقطة التحكم",
-    "savedPanelDataReplacesCurrent": "تحل بيانات اللوحة المحفوظة محل البيانات الحالية، ولا يمكن التراجع.",
-    "savedFilesMissingNowCome": "تعود الملفات المحفوظة غير الموجودة الآن، وتبقى الملفات الموجودة كما هي. لا يمكن التراجع.",
+    "savedPanelDataReplacesCurrent": "تحل بيانات اللوحة المحفوظة محل البيانات الحالية.",
+    "savedFilesMissingNowCome": "تعود الملفات المحفوظة غير الموجودة الآن، وتبقى الملفات الموجودة كما هي.",
     "restoreSnapshot": "استعادة اللقطة",
     "deleteControlSnapshot": "حذف لقطة التحكم",
-    "snapshotDeletedNoLongerRestored": "تُحذف اللقطة ولا يمكن استعادتها بعد ذلك. لا يمكن التراجع.",
+    "snapshotDeletedNoLongerRestored": "تُحذف اللقطة ولا يمكن استعادتها بعد ذلك.",
     "restoredSkipped": "تمت استعادة {restored} وتخطي {skipped}.",
     "restoredSkippedReviewLog": "تمت استعادة {restored} وتخطي {skipped}. راجع سجل الإعدادات قبل الاعتماد عليها."
   },
@@ -872,7 +870,7 @@
     "addTask": "إضافة مهمة",
     "noScheduledTasks": "لا توجد مهام مجدولة",
     "taskRunsRootScheduleHand": "تعمل المهمة بالمستخدم root حسب جدول أو يدويًا أو بعد مهمة أخرى.",
-    "taskStopsRunningBackupsAlready": "تتوقف المهمة عن العمل، وتبقى النسخ التي أنشأتها على الخادم. لا يمكن التراجع.",
+    "taskStopsRunningBackupsAlready": "تتوقف المهمة عن العمل، وتبقى النسخ التي أنشأتها على الخادم.",
     "language": "اللغة",
     "arguments": "الوسائط",
     "lastOutputLine": "آخر سطر من المخرجات",
@@ -883,7 +881,7 @@
     "addScript": "إضافة سكربت",
     "scriptLibraryEmpty": "مكتبة السكربتات فارغة",
     "tasksWebhooksRunScriptsLibrary": "تشغّل المهام وخطافات الويب سكربتات هذه المكتبة بالمستخدم root.",
-    "scriptDeletedCannotUndoneScript": "يُحذف السكربت ولا يمكن التراجع. تُرفض إزالة سكربت تستخدمه مهمة أو خطاف ويب.",
+    "scriptDeletedCannotUndoneScript": "يُحذف السكربت. تُرفض إزالة سكربت تستخدمه مهمة أو خطاف ويب.",
     "afterTask": "بعد هذه المهمة",
     "whenOutput": "عندما تكون مخرجاتها",
     "text": "هذا النص",
@@ -901,7 +899,7 @@
     "addWebhook": "إضافة خطاف ويب",
     "noWebhooks": "لا توجد خطافات ويب",
     "anotherSystemCallsWebhookKey": "يستدعي نظام آخر خطاف الويب بمفتاحه ليشغّل سكربتًا واحدًا من المكتبة.",
-    "addressKeyStopWorkingOnce": "يتوقف عنوانه ومفتاحه عن العمل فورًا، ولا يمكن التراجع.",
+    "addressKeyStopWorkingOnce": "يتوقف عنوانه ومفتاحه عن العمل فورًا.",
     "copyKeyNow": "انسخ المفتاح الآن",
     "serverKeepsOnlyDigestKey": "يحفظ الخادم بصمة المفتاح فقط، فلن يظهر المفتاح مرة أخرى.",
     "call": "استدعاؤه",
@@ -975,7 +973,7 @@
     "copyLinkNowCannotRetrieved": "انسخ هذا الرابط الآن؛ لا يمكن استرجاعه بعد إغلاق النافذة.",
     "copiedClipboard": "تم النسخ إلى الحافظة",
     "revokeShareLink": "إلغاء رابط المشاركة",
-    "linkStopsWorkingOnceEveryone": "يتوقف الرابط فورًا لكل من يملكه. لا يمكن التراجع.",
+    "linkStopsWorkingOnceEveryone": "يتوقف الرابط فورًا لكل من يملكه.",
     "linkRevoked": "تم إلغاء الرابط"
   },
   "systemMailCard": {
@@ -1078,7 +1076,7 @@
     "newBackupsNoLongerSent": "لن تُرسل النسخ الجديدة إليها، وتبقى النسخ المخزنة فيها. لا يمكن التراجع، لكن يمكنك إضافة الوجهة من جديد.",
     "destinationDeleted": "تم حذف الوجهة",
     "deleteCredentialProfile": "حذف ملف الاعتماد",
-    "profileSecretRemovedServerSsh": "يُحذف الملف وسرّه من هذا الخادم، ويُحذف زوج مفاتيح SSH معه. يُرفض حذف ملف ما زالت وجهة تستخدمه. لا يمكن التراجع.",
+    "profileSecretRemovedServerSsh": "يُحذف الملف وسرّه من هذا الخادم، ويُحذف زوج مفاتيح SSH معه. يُرفض حذف ملف ما زالت وجهة تستخدمه.",
     "credentialProfileDeleted": "تم حذف ملف الاعتماد",
     "emptyDescription": "أضف وجهة S3 أو Backblaze B2 أو SFTP أو rsync أو FTP أو قرصًا محليًا منفصلًا.",
     "endpointLabel": "نقطة النهاية"
@@ -1482,13 +1480,13 @@
     "addRamDisk": "إضافة قرص ذاكرة",
     "noRamDisks": "لا توجد أقراص ذاكرة",
     "ramDiskFastFolderMemory": "قرص الذاكرة مجلد سريع في الذاكرة، وتُفقد ملفاته عند إعادة تشغيل الخادم.",
-    "allFilesRamDiskLost": "تُفقد كل الملفات على قرص الذاكرة هذا، ولا يمكن التراجع.",
+    "allFilesRamDiskLost": "تُفقد كل الملفات على قرص الذاكرة هذا.",
     "terminal": "الطرفية",
     "insert": "إدراج",
     "saveCommand": "حفظ أمر",
     "noSavedCommands": "لا توجد أوامر محفوظة",
     "keepCommandsUseOftenInsert": "احفظ الأوامر التي تستخدمها كثيرًا، ثم أدرجها في الطرفية المفتوحة.",
-    "onlySavedTextRemovedCannot": "يُزال النص المحفوظ فقط، ولا يمكن التراجع."
+    "onlySavedTextRemovedCannot": "يُزال النص المحفوظ فقط."
   },
   "serverMigration": {
     "oneHour": "ساعة واحدة",
@@ -1535,8 +1533,6 @@
     "takeChosenSettings": "أخذ الإعدادات المختارة",
     "lastTaken": "آخر أخذ",
     "putPreviousSettingsBack": "إعادة الإعدادات السابقة",
-    "settingsLastTakeReplacedCome": "تعود الإعدادات التي استبدلها آخر أخذ كما كانت تمامًا، وتُزال الإعدادات المأخوذة. لا يُستبدل ملف تغيّر هنا بعد ذلك. يمكنك أخذ الإعدادات من جديد.",
-    "putBack": "إعادة",
     "labelReadAccountsHereCopy": "يستطيع {label} قراءة الحسابات هنا ونسخ محتواها وقراءة إعدادات الخادم القابلة للنقل. لا يستطيع تغيير أي شيء هنا.",
     "allow": "سماح",
     "howLong": "لأي مدة",
@@ -1647,9 +1643,7 @@
     "settingsChangedReloadCurrentProfile": "تغيّرت الإعدادات. أعِد تحميل الملف الحالي.",
     "noServiceChangesNeeded": "لا توجد تغييرات خدمات مطلوبة",
     "changescountRoleTransitionSStaged": "تم تجهيز {changesCount} تغييرات في الأدوار",
-    "applyingServerRoleProfile": "جارٍ تطبيق ملف أدوار الخادم…",
     "profileSavedManageRemainingServices": "حُفظ ملف الأدوار. أدِر الخدمات المتبقية من مدير الخدمات.",
-    "serverRoleProfileSaved": "حُفظ ملف أدوار الخادم.",
     "serverRoleProfileUpdated": "تم تحديث ملف أدوار الخادم",
     "roleProfileUpdateFailed": "فشل تحديث ملف الأدوار",
     "serviceDaemonsUpdated": "تم تحديث خدمات النظام",
@@ -1823,7 +1817,7 @@
     "removeHook": "إزالة هذا الخطاف؟",
     "programNoLongerRunsEvent": "لن يعمل البرنامج عند هذا الحدث. يبقى ملفه على الخادم ويمكنك إضافة الخطاف من جديد.",
     "deleteSavedHooks": "حذف الخطافات المحفوظة؟",
-    "unreadableListReplacedEmptyOne": "تحل قائمة فارغة محل القائمة غير المقروءة. تبقى ملفات البرامج على الخادم. لا يمكن التراجع.",
+    "unreadableListReplacedEmptyOne": "تحل قائمة فارغة محل القائمة غير المقروءة. تبقى ملفات البرامج على الخادم.",
     "points": {
       "accountCreate": "إنشاء حساب",
       "accountSuspend": "تعليق حساب",
@@ -2068,7 +2062,6 @@
     "noPending": "لا توجد تغييرات بانتظار الموافقة",
     "enableApproval": "فعّل المساعد قبل الموافقة على تغيير. لا يزال بإمكانك رفض المقترحات.",
     "confirmApply": "سيُنفّذ الإجراء المقترح على الخادم الآن. تحقّق من الهدف والمعاملات قبل التأكيد.",
-    "confirmReject": "هل تريد رفض المقترح دون تنفيذ العملية؟",
     "proposal": {
       "pending": "بانتظار الموافقة",
       "rejected": "مرفوض",

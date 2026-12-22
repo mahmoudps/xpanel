@@ -850,13 +850,14 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
 
       {/* Delete Rule Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={t('xpanelEmail.emailFilters.deleteFilterRule')}
         description={t('xpanelEmail.emailFilters.newMailNoLongerSorted')}
-        targetLabel={deleteTarget?.name}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

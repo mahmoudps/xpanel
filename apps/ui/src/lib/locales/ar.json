@@ -1,7 +1,6 @@
 {
   "common": {
     "discard": "تجاهل",
-    "appName": "xPanel",
     "save": "حفظ",
     "cancel": "إلغاء",
     "close": "إغلاق",
@@ -144,7 +143,6 @@
     "notFoundMessage": "الوجهة المطلوبة غير مسجلة في هذه اللوحة.",
     "returnHome": "العودة إلى الرئيسية",
     "sessionExpired": "انتهت صلاحية جلستك. يُرجى تسجيل الدخول مرة أخرى.",
-    "listenerMismatch": "هذا الطلب يخص منفذ لوحة مختلف.",
     "poweredBy": "مشغّل بواسطة xPanel",
     "questionsTitle": "أجب عن أسئلة الأمان",
     "questionsSubtitle": "لم يسبق لك تسجيل الدخول من هذا العنوان.",
@@ -171,7 +169,8 @@
     "noResultsBody": "لا توجد عناصر تطابق \"{query}\". امسح المرشحات لعرض جميع السجلات.",
     "errorDefaultTitle": "تعذّر تحميل البيانات",
     "errorDefaultBody": "حدث خطأ منع تحميل هذا القسم.",
-    "notSetOnServer": "غير مضبوط على هذا الخادم"
+    "notSetOnServer": "غير مضبوط على هذا الخادم",
+    "notMeasured": "لم يُقس"
   },
   "table": {
     "jumpToPage": "الانتقال إلى الصفحة",
@@ -228,15 +227,6 @@
     "liveProgressTitle": "تقدم التنفيذ"
   },
   "workspace": {
-    "batchReady": "مساحة العمل مثبتة ضمن بنية التوجيه الرسمية للوحة.",
-    "templateLabel": "القالب",
-    "capabilityStateLabel": "حالة القدرة",
-    "routeLabel": "المسار المعتمد",
-    "sampleItemsTitle": "جرد مساحة العمل المسجل",
-    "sampleItemColumn": "المورد",
-    "sampleScopeColumn": "النطاق",
-    "sampleStatusColumn": "الحالة",
-    "sampleUpdatedColumn": "آخر رصد",
     "viewMissing": "الصفحة المسجلة \"{view}\" غير موجودة في سجل واجهات اللوحة."
   },
   "nav": {
@@ -601,7 +591,7 @@
     "revoke": "إلغاء",
     "revoked": "تم إلغاء رمز API",
     "revokeTitle": "إلغاء رمز API",
-    "revokeBody": "هل تريد إلغاء الرمز \"{name}\" الآن؟ سيتوقف كل ما يستخدمه عن العمل، ولا يمكن التراجع.",
+    "revokeBody": "هل تريد إلغاء الرمز \"{name}\" الآن؟ سيتوقف كل ما يستخدمه عن العمل.",
     "emptyTitle": "لا توجد رموز API بعد",
     "emptyBody": "أنشئ رمزاً لبرنامج نصي أو نظام فوترة أو وكيل ذكاء اصطناعي. لن يصل أبداً إلى أكثر مما تصل إليه.",
     "secretTitle": "رمز API الجديد",
@@ -728,7 +718,11 @@
     "unmeasured": "{phase}، الحجم الكلي غير معروف بعد",
     "announceFailed": "فشل: {reason}",
     "stop": "إيقاف",
-    "stopping": "سيتوقف بعد الحساب الحالي"
+    "stopping": "سيتوقف عند أقرب نقطة آمنة",
+    "stopFailed": "تعذّر إيقاف المهمة",
+    "log": "السجل",
+    "logEmpty": "لم تكتب المهمة شيئًا في السجل بعد.",
+    "logFailed": "تعذّرت قراءة السجل."
   },
   "alerting": {
     "evaluate": "افحص الآن",
@@ -763,7 +757,9 @@
       "email": "البريد الإلكتروني",
       "telegram": "تيليجرام",
       "sms": "رسالة نصية",
-      "webhook": "Webhook"
+      "webhook": "Webhook",
+      "slack": "Slack",
+      "discord": "Discord"
     },
     "result": {
       "sent": "أُرسل",
@@ -785,7 +781,8 @@
       "botToken": "رمز البوت",
       "authToken": "رمز المصادقة",
       "token": "رمز البوابة",
-      "signingKey": "مفتاح التوقيع"
+      "signingKey": "مفتاح التوقيع",
+      "webhookUrl": "عنوان Webhook"
     },
     "unit": {
       "percent": "%",
@@ -860,7 +857,9 @@
       "quiet_hours": "محجوزة بسبب ساعات الهدوء",
       "rate_limited": "محجوزة بسبب الحد في الساعة",
       "rules_invalid": "تعذّرت قراءة القواعد المحفوظة",
-      "withStatus": "{error} (HTTP {status})"
+      "withStatus": "{error} (HTTP {status})",
+      "mail_refused": "لم يقبل خادم البريد المحلي الرسالة",
+      "invalid_address": "العنوان غير صالح"
     },
     "inbox": {
       "colAlert": "التنبيه",
@@ -960,7 +959,7 @@
       "rotateFailed": "تعذّر إنشاء مفتاح توقيع جديد",
       "delete": "حذف القناة",
       "deleteTitle": "حذف هذه القناة؟",
-      "deleteBody": "تتوقف التنبيهات عن الوصول إليها ويُحذف الرمز المحفوظ لها. لا يمكن التراجع عن ذلك.",
+      "deleteBody": "تتوقف التنبيهات عن الوصول إليها ويُحذف الرمز المحفوظ لها.",
       "deleted": "حُذفت {name}",
       "deleteFailed": "تعذّر حذف القناة",
       "keyTitle": "مفتاح توقيع {name}",
@@ -977,7 +976,9 @@
         "email": "تُرسل عبر خادم البريد الخاص باللوحة.",
         "telegram": "تُرسل عبر بوت تيليجرام. أضف البوت إلى المحادثة أولًا.",
         "sms": "تُرسل رسالة نصية قصيرة عبر Twilio أو بوابة HTTP خاصة بك.",
-        "webhook": "ترسل محتوى JSON موقّعًا بـ HMAC-SHA256 إلى عنوان HTTPS الخاص بك."
+        "webhook": "ترسل محتوى JSON موقّعًا بـ HMAC-SHA256 إلى عنوان HTTPS الخاص بك.",
+        "slack": "تنشر في قناة على Slack عبر Webhook وارد. أضف Incoming Webhook إلى القناة في Slack والصق عنوانه.",
+        "discord": "تنشر في قناة على Discord عبر Webhook الخاص بها. أنشئه من Integrations ثم Webhooks في إعدادات القناة والصق عنوانه."
       },
       "type": "نوع القناة",
       "typeFixed": "لا يمكن تغيير النوع، أضف قناة جديدة بدلًا من ذلك.",
@@ -1018,7 +1019,9 @@
       "enabled": "تشغيل القناة",
       "save": "حفظ القناة",
       "saved": "حُفظت {name}",
-      "saveUnknown": "لم يؤكد الخادم الحفظ"
+      "saveUnknown": "لم يؤكد الخادم الحفظ",
+      "secretRebound": "تغيّر المستقبِل، فلن يُحتفظ بالرمز المحفوظ. أدخل رمز المستقبِل الجديد.",
+      "keyRebound": "العنوان على مضيف جديد، فيُنشئ الحفظ مفتاح توقيع جديدًا ويعرضه مرة واحدة."
     },
     "deliveries": {
       "colAt": "الوقت",
@@ -1029,7 +1032,8 @@
       "queue": "{pending} بانتظار الإرسال، و{held} محجوزة بسبب ساعات الهدوء أو الحد في الساعة.",
       "search": "ابحث في سجل الإرسال",
       "emptyTitle": "لم يُرسل شيء بعد",
-      "emptyBody": "تُسجَّل هنا كل عملية إرسال إلى قناة مع رد المستقبِل."
+      "emptyBody": "تُسجَّل هنا كل عملية إرسال إلى قناة مع رد المستقبِل.",
+      "providerSaid": "ردّ المزوّد:"
     },
     "quiet": {
       "title": "ساعات الهدوء",
@@ -1074,5 +1078,38 @@
     "favouritesHint": "ثبّت الصفحات التي تفتحها أكثر.",
     "favouritePages": "الصفحات المفضلة",
     "applications": "التطبيقات المسجلة"
+  },
+  "pathField": {
+    "checkingFile": "جارٍ التحقق من الملف",
+    "fileExists": "هذا الملف موجود",
+    "fileMissing": "هذا الملف غير موجود",
+    "folderNotFile": "هذا مجلد؛ اختر ملفاً داخله",
+    "linkToFile": "هذا رابط؛ اختر الملف الذي يشير إليه",
+    "serverInvalid": "أدخل مساراً كاملاً يبدأ بـ / من دون . أو ..",
+    "serverRoot": "المجلد الأعلى في الخادم",
+    "siteRoot": "المجلد الجذر للموقع",
+    "browseFiles": "تصفّح الملفات",
+    "filesAndFolders": "الملفات والمجلدات",
+    "nothingHere": "لا توجد ملفات أو مجلدات هنا",
+    "moreItems": "عناصر أخرى: {count}؛ اكتب لتضييق القائمة"
+  },
+  "confirmDialog": {
+    "reversible": "يمكن التراجع عنه",
+    "permanent": "لا يمكن التراجع عنه"
+  },
+  "domainForwards": {
+    "deleteTitle": "حذف توجيه النطاق",
+    "deleteEffect": "لن يُوجَّه زوار هذا النطاق بعد الآن إلى {url}.",
+    "deleted": "حُذف توجيه النطاق"
+  },
+  "ftpSessions": {
+    "all": "كل جلسات FTP المفتوحة"
+  },
+  "mailReset": {
+    "full": "جميع إعدادات البريد",
+    "advanced": "إعدادات البريد المتقدمة"
+  },
+  "mailingLists": {
+    "delivery": "تسليم القوائم البريدية"
   }
 }

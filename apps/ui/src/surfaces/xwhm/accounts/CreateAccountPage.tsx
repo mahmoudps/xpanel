@@ -1,5 +1,5 @@
 import { CheckCircle2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   Bdi,
@@ -63,25 +63,12 @@ interface IpAllocationResponse {
 
 interface AccountCreateReply {
   readonly account?: { readonly id: string; readonly username: string; readonly primaryDomain: string }
-  readonly operation?: { readonly id?: string; readonly status: string; readonly progress?: number }
-  readonly result?: { readonly account?: { readonly id: string; readonly username: string; readonly primaryDomain: string } }
-  readonly problem?: { readonly detail?: string }
-  readonly status?: string
 }
 
-export function provisioningState(reply: AccountCreateReply, username: string, domain: string, expectedId?: string) {
-  const operation = reply?.operation
-  if (expectedId && operation?.id !== expectedId) return 'unknown'
-  if (reply?.problem || ['failed', 'interrupted', 'cancelled'].includes(operation?.status ?? reply?.status ?? '')) return 'failed'
-  if (operation && (operation.status === 'running' || operation.status === 'queued')) {
-    return operation.id ? operation.status : 'unknown'
-  }
-  if ((operation && operation.status !== 'succeeded') || reply?.status === 'accepted') return 'unknown'
-  const account = reply?.result?.account ?? reply?.account
-  if (account) {
-    return account.id && account.username === username && account.primaryDomain === domain ? 'succeeded' : 'unknown'
-  }
-  return expectedId && operation?.status === 'succeeded' ? 'succeeded' : 'unknown'
+/** Whether the server answered the account it was asked to create; anything else is unknown. */
+export function createdAccount(reply: AccountCreateReply | null | undefined, username: string, domain: string): boolean {
+  const account = reply?.account
+  return Boolean(account?.id && account.username === username && account.primaryDomain === domain)
 }
 
 export default function CreateAccountPage({ surface, section, page }: WorkspacePageProps) {
@@ -125,16 +112,11 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
   const { preflightKey, publish, review: preflight, refresh } = useWizardReview<PreflightResult>(
     username, primaryDomain, planId, ownerId, isRoot,
   )
-  const polling = useRef<AbortController | null>(null)
-  useEffect(() => () => polling.current?.abort(), [])
   const [stepError, setStepError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [createdUsername, setCreatedUsername] = useState<string | null>(null)
-  const [jobProgress, setJobProgress] = useState<{
-    readonly status: 'running' | 'succeeded' | 'failed' | 'warning'
-    readonly message: string
-    readonly percent?: number
-  } | null>(null)
+  // A create whose outcome is unknown is never sent again from here: the accounts list tells.
+  const [outcomeUnknown, setOutcomeUnknown] = useState(false)
 
   // Preselect the first visible plan once the choices arrive; the user's own pick is never replaced.
   useEffect(() => {
@@ -146,18 +128,19 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [choices])
 
-  const { data: allocation } = useLiveResource(
+  const { data: allocation, error: allocationFailure, reload: reloadAllocation } = useLiveResource(
     async (signal) => {
       if (!planId) return null
       const params = new URLSearchParams({ view: 'allocation', planId })
       if (isRoot && ownerId) params.set('ownerId', ownerId)
-      const result = await apiGet<IpAllocationResponse>(`/api/ips?${params.toString()}`, { signal }).catch(() => null)
+      const result = await apiGet<IpAllocationResponse>(`/api/ips?${params.toString()}`, { signal })
       return { result, planId, ownerId, isRoot }
     },
     { deps: [planId, ownerId, isRoot] },
   )
   const ipAllocation = allocation?.planId === planId && allocation.ownerId === ownerId && allocation.isRoot === isRoot
     ? allocation.result : null
+  const ipAllocationError = allocationFailure ? extractErrorMessage(allocationFailure, locale) : null
 
   useEffect(() => {
     if (ipAllocation && !ipAllocation.dedicated.entitled && ipMode !== 'shared') setIpMode('shared')
@@ -166,7 +149,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
   const selectedPlan = useMemo(() => plans.find(p => p.id === planId) ?? null, [plans, planId])
 
   const ready = Boolean(preflight?.username.status === 'available' && preflight.primaryDomain.status === 'available'
-    && preflight.capacity.status !== 'exceeds' && selectedPlan && jobProgress?.status !== 'warning')
+    && preflight.capacity.status !== 'exceeds' && selectedPlan && !outcomeUnknown)
   const runPreflight = useCallback(async (signal: AbortSignal) => {
     const params = new URLSearchParams()
     if (username.trim()) params.set('username', username.trim().toLowerCase())
@@ -241,16 +224,8 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
 
   const handleSubmit = async () => {
     if (submitting || !ready) return
-    polling.current = new AbortController()
-    const { signal } = polling.current
     setStepError(null)
     setSubmitting(true)
-    setJobProgress({
-      status: 'running',
-      message: translate(locale, 'xwhmAccounts.createAccount.preparingAccountProvisioning'),
-    })
-
-    let awaitingOutcome = false
     try {
       const idempotencyKey = `ui-${crypto.randomUUID()}`
       const payload: Record<string, unknown> = {
@@ -274,42 +249,16 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       })
 
       const expectedUser = username.trim().toLowerCase()
-      const expectedDomain = primaryDomain.trim().toLowerCase()
-      let current = reply
-      let status = provisioningState(current, expectedUser, expectedDomain)
-      const id = reply?.operation?.id
-      for (let attempt = 0; id && (status === 'queued' || status === 'running') && attempt < 45; attempt++) {
-        signal.throwIfAborted()
-        awaitingOutcome = true
-        setJobProgress({
-          status: 'running',
-          message: status === 'queued'
-            ? translate(locale, 'xwhmAccounts.createAccount.accountCreationQueued')
-            : translate(locale, 'xwhmAccounts.createAccount.provisioningHost'),
-          percent: current.operation?.progress,
-        })
-        await new Promise(resolve => setTimeout(resolve, 1000))
-        signal.throwIfAborted()
-        current = await apiGet<AccountCreateReply>(`/api/accounts/operations/${encodeURIComponent(id)}`, { signal })
-        status = provisioningState(current, expectedUser, expectedDomain, id)
-      }
-      signal.throwIfAborted()
-      if (status === 'failed') {
-        awaitingOutcome = false
-        throw new Error(current.problem?.detail ?? translate(locale, 'xwhmAccounts.createAccount.accountProvisioningDidNotComplete'))
-      }
-      if (status !== 'succeeded') {
-        const message = status === 'unknown' ? t('states.unknownOutcomeBody')
-          : translate(locale, 'xwhmAccounts.createAccount.checkPendingOperationJobsBefore')
-        throw new ApiError(200, message, { verificationRequired: true })
+      if (!createdAccount(reply, expectedUser, primaryDomain.trim().toLowerCase())) {
+        throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
       }
       setCreatedUsername(expectedUser)
       pushToast({ title: translate(locale, 'xwhmAccounts.createAccount.accountCreated'), description: expectedUser, tone: 'ok' })
     } catch (err) {
-      if (signal.aborted) return
       const info = extractErrorMessage(err, locale)
-      const uncertain = awaitingOutcome || info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
-      setJobProgress({ status: uncertain ? 'warning' : 'failed', message: info.message })
+      const uncertain = info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
+      setOutcomeUnknown(uncertain)
+      setStepError(info.message)
       pushToast({
         title: uncertain ? t('states.unknownOutcomeTitle') : translate(locale, 'xwhmAccounts.createAccount.accountCreationFailed'),
         description: info.message,
@@ -521,6 +470,15 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
               )}
             </Field>
           </div>
+          {ipAllocationError && (
+            <ErrorState
+              tone="warn"
+              title={t('states.partialDataTitle')}
+              message={ipAllocationError.message}
+              unknownOutcome={ipAllocationError.unknownOutcome}
+              onRetry={() => void reloadAllocation()}
+            />
+          )}
         </div>
       ),
     },
@@ -578,7 +536,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       content: (
         <div className="space-y-4">
           {stepError && <ErrorState message={stepError} />}
-          {jobProgress?.status === 'warning' ? (
+          {outcomeUnknown ? (
             <Button onClick={() => navigate('/whm/accounts')}>{translate(locale, 'xwhmAccounts.createAccount.viewAccounts')}</Button>
           ) : !ready && (
             <Button onClick={refresh}>{translate(locale, 'xwhmAccounts.createAccount.refreshReview')}</Button>
@@ -609,7 +567,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     locale,
     t,
     stepError,
-    jobProgress, ready, refresh, navigate,
+    outcomeUnknown, ready, refresh, navigate,
     username,
     primaryDomain,
     contactEmail,
@@ -625,6 +583,8 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     ipMode,
     ipv6,
     ipAllocation,
+    ipAllocationError,
+    reloadAllocation,
     shell,
     enableSpf,
     enableDkim,
@@ -663,7 +623,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
                   variant="secondary"
                   onClick={() => {
                     setCreatedUsername(null)
-                    setJobProgress(null)
+                    setOutcomeUnknown(false)
                     setUsername('')
                     setPrimaryDomain('')
                     setContactEmail('')
@@ -684,7 +644,6 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
           submitDisabled={!ready}
           onPreflight={runPreflight}
           dryRunPlan={dryRunPlan}
-          jobProgress={jobProgress}
           submitLabel={translate(locale, 'xwhmAccounts.common.createAccount')}
           onSubmit={handleSubmit}
           submitting={submitting}

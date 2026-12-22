@@ -98,13 +98,41 @@ export function defaultChoices(model) {
  * of the fields that hold an invalid value. Self-contained, because the page carries its source.
  */
 export function buildCommand(model, choices) {
-  const hostname = /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9]$/
+  // The management hostname and addresses follow `xpanel-ctl tls plan`: lowercase labels, at most
+  // 248 characters, no reserved suffix, and 1 to 4 distinct public addresses.
+  const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+  const reserved = ['.invalid', '.localhost', '.local', '.test', '.example']
+  const publicHostname = (value) => value.length <= 248 && value.includes('.') && !address(value) &&
+    value.split('.').every((part) => label.test(part)) && !reserved.some((suffix) => value.endsWith(suffix))
   const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
-  const ipv6 = /^(?=.*:)[0-9A-Fa-f:]{2,39}$/
+  const ipv6 = (value) => {
+    if (!value.includes(':') || value.includes('%')) return null
+    let host
+    try { host = new URL(`http://[${value}]/`).hostname.slice(1, -1) } catch { return null }
+    const [head, tail = ''] = host.split('::')
+    const left = head ? head.split(':') : []
+    const right = tail ? tail.split(':') : []
+    const fill = host.includes('::') ? 8 - left.length - right.length : 0
+    return [...left, ...Array(fill).fill('0'), ...right].map((part) => parseInt(part, 16))
+  }
+  const publicAddress = (value) => {
+    if (ipv4.test(value)) {
+      const [a, b] = value.split('.').map(Number)
+      return !(a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224)
+    }
+    const seg = ipv6(value)
+    if (!seg || seg.length !== 8) return false
+    const unspecified = seg.every((s) => s === 0)
+    const loopback = seg.slice(0, 7).every((s) => s === 0) && seg[7] === 1
+    const mapped = seg.slice(0, 5).every((s) => s === 0) && seg[5] === 0xffff
+    return !(unspecified || loopback || mapped || (seg[0] & 0xfe00) === 0xfc00 || (seg[0] & 0xffc0) === 0xfe80 ||
+      (seg[0] & 0xff00) === 0xff00)
+  }
   const email = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/
   const path = /^\/[A-Za-z0-9._/-]{1,255}$/
   const version = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/
-  const address = (value) => ipv4.test(value) || ipv6.test(value)
+  const address = (value) => ipv4.test(value) || ipv6(value) !== null
   const args = []
   const errors = []
   if (choices.mode === 'convert') {
@@ -128,9 +156,10 @@ export function buildCommand(model, choices) {
   if (choices.modsecurity) args.push('--with-modsecurity')
   if (choices.tls) {
     const addresses = choices.addresses.split(/[\s,]+/).filter(Boolean)
-    if (hostname.test(choices.hostname.trim())) args.push(`--management-hostname=${choices.hostname.trim()}`)
+    if (publicHostname(choices.hostname.trim())) args.push(`--management-hostname=${choices.hostname.trim()}`)
     else errors.push('hostname')
-    if (addresses.length && addresses.every(address)) args.push(...addresses.map((a) => `--management-address=${a}`))
+    if (addresses.length >= 1 && addresses.length <= 4 && new Set(addresses).size === addresses.length &&
+      addresses.every(publicAddress)) args.push(...addresses.map((a) => `--management-address=${a}`))
     else errors.push('addresses')
     if (email.test(choices.acmeEmail.trim())) args.push(`--acme-email=${choices.acmeEmail.trim()}`)
     else errors.push('acmeEmail')
@@ -152,10 +181,10 @@ export function buildCommand(model, choices) {
   return {
     args,
     errors,
-    oneLine: `curl -fsSL ${base}/xpanel-install.sh | sudo bash${args.length ? ` -s --${options}` : ''}`,
+    oneLine: `curl --proto '=https' --tlsv1.2 -fsSL ${base}/xpanel-install.sh | sudo bash${args.length ? ` -s --${options}` : ''}`,
     steps: [
-      `curl -fsSLO ${base}/xpanel-install.sh`,
-      `curl -fsSLO ${base}/SHA256SUMS`,
+      `curl --proto '=https' --tlsv1.2 -fsSLO ${base}/xpanel-install.sh`,
+      `curl --proto '=https' --tlsv1.2 -fsSLO ${base}/SHA256SUMS`,
       'sha256sum --check --ignore-missing SHA256SUMS',
       `sudo bash xpanel-install.sh${options}`,
     ],

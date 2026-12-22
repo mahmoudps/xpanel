@@ -787,11 +787,12 @@ export default function AccountEnhancementsPage({ surface, section, page }: Work
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteDefTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteDefTarget(null) }}
         title={translate(locale, 'xwhmAccounts.accountEnhancements.deleteEnhancement')}
         description={translate(locale, 'xwhmAccounts.accountEnhancements.enhancementAssignmentsResellerLimitsDeleted')}
-        targetLabel={deleteDefTarget?.label}
+        targetLabel={deleteDefTarget?.label ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

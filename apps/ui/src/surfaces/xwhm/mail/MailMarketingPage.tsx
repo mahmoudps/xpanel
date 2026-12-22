@@ -1195,6 +1195,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={confirmDelete !== null}
         onOpenChange={(open) => {
           if (!open) setConfirmDelete(null);
@@ -1219,7 +1220,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
                 : translate(locale, 'xwhmMail.mailMarketing.flowStopsDeletedCannotUndone')
             : ''
         }
-        targetLabel={confirmDelete?.label}
+        targetLabel={confirmDelete?.label ?? ''}
         confirmLabel={t('common.delete')}
       />
     </div>

@@ -310,7 +310,6 @@
     "critical": "حالة حرجة",
     "reviewNeeded": "يحتاج إلى مراجعة",
     "incompleteData": "بيانات ناقصة",
-    "offlineSimulation": "محاكاة محلية",
     "localInterpretation": "التفسير المحلي",
     "explanationUnavailableMeasurementsRulesStill": "التفسير غير متاح. تبقى القياسات ونتائج القواعد ظاهرة."
   },
@@ -447,9 +446,9 @@
     "dailyProcessLog": "سجل العمليات اليومي",
     "processKiller": "إيقاف العمليات",
     "sendSigPidPid": "إرسال {sig} إلى العملية {pid}",
-    "programStopLoseUnsavedWork": "قد يتوقف البرنامج ويفقد عملًا غير محفوظ وينقطع من يستخدمه. لا يمكن التراجع.",
+    "programStopLoseUnsavedWork": "قد يتوقف البرنامج ويفقد عملًا غير محفوظ وينقطع من يستخدمه.",
     "killAllAccountProcesses": "إنهاء جميع عمليات الحساب",
-    "everyProgramAccountStopsOnce": "تتوقف كل برامج هذا الحساب فورًا وقد تفقد عملًا غير محفوظ، وتستمر برامج اللوحة. لا يمكن التراجع.",
+    "everyProgramAccountStopsOnce": "تتوقف كل برامج هذا الحساب فورًا وقد تفقد عملًا غير محفوظ، وتستمر برامج اللوحة.",
     "killAccountProcesses": "إنهاء عمليات الحساب"
   },
   "ioMonitor": {
@@ -598,7 +597,7 @@
     "knownPrograms": "البرامج المعروفة:",
     "accountsLeftAloneOnePer": "الحسابات المستثناة، واحد في كل سطر",
     "stopListedProgramsNow": "إيقاف البرامج المذكورة الآن؟",
-    "matchingProcessesHostingAccountsEnd": "تنتهي العمليات المطابقة لحسابات الاستضافة فورًا وقد تفقد عملًا غير محفوظ. لا يمكن التراجع.",
+    "matchingProcessesHostingAccountsEnd": "تنتهي العمليات المطابقة لحسابات الاستضافة فورًا وقد تفقد عملًا غير محفوظ.",
     "stopThem": "إيقافها"
   },
   "repairCenter": {
@@ -643,7 +642,6 @@
     "listenerCertificates": "شهادات المنفذ"
   },
   "performanceBenchmark": {
-    "benchmarkJobQueued": "تمت جدولة قياس الأداء",
     "couldNotStartBenchmark": "تعذّر بدء القياس",
     "cpuSha256": "سرعة المعالج (SHA-256)",
     "diskWrite64Mib": "كتابة القرص (64 MiB)",
@@ -654,7 +652,6 @@
     "runTime": "وقت التشغيل",
     "diskWrite": "كتابة القرص",
     "diskRead": "قراءة القرص",
-    "activeBenchmarkJob": "مهمة قياس الأداء الجارية",
     "noBenchmarkRunsRecorded": "لا توجد قياسات أداء مسجلة",
     "runBoundedCpuDiskBenchmark": "شغّل قياس أداء محدود للمعالج والقرص لتسجيل خط الأساس."
   },
@@ -756,19 +753,16 @@
     "viewOnly": "للعرض فقط",
     "approveRun": "موافقة وتنفيذ",
     "reject": "رفض",
-    "rejectRequestWithoutRunning": "هل تريد رفض هذا الطلب دون تنفيذه؟",
     "noHistoryYet": "السجل فارغ",
     "policyChangesOperationResultsAppear": "تظهر هنا تغييرات السياسات ونتائج الإجراءات.",
     "actionTime": "الإجراء والوقت",
     "needsReview": "يحتاج إلى مراجعة",
     "partialResults": "نتائج جزئية",
     "review": "المراجعة",
-    "acknowledgeOutcome": "الإقرار بمراجعة النتيجة",
     "reviewFloodProtection": "المراجعة في صفحة الحماية من الإغراق",
-    "iCheckedOutcomeExternallyAllow": "تحقّقت من النتيجة خارج المساعد وأسمح بمحاولة أخرى. لا ينفّذ الإقرار الإجراء ولا يسجّل نجاحه.",
-    "acknowledgeOnlyAfterConfirmationExpiry": "أقرّ بالمراجعة بعد التأكيد أو انتهاء المهلة فقط. تحقّق من الحدود الحالية في صفحة الحماية من الإغراق. الإقرار لا يؤكّد التغيير.",
     "restorePolicy": "استعادة السياسة",
-    "policyFor": "سياسة {action}"
+    "policyFor": "سياسة {action}",
+    "allowRetry": "السماح بمحاولة أخرى"
   },
   "diskUsage": {
     "persistentMounts": "نقاط التحميل الدائمة",

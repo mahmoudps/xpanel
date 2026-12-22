@@ -358,11 +358,12 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
         />
       </CardBody>
       <ConfirmDialog
+        reversible={false}
         open={revertPreview !== null}
         onOpenChange={(open) => { if (!open) setRevertPreview(null) }}
         title={translate(locale, 'xwhmServer.transferRunPanel.revertCutover')}
         description={revertPreview ? describeImpact(revertPreview) : ''}
-        targetLabel={revertPreview?.destination}
+        targetLabel={revertPreview?.destination ?? ''}
         confirmLabel={translate(locale, 'xwhmServer.transferRunPanel.revert')}
         destructive
         onConfirm={async () => {

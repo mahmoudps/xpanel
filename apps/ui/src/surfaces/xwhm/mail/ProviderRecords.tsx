@@ -159,6 +159,7 @@ export function ProviderRecords({ domains }: { readonly domains: readonly string
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={translate(locale, 'xwhmMail.providerRecords.deleteRecordCloudflare')}

@@ -330,6 +330,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={signalRequest !== null}
         onOpenChange={(open) => {
           if (!open) setSignalRequest(null)
@@ -342,20 +343,21 @@ export default function ProcessesPage(props: WorkspacePageProps) {
             : ''
         }
         description={translate(locale, 'xwhmMonitoring.processes.programStopLoseUnsavedWork')}
-        targetLabel={signalRequest ? `${signalRequest.proc.comm} (${signalRequest.proc.pid})` : undefined}
+        targetLabel={signalRequest ? `${signalRequest.proc.comm} (${signalRequest.proc.pid})` : ''}
         confirmLabel={signalRequest ? `SIG${signalRequest.signal}` : t('common.confirm')}
         destructive={signalRequest?.signal === 'KILL'}
         onConfirm={handleSendSignal}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={killUserTarget !== null}
         onOpenChange={(open) => {
           if (!open) setKillUserTarget(null)
         }}
         title={translate(locale, 'xwhmMonitoring.processes.killAllAccountProcesses')}
         description={translate(locale, 'xwhmMonitoring.processes.everyProgramAccountStopsOnce')}
-        targetLabel={killUserTarget ?? undefined}
+        targetLabel={killUserTarget ?? ''}
         confirmLabel={translate(locale, 'xwhmMonitoring.processes.killAccountProcesses')}
         destructive
         onConfirm={handleKillUser}

@@ -886,26 +886,28 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteRuleTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteRuleTarget(null)
         }}
         title={t('xpanelDomains.reverseProxy.deleteRuleTitle')}
         description={t('xpanelDomains.reverseProxy.deleteRuleDesc')}
-        targetLabel={deleteRuleTarget ? `${deleteRuleTarget.domain}${deleteRuleTarget.path}` : undefined}
+        targetLabel={deleteRuleTarget ? `${deleteRuleTarget.domain}${deleteRuleTarget.path}` : ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteRule}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteProjectTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteProjectTarget(null)
         }}
         title={t('xpanelDomains.reverseProxy.deleteProjectTitle')}
         description={t('xpanelDomains.reverseProxy.deleteProjectDesc')}
-        targetLabel={deleteProjectTarget?.name}
+        targetLabel={deleteProjectTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteProject}

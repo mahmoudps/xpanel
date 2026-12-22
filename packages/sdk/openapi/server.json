@@ -400,50 +400,6 @@
                         }
                       },
                       "type": "object"
-                    },
-                    "operation": {
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "progress": {
-                          "type": "number"
-                        },
-                        "status": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "problem": {
-                      "properties": {
-                        "detail": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "result": {
-                      "properties": {
-                        "account": {
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "primaryDomain": {
-                              "type": "string"
-                            },
-                            "username": {
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "status": {
-                      "type": "string"
                     }
                   },
                   "type": "object"
@@ -754,9 +710,6 @@
                   "accounts": {
                     "items": {
                       "properties": {
-                        "confirmUsername": {
-                          "type": "string"
-                        },
                         "id": {
                           "type": "string"
                         }
@@ -1851,69 +1804,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "properties": {
-                    "account": {
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "primaryDomain": {
-                          "type": "string"
-                        },
-                        "username": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "operation": {
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "progress": {
-                          "type": "number"
-                        },
-                        "status": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "problem": {
-                      "properties": {
-                        "detail": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "result": {
-                      "properties": {
-                        "account": {
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "primaryDomain": {
-                              "type": "string"
-                            },
-                            "username": {
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "status": {
-                      "type": "string"
-                    }
-                  },
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "The result."
@@ -4470,15 +4361,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {
-                  "confirmUsername": {
-                    "type": "string"
-                  }
-                },
-                "type": "object",
-                "x-xpanel-always-sent": [
-                  "confirmUsername"
-                ]
+                "type": "object"
               }
             }
           },
@@ -6320,7 +6203,7 @@
             ]
           }
         ],
-        "summary": "Alerting: channel update",
+        "summary": "Change a channel; give every field as on create, and secret=@- only to replace it",
         "tags": [
           "alerting"
         ],
@@ -6504,7 +6387,9 @@
                           },
                           "channelType": {
                             "examples": [
+                              "discord",
                               "email",
+                              "slack",
                               "sms",
                               "telegram",
                               "webhook"
@@ -6531,6 +6416,12 @@
                           },
                           "noticeId": {
                             "type": "string"
+                          },
+                          "providerMessage": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "result": {
                             "examples": [
@@ -6743,7 +6634,7 @@
             ]
           }
         ],
-        "summary": "Alerting: policy get",
+        "summary": "Show the quiet hours, the escalation delay and the muted rules",
         "tags": [
           "alerting"
         ],
@@ -6796,7 +6687,7 @@
             ]
           }
         ],
-        "summary": "Alerting: policy update",
+        "summary": "Save quiet:=<json or null>, escalateAfterMinutes:=<minutes or null> and muted:=<json>",
         "tags": [
           "alerting"
         ],
@@ -7043,7 +6934,7 @@
             ]
           }
         ],
-        "summary": "Alerting: rules update",
+        "summary": "Save which rules run, their thresholds and severities; give rules:=<json>",
         "tags": [
           "alerting"
         ],
@@ -11161,16 +11052,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedTrashedAt": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedTrashedAt"
                 ]
               }
@@ -11238,9 +11125,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedTrashedAt": {
                     "type": [
                       "string",
@@ -11250,7 +11134,6 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedTrashedAt"
                 ]
               }
@@ -13703,7 +13586,14 @@
                     "type": "string"
                   },
                   "domains": {
-                    "items": {},
+                    "items": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
                     "type": "array"
                   }
                 },
@@ -14514,16 +14404,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmName": {
-                    "type": "string"
-                  },
                   "expectedRevision": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmName",
                   "expectedRevision"
                 ]
               }
@@ -19732,7 +19618,7 @@
             ]
           }
         ],
-        "summary": "Jobs: get",
+        "summary": "List the jobs, newest first",
         "tags": [
           "jobs"
         ],
@@ -20029,7 +19915,7 @@
             ]
           }
         ],
-        "summary": "Jobs: get item",
+        "summary": "Follow a job's progress until it ends",
         "tags": [
           "jobs"
         ],
@@ -20339,7 +20225,7 @@
             ]
           }
         ],
-        "summary": "Jobs: cancel",
+        "summary": "Stop a job where it can stop safely; it reports how it ended",
         "tags": [
           "jobs"
         ],
@@ -20415,7 +20301,7 @@
             ]
           }
         ],
-        "summary": "Jobs: log list",
+        "summary": "Show a job's log",
         "tags": [
           "jobs"
         ],
@@ -28682,9 +28568,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedGenerationChecksum": {
                     "type": "string"
                   },
@@ -32481,19 +32364,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "acknowledgedWarnings": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
                   "expectedRevision": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "acknowledgedWarnings",
                   "expectedRevision"
                 ]
               }
@@ -33776,9 +33652,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirmation": {
-                    "type": "string"
-                  },
                   "expectedRevision": {
                     "type": "string"
                   },
@@ -33788,7 +33661,6 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirmation",
                   "expectedRevision",
                   "indexFiles"
                 ]
@@ -34302,7 +34174,61 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "accountIds": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": [
+                        "array",
+                        "null"
+                      ]
+                    },
+                    "accounts": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "primaryDomain": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "examples": [
+                              "active",
+                              "suspended"
+                            ],
+                            "type": "string"
+                          },
+                          "username": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "revision": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "examples": [
+                        "default",
+                        "invalid",
+                        "saved"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "accountIds",
+                    "accounts",
+                    "revision",
+                    "state"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -39687,6 +39613,76 @@
         "x-xpanel-scope": "server:write"
       }
     },
+    "/api/server/host-tools/directories": {
+      "get": {
+        "operationId": "server_host_directories_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "entries": {
+                      "items": {
+                        "properties": {
+                          "kind": {
+                            "examples": [
+                              "directory",
+                              "file",
+                              "symlink"
+                            ],
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "entries"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "Server: host directories list",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "host_directories_list",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
+      }
+    },
     "/api/server/host-tools/frp-client": {
       "get": {
         "operationId": "server_host_frp_client_get",
@@ -43860,12 +43856,6 @@
                       "properties": {
                         "id": {
                           "type": "string"
-                        },
-                        "kind": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string"
                         }
                       },
                       "type": "object"
@@ -44142,12 +44132,6 @@
                       "properties": {
                         "id": {
                           "type": "string"
-                        },
-                        "kind": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string"
                         }
                       },
                       "type": "object"
@@ -44225,12 +44209,6 @@
                     "job": {
                       "properties": {
                         "id": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "type": "string"
-                        },
-                        "status": {
                           "type": "string"
                         }
                       },
@@ -46024,12 +46002,6 @@
                     "job": {
                       "properties": {
                         "id": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "type": "string"
-                        },
-                        "status": {
                           "type": "string"
                         }
                       },
@@ -59219,15 +59191,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {
-                  "confirm": {
-                    "type": "boolean"
-                  }
-                },
-                "type": "object",
-                "x-xpanel-always-sent": [
-                  "confirm"
-                ]
+                "type": "object"
               }
             }
           },
@@ -59386,9 +59350,6 @@
                     ],
                     "type": "string"
                   },
-                  "confirmUsername": {
-                    "type": "string"
-                  },
                   "username": {
                     "type": "string"
                   }
@@ -59396,7 +59357,6 @@
                 "type": "object",
                 "x-xpanel-always-sent": [
                   "action",
-                  "confirmUsername",
                   "username"
                 ]
               }
@@ -67406,9 +67366,6 @@
                         "type": "string"
                       }
                     ]
-                  },
-                  "confirmation": {
-                    "type": "string"
                   },
                   "expectedRevision": {
                     "type": "string"
@@ -77151,7 +77108,22 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -77256,9 +77228,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirm": {
-                    "type": "string"
-                  },
                   "expectedRevision": {
                     "type": "string"
                   },
@@ -77268,7 +77237,6 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirm",
                   "expectedRevision",
                   "targetVersion"
                 ]
@@ -77281,7 +77249,22 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -77369,7 +77352,6 @@
                         "null"
                       ]
                     },
-                    "progress": {},
                     "state": {
                       "type": "string"
                     },
@@ -78718,9 +78700,6 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "confirm": {
-                    "type": "string"
-                  },
                   "domainId": {
                     "type": "string"
                   },
@@ -78736,7 +78715,6 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "confirm",
                   "domainId",
                   "expectedRevision",
                   "planId",

@@ -36,7 +36,7 @@
     "copyPublicKey": "Copy public key",
     "downloadAsc": "Download .asc",
     "deleteOpenpgpKey": "Delete OpenPGP key",
-    "keyDeletedPrivatePartHas": "The key is deleted, with its private part if it has one. Without another copy, messages encrypted to it can no longer be read. This cannot be undone.",
+    "keyDeletedPrivatePartHas": "The key is deleted, with its private part if it has one. Without another copy, messages encrypted to it can no longer be read.",
     "openpgpKeyDeleted": "OpenPGP key deleted"
   },
   "deliverability": {
@@ -176,7 +176,7 @@
     "setListAdministratorPassword": "Set list administrator password",
     "newAdministratorPassword": "New administrator password",
     "deleteMailingList": "Delete mailing list",
-    "listSubscribersModerationSettingsDeleted": "The list, its subscribers and its moderation settings are deleted, and its address stops working. This cannot be undone.",
+    "listSubscribersModerationSettingsDeleted": "The list, its subscribers and its moderation settings are deleted, and its address stops working.",
     "mailingListDeleted": "Mailing list deleted"
   },
   "emailAccounts": {
@@ -257,7 +257,7 @@
     "emptySpamFolder": "Empty Spam folder",
     "runCleanup": "Run cleanup",
     "deleteEmailAccount": "Delete email account",
-    "mailboxAllMessagesServerDeleted": "The mailbox and all its messages on this server are deleted, and its owner can no longer sign in. This cannot be undone.",
+    "mailboxAllMessagesServerDeleted": "The mailbox and all its messages on this server are deleted, and its owner can no longer sign in.",
     "mailboxDeleted": "Mailbox deleted"
   },
   "emailArchive": {
@@ -396,7 +396,7 @@
     "color": "Color",
     "timeZoneIana": "Time zone (IANA)",
     "deleteCalendar": "Delete calendar",
-    "calendarEventsDeletedServerEvery": "The calendar and its events are deleted from the server and from every synced device. This cannot be undone.",
+    "calendarEventsDeletedServerEvery": "The calendar and its events are deleted from the server and from every synced device.",
     "calendarDeleted": "Calendar deleted",
     "calendarColors": {
       "jade": "Jade",
@@ -436,7 +436,7 @@
     "reason": "Reason:",
     "rawHeaders": "Raw headers",
     "deleteQuarantinedMessage": "Delete quarantined message",
-    "heldMessageDeletedNeverDelivered": "The held message is deleted and is never delivered. This cannot be undone."
+    "heldMessageDeletedNeverDelivered": "The held message is deleted and is never delivered."
   },
   "forwarders": {
     "forwarderAdded": "Forwarder added",
@@ -571,7 +571,7 @@
     "mailFilters": "Mail filters",
     "noActiveRulesScope": "No active rules in this scope",
     "deleteFilterRule": "Delete filter rule",
-    "newMailNoLongerSorted": "New mail is no longer sorted by this rule. Delivered messages stay where they are. This cannot be undone.",
+    "newMailNoLongerSorted": "New mail is no longer sorted by this rule. Delivered messages stay where they are.",
     "filterRuleDeleted": "Filter rule deleted"
   }
 }

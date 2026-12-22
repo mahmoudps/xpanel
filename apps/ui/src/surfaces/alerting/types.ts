@@ -1,7 +1,7 @@
 export type AlertSeverity = 'info' | 'warning' | 'critical'
 export type AlertCategory = 'security' | 'monitoring'
 export type AlertState = 'firing' | 'acknowledged' | 'resolved'
-export type ChannelType = 'email' | 'telegram' | 'sms' | 'webhook'
+export type ChannelType = 'email' | 'telegram' | 'sms' | 'webhook' | 'slack' | 'discord'
 export type DeliveryResult = 'sent' | 'failed' | 'gave_up' | 'held' | 'not_configured'
 export type NoticeKind = 'fired' | 'worsened' | 'reopened' | 'escalated' | 'resolved' | 'digest' | 'test'
 
@@ -10,7 +10,7 @@ export type AlertingScope = 'server' | 'reseller' | 'account'
 
 export const SEVERITIES: readonly AlertSeverity[] = ['info', 'warning', 'critical']
 export const CATEGORIES: readonly AlertCategory[] = ['security', 'monitoring']
-export const CHANNEL_TYPES: readonly ChannelType[] = ['email', 'telegram', 'sms', 'webhook']
+export const CHANNEL_TYPES: readonly ChannelType[] = ['email', 'telegram', 'sms', 'slack', 'discord', 'webhook']
 
 export interface AlertItem {
   readonly id: string
@@ -99,6 +99,7 @@ export type ChannelSettings =
   | { readonly type: 'telegram'; readonly settings: { readonly chatId: string } }
   | { readonly type: 'sms'; readonly settings: { readonly provider: SmsProvider; readonly to: readonly string[] } }
   | { readonly type: 'webhook'; readonly settings: { readonly url: string } }
+  | { readonly type: 'slack' | 'discord'; readonly settings: Readonly<Record<string, never>> }
 
 export type AlertChannel = ChannelSettings & {
   readonly id: string
@@ -129,6 +130,8 @@ export interface TestResult {
   readonly result: DeliveryResult
   readonly error: string | null
   readonly status: number | null
+  /** The provider's own words about a refusal, without the channel's secret. */
+  readonly providerMessage: string | null
 }
 
 export interface DeliveryEntry {
@@ -146,6 +149,8 @@ export interface DeliveryEntry {
   readonly attempt: number
   readonly error: string | null
   readonly status: number | null
+  /** The provider's own words about a refusal, without the channel's secret. */
+  readonly providerMessage: string | null
 }
 
 export interface DeliveriesView {

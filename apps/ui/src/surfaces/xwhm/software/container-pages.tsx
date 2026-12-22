@@ -8,6 +8,7 @@ import { DataTable, type DataTableColumn } from '../../../components/DataTable.t
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -248,7 +249,7 @@ type HostFlatRow = HostContainerRow & {
 }
 
 export function ContainersPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'host' | 'accounts'>('host')
@@ -289,12 +290,18 @@ export function ContainersPage(props: WorkspacePageProps) {
 
   const main = useLiveResource(
     async (signal) => {
-      const [host, accs, pol] = await Promise.all([
+      const [host, accs, pol] = await Promise.allSettled([
         apiGet<HostContainersResponse>('/api/server/software/containers', { signal }),
-        apiGet<CtrAccountsResponse>('/api/server/software/containers/accounts', { signal }).catch(() => null),
-        apiGet<CtrPolicyResponse>('/api/server/software/containers/policy', { signal }).catch(() => null),
+        apiGet<CtrAccountsResponse>('/api/server/software/containers/accounts', { signal }),
+        apiGet<CtrPolicyResponse>('/api/server/software/containers/policy', { signal }),
       ])
-      return { hostData: host, accountsData: accs, policyData: pol }
+      if (host.status === 'rejected') throw host.reason
+      return {
+        hostData: host.value,
+        accountsData: accs.status === 'fulfilled' ? accs.value : null,
+        policyData: pol.status === 'fulfilled' ? pol.value : null,
+        partFailure: [accs, pol].find(r => r.status === 'rejected')?.reason as unknown,
+      }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
@@ -322,6 +329,7 @@ export function ContainersPage(props: WorkspacePageProps) {
   const scopeLoading = scope.loading
   const loadError = main.error ?? scope.error
   const error = loadError ? parseApiFailure(loadError, locale) : null
+  const partError = main.data?.partFailure ? parseApiFailure(main.data.partFailure, locale) : null
 
   const hostRows = useMemo<HostFlatRow[]>(() => {
     if (!hostData) return []
@@ -737,7 +745,7 @@ export function ContainersPage(props: WorkspacePageProps) {
     },
   ]
 
-  const capability = hostData?.state === 'read' ? 'verified' : 'unavailable'
+  const capability = hostData?.state === 'read' && !partError ? 'verified' : 'unavailable'
 
   return (
     <div className="space-y-6">
@@ -758,6 +766,15 @@ export function ContainersPage(props: WorkspacePageProps) {
       />
 
       <ApiErrorBanner error={error} onRetry={() => void loadAll()} locale={locale} />
+      {partError && (
+        <ErrorState
+          tone="warn"
+          title={t('states.partialDataTitle')}
+          message={partError.message}
+          unknownOutcome={partError.unknownOutcome}
+          onRetry={() => void loadAll()}
+        />
+      )}
       {receipt && <JobReceiptBanner jobId={receipt.id} message={receipt.message} locale={locale} />}
 
       {loading && !hostData ? (
@@ -903,6 +920,7 @@ export function ContainersPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible
         open={Boolean(pendingHostOp)}
         onOpenChange={open => {
           if (!open) setPendingHostOp(null)
@@ -918,7 +936,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             : translate(locale, 'xwhmSoftware.container.whatServesOfflineMomentWhile')
         }
         confirmLabel={pendingHostOp?.action === 'stop' ? translate(locale, 'xwhmSoftware.common.stop') : translate(locale, 'xwhmSoftware.common.restart')}
-        targetLabel={pendingHostOp?.row.name}
+        targetLabel={pendingHostOp?.row.name ?? ''}
         destructive={pendingHostOp?.action === 'stop'}
         onConfirm={async () => {
           if (pendingHostOp) await runHostAction(pendingHostOp.row, pendingHostOp.action)
@@ -926,6 +944,7 @@ export function ContainersPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(pendingStackOp)}
         onOpenChange={open => {
           if (!open) setPendingStackOp(null)
@@ -951,7 +970,7 @@ export function ContainersPage(props: WorkspacePageProps) {
               ? translate(locale, 'xwhmSoftware.container.update')
               : translate(locale, 'xwhmSoftware.common.restart')
         }
-        targetLabel={pendingStackOp?.name}
+        targetLabel={pendingStackOp?.name ?? ''}
         destructive={pendingStackOp?.op === 'stack.remove'}
         onConfirm={handleConfirmStackOp}
       />
@@ -1211,7 +1230,7 @@ export function ContainersPage(props: WorkspacePageProps) {
 }
 
 export function ContainerEnginePage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'runtime' | 'images' | 'storage' | 'policy'>('runtime')
@@ -1249,12 +1268,18 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
 
   const main = useLiveResource(
     async (signal) => {
-      const [eng, accs, pol] = await Promise.all([
+      const [eng, accs, pol] = await Promise.allSettled([
         apiGet<HostContainerEngineResponse>('/api/server/software/containers/engine', { signal }),
-        apiGet<CtrAccountsResponse>('/api/server/software/containers/accounts', { signal }).catch(() => null),
-        apiGet<CtrPolicyResponse>('/api/server/software/containers/policy', { signal }).catch(() => null),
+        apiGet<CtrAccountsResponse>('/api/server/software/containers/accounts', { signal }),
+        apiGet<CtrPolicyResponse>('/api/server/software/containers/policy', { signal }),
       ])
-      return { engineData: eng, accountsData: accs, policyData: pol }
+      if (eng.status === 'rejected') throw eng.reason
+      return {
+        engineData: eng.value,
+        accountsData: accs.status === 'fulfilled' ? accs.value : null,
+        policyData: pol.status === 'fulfilled' ? pol.value : null,
+        partFailure: [accs, pol].find(r => r.status === 'rejected')?.reason as unknown,
+      }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
@@ -1282,6 +1307,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
   const scopeData = scope.data
   const loadError = main.error ?? scope.error
   const error = loadError ? parseApiFailure(loadError, locale) : null
+  const partError = main.data?.partFailure ? parseApiFailure(main.data.partFailure, locale) : null
 
   const savedPolicy = useMemo(
     () => (policyData ? { feedUrlDraft: policyData.feedUrl ?? '', revision: policyData.revision } : null),
@@ -1388,7 +1414,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
     </div>
   )
 
-  const capability = engineData?.state === 'read' ? 'verified' : 'unavailable'
+  const capability = engineData?.state === 'read' && !partError ? 'verified' : 'unavailable'
 
   return (
     <div className="space-y-6">
@@ -1405,6 +1431,15 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       />
 
       <ApiErrorBanner error={error} onRetry={() => void loadAll()} locale={locale} />
+      {partError && (
+        <ErrorState
+          tone="warn"
+          title={t('states.partialDataTitle')}
+          message={partError.message}
+          unknownOutcome={partError.unknownOutcome}
+          onRetry={() => void loadAll()}
+        />
+      )}
       {receipt && <JobReceiptBanner jobId={receipt.id} message={receipt.message} locale={locale} />}
 
       {loading && !engineData ? (

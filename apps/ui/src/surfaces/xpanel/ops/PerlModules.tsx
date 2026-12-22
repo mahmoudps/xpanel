@@ -174,11 +174,12 @@ export function PerlModules() {
         emptyDescription={translate(locale, 'xpanelOps.perlModules.searchCpanInstallModuleProgram')}
       />
       <ConfirmDialog
+        reversible
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={translate(locale, 'xpanelOps.perlModules.removeModule')}
         description={translate(locale, 'xpanelOps.perlModules.scriptsUseModuleStopWorking')}
-        targetLabel={removing ?? undefined}
+        targetLabel={removing ?? ''}
         destructive
         onConfirm={async () => { if (removing) await run('uninstall', removing) }}
       />

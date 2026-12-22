@@ -70,8 +70,8 @@
     "explicitFtpOverTls": "Explicit FTP over TLS",
     "rootDirectory": "Root directory",
     "removeFtpAccount": "Remove FTP account?",
-    "loginNoLongerUseFtp": "This login can no longer use FTP. Its email and Web Disk keep working and the files stay in place. This cannot be undone.",
-    "ftpAccountDeletedLoginStops": "The FTP account is deleted and its login stops working. The files stay in place. This cannot be undone.",
+    "loginNoLongerUseFtp": "This login can no longer use FTP. Its email and Web Disk keep working and the files stay in place.",
+    "ftpAccountDeletedLoginStops": "The FTP account is deleted and its login stops working. The files stay in place.",
     "disconnectFtpSession": "Disconnect FTP session?",
     "everyOpenFtpSessionAccount": "Every open FTP session of this account ends and running transfers stop. Users can connect again.",
     "ftpSessionPidDisconnecttargetEnds": "FTP session PID {disconnectTarget} ends and its running transfers stop. The user can connect again."
@@ -240,7 +240,7 @@
     "reloadServerCopy": "Reload server copy",
     "fileContents": "File contents",
     "reload": "Reload",
-    "changesFileLostCannotUndone": "Your changes to this file are lost. This cannot be undone."
+    "changesFileLostCannotUndone": "Your changes to this file are lost."
   },
   "backupWizard": {
     "restoresOver": "restores over",
@@ -317,7 +317,7 @@
     "noSnapshotsRecordedSiteYet": "No snapshots recorded for this site yet.",
     "noSiteSnapshotsAvailableAccount": "No site snapshots available for this account.",
     "deleteWebsiteSnapshot": "Delete this website snapshot?",
-    "snapshotFilesDatabaseDumpsDeleted": "The snapshot files and database dumps are deleted from the server. The live site does not change. This cannot be undone.",
+    "snapshotFilesDatabaseDumpsDeleted": "The snapshot files and database dumps are deleted from the server. The live site does not change.",
     "deleteSnapshot": "Delete snapshot",
     "snapshotDeleted": "Snapshot deleted",
     "compareArchiveContentsCurrentHome": "Compare archive contents with your current home directory before restoring.",
@@ -559,8 +559,8 @@
     "downloadVbsScript": "Download .vbs script",
     "downloadMobileconfig": "Download .mobileconfig",
     "removeWebDiskAccount": "Remove Web Disk account?",
-    "loginNoLongerUseWeb": "This login can no longer use Web Disk. Its email and FTP keep working and the files stay in place. This cannot be undone.",
-    "webDiskAccountDeletedLogin": "The Web Disk account is deleted and its login stops working. The files stay in place. This cannot be undone."
+    "loginNoLongerUseWeb": "This login can no longer use Web Disk. Its email and FTP keep working and the files stay in place.",
+    "webDiskAccountDeletedLogin": "The Web Disk account is deleted and its login stops working. The files stay in place."
   },
   "trash": {
     "trashRequiresActiveHostingAccount": "Trash requires an active hosting account context.",
@@ -587,10 +587,10 @@
     "deletePermanentlyTitle": "Delete permanently?",
     "actionPermanentlyDeletesSelectedItem": "This action permanently deletes the selected item(s) from Trash and cannot be undone.",
     "replaceCurrentFiles": "Replace the current files?",
-    "fileNowOriginalPlaceReplaced": "A file that is now at the original place is replaced by the one from the trash. This cannot be undone.",
+    "fileNowOriginalPlaceReplaced": "A file that is now at the original place is replaced by the one from the trash.",
     "restoreReplace": "Restore and replace",
     "emptyTrashTitle": "Empty Trash",
-    "permanentlyRemoveTrashedFilesAction": "Permanently remove trashed files. This action cannot be undone.",
+    "permanentlyRemoveTrashedFilesAction": "Permanently remove trashed files.",
     "removalScope": "Removal scope",
     "allItemsTrash": "All items in Trash",
     "itemsOlderNDays": "Items older than N days",

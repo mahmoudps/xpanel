@@ -178,21 +178,12 @@ export function DiskUsagePage(props: WorkspacePageProps) {
     setExecuting(true)
     try {
       const endpoint = preview.isTrash ? '/api/webmail/disk-usage/purge' : '/api/webmail/disk-usage/cleanup'
-      const body = preview.isTrash
-        ? {
-            folder: preview.folder,
-            uidValidity: preview.uidValidity,
-            criteria,
-            uids: preview.batch.uids,
-            confirm: { folder: preview.folder, count: preview.batch.count },
-          }
-        : {
-            folder: preview.folder,
-            uidValidity: preview.uidValidity,
-            criteria,
-            uids: preview.batch.uids,
-          }
-      const res = await apiPost<CleanupResultView>(endpoint, body)
+      const res = await apiPost<CleanupResultView>(endpoint, {
+        folder: preview.folder,
+        uidValidity: preview.uidValidity,
+        criteria,
+        uids: preview.batch.uids,
+      })
       if (res.outcome !== 'confirmed') {
         setCleanupError({
           message: translate(locale, 'xmailSettings.diskUsage.completedCompletedRequestedMessagesOutcome', { completed: res.completed, requested: res.requested, outcome: res.outcome }),

@@ -6,6 +6,7 @@ import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -129,7 +130,7 @@ const INI_KEYS = [
 const DANGEROUS_FUNCTIONS = ['exec', 'shell_exec', 'system', 'passthru', 'proc_open', 'popen'] as const
 
 export function PhpPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [busy, setBusy] = useState(false)
@@ -138,12 +139,20 @@ export function PhpPage(props: WorkspacePageProps) {
 
   const { data, loading, error: loadError, reload } = useLiveResource(
     async (signal) => {
-      const [invRes, mngRes, iniRes] = await Promise.all([
-        apiGet<PhpInventoryPayload>('/api/server/php/inventory', { signal }).catch(() => null),
-        apiGet<PhpManagePayload>('/api/server/php/manage', { signal }).catch(() => null),
-        apiGet<PhpIniPayload>('/api/server/php/ini', { signal }).catch(() => null),
+      const [invRes, mngRes, iniRes] = await Promise.allSettled([
+        apiGet<PhpInventoryPayload>('/api/server/php/inventory', { signal }),
+        apiGet<PhpManagePayload>('/api/server/php/manage', { signal }),
+        apiGet<PhpIniPayload>('/api/server/php/ini', { signal }),
       ])
-      return { inventory: invRes, manage: mngRes, iniData: iniRes }
+      const failed = [mngRes, invRes, iniRes].filter(r => r.status === 'rejected')
+      const partFailure: unknown = failed[0]?.reason
+      if (failed.length === 3) throw partFailure
+      return {
+        inventory: invRes.status === 'fulfilled' ? invRes.value : null,
+        manage: mngRes.status === 'fulfilled' ? mngRes.value : null,
+        iniData: iniRes.status === 'fulfilled' ? iniRes.value : null,
+        partFailure,
+      }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
@@ -151,6 +160,7 @@ export function PhpPage(props: WorkspacePageProps) {
   const manage = data?.manage ?? null
   const iniData = data?.iniData ?? null
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const partError = data?.partFailure ? parseApiFailure(data.partFailure, locale) : null
   const load = useCallback(async () => {
     setError(null)
     await reload()
@@ -217,16 +227,18 @@ export function PhpPage(props: WorkspacePageProps) {
   const [confirmState, setConfirmState] = useState<{
     readonly title: string
     readonly description: string
-    readonly targetLabel?: string
+    readonly targetLabel: string
+    readonly reversible: boolean
     readonly destructive?: boolean
     readonly onConfirm: () => Promise<void>
   } | null>(null)
 
   const capState: CapabilityState = useMemo(() => {
-    if (!manage && !inventory) return error ? 'unavailable' : 'verified'
-    if (manage?.state === 'unavailable' || inventory?.state === 'unavailable') return 'host-gated'
+    // A failed read is unavailable, never verified; only a first load in progress has neither.
+    if (!manage || !inventory) return data || loadError ? 'unavailable' : 'verified'
+    if (manage.state === 'unavailable' || inventory.state === 'unavailable') return 'host-gated'
     return 'verified'
-  }, [error, inventory, manage])
+  }, [data, inventory, loadError, manage])
 
   const stats = useMemo<StatItem[]>(() => {
     const poolCount = manage?.poolDefaults?.poolCount
@@ -409,6 +421,7 @@ export function PhpPage(props: WorkspacePageProps) {
               onClick={() =>
                 setConfirmState({
                   title: translate(locale, 'xwhmSoftware.php.removePhpV', { v: r.version }),
+                  reversible: true,
                   description: translate(locale, 'xwhmSoftware.php.packagesPhpVersionRemovedNo'),
                   targetLabel: `PHP ${r.version}`,
                   destructive: true,
@@ -487,6 +500,7 @@ export function PhpPage(props: WorkspacePageProps) {
             }
             setConfirmState({
               title: translate(locale, 'xwhmSoftware.php.disableExtPhpV', { ext: r.module, v: selectedVersion }),
+              reversible: true,
               description: translate(locale, 'xwhmSoftware.php.sitesPhpVersionNeedExtension'),
               targetLabel: `${r.module} (PHP ${selectedVersion})`,
               onConfirm: apply,
@@ -535,6 +549,7 @@ export function PhpPage(props: WorkspacePageProps) {
           onClick={() =>
             setConfirmState({
               title: translate(locale, 'xwhmSoftware.php.revokeExceptionAccount', { account: r.account }),
+              reversible: true,
               description: translate(locale, 'xwhmSoftware.php.restrictedFunctionsOffAgainAccount'),
               targetLabel: r.account,
               destructive: true,
@@ -570,6 +585,15 @@ export function PhpPage(props: WorkspacePageProps) {
       />
 
       <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
+      {partError && (
+        <ErrorState
+          tone="warn"
+          title={t('states.partialDataTitle')}
+          message={partError.message}
+          unknownOutcome={partError.unknownOutcome}
+          onRetry={() => void load()}
+        />
+      )}
       {jobReceipt && (
         <JobReceiptBanner jobId={jobReceipt.id} referenceCode={jobReceipt.referenceCode} locale={locale} />
       )}
@@ -861,6 +885,7 @@ export function PhpPage(props: WorkspacePageProps) {
                                 fns: fns.join(', '),
                                 account: excAccount.trim(),
                               }),
+                              reversible: true,
                               description: translate(locale, 'xwhmSoftware.php.sitesAccountRunCommandsServer'),
                               targetLabel: excAccount.trim(),
                               destructive: true,
@@ -910,7 +935,8 @@ export function PhpPage(props: WorkspacePageProps) {
         }}
         title={confirmState?.title ?? ''}
         description={confirmState?.description ?? ''}
-        targetLabel={confirmState?.targetLabel}
+        targetLabel={confirmState?.targetLabel ?? ''}
+        reversible={confirmState?.reversible ?? false}
         destructive={confirmState?.destructive}
         onConfirm={async () => {
           if (confirmState) await runChange(confirmState.onConfirm)

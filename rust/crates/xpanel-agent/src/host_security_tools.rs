@@ -743,7 +743,9 @@ pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
             .unwrap_or(None);
     let allowlist = crate::ssh_autoban::allowlist_from_panel_access(panel_access.as_ref());
     let pass = crate::ssh_autoban::plan(&policy, &journal, &live, &ledger, &allowlist, unix_now());
+    let saved = ledger;
     let mut ledger = pass.ledger;
+    let mut refused = 0;
     for (address, secs) in &pass.add {
         let Some(argv) = crate::ssh_autoban::ban_argv(address, *secs) else {
             continue;
@@ -753,14 +755,27 @@ pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
             ledger
                 .bans
                 .retain(|b| b.address != *address || live.contains(address));
+            refused += 1;
         }
     }
     for address in &pass.remove {
-        if let Some(argv) = crate::ssh_autoban::unban_argv(address) {
-            let _ = state.executor.run_command(&argv).await;
+        let Some(argv) = crate::ssh_autoban::unban_argv(address) else {
+            continue;
+        };
+        if !state.executor.run_command(&argv).await.is_ok_and(|r| r.ok) {
+            // Still banned on the host: keep it in the ledger and retry on the next pass.
+            crate::ssh_autoban::keep_unremoved(&mut ledger, &saved, address);
+            refused += 1;
         }
     }
-    write_tool_state(state, "ssh-autoban-bans", &json!(ledger))
+    write_tool_state(state, "ssh-autoban-bans", &json!(ledger))?;
+    if refused > 0 {
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            format!("the firewall refused {refused} ban change(s); the next pass retries them"),
+        ));
+    }
+    Ok(())
 }
 
 async fn handle_ssh_autoban(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {

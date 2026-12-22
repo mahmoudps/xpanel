@@ -708,13 +708,14 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null)
         }}
         title={translate(locale, 'xpanelFiles.directoryPrivacy.removeDirectoryProtection')}
         description={translate(locale, 'xpanelFiles.directoryPrivacy.anyoneOpenFolderWithoutPassword')}
-        targetLabel={removeTarget?.path}
+        targetLabel={removeTarget?.path ?? ''}
         confirmLabel={translate(locale, 'xpanelFiles.directoryPrivacy.removeProtection')}
         destructive
         onConfirm={handleConfirmRemove}

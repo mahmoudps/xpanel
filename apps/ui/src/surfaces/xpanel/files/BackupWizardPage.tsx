@@ -268,16 +268,27 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       apiGet<WebsiteBackupView>(
         id ? `/api/account/website-backups?domainId=${encodeURIComponent(id)}` : '/api/account/website-backups',
         { signal },
-      ).catch(() => null)
-    const [webRes, cronRes] = await Promise.all([
-      canBackUpSites ? siteView(websiteDomainChoice) : null,
-      canSchedule ? apiGet<CronListView>('/api/account/cron', { signal }).catch(() => null) : null,
+      )
+    const sites = async () => {
+      const view = await siteView(websiteDomainChoice)
+      // Before a choice the first site is shown, so its backups are read too.
+      const firstSite = websiteDomainChoice ? '' : (view.domains[0]?.id ?? '')
+      return firstSite ? siteView(firstSite) : view
+    }
+    const [webRes, cronRes] = await Promise.allSettled([
+      canBackUpSites ? sites() : null,
+      canSchedule ? apiGet<CronListView>('/api/account/cron', { signal }) : null,
     ])
-    // Before a choice the first site is shown, so its backups are read too.
-    const firstSite = websiteDomainChoice ? '' : (webRes?.domains[0]?.id ?? '')
-    return { websiteView: firstSite ? await siteView(firstSite) : webRes, cron: cronRes }
+    return {
+      websiteView: webRes.status === 'fulfilled' ? webRes.value : null,
+      websiteFailure: webRes.status === 'rejected' ? (webRes.reason as unknown) : null,
+      cron: cronRes.status === 'fulfilled' ? cronRes.value : null,
+      cronFailure: cronRes.status === 'rejected' ? (cronRes.reason as unknown) : null,
+    }
   }, { topics: ['state', 'job'], deps: [scheduleOpened, websiteDomainChoice, canSchedule, canBackUpSites] })
   const websiteView = scheduleData?.websiteView ?? null
+  const websiteError = scheduleData?.websiteFailure ? formatApiError(scheduleData.websiteFailure, locale) : null
+  const cronError = scheduleData?.cronFailure ? formatApiError(scheduleData.cronFailure, locale) : null
   const websiteDomainId = websiteDomainChoice || (websiteView?.domains[0]?.id ?? '')
   const backupCron = useMemo(() => {
     const cron = scheduleData?.cron
@@ -421,7 +432,6 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     // A refusal before the restore starts stays in the dialog; the restore itself runs as a job.
     const started = apiPost<JobStarted>(`/api/account/backups/${encodeURIComponent(fullRestoreTarget.file)}/restore`, {
       expectedRevision: fullRestoreTarget.revision,
-      confirmation: username,
     })
     await started
     setDiffDrawerArchive(null)
@@ -965,25 +975,31 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     }
                   />
                   <CardBody className="space-y-4">
-                    <LiveFormNotice form={scheduleForm} />
-                    <CronBuilder
-                      value={backupScheduleExpr}
-                      onChange={setBackupScheduleExpr}
-                      disabled={!cronRev || scheduleBusy}
-                    />
-                    {scheduleError && <ErrorState message={scheduleError} />}
-                    <div className="flex justify-end">
-                      <Button
-                        variant="primary"
-                        loading={scheduleBusy}
-                        disabled={!cronRev || scheduleBusy}
-                        onClick={() => {
-                          void handleSaveBackupSchedule()
-                        }}
-                      >
-                        {translate(locale, 'xpanelFiles.backupWizard.saveSchedule')}
-                      </Button>
-                    </div>
+                    {cronError ? (
+                      <FilesLoadError error={cronError} onRetry={loadWebsiteAndSchedule} />
+                    ) : (
+                      <>
+                        <LiveFormNotice form={scheduleForm} />
+                        <CronBuilder
+                          value={backupScheduleExpr}
+                          onChange={setBackupScheduleExpr}
+                          disabled={!cronRev || scheduleBusy}
+                        />
+                        {scheduleError && <ErrorState message={scheduleError} />}
+                        <div className="flex justify-end">
+                          <Button
+                            variant="primary"
+                            loading={scheduleBusy}
+                            disabled={!cronRev || scheduleBusy}
+                            onClick={() => {
+                              void handleSaveBackupSchedule()
+                            }}
+                          >
+                            {translate(locale, 'xpanelFiles.backupWizard.saveSchedule')}
+                          </Button>
+                        </div>
+                      </>
+                    )}
                   </CardBody>
                 </Card>}
 
@@ -993,6 +1009,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     subtitle={translate(locale, 'xpanelFiles.backupWizard.sitescopedFileDatabaseSnapshots')}
                   />
                   <CardBody className="space-y-4">
+                    {websiteError && <FilesLoadError error={websiteError} onRetry={loadWebsiteAndSchedule} />}
                     {websiteView && !websiteView.available && (
                       <p className="text-[13px] text-muted">
                         {translate(locale, 'xpanelFiles.backupWizard.persiteSnapshotsNotAvailableServer')}
@@ -1095,7 +1112,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                           )}
                         </div>
                       </>
-                    ) : (
+                    ) : !websiteError && (
                       <p className="text-[13px] text-muted">
                         {translate(locale, 'xpanelFiles.backupWizard.noSiteSnapshotsAvailableAccount')}
                       </p>
@@ -1110,6 +1127,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={websiteDeleteId !== null}
         onOpenChange={(open) => {
           if (!open) setWebsiteDeleteId(null)
@@ -1214,6 +1232,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible
         open={fullRestoreTarget !== null}
         onOpenChange={(open) => {
           if (!open) setFullRestoreTarget(null)

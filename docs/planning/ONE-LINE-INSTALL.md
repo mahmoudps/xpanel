@@ -51,7 +51,7 @@ from the options an operator picks. Section 6 lists what the release publisher s
 Published unchanged as the release asset `xpanel-install.sh`. The command is:
 
 ```sh
-curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- [options]
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- [options]
 ```
 
 1. Refuses unless root, Linux, x86_64 and one of the systems `install.sh` accepts.

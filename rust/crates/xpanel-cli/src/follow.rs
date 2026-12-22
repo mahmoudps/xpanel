@@ -3,8 +3,8 @@
 //! JSON object a line with `--json`; the result and the exit status are the job's own.
 
 use crate::{
-    CliApiCommand, CliApiMethod, CliCall, CliIo, CliResponse, CliTransportError, EXIT_CANCELLED,
-    EXIT_FAILED, EXIT_OK, EXIT_REFUSED, encode_uri_component,
+    ActAs, CliApiCommand, CliApiMethod, CliCall, CliIo, CliResponse, CliTransportError,
+    EXIT_CANCELLED, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, EXIT_REFUSED, encode_uri_component,
 };
 use serde_json::{Value, json};
 use std::future::Future;
@@ -18,6 +18,11 @@ const LINE_CHARS: usize = 100;
 /// Whether the reply says the call started a job.
 pub(crate) fn started_job(status: u16, reply: &Value) -> bool {
     status == 202 && reply.pointer("/job/id").is_some_and(Value::is_string)
+}
+
+/// Whether `job watch` read the job it follows.
+pub(crate) fn watched_job(call: &CliCall, reply: &Value) -> bool {
+    call.watch && reply.pointer("/job/id").is_some_and(Value::is_string)
 }
 
 pub(crate) async fn follow<I, T, Fut>(
@@ -46,20 +51,31 @@ where
         body: None,
         wait: false,
         json: false,
+        watch: false,
     };
     let redraw = !call.json && io.stderr_is_terminal();
     let mut shown = String::new();
     let mut first = true;
+    // Ctrl-C ends the wait between two reads; the job itself goes on.
+    let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
     loop {
         show(io, call.json, redraw, &job, &mut shown);
         if finished(&job) {
             break;
         }
-        if !first {
-            tokio::time::sleep(POLL_INTERVAL).await;
-        }
+        let delay = if first { Duration::ZERO } else { POLL_INTERVAL };
         first = false;
-        let next = match transport(read.clone()).await {
+        let read_once = async {
+            tokio::time::sleep(delay).await;
+            transport(read.clone()).await
+        };
+        let answer = tokio::select! {
+            answer = read_once => answer,
+            _ = &mut interrupt => {
+                return interrupted(io, command, call.act_as.as_ref(), &id, redraw);
+            }
+        };
+        let next = match answer {
             Ok(res) if (200..300).contains(&res.status) => {
                 serde_json::from_slice::<Value>(&res.body)
                     .map_or(Value::Null, |mut v| v["job"].take())
@@ -132,6 +148,34 @@ fn finished(job: &Value) -> bool {
     )
 }
 
+/// The command that runs `verb` on job `id` as this call did, for the reader to type.
+fn job_command(command: CliApiCommand, act_as: Option<&ActAs>, verb: &str, id: &str) -> String {
+    let who = act_as.map_or(String::new(), |a| {
+        format!(" --{}={}", a.kind.as_str(), a.name)
+    });
+    format!("{}{who} job {verb} {id}", command.as_str())
+}
+
+/// Ctrl-C stopped the wait: the job goes on, and the reader learns how to follow or stop it.
+fn interrupted<I: CliIo + ?Sized>(
+    io: &mut I,
+    command: CliApiCommand,
+    act_as: Option<&ActAs>,
+    id: &str,
+    redraw: bool,
+) -> i32 {
+    if redraw {
+        io.write_stderr("\n");
+    }
+    io.write_stderr(&format!(
+        "{}: stopped following job {id}; the job goes on.\n  Follow it again: {}\n  Stop it: {}\n",
+        command.as_str(),
+        job_command(command, act_as, "watch", id),
+        job_command(command, act_as, "stop", id),
+    ));
+    EXIT_INTERRUPTED
+}
+
 /// The job's state could not be read: the work may still run, so the outcome is unknown.
 fn lost<I: CliIo + ?Sized>(
     io: &mut I,
@@ -179,11 +223,16 @@ fn show<I: CliIo + ?Sized>(io: &mut I, json: bool, redraw: bool, job: &Value, sh
         return;
     }
     // One line a step: counts and bytes change too often for a log.
+    let running_step = job["steps"]
+        .as_array()
+        .and_then(|steps| steps.iter().find(|s| s["state"] == "running"))
+        .and_then(|s| s["id"].as_str());
     let step = format!(
         "{} {}",
         job["status"].as_str().unwrap_or_default(),
         job.pointer("/meter/phase")
             .and_then(Value::as_str)
+            .or(running_step)
             .unwrap_or_default()
     );
     if step != *shown {
@@ -206,11 +255,21 @@ fn describe(job: &Value) -> String {
         }
         _ => {}
     }
-    let mut parts = vec![match meter["phase"].as_str() {
+    // A host job has no meter: its running step and the share it reports stand for them.
+    let step = job["steps"]
+        .as_array()
+        .and_then(|steps| steps.iter().find(|s| s["state"] == "running"))
+        .and_then(|s| s["title"].as_str());
+    let mut parts = vec![match meter["phase"].as_str().or(step) {
         Some(phase) => phase.to_owned(),
         None => status.to_owned(),
     }];
-    if let Some(percent) = meter["percent"].as_u64() {
+    let percent = meter["percent"].as_u64().or_else(|| {
+        job["progress"]
+            .as_u64()
+            .filter(|p| *p > 0 && meter.is_null())
+    });
+    if let Some(percent) = percent {
         parts[0].push_str(&format!(" {percent}%"));
     }
     if let (Some(done), Some(unit)) = (meter["done"].as_u64(), meter["unit"].as_str()) {
@@ -299,6 +358,62 @@ mod tests {
             describe(&failed),
             "Restore files: failed: Disk quota exceeded"
         );
+    }
+
+    #[test]
+    fn a_host_job_shows_its_running_step_and_share() {
+        let job = json!({
+            "summary": "Install packages",
+            "status": "running",
+            "progress": 40,
+            "meter": null,
+            "steps": [
+                { "id": "download", "title": "Download", "state": "succeeded" },
+                { "id": "transaction", "title": "Install", "state": "running" },
+            ],
+        });
+        assert_eq!(describe(&job), "Install packages: Install 40%");
+        let queued = json!({ "summary": "Install packages", "status": "queued", "progress": 0, "steps": [] });
+        assert_eq!(describe(&queued), "Install packages: queued");
+    }
+
+    #[test]
+    fn ctrl_c_tells_how_to_follow_or_stop_the_job_again() {
+        let mut io = Recorder::default();
+        let as_user = ActAs {
+            kind: crate::ActAsKind::User,
+            name: "alice".to_owned(),
+        };
+        let exit = interrupted(&mut io, CliApiCommand::Xuapi, Some(&as_user), "j-1", true);
+        assert_eq!(exit, EXIT_INTERRUPTED);
+        assert_eq!(
+            io.stderr,
+            "\nxuapi: stopped following job j-1; the job goes on.\n  Follow it again: xuapi --user=alice job watch j-1\n  Stop it: xuapi --user=alice job stop j-1\n"
+        );
+        let mut io = Recorder::default();
+        interrupted(&mut io, CliApiCommand::Xwhmapi, None, "j-2", false);
+        assert!(io.stderr.contains("Stop it: xwhmapi job stop j-2\n"));
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        stderr: String,
+    }
+
+    impl CliIo for Recorder {
+        fn write_stdout(&mut self, _: &[u8]) {}
+        fn write_stderr(&mut self, text: &str) {
+            self.stderr.push_str(text);
+        }
+        fn read_stdin(&mut self) -> std::io::Result<String> {
+            Ok(String::new())
+        }
+        fn default_account(&self) -> Option<String> {
+            None
+        }
+        fn stderr_is_terminal(&self) -> bool {
+            false
+        }
     }
 
     #[test]

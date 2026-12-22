@@ -114,13 +114,18 @@ describe('form controls', () => {
 })
 
 describe('confirmation safety', () => {
-  it('names the item, asks for nothing typed and confirms with one click', () => {
+  it('names the item and the effect, states whether it can be undone, asks for nothing typed and confirms with one click', () => {
     const dialog = render(
-      <ConfirmDialog open onOpenChange={vi.fn()} title="Review" description="This cannot be undone."
-        targetLabel="account" onConfirm={vi.fn()} />,
+      <ConfirmDialog open onOpenChange={vi.fn()} title="Review" description="The account is deleted."
+        targetLabel="account" reversible={false} onConfirm={vi.fn()} />,
     )
     expect(dialog).toMatch(/<bdi dir="ltr"[^>]*>account</)
-    expect(dialog).toContain('This cannot be undone.')
+    expect(dialog).toContain('The account is deleted.')
+    expect(dialog).toContain('Cannot be undone')
+    expect(render(
+      <ConfirmDialog open onOpenChange={vi.fn()} title="Review" description="Demo mode turns on."
+        targetLabel="account" reversible onConfirm={vi.fn()} />,
+    )).toContain('Can be undone')
     expect(dialog).not.toMatch(/<(input|textarea|select)\b/)
     expect(dialog).toMatch(/<button[^>]*data-dialog-initial=[^>]*>Cancel</)
     expect(dialog).toMatch(/<button[^>]*>Confirm</)
@@ -177,24 +182,5 @@ describe('wizard feedback', () => {
         submitLabel="Restore" submitDisabled onSubmit={vi.fn()} />,
     )
     expect(html).toMatch(/<button[^>]* disabled=""[^>]*>Restore</)
-  })
-
-  it('names the progress indicator, exposes real percentages and leaves missing measurements indeterminate', () => {
-    const wizard = (percent?: number, status: 'running' | 'failed' = 'running') => render(
-      <Wizard steps={[{ id: 'check', title: 'Review', content: 'Plan' }]} onSubmit={vi.fn()}
-        jobProgress={{ status, message: 'Checking', percent }} />,
-    )
-    const measured = wizard(12.5)
-    expect(measured).toContain('aria-current="step"')
-    expect(measured).toMatch(/<progress[^>]* aria-label="[^"]+"/)
-    expect(measured).toContain('12.5%')
-    expect(measured).toContain('value="12.5"')
-    expect(wizard(0)).toContain('value="0"')
-    for (const percent of [undefined, Number.NaN, Infinity, -1, 101]) {
-      const unknown = wizard(percent)
-      expect(unknown).toContain('<progress')
-      expect(unknown).not.toMatch(/<progress[^>]* value=/)
-    }
-    expect(wizard(undefined, 'failed')).not.toContain('<progress')
   })
 })

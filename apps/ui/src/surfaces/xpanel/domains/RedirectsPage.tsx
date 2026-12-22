@@ -600,13 +600,14 @@ export function RedirectsPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={t('xpanelDomains.redirects.deleteTitle')}
         description={t('xpanelDomains.redirects.deleteDesc')}
-        targetLabel={deleteTarget?.path}
+        targetLabel={deleteTarget?.path ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteRule}

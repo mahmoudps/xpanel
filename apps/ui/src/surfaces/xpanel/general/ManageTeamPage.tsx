@@ -328,10 +328,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     if (!team || !deletingMember) return
     await apiDelete<TeamViewResponse>(
       `/api/account/team/${encodeURIComponent(deletingMember.id)}`,
-      {
-        expectedRevision: team.revision,
-        confirmUsername: deletingMember.username,
-      },
+      { expectedRevision: team.revision },
     )
     await loadTeam()
     pushToast({
@@ -787,13 +784,14 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deletingMember !== null}
         onOpenChange={(open) => {
           if (!open) setDeletingMember(null)
         }}
         title={translate(locale, 'xpanelGeneral.manageTeam.removeTeamMember')}
         description={translate(locale, 'xpanelGeneral.manageTeam.teamMemberRemovedTheirSessions')}
-        targetLabel={deletingMember?.username}
+        targetLabel={deletingMember?.username ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteMember}

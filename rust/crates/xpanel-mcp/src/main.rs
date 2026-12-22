@@ -97,6 +97,7 @@ impl Dispatch for SocketDispatch {
             // A tool answers once: a call that starts a job returns the job, as `--no-wait` does.
             wait: false,
             json: false,
+            watch: false,
         };
         match send_unix_http_request(&self.socket, &call).await {
             Ok(res) => Reply {

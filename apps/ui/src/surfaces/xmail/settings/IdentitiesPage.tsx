@@ -359,13 +359,14 @@ export function IdentitiesPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={translate(locale, 'xmailSettings.identities.deleteSenderIdentity')}
         description={translate(locale, 'xmailSettings.identities.senderProfileSignatureDeletedCannot')}
-        targetLabel={deleteTarget ? `${deleteTarget.displayName} <${deleteTarget.email}>` : undefined}
+        targetLabel={deleteTarget ? `${deleteTarget.displayName} <${deleteTarget.email}>` : ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

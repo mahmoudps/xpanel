@@ -117,7 +117,6 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
         username: username.trim(),
         planId,
         expectedRevision: preview.revision,
-        confirm: `convert ${preview.plan.source.domain}`,
       })
       pushToast({ title: translate(locale, 'xwhmServer.convertAddon.addonDomainConverted'), tone: 'ok' })
       await loadAll()

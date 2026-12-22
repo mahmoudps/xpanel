@@ -165,18 +165,12 @@ export async function createMariaDbDatabase(name: string): Promise<MariaDbRecord
   return res.database
 }
 
-export async function trashMariaDbDatabase(id: string, expectedTrashedAt: string | null, confirmation: string): Promise<void> {
-  await apiPost(`/api/databases/${encodeURIComponent(id)}/trash`, {
-    expectedTrashedAt,
-    confirmation,
-  })
+export async function trashMariaDbDatabase(id: string, expectedTrashedAt: string | null): Promise<void> {
+  await apiPost(`/api/databases/${encodeURIComponent(id)}/trash`, { expectedTrashedAt })
 }
 
-export async function restoreMariaDbDatabase(id: string, expectedTrashedAt: string, confirmation: string): Promise<void> {
-  await apiPost(`/api/databases/${encodeURIComponent(id)}/restore`, {
-    expectedTrashedAt,
-    confirmation,
-  })
+export async function restoreMariaDbDatabase(id: string, expectedTrashedAt: string): Promise<void> {
+  await apiPost(`/api/databases/${encodeURIComponent(id)}/restore`, { expectedTrashedAt })
 }
 
 export async function purgeMariaDbDatabase(id: string): Promise<void> {
@@ -248,16 +242,16 @@ export async function createPostgresDatabase(name: string, owner: string): Promi
   await apiPost(`${PG_BASE}/databases`, { name, owner })
 }
 
-export async function trashPostgresDatabase(id: string, expectedTrashedAt: string | null, confirmation: string): Promise<void> {
-  await apiPost(`${PG_BASE}/databases/${encodeURIComponent(id)}/trash`, { expectedTrashedAt, confirmation })
+export async function trashPostgresDatabase(id: string, expectedTrashedAt: string | null): Promise<void> {
+  await apiPost(`${PG_BASE}/databases/${encodeURIComponent(id)}/trash`, { expectedTrashedAt })
 }
 
-export async function restorePostgresDatabase(id: string, expectedTrashedAt: string, confirmation: string): Promise<void> {
-  await apiPost(`${PG_BASE}/databases/${encodeURIComponent(id)}/restore`, { expectedTrashedAt, confirmation })
+export async function restorePostgresDatabase(id: string, expectedTrashedAt: string): Promise<void> {
+  await apiPost(`${PG_BASE}/databases/${encodeURIComponent(id)}/restore`, { expectedTrashedAt })
 }
 
-export async function purgePostgresDatabase(id: string, confirmation: string): Promise<void> {
-  await apiDelete(`${PG_BASE}/databases/${encodeURIComponent(id)}`, { confirmation })
+export async function purgePostgresDatabase(id: string): Promise<void> {
+  await apiDelete(`${PG_BASE}/databases/${encodeURIComponent(id)}`)
 }
 
 export async function createPostgresUser(name: string, password: string): Promise<void> {
@@ -268,8 +262,8 @@ export async function resetPostgresUserPassword(id: string, password: string): P
   await apiPost(`${PG_BASE}/users/${encodeURIComponent(id)}/password`, { password })
 }
 
-export async function deletePostgresUser(id: string, confirmation: string): Promise<void> {
-  await apiDelete(`${PG_BASE}/users/${encodeURIComponent(id)}`, { confirmation })
+export async function deletePostgresUser(id: string): Promise<void> {
+  await apiDelete(`${PG_BASE}/users/${encodeURIComponent(id)}`)
 }
 
 // ---- Insights API ----------------------------------------------------------

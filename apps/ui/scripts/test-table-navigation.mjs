@@ -12,7 +12,7 @@ const { chromium, expect } = await import('@playwright/test')
 // Compile only the component and the production tokens in memory. No portal build or server.
 const fixture = `
   import { createRoot } from 'react-dom/client'
-  import { I18nProvider } from './lib/i18n.tsx'
+  import { I18nProvider, loadCatalog, resolveInitialLocale } from './lib/i18n.tsx'
   import { DataTable } from './components/DataTable.tsx'
   import './tokens/tokens.css'
 
@@ -24,6 +24,7 @@ const fixture = `
     { id: 'users', header: 'Users', mobileRole: 'metric', cell: r => <bdi dir="ltr">{r.id}</bdi> },
     { id: 'actions', header: 'Actions', mobileRole: 'actions', cell: () => <button type="button">View</button> },
   ]
+  await loadCatalog(resolveInitialLocale())
   const root = createRoot(document.querySelector('main'))
   window.refreshRows = count => root.render(<I18nProvider>
     <DataTable rows={rows.slice(0, count)} searchable={count > 10} columns={columns} pageSize={5} selectable getRowId={r => r.id} getRowLabel={r => r.name}
@@ -34,7 +35,7 @@ const fixture = `
 const [bundle] = await build({
   root, configFile: false, publicDir: false, logLevel: 'error', define: { 'process.env.NODE_ENV': '"production"' },
   plugins: [tailwindcss(), { name: 'table-fixture', resolveId: id => id === entry ? id : null, load: id => id === entry ? fixture : null }],
-  build: { write: false, lib: { entry, formats: ['es'] } },
+  build: { write: false, lib: { entry, formats: ['es'] }, rolldownOptions: { output: { codeSplitting: false } } },
 })
 const script = bundle.output.find(asset => asset.type === 'chunk').code
 const styles = bundle.output.find(asset => asset.fileName.endsWith('.css')).source
@@ -77,7 +78,7 @@ try {
           const report = await window.axe.run(document.querySelector('main'), {
             runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
           })
-          return report.violations.map(v => v.id)
+          return report.violations.map(v => `${v.id}: ${v.nodes.map(n => n.html).join(" ")}`)
         })
         assert.deepEqual(violations, [])
       }

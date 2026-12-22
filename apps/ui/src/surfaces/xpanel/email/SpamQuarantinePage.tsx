@@ -451,13 +451,14 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
 
       {/* Confirm Delete */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={t('xpanelEmail.spamQuarantine.deleteQuarantinedMessage')}
         description={t('xpanelEmail.spamQuarantine.heldMessageDeletedNeverDelivered')}
-        targetLabel={deleteTarget ? `${deleteTarget.from} — ${deleteTarget.subject || '(no subject)'}` : undefined}
+        targetLabel={deleteTarget ? `${deleteTarget.from} — ${deleteTarget.subject || '(no subject)'}` : ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

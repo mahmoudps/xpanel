@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { headerAlertReplies } from './fixtures/header-alerts.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const dist = resolve(process.env.XPANEL_UI_DIST || resolve(root, 'apps/ui/dist'))
@@ -23,6 +24,7 @@ function responsesFor(surface, role, language, theme, ui) {
   const mailbox = mail ? 'demo@example.invalid' : null
   const auth = { surface, entryPoint: surface, mfaMode: 'disabled' }
   const responses = {
+    ...headerAlertReplies,
     '/api/auth/context': {
       ...auth, defaultLocale: language, externalProviders: [], offlineMode: false,
       branding: { productName: admin ? 'xWHM' : mail ? 'xMail' : 'xPanel', defaultTheme: theme, defaultDensity: 'comfortable' },
@@ -146,7 +148,8 @@ async function checkExamples(browser, [surface, origin, path, role, preview], la
       if (url.origin !== origin.replace('https:', 'wss:') || url.pathname !== '/api/ws') unexpected.push('socket')
     })
     await context.route('**/*', route => {
-      requests++
+      // The header's alerts read themselves again every 30 seconds while the page is offline.
+      if (!Object.hasOwn(headerAlertReplies, new URL(route.request().url()).pathname)) requests++
       const req = route.request()
       const url = new URL(req.url())
       if (req.method() === 'GET' && url.origin === origin) {

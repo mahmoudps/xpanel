@@ -12,11 +12,6 @@
     "capacityCheck": "Capacity check",
     "exceeds": "Exceeds",
     "fits": "Fits",
-    "preparingAccountProvisioning": "Preparing account provisioning...",
-    "accountCreationQueued": "Account creation queued.",
-    "provisioningHost": "Provisioning on host…",
-    "accountProvisioningDidNotComplete": "Account provisioning did not complete.",
-    "checkPendingOperationJobsBefore": "Check the pending operation in Jobs before retrying.",
     "accountCreated": "Account created",
     "accountCreationFailed": "Account creation failed",
     "domainOwner": "Domain & owner",
@@ -170,8 +165,8 @@
     "featuresShell": "Features & shell",
     "default": "Default",
     "deletePlan": "Delete plan",
-    "planDeletedCannotUndonePlan": "The plan is deleted and this cannot be undone. A plan that accounts use is refused until they move to another plan.",
-    "planDeleted": "Plan deleted"
+    "planDeleted": "Plan deleted",
+    "planDeletedPlanAccountsUse": "The plan is deleted. A plan that accounts use is refused until they move to another plan."
   },
   "templates": {
     "accountTemplateSaved": "Account template saved",
@@ -214,10 +209,10 @@
     "defaultPageText": "Default page text",
     "suspendedPageText": "Suspended page text",
     "deleteTemplate": "Delete template",
-    "templateDeletedCannotUndoneExisting": "The template is deleted and this cannot be undone. Existing accounts keep their DNS records.",
+    "templateDeletedCannotUndoneExisting": "The template is deleted. Existing accounts keep their DNS records.",
     "templateDeleted": "Template deleted",
     "removeSkeletonFile": "Remove skeleton file",
-    "newAccountsNoLongerGet": "New accounts no longer get this file. Existing accounts keep their copy. This cannot be undone.",
+    "newAccountsNoLongerGet": "New accounts no longer get this file. Existing accounts keep their copy.",
     "fileRemoved": "File removed"
   },
   "homeMoveDialog": {
@@ -301,7 +296,7 @@
     "websitesMailPanelAccessStop": "Its websites, mail and panel access stop. The data stays in place and you can restore the account from the trash.",
     "accountMovedTrash": "Account moved to trash",
     "terminateAccount": "Terminate account",
-    "accountWebsitesMailboxesDatabasesDeleted": "The account, its websites, mailboxes and databases are deleted. This cannot be undone.",
+    "accountWebsitesMailboxesDatabasesDeleted": "The account, its websites, mailboxes and databases are deleted.",
     "accountTerminated": "Account terminated"
   },
   "bulkChangeDialog": {
@@ -335,8 +330,7 @@
     "turnDemoMode": "Turn on demo mode",
     "turnOffDemoMode": "Turn off demo mode",
     "noAccounts": "No accounts",
-    "createHostingAccountFirst": "Create a hosting account first.",
-    "usersAccountsOpenEveryPage": "Users of these accounts can open every page but cannot change anything. Their sites and mail keep working. You can turn it off at any time."
+    "createHostingAccountFirst": "Create a hosting account first."
   },
   "resellers": {
     "invalidCapacityLimit": "Invalid capacity limit",
@@ -368,7 +362,7 @@
     "resellerSuspended": "Reseller suspended",
     "suspendFailed": "Suspend failed",
     "deleteReseller": "Delete reseller",
-    "resellerDeletedNoLongerSign": "The reseller is deleted and can no longer sign in. This cannot be undone. A reseller who owns accounts is refused until they move to another owner.",
+    "resellerDeletedNoLongerSign": "The reseller is deleted and can no longer sign in. A reseller who owns accounts is refused until they move to another owner.",
     "resellerDeleted": "Reseller deleted",
     "send": "Send"
   },
@@ -426,7 +420,7 @@
     "copyDisabledFeaturesOptional": "Copy disabled features from (optional)",
     "startAllToolsEnabled": "Start with all tools enabled",
     "deleteFeatureList": "Delete feature list",
-    "listDeletedCannotUndoneList": "The list is deleted and this cannot be undone. A list used by a plan is refused until the plan uses another one.",
+    "listDeletedCannotUndoneList": "The list is deleted. A list used by a plan is refused until the plan uses another one.",
     "featureListDeleted": "Feature list deleted"
   },
   "resellerIpsNameservers": {
@@ -488,7 +482,7 @@
     "startsOptional": "Starts at (optional)",
     "endsOptional": "Ends at (optional)",
     "archiveAnnouncement": "Archive announcement",
-    "accountOwnersNoLongerSee": "Account owners no longer see this announcement. This cannot be undone.",
+    "accountOwnersNoLongerSee": "Account owners no longer see this announcement.",
     "announcementArchived": "Announcement archived",
     "reviewRecipientsBeforeSendingOne": "Review recipients before sending one individual message per account contact address.",
     "reviewRecipients": "Review recipients",
@@ -543,7 +537,7 @@
     "resellerLimitSaved": "Reseller limit saved",
     "maxAccountsBlankUnlimited": "Max accounts (blank = unlimited)",
     "deleteEnhancement": "Delete enhancement",
-    "enhancementAssignmentsResellerLimitsDeleted": "The enhancement, its assignments and its reseller limits are deleted, and accounts lose what it gave them. This cannot be undone.",
+    "enhancementAssignmentsResellerLimitsDeleted": "The enhancement, its assignments and its reseller limits are deleted, and accounts lose what it gave them.",
     "enhancementDeleted": "Enhancement deleted"
   },
   "resellerPrivileges": {
@@ -565,7 +559,7 @@
     "privilegeList": "Privilege list",
     "resellers": "Resellers",
     "deletePrivilegeList": "Delete privilege list",
-    "listDeletedCannotUndoneResellers": "The list is deleted and this cannot be undone. Resellers keep their current privileges.",
+    "listDeletedCannotUndoneResellers": "The list is deleted. Resellers keep their current privileges.",
     "privilegeListDeleted": "Privilege list deleted",
     "aclForReseller": "{acl} for {reseller}"
   },

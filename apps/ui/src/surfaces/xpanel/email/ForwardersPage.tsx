@@ -687,13 +687,14 @@ export function ForwardersPage(props: WorkspacePageProps) {
 
       {/* Delete Address Forwarder */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteFwd)}
         onOpenChange={(open) => {
           if (!open) setDeleteFwd(null)
         }}
         title={t('xpanelEmail.forwarders.deleteForwarder')}
         description={t('xpanelEmail.forwarders.mailSentAddressNoLonger')}
-        targetLabel={deleteFwd?.sourceAddress}
+        targetLabel={deleteFwd?.sourceAddress ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -706,13 +707,14 @@ export function ForwardersPage(props: WorkspacePageProps) {
 
       {/* Delete Domain Forwarder */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteDomFwd)}
         onOpenChange={(open) => {
           if (!open) setDeleteDomFwd(null)
         }}
         title={t('xpanelEmail.forwarders.deleteDomainForwarder')}
         description={t('xpanelEmail.forwarders.unroutedMailDomainNoLonger')}
-        targetLabel={deleteDomFwd ? `${deleteDomFwd.sourceDomain} -> ${deleteDomFwd.targetDomain}` : undefined}
+        targetLabel={deleteDomFwd ? `${deleteDomFwd.sourceDomain} -> ${deleteDomFwd.targetDomain}` : ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

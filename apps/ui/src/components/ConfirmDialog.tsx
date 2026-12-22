@@ -6,12 +6,17 @@ import { Button } from './Button.tsx'
 import { Dialog } from './Dialog.tsx'
 import { ErrorState } from './ErrorState.tsx'
 
+/** A confirmation before a dangerous action names the item, the effect and whether it can be undone. */
 export interface ConfirmDialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly title: string
+  /** The effect; the dialog states from `reversible` whether it can be undone. */
   readonly description: string
-  readonly targetLabel?: string
+  /** The item the action changes, shown as it is. */
+  readonly targetLabel: string
+  /** Whether the action can be undone afterwards. */
+  readonly reversible: boolean
   readonly confirmLabel?: string
   readonly destructive?: boolean
   readonly onConfirm: () => Promise<void> | void
@@ -31,6 +36,7 @@ function Confirmation({
   title,
   description,
   targetLabel,
+  reversible,
   confirmLabel,
   destructive = false,
   onConfirm,
@@ -94,11 +100,14 @@ function Confirmation({
       }
     >
       <div className="space-y-4">
-        {targetLabel?.trim() && (
+        {targetLabel.trim() && (
           <div className="rounded-control bg-subtle border border-line px-3 py-2 text-[13px] leading-(--ds-lh-13) font-mono text-text">
             <Bdi className="whitespace-pre-wrap wrap-anywhere">{targetLabel}</Bdi>
           </div>
         )}
+        <p className={`text-[13px] font-medium ${reversible ? 'text-text-2' : 'text-bad'}`}>
+          {t(reversible ? 'confirmDialog.reversible' : 'confirmDialog.permanent')}
+        </p>
         {pending && <p role="status" className="text-[13px] text-text-2">{t('common.pending')}</p>}
         {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
       </div>

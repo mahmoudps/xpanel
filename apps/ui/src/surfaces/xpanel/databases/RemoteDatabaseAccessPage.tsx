@@ -368,11 +368,12 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
 
       {/* Remove Host Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={t('xpanelDatabases.remote.removeTitle')}
         description={removeTarget ? t('xpanelDatabases.remote.removeDesc', { host: removeTarget.host }) : ''}
-        targetLabel={removeTarget?.host}
+        targetLabel={removeTarget?.host ?? ''}
         confirmLabel={t('xpanelDatabases.remote.removeHost')}
         destructive
         onConfirm={async () => {

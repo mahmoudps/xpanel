@@ -129,7 +129,7 @@ footer p { margin: 0; max-inline-size: 72ch; }
           <div class="choice"><input type="checkbox" id="mail"><label for="mail" data-i18n="services.mail">Mail</label></div>
           <div class="choice"><input type="checkbox" id="ftp"><label for="ftp" data-i18n="services.ftp">FTP</label></div>
           <div class="choice"><input type="checkbox" id="mariadb"><label for="mariadb" data-i18n="services.mariadb">MariaDB</label></div>
-          <div class="choice"><input type="checkbox" id="modsecurity"><label for="modsecurity" data-i18n="services.modsecurity">ModSecurity</label></div>
+          <div class="choice"><input type="checkbox" id="modsecurity" aria-describedby="modsecurity-hint"><label for="modsecurity" data-i18n="services.modsecurity">ModSecurity</label><p class="hint" id="modsecurity-hint" data-i18n="services.modsecurityHint">Not on Ubuntu 22.04: its archive has no ModSecurity build for Apache.</p></div>
           <div class="choice"><input type="checkbox" id="dns"><label for="dns" data-i18n="services.dns">DNS</label></div>
         </div>
         <div class="field" id="dns-field" hidden>

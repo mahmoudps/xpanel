@@ -173,7 +173,8 @@ impl Window {
         })
     }
 
-    /// journalctl(1) over the Postfix and scanner identifiers in the window, as JSON records.
+    /// journalctl(1) over the Postfix and scanner identifiers in the window, as JSON records,
+    /// newest first.
     pub fn argv(&self) -> Vec<String> {
         // systemd.time(7): "YYYY-MM-DD HH:MM:SS UTC" is an absolute timestamp.
         let at = |v: &str| format!("{} {} UTC", &v[..10], &v[11..19]);
@@ -191,6 +192,7 @@ impl Window {
             at(&self.since),
             "--until".to_owned(),
             at(&self.until),
+            "--reverse".to_owned(),
             "-n".to_owned(),
             MAX_LINES.to_string(),
         ]);
@@ -712,7 +714,7 @@ pub async fn observe(window: &Window) -> Observation {
     let reader = LinuxHostExecutor::with_limits(60_000, MAX_OUTPUT_BYTES + 1);
     match reader.run_command(&window.argv()).await {
         Ok(r) if r.ok && r.stdout.len() > MAX_OUTPUT_BYTES => unavailable(window, "output_limit"),
-        Ok(r) if r.ok => observe_text(&r.stdout, window),
+        Ok(r) if r.ok => observe_text(&crate::journal::oldest_first(&r.stdout), window),
         _ => unavailable(window, "journal_unavailable"),
     }
 }
@@ -1122,8 +1124,9 @@ mod tests {
         assert_eq!(argv[0], JOURNALCTL);
         assert_eq!(argv[6], "2025-12-16 00:00:00 UTC");
         assert_eq!(argv[8], "2025-12-17 00:00:00 UTC");
-        assert_eq!(argv[10], "20000");
-        assert_eq!(argv.len(), 11 + IDENTIFIERS.len() * 2);
+        assert_eq!(argv[9], "--reverse");
+        assert_eq!(argv[11], "20000");
+        assert_eq!(argv.len(), 12 + IDENTIFIERS.len() * 2);
         for (s, u) in [
             ("2025-12-16T00:00:00Z", "2025-12-24T00:00:01Z"),
             ("2025-12-16T00:00:00Z", "2025-12-16T00:00:00Z"),

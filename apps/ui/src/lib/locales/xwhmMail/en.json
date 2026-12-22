@@ -100,7 +100,7 @@
     "automatic": "Automatic",
     "proxy": "Proxy",
     "deleteRecordCloudflare": "Delete this record at Cloudflare?",
-    "whateverDependsRecordStopsBeing": "Whatever depends on this record stops being found as soon as Cloudflare applies the change. This cannot be undone."
+    "whateverDependsRecordStopsBeing": "Whatever depends on this record stops being found as soon as Cloudflare applies the change."
   },
   "compareZones": {
     "sameVersion": "Same version",
@@ -189,9 +189,9 @@
     "updatingSettingChangesConfigurationOnly": "Updating this setting changes configuration only without moving files.",
     "cannotRemoveWhileChildcountChild": "Cannot remove while {childCount} child domain(s) and {serviceUserCount} service user(s) depend on it.",
     "removeDomain": "Remove domain",
-    "siteStopsWorkingDomainSettings": "The site stops working and the domain settings are deleted. The files stay on disk. This cannot be undone.",
+    "siteStopsWorkingDomainSettings": "The site stops working and the domain settings are deleted. The files stay on disk.",
     "deleteSelectedDomains": "Delete selected domains",
-    "bulkdeleterowscountDomainSStopWorking": "{bulkDeleteRowsCount} domain(s) stop working and their settings are deleted. The files stay on disk. A domain that others depend on is refused. This cannot be undone."
+    "bulkdeleterowscountDomainSStopWorking": "{bulkDeleteRowsCount} domain(s) stop working and their settings are deleted. The files stay on disk. A domain that others depend on is refused."
   },
   "mailingListsSection": {
     "listPasswordChanged": "List password changed",
@@ -324,9 +324,9 @@
     "sendTest": "Send test",
     "testRecipientAddress": "Test recipient address",
     "itemDeleted": "Item deleted",
-    "campaignDeletedCannotUndone": "The campaign is deleted. This cannot be undone.",
-    "templateDeletedCannotUndone": "The template is deleted. This cannot be undone.",
-    "flowStopsDeletedCannotUndone": "The flow stops and is deleted. This cannot be undone."
+    "campaignDeletedCannotUndone": "The campaign is deleted.",
+    "templateDeletedCannotUndone": "The template is deleted.",
+    "flowStopsDeletedCannotUndone": "The flow stops and is deleted."
   },
   "deliveryReports": {
     "enterFullEmailAddress": "Enter a full email address",
@@ -572,7 +572,7 @@
     "noQueuedMessagesMatchedSelected": "No queued messages matched the selected bucket.",
     "messageSize": "Message size",
     "forcedExpire": "Forced expire",
-    "messagesDeletedNeverDeliveredCannot": "These messages are deleted and never delivered. This cannot be undone.",
+    "messagesDeletedNeverDeliveredCannot": "These messages are deleted and never delivered.",
     "heldMessagesGoOutOnce": "Held messages go out at once and cannot be called back."
   },
   "outboundSpam": {
@@ -627,7 +627,7 @@
     "releaseOutboundHold": "Release outbound hold",
     "deleteHeldMessages": "Delete held messages",
     "heldMessagesGoOutOnce": "The held messages go out at once and cannot be called back.",
-    "heldMessagesDeletedNeverDelivered": "The held messages are deleted and never delivered. This cannot be undone."
+    "heldMessagesDeletedNeverDelivered": "The held messages are deleted and never delivered."
   },
   "dnsProviders": {
     "autodnsUnavailable": "Auto-DNS unavailable",
@@ -679,7 +679,7 @@
     "linkDomainCloudflare": "Link domain to Cloudflare",
     "link": "Link",
     "removeProviderAccount": "Remove provider account",
-    "accountSavedTokenDeletedAll": "The account and its saved token are deleted and all its domains are unlinked. Records at the provider stay. This cannot be undone.",
+    "accountSavedTokenDeletedAll": "The account and its saved token are deleted and all its domains are unlinked. Records at the provider stay.",
     "providerAccountRemoved": "Provider account removed",
     "unlinkDomainTitle": "Unlink domain",
     "panelNoLongerUpdatesDomain": "The panel no longer updates this domain at Cloudflare. Its records there stay, and you can link it again.",
@@ -710,7 +710,7 @@
     "scanConfiguration": "Scan configuration",
     "removeLeftovers": "Remove leftovers",
     "removeNameServerLeftovers": "Remove name server leftovers",
-    "zoneListWrittenAgainSaved": "The zone list is written again from the saved zones, and the unused zone files are deleted. This cannot be undone."
+    "zoneListWrittenAgainSaved": "The zone list is written again from the saved zones, and the unused zone files are deleted."
   },
   "mailQuality": {
     "dnsMailQualityCheckCompleted": "DNS and mail quality check completed",
@@ -804,7 +804,7 @@
     "coveredNamesSans": "Covered names (SANs)",
     "assignedDomains": "Assigned domains",
     "removeStoredCertificate": "Remove stored certificate",
-    "certificateKeyDeletedBrowsersStop": "The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it. This cannot be undone.",
+    "certificateKeyDeletedBrowsersStop": "The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it.",
     "mailServiceCertificateInstalled": "Mail service certificate installed",
     "installFailed": "Install failed",
     "useMail": "Use for mail",
@@ -894,7 +894,7 @@
     "bindZoneText": "BIND zone text",
     "changesDetectedDifferencescount": "Changes detected: {differencesCount}",
     "deleteDnsZone": "Delete DNS zone",
-    "allDnsRecordsZoneDeleted": "All DNS records of this zone are deleted, and its site and mail stop being found. This cannot be undone.",
+    "allDnsRecordsZoneDeleted": "All DNS records of this zone are deleted, and its site and mail stop being found.",
     "zoneNoLongerSignedRegistrar": "The zone is no longer signed. If the registrar still has its DS record, the domain stops being found, so remove that record there first. You can turn DNSSEC on again."
   },
   "mailBcc": {
@@ -1008,8 +1008,6 @@
   },
   "mailboxMaintenance": {
     "unableInspectMailbox": "Unable to inspect mailbox",
-    "maintenanceJobQueued": "Maintenance job queued",
-    "jobIdStatusTargetscountMailbox": "Job {id} ({status}) for {targetsCount} mailbox(es).",
     "maintenanceJobFailed": "Maintenance job failed",
     "mailboxPermissionRepairStarted": "Mailbox permission repair started",
     "queuedJobscountJobSAcross": "Queued {jobsCount} job(s) across {accounts} account(s) with mail.",

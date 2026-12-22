@@ -45,7 +45,7 @@ import './messages.ts'
 function isLivePostgresDatabase(
   db: PostgresLiveDatabase | PostgresSavedDatabase,
 ): db is PostgresLiveDatabase {
-  return 'sizeBytes' in db && typeof db.sizeBytes === 'number' && !('id' in db)
+  return 'sizeBytes' in db && !('id' in db)
 }
 
 interface PostgresDbTableRow {
@@ -54,6 +54,8 @@ interface PostgresDbTableRow {
   readonly name: string
   readonly owner: string
   readonly sizeBytes: number | null
+  /** The server reported this database, so a missing size is unmeasured rather than not applicable. */
+  readonly onServer: boolean
   readonly statusKind: 'active' | 'trashed' | 'pending' | 'server-only'
 }
 
@@ -164,6 +166,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         name: saved.name,
         owner: saved.owner ?? '—',
         sizeBytes: live ? live.sizeBytes : null,
+        onServer: Boolean(live),
         statusKind,
       }
     })
@@ -175,6 +178,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           name: live.name,
           owner: live.owner,
           sizeBytes: live.sizeBytes,
+          onServer: true,
           statusKind: 'server-only',
         })
       }
@@ -305,7 +309,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     if (!db.trashedAt) return
     setRestoringId(db.id)
     try {
-      await restorePostgresDatabase(db.id, db.trashedAt, db.name)
+      await restorePostgresDatabase(db.id, db.trashedAt)
       pushToast({ title: t('xpanelDatabases.pg.restored', { name: db.name }), tone: 'ok' })
       await loadWorkspace()
     } catch (err) {
@@ -350,7 +354,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => (
         <span className="tabular-nums text-text-2">
-          {row.sizeBytes === null ? '—' : formatBytes(row.sizeBytes, locale)}
+          {row.sizeBytes !== null ? formatBytes(row.sizeBytes, locale) : row.onServer ? t('states.notMeasured') : '—'}
         </span>
       ),
     },
@@ -872,16 +876,17 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Trash Confirm */}
       <ConfirmDialog
+        reversible
         open={trashTarget !== null}
         onOpenChange={(open) => { if (!open) setTrashTarget(null) }}
         title={t('xpanelDatabases.pg.trashTitle')}
         description={trashTarget ? t('xpanelDatabases.pg.trashDesc', { name: trashTarget.name }) : ''}
-        targetLabel={trashTarget?.name}
+        targetLabel={trashTarget?.name ?? ''}
         confirmLabel={t('xpanelDatabases.mariadb.moveToTrash')}
         destructive
         onConfirm={async () => {
           if (!trashTarget) return
-          await trashPostgresDatabase(trashTarget.id, trashTarget.trashedAt, trashTarget.name)
+          await trashPostgresDatabase(trashTarget.id, trashTarget.trashedAt)
           pushToast({ title: t('xpanelDatabases.pg.trashed', { name: trashTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
@@ -889,16 +894,17 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Purge Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={purgeTarget !== null}
         onOpenChange={(open) => { if (!open) setPurgeTarget(null) }}
         title={t('xpanelDatabases.pg.purgeTitle')}
         description={purgeTarget ? t('xpanelDatabases.pg.purgeDesc', { name: purgeTarget.name }) : ''}
-        targetLabel={purgeTarget?.name}
+        targetLabel={purgeTarget?.name ?? ''}
         confirmLabel={t('xpanelDatabases.mariadb.purge')}
         destructive
         onConfirm={async () => {
           if (!purgeTarget) return
-          await purgePostgresDatabase(purgeTarget.id, purgeTarget.name)
+          await purgePostgresDatabase(purgeTarget.id)
           pushToast({ title: t('xpanelDatabases.pg.purged', { name: purgeTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
@@ -906,16 +912,17 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Delete Role Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={deleteRoleTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteRoleTarget(null) }}
         title={t('xpanelDatabases.pg.deleteRoleTitle')}
         description={deleteRoleTarget ? t('xpanelDatabases.pg.deleteRoleDesc', { name: deleteRoleTarget.name }) : ''}
-        targetLabel={deleteRoleTarget?.name}
+        targetLabel={deleteRoleTarget?.name ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {
           if (!deleteRoleTarget) return
-          await deletePostgresUser(deleteRoleTarget.id, deleteRoleTarget.name)
+          await deletePostgresUser(deleteRoleTarget.id)
           pushToast({ title: t('xpanelDatabases.pg.roleDeleted', { name: deleteRoleTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}

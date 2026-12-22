@@ -23,6 +23,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
@@ -416,11 +417,12 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={translate(locale, 'xpanelOps.security.removeCertificate')}
         description={translate(locale, 'xpanelOps.security.certificateKeyDeletedBrowsersStop')}
-        targetLabel={removeTarget?.names.join(', ')}
+        targetLabel={removeTarget?.names.join(', ') ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {
@@ -1162,11 +1164,12 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={translate(locale, 'xpanelOps.security.unblockAddress')}
         description={translate(locale, 'xpanelOps.security.addressOpenSitesAgainBlock')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={translate(locale, 'xpanelOps.security.unblock')}
         destructive
         onConfirm={async () => {
@@ -1562,22 +1565,15 @@ export function LeechProtectionSection() {
       >
         {editing && (
           <form className="ds-form" onSubmit={(e) => { void save(e) }}>
-            <Field
+            <FolderPathField
               label={translate(locale, 'xpanelOps.security.folder')}
               hint={translate(locale, 'xpanelOps.security.relativeHomeFolderExamplePublic')}
+              value={editing.folder.path}
+              onChange={path => setEditing({ ...editing, folder: { ...editing.folder, path } })}
+              disabled={!editing.isNew}
+              placeholder="public_html/members"
               required
-            >
-              {({ id }) => (
-                <Input
-                  id={id}
-                  value={editing.folder.path}
-                  onChange={(e) => setEditing({ ...editing, folder: { ...editing.folder, path: e.target.value } })}
-                  readOnly={!editing.isNew}
-                  technicalLtr
-                  required
-                />
-              )}
-            </Field>
+            />
             <Field
               label={translate(locale, 'xpanelOps.security.signinAddressesAllowed2Hours')}
               hint={translate(locale, 'xpanelOps.security.11000DifferentIpAddresses')}
@@ -1635,11 +1631,12 @@ export function LeechProtectionSection() {
       </Dialog>
 
       <ConfirmDialog
+        reversible
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={translate(locale, 'xpanelOps.security.removeLeechProtection')}
         description={translate(locale, 'xpanelOps.security.usersFolderNoLongerRedirected')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={translate(locale, 'xpanelOps.security.remove')}
         destructive
         onConfirm={async () => {
@@ -1844,11 +1841,12 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={translate(locale, 'xpanelOps.security.removeSshKey')}
         description={translate(locale, 'xpanelOps.security.whoeverUsesKeyNoLonger')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

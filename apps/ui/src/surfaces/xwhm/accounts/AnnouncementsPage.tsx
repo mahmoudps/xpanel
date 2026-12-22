@@ -595,11 +595,12 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={archiveTarget !== null}
         onOpenChange={(open) => { if (!open) setArchiveTarget(null) }}
         title={translate(locale, 'xwhmAccounts.announcements.archiveAnnouncement')}
         description={translate(locale, 'xwhmAccounts.announcements.accountOwnersNoLongerSee')}
-        targetLabel={archiveTarget ? (locale === 'ar' ? archiveTarget.title.ar : archiveTarget.title.en) : undefined}
+        targetLabel={archiveTarget ? (locale === 'ar' ? archiveTarget.title.ar : archiveTarget.title.en) : ''}
         destructive
         confirmLabel={translate(locale, 'xwhmAccounts.announcements.archive')}
         onConfirm={async () => {

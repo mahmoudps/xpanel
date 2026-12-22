@@ -437,6 +437,7 @@ export function ContactDrawer({
 
       {editingContact && (
         <ConfirmDialog
+          reversible={false}
           open={confirmDeleteOpen}
           onOpenChange={setConfirmDeleteOpen}
           title={t('xmailPim.contacts.deleteTitle')}

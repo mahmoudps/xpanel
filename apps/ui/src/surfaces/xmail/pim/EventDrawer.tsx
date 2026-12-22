@@ -543,6 +543,7 @@ export function EventDrawer({
 
       {editingEvent && (
         <ConfirmDialog
+          reversible={false}
           open={confirmDeleteOpen}
           onOpenChange={setConfirmDeleteOpen}
           title={t('xmailPim.cal.deleteEventTitle')}

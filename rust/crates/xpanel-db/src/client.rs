@@ -289,10 +289,6 @@ impl Db {
         &self.inner.canonical_path
     }
 
-    pub fn is_strict(&self) -> bool {
-        self.inner.config.durability == DurabilityMode::Strict
-    }
-
     pub fn migration_mode(&self) -> OperationalMigrationMode {
         if self.inner.migrations_completed.load(Ordering::SeqCst) {
             OperationalMigrationMode::Complete
@@ -305,16 +301,6 @@ impl Db {
         self.inner
             .migrations_completed
             .store(true, Ordering::SeqCst);
-    }
-
-    pub fn mark_migrations_restored(&self) {
-        self.inner
-            .migrations_completed
-            .store(false, Ordering::SeqCst);
-    }
-
-    pub fn strict_file_identity(&self) -> Option<&StrictDatabaseIdentity> {
-        self.inner.file_identity.as_ref()
     }
 
     fn verify_file_identity_if_needed(&self) -> Result<()> {

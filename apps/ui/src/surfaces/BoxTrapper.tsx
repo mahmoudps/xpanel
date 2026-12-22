@@ -520,13 +520,14 @@ export function BoxTrapperPanel({ route }: { readonly route: string }) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={pending !== null}
         onOpenChange={(open) => { if (!open) setPending(null) }}
         title={heldActions.find(item => item.id === pending?.action)?.label ?? ''}
         description={pending?.action === 'delete'
           ? t('boxTrapper.heldMessagesDeleteRowscountThey', { rowsCount: pending.rows.length })
           : t('boxTrapper.everyHeldMessageSendersDeleted')}
-        targetLabel={pending ? [...new Set(pending.rows.map(row => row.from))].join(', ') : undefined}
+        targetLabel={pending ? [...new Set(pending.rows.map(row => row.from))].join(', ') : ''}
         destructive
         onConfirm={async () => {
           if (pending) await act(pending.action, pending.rows)

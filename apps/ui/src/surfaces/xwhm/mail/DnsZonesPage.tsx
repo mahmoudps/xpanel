@@ -1159,29 +1159,31 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={translate(locale, 'xwhmMail.dnsZones.deleteDnsZone')}
         description={translate(locale, 'xwhmMail.dnsZones.allDnsRecordsZoneDeleted')}
-        targetLabel={deleteTarget?.name}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteZone}
       />
 
       <ConfirmDialog
+        reversible
         open={dnssecDisableOpen}
         onOpenChange={setDnssecDisableOpen}
         title={translate(locale, 'xwhmMail.dnsZones.disableDnssec')}
         description={translate(locale, 'xwhmMail.dnsZones.zoneNoLongerSignedRegistrar')}
-        targetLabel={selectedZone?.name}
+        targetLabel={selectedZone?.name ?? ''}
         destructive
         confirmLabel={translate(locale, 'xwhmMail.dnsZones.disableDnssec')}
         onConfirm={async () => {
           if (!selectedZone) return
-          await handleDnssecAction({ op: 'disable', confirm: selectedZone.name })
+          await handleDnssecAction({ op: 'disable' })
         }}
       />
     </div>

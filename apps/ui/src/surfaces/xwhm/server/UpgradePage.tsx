@@ -26,6 +26,8 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { useJobRun } from '../../../lib/jobs.ts'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import {
   extractErrorInfo,
   formatCount,
@@ -108,7 +110,6 @@ function updaterResultText(locale: LocaleCode, result: UpdaterResult): string {
 interface UpgradeStatusResponse {
   readonly state?: string
   readonly targetVersion?: string | null
-  readonly progress?: number | { readonly percent?: number } | null
   readonly message?: string | null
   readonly lock?: { readonly locked?: boolean; readonly targetVersion?: string | null }
   readonly maintenance?: { readonly active?: boolean }
@@ -214,6 +215,9 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const [rollbackTarget, setRollbackTarget] = useState<GenerationRow | null>(null)
   const [reconciling, setReconciling] = useState(false)
   const [retryingPackages, setRetryingPackages] = useState(false)
+  // The upgrade and the package repair run as jobs; their meters show how they go and end.
+  const upgradeJob = useJobRun()
+  const packagesJob = useJobRun()
 
   const handleSavePrefs = async () => {
     if (!prefs) return
@@ -287,16 +291,11 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const handleStartUpgrade = async () => {
     const version = targetVersion.trim()
     if (!version) return
-    await apiPost('/api/server/upgrade/start', {
+    const reply = await apiPost<{ readonly job: { readonly id: string } }>('/api/server/upgrade/start', {
       targetVersion: version,
       expectedRevision: upgradePlan?.revision ?? prefs?.revision ?? '',
-      confirm: `upgrade ${version}`,
     })
-    pushToast({
-      tone: 'ok',
-      title: translate(locale, 'xwhmServer.upgrade.upgradeJobQueued'),
-      description: version,
-    })
+    void upgradeJob.follow(Promise.resolve(reply)).catch(() => {}).finally(() => void loadAll())
     await loadAll()
   }
 
@@ -334,13 +333,9 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const handleRetryPackages = async () => {
     setRetryingPackages(true)
     try {
-      await apiPost('/api/server/upgrade/packages/retry', {
+      await packagesJob.follow(apiPost<{ readonly job: { readonly id: string } }>('/api/server/upgrade/packages/retry', {
         expectedRevision: packagesInfo?.revision ?? prefs?.revision ?? '',
-      })
-      pushToast({
-        tone: 'ok',
-        title: translate(locale, 'xwhmServer.upgrade.packageRepairQueued'),
-      })
+      }))
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
@@ -456,6 +451,10 @@ export default function UpgradePage(props: WorkspacePageProps) {
           },
         ]}
       />
+
+      {upgradeJob.job && <JobProgress job={upgradeJob.job} />}
+      {packagesJob.job && <JobProgress job={packagesJob.job} />}
+      <RunningJobs kindPrefix="panel.upgrade" except={upgradeJob.job?.id} />
 
       {loading ? (
         <Skeleton heightClass="h-60" />
@@ -683,6 +682,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={confirmStartOpen}
         onOpenChange={setConfirmStartOpen}
         title={translate(locale, 'xwhmServer.upgrade.upgradeXpanel')}
@@ -694,13 +694,14 @@ export default function UpgradePage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible
         open={rollbackTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRollbackTarget(null)
         }}
         title={translate(locale, 'xwhmServer.upgrade.rollbackGeneration')}
         description={translate(locale, 'xwhmServer.upgrade.serverSettingsReturnGenerationReplace')}
-        targetLabel={rollbackTarget ? `#${rollbackTarget.id}` : undefined}
+        targetLabel={rollbackTarget ? `#${rollbackTarget.id}` : ''}
         confirmLabel={translate(locale, 'xwhmServer.upgrade.rollback')}
         destructive
         onConfirm={handleRollback}

@@ -3753,20 +3753,6 @@ pub fn panel_config_revision(namespace: &str, raw: &serde_json::Value) -> String
     sha256_hex(&bytes)
 }
 
-pub fn sec_config_revision(kind: &str, raw: &serde_json::Value) -> String {
-    #[derive(Serialize)]
-    struct RevPayload<'a> {
-        namespace: String,
-        raw: &'a serde_json::Value,
-    }
-    let bytes = serde_json::to_vec(&RevPayload {
-        namespace: format!("sec:{kind}:v1"),
-        raw,
-    })
-    .unwrap_or_default();
-    sha256_hex(&bytes)
-}
-
 // ---------------------------------------------------------------------------
 // Panel Branding, Settings, Gate, Access & Sign-In Validators
 // ---------------------------------------------------------------------------

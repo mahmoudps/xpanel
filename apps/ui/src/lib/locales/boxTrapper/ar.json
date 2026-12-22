@@ -57,6 +57,6 @@
   "rulesMailboxCouldNotRead": "تعذرت قراءة قواعد هذا الصندوق.",
   "onlyStartMessageShown": "يظهر بداية هذه الرسالة فقط.",
   "headers": "الترويسات",
-  "heldMessagesDeleteRowscountThey": "الرسائل المحتجزة التي ستُحذف: {rowsCount}. لن تُسلَّم أبدًا، ولا يمكن التراجع.",
+  "heldMessagesDeleteRowscountThey": "الرسائل المحتجزة التي ستُحذف: {rowsCount}. لن تُسلَّم أبدًا.",
   "everyHeldMessageSendersDeleted": "تُحذف كل الرسائل المحتجزة من هؤلاء المرسلين وتُضاف قاعدة لكل مرسل. يمكنك إزالة القواعد لاحقًا، لكن الرسائل لا تعود."
 }

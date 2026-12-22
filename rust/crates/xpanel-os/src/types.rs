@@ -3,8 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use xpanel_core::{
-    AccountStatus, ApacheMpm, DomainKind, Engine, FpmMode, Id, Limit, OsFamily, PhpHandler,
-    SiteType,
+    ApacheMpm, DomainKind, Engine, FpmMode, Id, Limit, OsFamily, PhpHandler, SiteType,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1089,43 +1088,3 @@ pub struct RecordInput {
 }
 
 // ---- Validation status helper ------------------------------------------------------------------
-
-pub fn status_is_active(status: AccountStatus) -> bool {
-    matches!(status, AccountStatus::Active)
-}
-
-pub fn domain_kind_str(kind: DomainKind) -> &'static str {
-    match kind {
-        DomainKind::Primary => "primary",
-        DomainKind::Addon => "addon",
-        DomainKind::Alias => "alias",
-        DomainKind::Subdomain => "subdomain",
-    }
-}
-
-pub fn site_type_str(site_type: SiteType) -> &'static str {
-    match site_type {
-        SiteType::Php => "php",
-        SiteType::Static => "static",
-        SiteType::Proxy => "proxy",
-        SiteType::Node => "node",
-        SiteType::Python => "python",
-    }
-}
-
-pub fn php_handler_str(handler: PhpHandler) -> &'static str {
-    match handler {
-        PhpHandler::Fpm => "fpm",
-        PhpHandler::Cgi => "cgi",
-        PhpHandler::Suphp => "suphp",
-        PhpHandler::Lsphp => "lsphp",
-    }
-}
-
-pub fn fpm_mode_str(mode: FpmMode) -> &'static str {
-    match mode {
-        FpmMode::Ondemand => "ondemand",
-        FpmMode::Dynamic => "dynamic",
-        FpmMode::Static => "static",
-    }
-}

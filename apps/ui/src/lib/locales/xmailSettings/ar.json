@@ -107,7 +107,7 @@
     "htmlSignatureOptional": "توقيع HTML (اختياري)",
     "defaultSenderIdentity": "تعيين كهوية إرسال افتراضية",
     "deleteSenderIdentity": "حذف هوية الإرسال",
-    "senderProfileSignatureDeletedCannot": "يُحذف ملف المرسل وتوقيعه، ولا يمكن التراجع.",
+    "senderProfileSignatureDeletedCannot": "يُحذف ملف المرسل وتوقيعه.",
     "identityDeleted": "تم حذف الهوية"
   },
   "preferences": {
@@ -247,7 +247,7 @@
     "redirectAddress": "عنوان إعادة التوجيه",
     "rejectionReason": "سبب الرفض",
     "deleteEmailFilter": "حذف عامل التصفية",
-    "filterNoLongerActsNew": "لن يعمل عامل التصفية على البريد الجديد، وتبقى الرسائل التي رتّبها في مكانها. لا يمكن التراجع.",
+    "filterNoLongerActsNew": "لن يعمل عامل التصفية على البريد الجديد، وتبقى الرسائل التي رتّبها في مكانها.",
     "compiledSieveScript": "نص Sieve المجمّع",
     "mailFilters": "قواعد تصفية البريد",
     "testFilterRulesTitle": "اختبار قواعد التصفية",

@@ -8,6 +8,7 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -103,7 +104,8 @@ interface VersionsPayload {
 interface PendingConfirm {
   readonly title: string
   readonly description: string
-  readonly targetLabel?: string
+  readonly targetLabel: string
+  readonly reversible: boolean
   readonly destructive?: boolean
   readonly confirmLabel?: string
   readonly onConfirm: () => Promise<void>
@@ -338,6 +340,8 @@ export function DbServicePanel({
     if (action === 'stop' || action === 'restart') {
       setConfirmState({
         title: action === 'stop' ? translate(locale, 'xwhmSoftware.dbServicePanel.stopDatabaseService') : translate(locale, 'xwhmSoftware.dbServicePanel.restartDatabaseService'),
+        targetLabel: data?.service?.unit ?? engine,
+        reversible: action === 'stop',
         description:
           action === 'stop'
             ? translate(locale, 'xwhmSoftware.dbServicePanel.sitesProgramsUseStopWorking')
@@ -382,6 +386,8 @@ export function DbServicePanel({
 
     setConfirmState({
       title: translate(locale, 'xwhmSoftware.dbServicePanel.saveSettingsRestartRequired'),
+      targetLabel: data?.service?.unit ?? engine,
+      reversible: true,
       description: translate(locale, 'xwhmSoftware.dbServicePanel.serviceMayRestartClientsLose'),
       confirmLabel: translate(locale, 'xwhmSoftware.common.saveSettings'),
       onConfirm: () =>
@@ -433,6 +439,8 @@ export function DbServicePanel({
     }
     setConfirmState({
       title: translate(locale, 'xwhmSoftware.dbServicePanel.saveConfigurationFile'),
+      targetLabel: data?.service?.unit ?? engine,
+      reversible: true,
       description: translate(locale, 'xwhmSoftware.dbServicePanel.fileReplacesCurrentOneService'),
       confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.saveFile'),
       onConfirm: () =>
@@ -651,6 +659,7 @@ export function DbServicePanel({
             onClick={() =>
               setConfirmState({
                 title: translate(locale, 'xwhmSoftware.dbServicePanel.restoreBackup'),
+                reversible: false,
                 description: translate(locale, 'xwhmSoftware.dbServicePanel.backupReplacesCurrentDatabaseContents'),
                 targetLabel: row.name,
                 destructive: true,
@@ -672,6 +681,7 @@ export function DbServicePanel({
             onClick={() =>
               setConfirmState({
                 title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteBackup'),
+                reversible: false,
                 description: translate(locale, 'xwhmSoftware.dbServicePanel.backupFileDeletedCannotUndone'),
                 targetLabel: row.name,
                 destructive: true,
@@ -740,13 +750,14 @@ export function DbServicePanel({
             onClick={() =>
               setConfirmState({
                 title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteMongodbDatabase'),
+                reversible: false,
                 description: translate(locale, 'xwhmSoftware.dbServicePanel.databaseDataUsersDeletedCannot'),
                 targetLabel: row.name,
                 destructive: true,
                 confirmLabel: translate(locale, 'common.delete'),
                 onConfirm: () =>
                   runAction(
-                    () => apiPost(`${base}/database-delete`, { names: [row.name], confirmation: row.name }),
+                    () => apiPost(`${base}/database-delete`, { names: [row.name] }),
                     translate(locale, 'xwhmSoftware.dbServicePanel.databaseDeleted'),
                   ),
               })
@@ -802,8 +813,9 @@ export function DbServicePanel({
             onClick={() =>
               setConfirmState({
                 title: translate(locale, 'xwhmSoftware.dbServicePanel.deleteKey'),
+                reversible: false,
                 description: translate(locale, 'xwhmSoftware.dbServicePanel.keyValueDeletedCannotUndone'),
-                targetLabel: row.key ?? undefined,
+                targetLabel: row.key ?? '',
                 destructive: true,
                 confirmLabel: translate(locale, 'common.delete'),
                 onConfirm: () =>
@@ -976,6 +988,8 @@ export function DbServicePanel({
                       onClick={() =>
                         setConfirmState({
                           title: translate(locale, 'xwhmSoftware.dbServicePanel.enableMongodbAccessControl'),
+                          targetLabel: data?.service?.unit ?? engine,
+                          reversible: true,
                           description: translate(locale, 'xwhmSoftware.dbServicePanel.mongodbRestartsProgramsWithoutUser'),
                           confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.enable'),
                           onConfirm: () => runAction(() => apiPost(`${base}/auth`, { enabled: true }), translate(locale, 'xwhmSoftware.dbServicePanel.accessControlEnabled')),
@@ -991,6 +1005,8 @@ export function DbServicePanel({
                       onClick={() =>
                         setConfirmState({
                           title: translate(locale, 'xwhmSoftware.dbServicePanel.disableMongodbAccessControl'),
+                          targetLabel: data?.service?.unit ?? engine,
+                          reversible: true,
                           description: translate(locale, 'xwhmSoftware.dbServicePanel.mongodbRestartsAnyProgramServer'),
                           destructive: true,
                           confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.disable'),
@@ -1133,6 +1149,8 @@ export function DbServicePanel({
                     onClick={() =>
                       setConfirmState({
                         title: translate(locale, 'xwhmSoftware.dbServicePanel.removeRedisPassword'),
+                        targetLabel: data?.service?.unit ?? engine,
+                        reversible: true,
                         description: translate(locale, 'xwhmSoftware.dbServicePanel.anyProgramServerConnectWithout'),
                         destructive: true,
                         confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.removePassword'),
@@ -1173,6 +1191,7 @@ export function DbServicePanel({
                   onClick={() =>
                     setConfirmState({
                       title: translate(locale, 'xwhmSoftware.dbServicePanel.switchVersionTitle', { version: targetVersion }),
+                      reversible: false,
                       description: translate(locale, 'xwhmSoftware.dbServicePanel.backupRunsFirstServiceStops'),
                       targetLabel: targetVersion,
                       confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion'),
@@ -1183,7 +1202,7 @@ export function DbServicePanel({
                               `${base}/version`,
                               engine === 'redis'
                                 ? { version: targetVersion }
-                                : { major: Number(targetVersion), confirmation: targetVersion },
+                                : { major: Number(targetVersion) },
                             ),
                           translate(locale, 'xwhmSoftware.dbServicePanel.versionSwitchSubmitted'),
                         ),
@@ -1200,18 +1219,17 @@ export function DbServicePanel({
             <Card>
               <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.moveDataDirectory')} />
               <CardBody className="flex flex-wrap items-end gap-4">
-                <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.newDataDirectoryPath')} className="flex-1 min-w-[260px]">
-                  {({ id }) => (
-                    <Input
-                      id={id}
-                      technicalLtr
-                      placeholder="/srv/postgresql"
-                      value={pgDataTarget}
-                      onChange={e => setPgDataTarget(e.target.value)}
-                      disabled={locked}
-                    />
-                  )}
-                </Field>
+                <div className="flex-1 min-w-[260px]">
+                  <FolderPathField
+                    label={translate(locale, 'xwhmSoftware.dbServicePanel.newDataDirectoryPath')}
+                    value={pgDataTarget}
+                    onChange={setPgDataTarget}
+                    expect="new"
+                    server
+                    placeholder="/srv/postgresql"
+                    disabled={locked}
+                  />
+                </div>
                 <Button
                   size="sm"
                   variant="primary"
@@ -1219,13 +1237,14 @@ export function DbServicePanel({
                   onClick={() =>
                     setConfirmState({
                       title: translate(locale, 'xwhmSoftware.dbServicePanel.movePostgresqlDataDirectory'),
+                      reversible: false,
                       description: translate(locale, 'xwhmSoftware.dbServicePanel.postgresqlStopsUntilCopyFinishes'),
                       targetLabel: pgDataTarget.trim(),
                       destructive: true,
                       confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.moveDataDirectoryConfirmlabel'),
                       onConfirm: () =>
                         runAction(
-                          () => apiPost(`${base}/data-directory`, { target: pgDataTarget.trim(), confirmation: pgDataTarget.trim() }),
+                          () => apiPost(`${base}/data-directory`, { target: pgDataTarget.trim() }),
                           translate(locale, 'xwhmSoftware.dbServicePanel.dataDirectoryMoveSubmitted'),
                         ),
                     })
@@ -1293,13 +1312,14 @@ export function DbServicePanel({
                   onClick={() =>
                     setConfirmState({
                       title: translate(locale, 'xwhmSoftware.dbServicePanel.flushRedisDatabaseDb', { db: redisDb }),
+                      reversible: false,
                       description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyDatabaseDeletedCannot'),
                       targetLabel: redisDb,
                       destructive: true,
                       confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushDb'),
                       onConfirm: () =>
                         runAction(async () => {
-                          await apiPost(`${base}/flush`, { db: Number(redisDb), confirmation: redisDb })
+                          await apiPost(`${base}/flush`, { db: Number(redisDb) })
                           setRedisKeys([])
                         }, translate(locale, 'xwhmSoftware.dbServicePanel.databaseFlushed')),
                     })
@@ -1314,13 +1334,14 @@ export function DbServicePanel({
                   onClick={() =>
                     setConfirmState({
                       title: translate(locale, 'xwhmSoftware.dbServicePanel.flushAllRedisDatabases'),
+                      reversible: false,
                       description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyEveryRedisDatabase'),
                       targetLabel: translate(locale, 'xwhmSoftware.common.allDatabases'),
                       destructive: true,
                       confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushAll'),
                       onConfirm: () =>
                         runAction(async () => {
-                          await apiPost(`${base}/flush`, { db: null, confirmation: 'all' })
+                          await apiPost(`${base}/flush`, { db: null })
                           setRedisKeys([])
                         }, translate(locale, 'xwhmSoftware.dbServicePanel.allRedisDatabasesFlushed')),
                     })
@@ -1590,7 +1611,8 @@ export function DbServicePanel({
         }}
         title={confirmState?.title ?? ''}
         description={confirmState?.description ?? ''}
-        targetLabel={confirmState?.targetLabel}
+        targetLabel={confirmState?.targetLabel ?? ''}
+        reversible={confirmState?.reversible ?? false}
         destructive={confirmState?.destructive}
         confirmLabel={confirmState?.confirmLabel}
         onConfirm={async () => {

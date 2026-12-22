@@ -266,13 +266,14 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
         )}
       </CardBody>
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(open) => {
           if (!open) setRemoving(null)
         }}
         title={translate(locale, 'xwhmServer.themePackagesCard.removeThemePackage')}
         description={translate(locale, 'xwhmServer.themePackagesCard.peopleWhoChoseReturnBuiltin')}
-        targetLabel={removing ? removing.name ?? removing.id : undefined}
+        targetLabel={removing ? removing.name ?? removing.id : ''}
         confirmLabel={translate(locale, 'xwhmServer.common.remove')}
         destructive
         onConfirm={remove}

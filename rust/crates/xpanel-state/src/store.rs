@@ -18,10 +18,10 @@ use crate::atomic::{
     sha256_hex,
 };
 use crate::generation::{
-    compute_generation_desired_state, detect_config_drift, list_generation_ids,
-    parse_generation_id, read_applied_generation, read_drift_report, read_generation_manifest,
-    read_validated_generation_snapshot, record_applied_generation, restore_snapshot_with_lock,
-    save_drift_report, save_generation_manifest, save_generation_snapshot,
+    detect_config_drift, list_generation_ids, parse_generation_id, read_applied_generation,
+    read_drift_report, read_generation_manifest, read_validated_generation_snapshot,
+    record_applied_generation, restore_snapshot_with_lock, save_drift_report,
+    save_generation_manifest, save_generation_snapshot,
 };
 use crate::lock::{FileWriterLease, WriterLock, WriterLockOptions};
 use crate::paths::{self, Scope};
@@ -30,13 +30,12 @@ use crate::types::{
     AccountFilter, AccountLimits, AccountPatch, AppliedGenerationState, BrandingAsset,
     BrandingAssetKind, ConfigDriftReport, CronJobState, Database, DatabaseEngine, DatabaseGrant,
     DatabaseUser, DnsRecord, DnsRecordType, DnsZoneState, Domain, DomainCustomConfig, DomainMove,
-    DomainPatch, ExternalAuthFile, FeatureList, FeatureListPatch, FirewallRule,
-    GenerationDesiredState, GenerationManifest, InstalledAppRecord, IpOwnerKind, IpReleasingHold,
-    IpRole, Ipv6Range, MailDomainSummary, MailIpConfig, MailRoutingState, NewAccount,
+    DomainPatch, ExternalAuthFile, FeatureList, FeatureListPatch, GenerationManifest,
+    InstalledAppRecord, IpRole, Ipv6Range, MailIpConfig, MailRoutingState, NewAccount,
     NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList, NewPlan,
     NewReseller, NewServiceUser, PanelBrandingFields, PanelBrandingRecord, PanelBrandingView,
     PanelGatePolicy, PanelSettingsFields, PanelSettingsRecord, PanelSettingsView,
-    PanelTemporaryLogins, Plan, PlanPatch, PostgresqlUser, PrefixList, PrimaryRename, Reseller,
+    PanelTemporaryLogins, Plan, PlanPatch, PostgresqlUser, PrimaryRename, Reseller,
     ResellerAclList, ResellerPatch, ResellerUsage, SecCompilerAccessPolicy, SecFloodPolicy,
     SecPanelAccessPolicy, SecRecord, SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings,
     ServiceUser, ServiceUserPatch, SignInPolicy, SignInPolicyRecord, SignInPolicyView,
@@ -45,25 +44,24 @@ use crate::types::{
     StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState, WebExtrasConfig,
 };
 use crate::validate::{
-    MARIADB_EVENT_SCHEDULER, MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_abs_path,
-    assert_cap_available, assert_db_auth, assert_db_name_owned, assert_db_privileges, assert_email,
-    assert_id, assert_line, assert_mariadb_name, assert_mariadb_user_name, assert_name,
+    MARIADB_EVENT_SCHEDULER, MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_cap_available,
+    assert_db_auth, assert_db_name_owned, assert_db_privileges, assert_email, assert_id,
+    assert_line, assert_mariadb_name, assert_mariadb_user_name, assert_name,
     assert_postgresql_role_name, assert_postgresql_verifier, assert_service_hash,
     assert_sha256_hex, checksum_state_tree, db_user_name, effective_plan, format_short_reference,
     mariadb_name_keeps, panel_config_revision, parse_service_login, reseller_policy, sum_limits,
     validate_account_file, validate_certificate_file, validate_cron_job, validate_database_file,
     validate_database_user_file, validate_dns_zone_file, validate_domain_custom_config,
     validate_domain_file, validate_domain_name, validate_feature_keys, validate_feature_list,
-    validate_firewall_rule, validate_ip_pool, validate_ipv6_ranges, validate_mail_ip_config,
-    validate_new_plan, validate_panel_branding_fields, validate_panel_branding_record,
-    validate_panel_gate_policy, validate_panel_settings_fields, validate_panel_settings_record,
+    validate_ip_pool, validate_ipv6_ranges, validate_mail_ip_config, validate_new_plan,
+    validate_panel_branding_fields, validate_panel_branding_record, validate_panel_gate_policy,
+    validate_panel_settings_fields, validate_panel_settings_record,
     validate_panel_temporary_logins, validate_plan, validate_postgresql_database_file,
-    validate_postgresql_user_file, validate_prefix_list, validate_reseller_acl_list,
-    validate_sec_compiler_access_policy, validate_sec_panel_access_policy, validate_sec_record,
-    validate_sec_waf_policy, validate_sec_waf_sites, validate_server_settings,
-    validate_service_user_file, validate_sign_in_policy, validate_stored_firewall_state,
-    validate_stored_flood_policy, validate_stored_reseller, validate_stored_server,
-    validate_uid_allocator, validate_username,
+    validate_postgresql_user_file, validate_reseller_acl_list, validate_sec_compiler_access_policy,
+    validate_sec_panel_access_policy, validate_sec_record, validate_sec_waf_policy,
+    validate_sec_waf_sites, validate_server_settings, validate_service_user_file,
+    validate_sign_in_policy, validate_stored_firewall_state, validate_stored_flood_policy,
+    validate_stored_reseller, validate_stored_server, validate_uid_allocator, validate_username,
 };
 use crate::{
     DesiredStateStore, MutationOptions, StateAuthorityMetadata, StateStoreConfig, WriterLease,
@@ -212,10 +210,6 @@ impl StateStore {
         self.lock.read_authority()
     }
 
-    pub fn authority_at_barrier(&self) -> Result<StateAuthorityMetadata> {
-        self.lock.read_authority_at_barrier()
-    }
-
     pub fn allocate_reference(
         &self,
         kind: &str,
@@ -231,10 +225,6 @@ impl StateStore {
 
     pub fn format_short_reference(kind: &str, sequence: u64) -> Result<String> {
         format_short_reference(kind, sequence)
-    }
-
-    pub fn ensure_layout(&self) -> Result<()> {
-        ensure_state_dir(&self.config.root, self.config.state_gid)
     }
 
     pub fn read_json<T: DeserializeOwned>(&self, rel_path: &str) -> Result<Option<T>> {
@@ -739,17 +729,6 @@ impl StateStore {
         record_applied_generation(&self.config.root, applied, self.config.state_gid)
     }
 
-    pub fn generation_desired_state(&self) -> Result<GenerationDesiredState> {
-        let auth = self.authority()?;
-        let snapshot = self.read_snapshot()?;
-        let applied = self.read_applied_generation()?;
-        Ok(compute_generation_desired_state(
-            auth.revision,
-            &snapshot.checksum,
-            applied.as_ref(),
-        ))
-    }
-
     pub fn save_generation_manifest(&self, manifest: &GenerationManifest) -> Result<()> {
         save_generation_manifest(&self.config.root, manifest, self.config.state_gid)
     }
@@ -771,10 +750,6 @@ impl StateStore {
 
     pub fn read_drift_report(&self) -> Result<Option<ConfigDriftReport>> {
         read_drift_report(&self.config.root)
-    }
-
-    pub fn with_reconciliation_lease<T, F: FnOnce() -> Result<T>>(&self, op: F) -> Result<T> {
-        self.lock.with_generation_reconciliation_lease(op)
     }
 
     // -----------------------------------------------------------------------
@@ -2127,7 +2102,6 @@ impl StateStore {
     pub fn set_account_trash(
         &self,
         id: &str,
-        confirm_username: &str,
         restore: bool,
         opts: &MutationOptions,
     ) -> Result<StoredAccount> {
@@ -2143,9 +2117,6 @@ impl StateStore {
             let mut account = self
                 .get_account_by_id(id)?
                 .ok_or_else(|| not_found("account not found"))?;
-            if account.username != confirm_username {
-                return Err(validation("confirmation must match the account username"));
-            }
             if account.home_move.is_some() || account.status == AccountStatus::Terminating {
                 return Err(conflict("another account operation is in progress"));
             }
@@ -3106,45 +3077,6 @@ impl StateStore {
             Self::remove_entity_locked(lease, &self.config.root, "delete-service-user", &rel)
         })?;
         Ok(())
-    }
-
-    pub fn list_mail_domains(&self, account_id: Option<&str>) -> Result<Vec<MailDomainSummary>> {
-        let domains = self.list_domains(account_id)?;
-        let service_users = self.list_stored_service_users(account_id)?;
-        let routing = self.get_mail_routing()?.unwrap_or_default();
-        let field = |r: &serde_json::Value, k: &str| {
-            r.get(k)
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase()
-        };
-        let mut out = Vec::with_capacity(domains.len());
-        for d in domains {
-            let mailbox_count = service_users
-                .iter()
-                .filter(|u| u.domain_id == d.id && u.services.email)
-                .count();
-            let suffix = format!("@{}", d.name);
-            let forwarder_count = routing
-                .forwarders
-                .iter()
-                .filter(|f| field(f, "sourceAddress").ends_with(&suffix))
-                .count();
-            let domain_forwarder_count = routing
-                .domain_forwarders
-                .iter()
-                .filter(|f| field(f, "sourceDomain") == d.name.to_ascii_lowercase())
-                .count();
-            out.push(MailDomainSummary {
-                domain: d.name,
-                domain_id: d.id,
-                account_id: d.account_id,
-                mailbox_count,
-                forwarder_count,
-                domain_forwarder_count,
-            });
-        }
-        Ok(out)
     }
 
     // -----------------------------------------------------------------------
@@ -4366,53 +4298,6 @@ impl StateStore {
         Ok(valid)
     }
 
-    pub fn add_firewall_rule(
-        &self,
-        rule: &FirewallRule,
-        opts: &MutationOptions,
-    ) -> Result<StoredFirewallState> {
-        let mut fw = self.get_firewall_state()?;
-        let valid_rule = validate_firewall_rule(rule)?;
-        if fw.rules.iter().any(|r| r.id == valid_rule.id) {
-            return Err(already_exists(format!(
-                "firewall rule \"{}\" already exists",
-                valid_rule.id
-            )));
-        }
-        fw.rules.push(valid_rule);
-        self.save_firewall_state(&fw, opts)
-    }
-
-    pub fn delete_firewall_rule(
-        &self,
-        rule_id: &str,
-        opts: &MutationOptions,
-    ) -> Result<StoredFirewallState> {
-        let mut fw = self.get_firewall_state()?;
-        let before = fw.rules.len();
-        fw.rules.retain(|r| r.id != rule_id);
-        if fw.rules.len() == before {
-            return Err(not_found(format!("firewall rule \"{rule_id}\" not found")));
-        }
-        self.save_firewall_state(&fw, opts)
-    }
-
-    pub fn upsert_prefix_list(
-        &self,
-        name: &str,
-        entries: &[String],
-        opts: &MutationOptions,
-    ) -> Result<StoredFirewallState> {
-        let mut fw = self.get_firewall_state()?;
-        let list: PrefixList = validate_prefix_list(name, entries)?;
-        if let Some(pos) = fw.prefix_lists.iter().position(|l| l.name == list.name) {
-            fw.prefix_lists[pos] = list;
-        } else {
-            fw.prefix_lists.push(list);
-        }
-        self.save_firewall_state(&fw, opts)
-    }
-
     pub fn get_ip_pool(&self) -> Result<Vec<ServerIpEntry>> {
         let Some(raw) = self.read_json::<Vec<ServerIpEntry>>(&crate::paths::server_record(
             crate::paths::ServerRecord::IpPool,
@@ -4480,25 +4365,6 @@ impl StateStore {
             )
         })?;
         Ok(cleared)
-    }
-
-    pub fn mark_ip_releasing(
-        &self,
-        ip_id: &str,
-        account_id: &str,
-        opts: &MutationOptions,
-    ) -> Result<Vec<ServerIpEntry>> {
-        let mut pool = self.get_ip_pool()?;
-        let Some(entry) = pool.iter_mut().find(|e| e.id == ip_id) else {
-            return Err(not_found(format!("IP entry {ip_id} not found")));
-        };
-        entry.owner_kind = IpOwnerKind::Root;
-        entry.owner_id = None;
-        entry.releasing = Some(IpReleasingHold {
-            account_id: assert_id(account_id, "accountId")?,
-            since: now_iso_utc(),
-        });
-        self.save_ip_pool(&pool, opts)
     }
 
     pub fn get_ipv6_ranges(&self) -> Result<Vec<Ipv6Range>> {
@@ -5162,16 +5028,6 @@ impl StateStore {
             &rec,
             validate_sec_compiler_access_policy,
         )?))
-    }
-
-    // Small convenience check ensuring abs paths on certificates are validated when referenced
-    pub fn validate_certificate_paths(cert: &StoredCertificate) -> Result<()> {
-        assert_abs_path(&cert.cert_path, "certPath")?;
-        assert_abs_path(&cert.key_path, "keyPath")?;
-        if let Some(chain) = &cert.chain_path {
-            assert_abs_path(chain, "chainPath")?;
-        }
-        Ok(())
     }
 }
 

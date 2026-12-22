@@ -79,11 +79,13 @@ export function MailingListsPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadLists } = useLiveResource(async (signal) => {
-    const [mlRes, domRes, toolsRes] = await Promise.all([
+    const [mlRes, domRes, tools] = await Promise.all([
       apiGet<{ mailingLists?: MailingListRecord[] }>('/api/mail/mailing-lists', { signal }),
       apiGet<unknown>('/api/domains', { signal }),
-      apiGet<{ lists?: ListDeliveryRow[]; compositeRevision?: string }>('/api/account/mailx/mail-tools/lists', { signal }).catch(() => null),
+      apiGet<{ lists?: ListDeliveryRow[]; compositeRevision?: string }>('/api/account/mailx/mail-tools/lists', { signal })
+        .then(view => ({ view, failure: null }), (failure: unknown) => ({ view: null, failure })),
     ])
+    const toolsRes = tools.view
     const deliveryMap: Record<string, ListDeliveryRow> = {}
     for (const item of toolsRes?.lists ?? []) {
       deliveryMap[item.address.toLowerCase()] = item
@@ -92,12 +94,17 @@ export function MailingListsPage(props: WorkspacePageProps) {
       lists: Array.isArray(mlRes.mailingLists) ? mlRes.mailingLists : [],
       domains: extractDomainList(domRes),
       deliveryMap,
+      deliveryFailure: tools.failure,
       compositeRevision: typeof toolsRes?.compositeRevision === 'string' ? toolsRes.compositeRevision : '',
     }
   }, { topics: ['state', 'job'] })
   const error = useMemo(
     () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
     [loadError, t],
+  )
+  const deliveryError = useMemo(
+    () => (data?.deliveryFailure ? getErrorDetail(data.deliveryFailure, t('states.errorDefaultBody')) : null),
+    [data, t],
   )
   const lists = useMemo<MailingListRecord[]>(() => data?.lists ?? [], [data])
   const domains = useMemo<DomainItem[]>(() => data?.domains ?? [], [data])
@@ -345,6 +352,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
       id: 'delivery',
       header: t('xpanelEmail.mailingLists.delivery'),
       cell: row => {
+        if (deliveryError) return <StatusBadge tone="neutral" label={t('states.unavailable')} />
         const delivery = deliveryMap[row.address.toLowerCase()]
         return <ApplicationBadge state={delivery?.state ?? 'pending'} />
       },
@@ -398,7 +406,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [t, locale, deliveryMap])
+  ], [t, locale, deliveryMap, deliveryError])
 
   return (
     <EmailPageShell
@@ -440,28 +448,39 @@ export function MailingListsPage(props: WorkspacePageProps) {
           onRetry={loadLists}
         />
       ) : (
-        <DataTable
-          rows={lists}
-          columns={columns}
-          getRowId={r => r.id}
-          getRowLabel={r => r.address}
-          searchable
-          searchPlaceholder={t('xpanelEmail.mailingLists.searchMailingLists')}
-          searchMatcher={(r, q) => r.address.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)}
-          emptyTitle={t('xpanelEmail.mailingLists.noMailingListsYet')}
-          emptyDescription={t('xpanelEmail.mailingLists.createMailingListDistributeMessages')}
-          emptyAction={
-            <Button
-              variant="primary"
-              size="sm"
-              leadingIcon={<Plus className="size-4" />}
-              disabled={domains.length === 0}
-              onClick={() => setCreateOpen(true)}
-            >
-              {t('xpanelEmail.mailingLists.createList')}
-            </Button>
-          }
-        />
+        <>
+          {deliveryError && (
+            <ErrorState
+              tone="warn"
+              title={t('states.partialDataTitle')}
+              message={deliveryError.message}
+              unknownOutcome={deliveryError.unknownOutcome}
+              onRetry={loadLists}
+            />
+          )}
+          <DataTable
+            rows={lists}
+            columns={columns}
+            getRowId={r => r.id}
+            getRowLabel={r => r.address}
+            searchable
+            searchPlaceholder={t('xpanelEmail.mailingLists.searchMailingLists')}
+            searchMatcher={(r, q) => r.address.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)}
+            emptyTitle={t('xpanelEmail.mailingLists.noMailingListsYet')}
+            emptyDescription={t('xpanelEmail.mailingLists.createMailingListDistributeMessages')}
+            emptyAction={
+              <Button
+                variant="primary"
+                size="sm"
+                leadingIcon={<Plus className="size-4" />}
+                disabled={domains.length === 0}
+                onClick={() => setCreateOpen(true)}
+              >
+                {t('xpanelEmail.mailingLists.createList')}
+              </Button>
+            }
+          />
+        </>
       )}
 
       {/* Create List Drawer */}
@@ -774,13 +793,14 @@ export function MailingListsPage(props: WorkspacePageProps) {
 
       {/* Delete List Confirmation */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={t('xpanelEmail.mailingLists.deleteMailingList')}
         description={t('xpanelEmail.mailingLists.listSubscribersModerationSettingsDeleted')}
-        targetLabel={deleteTarget?.address}
+        targetLabel={deleteTarget?.address ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

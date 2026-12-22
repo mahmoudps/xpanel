@@ -531,11 +531,12 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={translate(locale, 'xwhmAccounts.resellers.deleteReseller')}
         description={translate(locale, 'xwhmAccounts.resellers.resellerDeletedNoLongerSign')}
-        targetLabel={deleteTarget?.username}
+        targetLabel={deleteTarget?.username ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

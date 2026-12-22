@@ -184,11 +184,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return
     if (stale || uncertain) throw new Error(t('states.stale'))
-    const confirmPayload =
-      deleteTarget.messages !== null && deleteTarget.messages > 0
-        ? { folder: deleteTarget.folder, messages: deleteTarget.messages }
-        : undefined
-    const res = await deleteImapFolder(deleteTarget.folder, confirmPayload)
+    const res = await deleteImapFolder(deleteTarget.folder, deleteTarget.messages ?? undefined)
     await loadFolders()
     if (res.outcome === 'unknown' || res.verificationRequired) {
       setUncertain(true)
@@ -568,6 +564,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
       {/* Delete Folder ConfirmDialog */}
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -580,7 +577,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
               })
             : translate(locale, 'xmailMail.deleteFolderConfirmBody')
         }
-        targetLabel={deleteTarget?.folder}
+        targetLabel={deleteTarget?.folder ?? ''}
         confirmLabel={translate(locale, 'xmailMail.folderDeleteAction')}
         destructive
         onConfirm={handleConfirmDelete}
@@ -588,6 +585,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
       {/* Empty Trash / Junk ConfirmDialog */}
       <ConfirmDialog
+        reversible={false}
         open={emptyTarget !== null}
         onOpenChange={(open) => {
           if (!open) setEmptyTarget(null)
@@ -598,7 +596,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         description={translate(locale, 'xmailMail.emptyFolderConfirmBody', {
           folder: emptyTarget ? mailFolderLabel(emptyTarget, locale) : '',
         })}
-        targetLabel={emptyTarget ?? undefined}
+        targetLabel={emptyTarget ?? ''}
         confirmLabel={emptyTarget === 'Trash' ? translate(locale, 'xmailMail.emptyTrash') : translate(locale, 'xmailMail.emptyJunk')}
         destructive
         onConfirm={handleConfirmEmpty}

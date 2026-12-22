@@ -407,25 +407,27 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(rotateTarget)}
         onOpenChange={(open) => {
           if (!open) setRotateTarget(null)
         }}
         title={t('xpanelDomains.dynamicDns.rotateTitle')}
         description={t('xpanelDomains.dynamicDns.rotateDesc')}
-        targetLabel={rotateTarget?.hostname}
+        targetLabel={rotateTarget?.hostname ?? ''}
         confirmLabel={t('xpanelDomains.dynamicDns.rotateSecret')}
         onConfirm={handleRotate}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={t('xpanelDomains.dynamicDns.deleteTitle')}
         description={t('xpanelDomains.dynamicDns.deleteDesc')}
-        targetLabel={deleteTarget?.hostname}
+        targetLabel={deleteTarget?.hostname ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDelete}

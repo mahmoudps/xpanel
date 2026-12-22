@@ -237,6 +237,7 @@ export function WafVendors() {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={translate(locale, 'xwhmSecurity.wafVendors.removeRuleSet')}

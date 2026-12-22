@@ -6,8 +6,8 @@ use crate::AppState;
 use crate::routes::{
     ApiError, AuditScope, CallerContext, agent_reply, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
-    normalize_domain_name, parse_json_object, parse_json_value, reject_unknown_keys,
-    require_any_entry_point, require_entry_point,
+    normalize_domain_name, parse_json_object, reject_unknown_keys, require_any_entry_point,
+    require_entry_point,
 };
 use crate::session::RequestMeta;
 use axum::Extension;
@@ -264,6 +264,8 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/account/jobs", get(account_jobs_list))
         .route("/api/account/jobs/{id}", get(account_job_get))
+        .route("/api/account/jobs/{id}/log", get(account_job_log))
+        .route("/api/account/jobs/{id}/cancel", post(account_job_cancel))
         .route(
             "/api/account/backups/{backup}/download",
             get(account_backups_download),
@@ -2689,6 +2691,7 @@ async fn domains_delete(
         )?;
     }
     let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(&parsed, &["expectedRevision"], "domain delete")?;
     let res = state
         .store_mutate(
             &caller,
@@ -5061,6 +5064,76 @@ async fn account_job_get(
     Ok(json_response(json!({ "job": res["job"] })))
 }
 
+/// The log of one job of the signed-in account, from `offset` up to `limit` bytes.
+async fn account_job_log(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        &format!("/api/account/jobs/{id}/log"),
+        "jobs.read",
+    )
+    .await?;
+    let query: String = ensure_allowed_single_query(
+        q.as_deref(),
+        &["offset", "limit"],
+        "the job log takes offset and limit",
+    )?
+    .iter()
+    .map(|(k, v)| format!("{k}={}", crate::session::urlencoding_encode(v)))
+    .collect::<Vec<_>>()
+    .join("&");
+    let query = if query.is_empty() {
+        query
+    } else {
+        format!("?{query}")
+    };
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/accounts/{}/jobs/{id}/log{query}", account.username),
+            None,
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+/// Stops one job of the signed-in account where the job can stop safely: between two items,
+/// never in the middle of a write. The job answers how it ended once it has stopped.
+async fn account_job_cancel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/account/jobs/{id}/cancel"),
+        "jobs.cancel",
+    )
+    .await?;
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/accounts/{}/jobs/{id}/cancel", account.username),
+            Some(json!({})),
+        )
+        .await?;
+    super::job_reply(&state, &caller, &headers, res).await
+}
+
 async fn account_backups_preview(
     State(state): State<AppState>,
     Path(backup): Path<String>,
@@ -6444,22 +6517,15 @@ async fn pg_apply(
     Ok(res)
 }
 
-/// Drops a PostgreSQL database or role on the server after checking the typed name; the
-/// caller removes it from the desired state only when this succeeds.
-async fn pg_drop_confirmed(
+/// Drops a PostgreSQL database or role on the server; the caller removes it from the desired state
+/// only when this succeeds.
+async fn pg_drop(
     state: &AppState,
     caller: &CallerContext,
     account: &Account,
     name: &str,
-    body: &Map<String, Value>,
     key: &str,
 ) -> Result<(), ApiError> {
-    if body.get("confirmation").and_then(Value::as_str) != Some(name) {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "this request does not name the item it deletes",
-        ));
-    }
     state
         .forward_agent_json(
             Some(caller),
@@ -6597,7 +6663,7 @@ async fn pg_users_delete(
             "this user owns databases; delete them or give them another owner first",
         ));
     }
-    pg_drop_confirmed(&state, &caller, &account, &user.name, &parsed, "users").await?;
+    pg_drop(&state, &caller, &account, &user.name, "users").await?;
     let res = state
         .store_mutate(
             &caller,
@@ -6711,7 +6777,7 @@ async fn pg_databases_delete(
         .map_err(ApiError::from)?
         .filter(|d| d.account_id == account.id)
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "PostgreSQL database not found"))?;
-    pg_drop_confirmed(&state, &caller, &account, &db.name, &parsed, "databases").await?;
+    pg_drop(&state, &caller, &account, &db.name, "databases").await?;
     let res = state
         .store_mutate(
             &caller,
@@ -12157,16 +12223,4 @@ async fn cache_get(
         )
         .await?;
     Ok(json_response(res))
-}
-
-// Keep unused imports clean if needed
-#[allow(dead_code)]
-fn _touch_audit_and_json_helpers(
-    v: Value,
-    _m: Map<String, Value>,
-    _e: NewAuditEntry,
-    _s: AuditScope,
-) -> Value {
-    let _ = parse_json_value;
-    v
 }

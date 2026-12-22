@@ -175,14 +175,8 @@ pub fn hex_upper(bytes: &[u8]) -> String {
 }
 
 const B64_STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const B64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
 pub fn base64_encode(data: &[u8]) -> String {
     encode_b64(data, B64_STD, true)
-}
-
-pub fn base64url_encode_nopad(data: &[u8]) -> String {
-    encode_b64(data, B64_URL, false)
 }
 
 fn encode_b64(data: &[u8], alphabet: &[u8; 64], pad: bool) -> String {

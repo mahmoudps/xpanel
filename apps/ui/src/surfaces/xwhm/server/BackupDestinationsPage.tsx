@@ -22,6 +22,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
@@ -523,15 +524,20 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             </Field>
           )}
 
-          <Field
-            label={kind === 'local' ? translate(locale, 'xwhmServer.backupDestinations.folderSeparateDisk') : translate(locale, 'xwhmServer.backupDestinations.pathPrefix')}
-            hint={kind === 'local'
-              ? translate(locale, 'xwhmServer.backupDestinations.existingAbsoluteFolderOwnedRoot')
-              : undefined}
-            required
-          >
-            {({ id, describedBy }) => <Input id={id} technicalLtr value={pathPrefix} aria-describedby={describedBy} onChange={(e) => setPathPrefix(e.target.value)} />}
-          </Field>
+          {kind === 'local' ? (
+            <FolderPathField
+              label={translate(locale, 'xwhmServer.backupDestinations.folderSeparateDisk')}
+              hint={translate(locale, 'xwhmServer.backupDestinations.existingAbsoluteFolderOwnedRoot')}
+              value={pathPrefix}
+              onChange={setPathPrefix}
+              server
+              required
+            />
+          ) : (
+            <Field label={translate(locale, 'xwhmServer.backupDestinations.pathPrefix')} required>
+              {({ id, describedBy }) => <Input id={id} technicalLtr value={pathPrefix} aria-describedby={describedBy} onChange={(e) => setPathPrefix(e.target.value)} />}
+            </Field>
+          )}
 
           {(kind === 's3' || kind === 'backblaze') && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -723,13 +729,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={translate(locale, 'xwhmServer.backupDestinations.deleteBackupDestination')}
         description={translate(locale, 'xwhmServer.backupDestinations.newBackupsNoLongerSent')}
-        targetLabel={deleteTarget?.name}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -743,13 +750,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(profileDeleteTarget)}
         onOpenChange={(open) => {
           if (!open) setProfileDeleteTarget(null)
         }}
         title={translate(locale, 'xwhmServer.backupDestinations.deleteCredentialProfile')}
         description={translate(locale, 'xwhmServer.backupDestinations.profileSecretRemovedServerSsh')}
-        targetLabel={profileDeleteTarget?.ref}
+        targetLabel={profileDeleteTarget?.ref ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

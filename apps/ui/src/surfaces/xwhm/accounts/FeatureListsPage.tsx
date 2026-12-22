@@ -400,11 +400,12 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={translate(locale, 'xwhmAccounts.featureLists.deleteFeatureList')}
         description={translate(locale, 'xwhmAccounts.featureLists.listDeletedCannotUndoneList')}
-        targetLabel={deleteTarget?.name}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

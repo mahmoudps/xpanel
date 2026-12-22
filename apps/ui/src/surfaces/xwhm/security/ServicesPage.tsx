@@ -174,7 +174,6 @@ export function ServicesPage(props: WorkspacePageProps) {
       }
       await apiPost('/api/server/service-manager/action', {
         action: 'reboot',
-        confirmation: 'REBOOT SERVER',
         expectedRevision: manager.revision,
       })
       pushToast({
@@ -352,6 +351,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         title: t('xwhmSecurity.services.restartLabel', { label: pendingAction.label }),
         description: t('xwhmSecurity.services.whoeverUsesServiceDisconnectedFew'),
         target: pendingAction.label,
+        reversible: false,
         destructive: false,
         confirmLabel: t('xwhmSecurity.services.restart'),
       }
@@ -360,7 +360,9 @@ export function ServicesPage(props: WorkspacePageProps) {
       return {
         title: t('xwhmSecurity.services.rebootServer'),
         description: t('xwhmSecurity.services.everySiteMailboxConnectionStops'),
-        target: undefined,
+        // The server this panel runs on.
+        target: window.location.hostname,
+        reversible: false,
         destructive: true,
         confirmLabel: t('xwhmSecurity.services.rebootServer'),
       }
@@ -374,6 +376,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         ? t('xwhmSecurity.services.whoeverUsesServiceDisconnectedUntil')
         : t('xwhmSecurity.services.serviceKeepsRunningNowBut'),
       target: pendingAction.unit,
+      reversible: pendingAction.action === 'disable',
       destructive: pendingAction.action === 'disable',
       confirmLabel: actionName,
     }
@@ -496,6 +499,7 @@ export function ServicesPage(props: WorkspacePageProps) {
           title={confirmCopy.title}
           description={confirmCopy.description}
           targetLabel={confirmCopy.target}
+          reversible={confirmCopy.reversible}
           destructive={confirmCopy.destructive}
           confirmLabel={confirmCopy.confirmLabel}
           onConfirm={executePending}

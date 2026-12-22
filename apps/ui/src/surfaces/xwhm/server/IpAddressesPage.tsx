@@ -528,13 +528,14 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={translate(locale, 'xwhmServer.ipAddresses.removeIpAddress')}
         description={translate(locale, 'xwhmServer.ipAddresses.addressLeavesPoolServerSettings')}
-        targetLabel={deleteTarget?.address}
+        targetLabel={deleteTarget?.address ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -546,13 +547,14 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible
         open={Boolean(rangeTarget)}
         onOpenChange={(open) => {
           if (!open) setRangeTarget(null)
         }}
         title={translate(locale, 'xwhmServer.ipAddresses.removeIpv6Range')}
         description={translate(locale, 'xwhmServer.ipAddresses.newAddressesNoLongerTaken')}
-        targetLabel={rangeTarget?.cidr}
+        targetLabel={rangeTarget?.cidr ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

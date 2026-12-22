@@ -60,15 +60,21 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
   const adoptUiTheme = useAdoptUiTheme()
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [adminRes, uiRes] = await Promise.all([
+    const [adminRes, uiRes] = await Promise.allSettled([
       apiGet<AdminPreferencesResponse>('/api/admin/preferences', { signal }),
-      apiGet<UiPreferencesResponse>('/api/auth/ui-preferences', { signal }).catch(() => null),
+      apiGet<UiPreferencesResponse>('/api/auth/ui-preferences', { signal }),
     ])
-    return { prefsData: adminRes, uiPrefsData: uiRes }
+    if (adminRes.status === 'rejected') throw adminRes.reason
+    return {
+      prefsData: adminRes.value,
+      uiPrefsData: uiRes.status === 'fulfilled' ? uiRes.value : null,
+      uiPrefsFailure: uiRes.status === 'rejected' ? (uiRes.reason as unknown) : null,
+    }
   })
   const prefsData = data?.prefsData ?? null
   const uiPrefsData = data?.uiPrefsData ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const uiPrefsError = data?.uiPrefsFailure ? extractErrorInfo(data.uiPrefsFailure, locale) : null
 
   const savedPrefs = useMemo(
     () => (prefsData ? { ...prefsData.preferences, revision: prefsData.revision } : null),
@@ -278,6 +284,15 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
                 </Button>
               </CardFooter>
             </Card>
+          ) : uiPrefsError ? (
+            <ErrorState
+              className="lg:col-span-5"
+              tone="warn"
+              title={t('states.partialDataTitle')}
+              message={uiPrefsError.message}
+              unknownOutcome={uiPrefsError.unknownOutcome}
+              onRetry={() => void loadAll()}
+            />
           ) : null}
         </div>
       )}

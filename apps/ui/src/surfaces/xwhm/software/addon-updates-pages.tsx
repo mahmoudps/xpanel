@@ -100,7 +100,8 @@ export function AddonServicesPage(props: WorkspacePageProps) {
   const [confirmAction, setConfirmAction] = useState<{
     readonly title: string
     readonly description: string
-    readonly targetLabel?: string
+    readonly targetLabel: string
+    readonly reversible: boolean
     readonly destructive?: boolean
     readonly onConfirm: () => Promise<void>
   } | null>(null)
@@ -109,14 +110,18 @@ export function AddonServicesPage(props: WorkspacePageProps) {
     async (signal) => {
       const [svcRes, cfgRes] = await Promise.all([
         apiGet<AddonServicesView>('/api/server/software/addon-services', { signal }),
-        apiGet<AddonConfigPayload>('/api/server/software/addon-services/config', { signal }).catch(() => null),
+        apiGet<AddonConfigPayload>('/api/server/software/addon-services/config', { signal }).then(
+          value => ({ value, failure: null }),
+          (failure: unknown) => ({ value: null, failure }),
+        ),
       ])
-      return { view: svcRes, configData: cfgRes }
+      return { view: svcRes, configData: cfgRes.value, configFailure: cfgRes.failure }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
   const view = data?.view ?? null
   const configData = data?.configData ?? null
+  const configError = data?.configFailure ? parseApiFailure(data.configFailure, locale) : null
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = async () => {
     setError(null)
@@ -186,6 +191,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
         title: translate(locale, 'xwhmSoftware.addonUpdates.actionUnit', { action, unit: row.unit }),
         description: translate(locale, 'xwhmSoftware.addonUpdates.clientsServiceLoseTheirConnection'),
         targetLabel: row.unit,
+        reversible: action === 'stop',
         destructive: action === 'stop',
         onConfirm: run,
       })
@@ -340,6 +346,15 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                   <Card className="lg:col-span-6">
                     <CardHeader title={translate(locale, 'xwhmSoftware.addonUpdates.systemdDropinConfiguration')} />
                     <CardBody className="space-y-4">
+                      {configError && (
+                        <ErrorState
+                          tone="warn"
+                          title={t('states.partialDataTitle')}
+                          message={configError.message}
+                          unknownOutcome={configError.unknownOutcome}
+                          onRetry={() => void load()}
+                        />
+                      )}
                       <LiveFormNotice form={cfgForm} />
                       <Field label={translate(locale, 'xwhmSoftware.common.service')}>
                         {({ id }) => (
@@ -418,7 +433,8 @@ export function AddonServicesPage(props: WorkspacePageProps) {
         }}
         title={confirmAction?.title ?? ''}
         description={confirmAction?.description ?? ''}
-        targetLabel={confirmAction?.targetLabel}
+        targetLabel={confirmAction?.targetLabel ?? ''}
+        reversible={confirmAction?.reversible ?? false}
         destructive={confirmAction?.destructive}
         onConfirm={async () => {
           if (!confirmAction) return
@@ -734,6 +750,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={confirmApply !== null}
         onOpenChange={open => {
           if (!open) setConfirmApply(null)
@@ -745,7 +762,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
             ? translate(locale, 'xwhmSoftware.addonUpdates.securityUpdates')
             : confirmApply?.mode === 'all'
               ? translate(locale, 'xwhmSoftware.addonUpdates.allUpdates')
-              : confirmApply?.packages?.join(', ')
+              : confirmApply?.packages?.join(', ') ?? ''
         }
         confirmLabel={translate(locale, 'xwhmSoftware.addonUpdates.applyUpdates')}
         onConfirm={executeUpdateJob}

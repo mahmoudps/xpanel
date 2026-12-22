@@ -474,7 +474,6 @@ async fn bulk_one(
     caller: &CallerContext,
     action: BulkAction,
     id: &str,
-    confirm: Option<&str>,
     body: &Value,
     name: &mut Option<String>,
 ) -> Result<(), ApiError> {
@@ -515,9 +514,6 @@ async fn bulk_one(
                 .await?;
         }
         BulkAction::Delete => {
-            if confirm != Some(dom.name.as_str()) {
-                return Err(invalid("confirm the exact domain name"));
-            }
             // The single-site path refuses a site with dependents; a bulk request never cascades either.
             if dependents {
                 let mut err = ApiError::unchanged(
@@ -592,29 +588,27 @@ pub(crate) async fn bulk_actions(
     let mut targets = Vec::with_capacity(raw.len());
     let mut seen = BTreeSet::new();
     for item in raw {
-        let id = item["id"]
-            .as_str()
+        let id = item
+            .as_object()
+            .filter(|site| site.len() == 1)
+            .and_then(|site| site["id"].as_str())
             .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
-            .ok_or_else(|| invalid("each site needs its id"))?;
-        let confirm = item["confirmName"].as_str();
-        if action == BulkAction::Delete && confirm.is_none() {
-            return Err(invalid("each deleted site needs its typed name"));
-        }
+            .ok_or_else(|| invalid("each site is its id alone"))?;
         if !seen.insert(id.to_owned()) {
             return Err(invalid("each site may be listed once"));
         }
-        targets.push((id.to_owned(), confirm.map(str::to_owned)));
+        targets.push(id.to_owned());
     }
 
     let mut results = Vec::with_capacity(targets.len());
     let mut stopped = false;
-    for (id, confirm) in &targets {
+    for id in &targets {
         if stopped {
             results.push(json!({ "domainId": id, "name": null, "outcome": "not-attempted", "code": null, "reason": null }));
             continue;
         }
         let mut name = None;
-        match bulk_one(state, caller, action, id, confirm.as_deref(), &body, &mut name).await {
+        match bulk_one(state, caller, action, id, &body, &mut name).await {
             Ok(()) => results.push(json!({ "domainId": id, "name": name, "outcome": "applied", "code": null, "reason": null })),
             Err(e) => {
                 let outcome = verdict(&e);
@@ -675,7 +669,7 @@ async fn move_maildirs_back(
     ok
 }
 
-/// `POST /api/account/domains/rename-primary`: `{ newDomain, confirmCurrentDomain,
+/// `POST /api/account/domains/rename-primary`: `{ newDomain, currentDomain,
 /// keepOldAsAlias? }`. The primary and its subdomains move to the new name with their service
 /// users, DNS zones and Maildirs; a refused apply puts all of it back.
 pub(crate) async fn rename_primary(
@@ -689,7 +683,7 @@ pub(crate) async fn rename_primary(
         .ok_or_else(|| invalid("request body must be a JSON object"))?;
     if let Some(k) = obj
         .keys()
-        .find(|k| !["newDomain", "confirmCurrentDomain", "keepOldAsAlias"].contains(&k.as_str()))
+        .find(|k| !["newDomain", "currentDomain", "keepOldAsAlias"].contains(&k.as_str()))
     {
         return Err(invalid(format!("unsupported field: {k}")));
     }
@@ -700,9 +694,10 @@ pub(crate) async fn rename_primary(
             .trim()
             .to_ascii_lowercase()
     };
-    let (new_name, confirm) = (lower("newDomain"), lower("confirmCurrentDomain"));
-    if new_name.is_empty() || confirm.is_empty() {
-        return Err(invalid("newDomain and confirmCurrentDomain are required"));
+    // currentDomain names the domain renamed, so a rename read before another one is refused.
+    let (new_name, current) = (lower("newDomain"), lower("currentDomain"));
+    if new_name.is_empty() || current.is_empty() {
+        return Err(invalid("newDomain and currentDomain are required"));
     }
     let keep_alias = body["keepOldAsAlias"].as_bool() == Some(true);
 
@@ -712,10 +707,10 @@ pub(crate) async fn rename_primary(
         let acc = store
             .get_account_by_id(&aid)?
             .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-        if confirm != acc.primary_domain {
+        if current != acc.primary_domain {
             return Err(XpanelError::new(
-                ErrorCode::Validation,
-                "confirmCurrentDomain must match your current primary domain",
+                ErrorCode::Conflict,
+                "currentDomain is no longer your primary domain; reload and retry",
             ));
         }
         let plan = store.plan_primary_rename(&aid, &new_name)?;

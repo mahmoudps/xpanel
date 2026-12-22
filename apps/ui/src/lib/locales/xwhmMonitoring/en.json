@@ -310,7 +310,6 @@
     "critical": "Critical",
     "reviewNeeded": "Review needed",
     "incompleteData": "Incomplete data",
-    "offlineSimulation": "Offline simulation",
     "localInterpretation": "Local interpretation",
     "explanationUnavailableMeasurementsRulesStill": "Explanation unavailable. The measurements and rules still apply."
   },
@@ -447,9 +446,9 @@
     "dailyProcessLog": "Daily process log",
     "processKiller": "Process killer",
     "sendSigPidPid": "Send {sig} to PID {pid}",
-    "programStopLoseUnsavedWork": "The program can stop and lose unsaved work, and whoever uses it is disconnected. This cannot be undone.",
+    "programStopLoseUnsavedWork": "The program can stop and lose unsaved work, and whoever uses it is disconnected.",
     "killAllAccountProcesses": "Kill all account processes",
-    "everyProgramAccountStopsOnce": "Every program of this account stops at once and may lose unsaved work. Programs of the panel keep running. This cannot be undone.",
+    "everyProgramAccountStopsOnce": "Every program of this account stops at once and may lose unsaved work. Programs of the panel keep running.",
     "killAccountProcesses": "Kill account processes"
   },
   "ioMonitor": {
@@ -598,7 +597,7 @@
     "knownPrograms": "Known programs:",
     "accountsLeftAloneOnePer": "Accounts left alone, one per line",
     "stopListedProgramsNow": "Stop the listed programs now?",
-    "matchingProcessesHostingAccountsEnd": "Matching processes of hosting accounts end at once and may lose unsaved work. This cannot be undone.",
+    "matchingProcessesHostingAccountsEnd": "Matching processes of hosting accounts end at once and may lose unsaved work.",
     "stopThem": "Stop them"
   },
   "repairCenter": {
@@ -643,7 +642,6 @@
     "listenerCertificates": "Listener certificates"
   },
   "performanceBenchmark": {
-    "benchmarkJobQueued": "Benchmark job queued",
     "couldNotStartBenchmark": "Could not start the benchmark",
     "cpuSha256": "CPU (SHA-256)",
     "diskWrite64Mib": "Disk write (64 MiB)",
@@ -654,7 +652,6 @@
     "runTime": "Run time",
     "diskWrite": "Disk write",
     "diskRead": "Disk read",
-    "activeBenchmarkJob": "Active benchmark job",
     "noBenchmarkRunsRecorded": "No benchmark runs recorded",
     "runBoundedCpuDiskBenchmark": "Run a bounded CPU and disk benchmark to record baseline throughput."
   },
@@ -756,19 +753,16 @@
     "viewOnly": "View only",
     "approveRun": "Approve and run",
     "reject": "Reject",
-    "rejectRequestWithoutRunning": "Reject this request without running it?",
     "noHistoryYet": "No history yet",
     "policyChangesOperationResultsAppear": "Policy changes and operation results appear here.",
     "actionTime": "Action and time",
     "needsReview": "Needs review",
     "partialResults": "Partial results",
     "review": "Review",
-    "acknowledgeOutcome": "Acknowledge outcome",
     "reviewFloodProtection": "Review in Flood Protection",
-    "iCheckedOutcomeExternallyAllow": "I checked the outcome externally. Allow another attempt. This does not run the action or mark it successful.",
-    "acknowledgeOnlyAfterConfirmationExpiry": "Acknowledge only after confirmation or expiry. Check the current limits in Flood Protection. Acknowledgement does not confirm the change.",
     "restorePolicy": "Restore policy",
-    "policyFor": "Policy for {action}"
+    "policyFor": "Policy for {action}",
+    "allowRetry": "Allow another attempt"
   },
   "diskUsage": {
     "persistentMounts": "Persistent mounts",

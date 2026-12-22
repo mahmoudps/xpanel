@@ -102,7 +102,7 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 | Item | Requirement |
 |---|---|
-| Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9 |
+| Operating system | Ubuntu 22.04, 24.04 or 26.04 LTS, Debian 12 or 13, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9 ([details](docs/INSTALL.md#requirements)) |
 | Host | A fresh, dedicated server with root access, systemd and the cgroup v2 `cpu`, `memory`, `io` and `pids` controllers |
 | Size | The control plane targets 1 vCPU and 1 GB of memory; hosted services and accounts need more |
 | Account storage | `/home` on ext4 (the installer enables journaled quota) or XFS mounted with `uquota` |
@@ -116,7 +116,7 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 Run as root on a fresh server dedicated to xPanel, after its DNS names point at it:
 
 ```sh
-curl -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --dry-run
 ```
 
 Drop `--dry-run` to install, and add options such as `--with-mail`, `--with-dns --dns-address=IP`, `--with-ftp`, `--with-mariadb`, `--php=8.3` and the management certificate options; the **[install command generator](https://mahmoudps.github.io/xpanel/install/)** builds the command from your choices (`node scripts/install-command.mjs print [options]` does the same from a checkout). `--migrate-in-place` converts a server that runs another panel, or none, in place.

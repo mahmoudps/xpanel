@@ -2,11 +2,11 @@
 //! per-entrypoint route confinement (`apps/api/src/entry-points.ts`, `main.ts`).
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use url::Url;
-use xpanel_core::{EntryPoint, ErrorCode, Principal, Result, XpanelError};
+use xpanel_core::{EntryPoint, ErrorCode, Result, XpanelError};
 
 pub const XPANEL_BACKEND_PORT: u16 = 12083;
 pub const XWHM_BACKEND_PORT: u16 = 12087;
@@ -324,40 +324,6 @@ impl ApiConfig {
     pub fn listener_for(&self, entry_point: EntryPoint) -> Option<&ListenerBinding> {
         self.listeners.iter().find(|l| l.entry_point == entry_point)
     }
-
-    pub fn public_origins_map(&self) -> BTreeMap<EntryPointKey, String> {
-        let mut map = BTreeMap::new();
-        for l in &self.listeners {
-            if let Some(origin) = &l.public_origin {
-                map.insert(EntryPointKey(l.entry_point), origin.clone());
-            }
-        }
-        map
-    }
-
-    pub fn handoff_target_origin(&self, from: EntryPoint) -> Option<String> {
-        match from {
-            EntryPoint::Xwhm => self
-                .listener_for(EntryPoint::Xpanel)
-                .and_then(|l| l.public_origin.clone()),
-            EntryPoint::Xpanel => self
-                .listener_for(EntryPoint::Xmail)
-                .and_then(|l| l.public_origin.clone()),
-            EntryPoint::Xmail => None,
-        }
-    }
-
-    pub fn handoff_issuer_origin(&self, at: EntryPoint) -> Option<String> {
-        match at {
-            EntryPoint::Xpanel => self
-                .listener_for(EntryPoint::Xwhm)
-                .and_then(|l| l.public_origin.clone()),
-            EntryPoint::Xmail => self
-                .listener_for(EntryPoint::Xpanel)
-                .and_then(|l| l.public_origin.clone()),
-            EntryPoint::Xwhm => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -445,14 +411,6 @@ pub fn entry_point_home(ep: EntryPoint) -> &'static str {
     }
 }
 
-pub fn entry_point_public_port(ep: EntryPoint) -> u16 {
-    match ep {
-        EntryPoint::Xpanel => XPANEL_PUBLIC_PORT,
-        EntryPoint::Xwhm => XWHM_PUBLIC_PORT,
-        EntryPoint::Xmail => XMAIL_PUBLIC_PORT,
-    }
-}
-
 pub fn cli_command_for(ep: EntryPoint) -> Option<&'static str> {
     match ep {
         EntryPoint::Xpanel => Some("xuapi"),
@@ -487,14 +445,4 @@ pub fn entry_point_admits_principal(ep: EntryPoint, kind: &str, username: &str) 
         return (ep == EntryPoint::Xmail) == is_mailbox_principal_username(username);
     }
     true
-}
-
-pub fn entry_point_admits_core_principal(ep: EntryPoint, principal: &Principal) -> bool {
-    match principal {
-        Principal::Root { username, .. } => entry_point_admits_principal(ep, "root", username),
-        Principal::Reseller { username, .. } => {
-            entry_point_admits_principal(ep, "reseller", username)
-        }
-        Principal::User { username, .. } => entry_point_admits_principal(ep, "user", username),
-    }
 }

@@ -23,20 +23,20 @@ describe('Ops Assistant requests', () => {
     const scope = policyScope(data)!
     const request = { kind: 'policy', mode: 'automatic', scope } as const
     const revisions = Object.fromEntries([policy, ...granted].map(p => [p.action, p.revision]))
-    expect(payload(data, request, 100)).toEqual({ mode: 'automatic', confirm: 'all', revisions })
+    expect(payload(data, request, 100)).toEqual({ mode: 'automatic', revisions })
     expect(payload({ ...data, policies: [...data.policies].reverse() }, request, 100))
-      .toEqual({ mode: 'automatic', confirm: 'all', revisions })
+      .toEqual({ mode: 'automatic', revisions })
   })
 
-  it('rejects stale global confirmations, empty grants, unknown profiles, no-ops and simulation writes', () => {
+  it('rejects stale global confirmations, empty grants, unknown profiles, and no-ops', () => {
     const data: Operations = { ...ops, profile: 'approval' }
     const request = { kind: 'policy', mode: 'suggestion', scope: policyScope(data)! } as const
-    expect(payload(data, request, 100)).toEqual({ mode: 'suggestion', confirm: 'all', revisions: { [action]: 3 } })
+    expect(payload(data, request, 100)).toEqual({ mode: 'suggestion', revisions: { [action]: 3 } })
     expect(payload(data, { ...request, mode: 'approval' }, 100)).toBeNull()
     expect(policyScope(ops)).toBeNull()
     expect(policyScope({ ...data, policies: [{ ...policy, granted: false }] })).toBeNull()
     for (const change of [
-      { profile: 'custom' as const }, { simulation: true }, { policies: [] }, { policies: [policy, policy] },
+      { profile: 'custom' as const }, { policies: [] }, { policies: [policy, policy] },
       { policies: [{ ...policy, action: 'backup' }] }, { policies: [policy, { ...policy, action: 'backup' }] },
       { policies: [{ ...policy, revision: 4 }] }, { policies: [{ ...policy, revision: Number.MAX_SAFE_INTEGER + 1 }] },
     ]) expect(payload({ ...data, ...change }, request, 100)).toBeNull()
@@ -54,7 +54,7 @@ describe('Ops Assistant requests', () => {
       expect(redundantProfile(policyScope(mixedTriggers)!, mode)).toBe(false)
     }
     expect(payload(onlyChecks, { kind: 'policy', scope, mode: 'denied' }, 100))
-      .toEqual({ mode: 'denied', confirm: 'all', revisions: { 'hermes-review': model.revision } })
+      .toEqual({ mode: 'denied', revisions: { 'hermes-review': model.revision } })
   })
 
   it('requires a ready model for inference while leaving policy changes and local checks independent', () => {
@@ -75,7 +75,7 @@ describe('Ops Assistant requests', () => {
     const scheduled: Policy = { ...policy, trigger: 'condition', proposalsScheduled: true }
     const request = { kind: 'policy', policy: scheduled, mode: 'suggestion' } as const
     const before = { ...ops, policies: [scheduled] }
-    expect(payload(before, request, 100)).toEqual({ action, revision: 3, mode: 'suggestion', confirm: action })
+    expect(payload(before, request, 100)).toEqual({ action, revision: 3, mode: 'suggestion' })
     expect(payload(before, { ...request, scheduleProposals: true }, 100)).toBeNull()
     const suggestion: Policy = { ...scheduled, revision: 4, mode: 'suggestion', proposalsScheduled: false }
     const after = { ...ops, policies: [suggestion], actions: [] }
@@ -85,7 +85,7 @@ describe('Ops Assistant requests', () => {
     const restore = previousPolicy(after, change)
     expect(restore).toEqual({ policy: suggestion, mode: 'approval', scheduleProposals: true })
     expect(payload(after, { kind: 'policy', ...restore! }, 100))
-      .toEqual({ action, revision: 4, mode: 'approval', confirm: action, scheduleProposals: true })
+      .toEqual({ action, revision: 4, mode: 'approval', scheduleProposals: true })
     expect(previousPolicy(before, { ...entry, status: 'policy', rollback: 'policy', previousMode: 'suggestion' }))
       .toEqual({ policy: scheduled, mode: 'suggestion' })
   })
@@ -109,7 +109,7 @@ describe('Ops Assistant requests', () => {
     const conditional: Policy = { ...policy, trigger: 'condition', proposalsScheduled: false }
     const data = { ...ops, policies: [conditional] }
     const enable = { kind: 'policy', policy: conditional, mode: 'approval', scheduleProposals: true } as const
-    expect(payload(data, enable, 100)).toEqual({ action, mode: 'approval', revision: 3, confirm: action, scheduleProposals: true })
+    expect(payload(data, enable, 100)).toEqual({ action, mode: 'approval', revision: 3, scheduleProposals: true })
     expect(payload(data, { ...enable, mode: 'automatic' }, 100)).toBeNull()
     expect(payload(data, { ...enable, scheduleProposals: false }, 100)).toBeNull()
     expect(payload(data, { ...enable, scheduleProposals: undefined }, 100)).toBeNull()
@@ -117,7 +117,6 @@ describe('Ops Assistant requests', () => {
       { proposalsScheduled: undefined }, { trigger: 'request' as const }, { trigger: 'scheduled' as const }]) {
       expect(payload({ ...data, policies: [{ ...conditional, ...change }] }, enable, 100)).toBeNull()
     }
-    expect(payload({ ...data, simulation: true }, enable, 100)).toBeNull()
   })
 
   it('offers the inverse schedule only for the current conditional policy and its recorded state', () => {
@@ -128,7 +127,7 @@ describe('Ops Assistant requests', () => {
     const undo = previousPolicy(data, change)
     expect(undo).toEqual({ policy: scheduled, mode: 'approval', scheduleProposals: false })
     expect(payload(data, { kind: 'policy', ...undo! }, 100))
-      .toEqual({ action, mode: 'approval', revision: 3, confirm: action, scheduleProposals: false })
+      .toEqual({ action, mode: 'approval', revision: 3, scheduleProposals: false })
     expect(previousPolicy(data, { ...change, revision: 2 })).toBeNull()
     expect(previousPolicy(data, { ...change, metrics: {} })).toBeNull()
     expect(previousPolicy(data, { ...change, metrics: { previousProposals: true, scheduledProposals: false } })).toBeNull()
@@ -150,14 +149,13 @@ describe('Ops Assistant requests', () => {
     expect(payload(revoked, { kind: 'rollback', entry }, 100)).toBeNull()
   })
 
-  it('binds decisions to an active review for this session and disables simulation writes', () => {
-    expect(payload(ops, { kind: 'execute', review }, 159)).toEqual({ preview: 'request', confirm: action })
+  it('binds decisions to an active review for this session', () => {
+    expect(payload(ops, { kind: 'execute', review }, 159)).toEqual({ preview: 'request' })
     expect(payload(ops, { kind: 'reject', review }, 159)).toEqual({ preview: 'request' })
     for (const kind of ['execute', 'reject'] as const) {
       expect(payload(ops, { kind, review }, 160)).toBeNull()
       expect(payload({ ...ops, pending: [] }, { kind, review }, 100)).toBeNull()
       expect(payload({ ...ops, pending: [{ ...review, canApprove: false }] }, { kind, review }, 100)).toBeNull()
-      expect(payload({ ...ops, simulation: true }, { kind, review }, 100)).toBeNull()
     }
   })
 
@@ -166,7 +164,7 @@ describe('Ops Assistant requests', () => {
     expect(previousPolicy(ops, change)).toEqual({ policy, mode: 'denied' })
     expect(previousPolicy(ops, { ...change, revision: 2 })).toBeNull()
     expect(payload(ops, { kind: 'policy', policy, mode: 'denied' }, 100))
-      .toEqual({ action, confirm: action, mode: 'denied', revision: 3 })
+      .toEqual({ action, mode: 'denied', revision: 3 })
     expect(payload(ops, { kind: 'policy', policy: { ...policy, revision: 2 }, mode: 'denied' }, 100)).toBeNull()
     expect(payload(ops, { kind: 'rollback', entry }, 100)).toEqual({ id: entry.id })
     expect(payload(ops, { kind: 'rollback', entry: change }, 100)).toBeNull()
@@ -178,7 +176,7 @@ describe('Ops Assistant requests', () => {
     const inverse = { ...review, rollbackOf: entry.id }
     const queued = { ...automatic, pending: [inverse] }
     const execute = { kind: 'execute', review: inverse } as const
-    expect(payload(queued, execute, 100)).toEqual({ preview: review.preview, confirm: action })
+    expect(payload(queued, execute, 100)).toEqual({ preview: review.preview })
     expect(payload({ ...queued, history: [] }, execute, 100)).toBeNull()
     expect(payload({ ...queued, history: [{ ...entry, rollback: null }] }, execute, 100)).toBeNull()
     expect(payload(queued, { kind: 'execute', review }, 100)).toBeNull()
@@ -189,7 +187,7 @@ describe('Ops Assistant requests', () => {
     expect(payload(ops, request, 100)).toBeNull()
     for (const status of ['running', 'verify', 'unconfirmed']) {
       const blocked = { ...ops, history: [{ ...entry, status }] }
-      expect(payload(blocked, request, 100)).toEqual({ id: entry.id, confirm: action })
+      expect(payload(blocked, request, 100)).toEqual({ id: entry.id })
       expect(payload(blocked, { kind: 'preview', policy }, 100)).toBeNull()
       expect(payload(blocked, { kind: 'execute', review }, 100)).toBeNull()
     }

@@ -249,7 +249,6 @@ struct Change {
     action: String,
     mode: Mode,
     revision: u64,
-    confirm: String,
     #[serde(
         rename = "scheduleProposals",
         default,
@@ -314,7 +313,6 @@ struct Run {
 #[serde(deny_unknown_fields)]
 struct Approval {
     preview: Uuid,
-    confirm: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -330,7 +328,6 @@ struct Revert {
 #[serde(deny_unknown_fields)]
 struct Acknowledge {
     id: Uuid,
-    confirm: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -418,10 +415,7 @@ async fn record_policy(
     book: &mut Ledger,
     change: Change,
 ) -> Result<Value, ApiError> {
-    if change.confirm != change.action
-        || !state.config.ops_actions.contains(&change.action)
-        || module(&change.action).is_none()
-    {
+    if !state.config.ops_actions.contains(&change.action) || module(&change.action).is_none() {
         return Err(denied());
     }
     let (rule, entry) = change.apply(&book.rule(state, &change.action), actor)?;
@@ -696,18 +690,21 @@ pub(crate) async fn command(
             json!({"status":"rejected"})
         }
         "execute" => {
-            let Approval { preview, confirm } = parse(&body)?;
-            let rule = permit(&state, &book, &confirm)?;
+            let Approval { preview } = parse(&body)?;
+            // The reviewed request names its action; the click on it is the approval.
             let review = book
                 .pending
                 .iter()
-                .find(|p| {
-                    p.id == preview && p.action == confirm && p.matches(&owner) && p.current(&rule)
-                })
+                .find(|p| p.id == preview && p.matches(&owner))
                 .cloned()
                 .ok_or_else(conflict)?;
+            let action = review.action.clone();
+            let rule = permit(&state, &book, &action)?;
+            if !review.current(&rule) {
+                return Err(conflict());
+            }
             if review.owner.is_none()
-                && !schedule::condition(&state, &Actor { web: None, ..actor }, &confirm, &book)
+                && !schedule::condition(&state, &Actor { web: None, ..actor }, &action, &book)
                     .await?
             {
                 return Err(conflict());
@@ -717,9 +714,9 @@ pub(crate) async fn command(
                 .map(|id| rollback(&book, &state, id))
                 .transpose()?;
             let (plan, _) =
-                dispatch::prepare(&state, &actor, &confirm, undo.as_ref().map(|u| &u.snapshot))
+                dispatch::prepare(&state, &actor, &action, undo.as_ref().map(|u| &u.snapshot))
                     .await?;
-            perform(&state, &actor, &mut book, &confirm, plan, Some(&review)).await?
+            perform(&state, &actor, &mut book, &action, plan, Some(&review)).await?
         }
         "run" => {
             let Run { action, revision } = parse(&body)?;
@@ -752,22 +749,21 @@ pub(crate) async fn command(
             perform(&state, &actor, &mut book, &action, plan, None).await?
         }
         "acknowledge" => {
-            let Acknowledge { id, confirm } = parse(&body)?;
+            let Acknowledge { id } = parse(&body)?;
             let index = book
                 .history
                 .iter()
                 .position(|e| {
-                    e.id == id
-                        && e.action == confirm
-                        && matches!(e.status.as_str(), "unconfirmed" | "running" | "verify")
+                    e.id == id && matches!(e.status.as_str(), "unconfirmed" | "running" | "verify")
                 })
                 .ok_or_else(conflict)?;
             native::acknowledge_traffic(&state, &headers, &meta, &mut book.history, index).await?;
             let event = &mut book.history[index];
+            let action = event.action.clone();
             audit(
                 &state,
                 &actor,
-                &confirm,
+                &action,
                 "acknowledged",
                 id,
                 event.mode,
@@ -775,7 +771,7 @@ pub(crate) async fn command(
             )
             .await?;
             event.status = "acknowledged".into();
-            book.checked.insert(confirm, now());
+            book.checked.insert(action, now());
             book.save(&state).await?;
             json!({"status":"acknowledged"})
         }
@@ -811,7 +807,7 @@ mod tests {
     fn conditional_proposal_schedule_requires_an_explicit_revision_checked_change() {
         let action = "mail-retry";
         let mut change: Change = serde_json::from_value(json!({
-            "action":action,"mode":"approval","revision":0,"confirm":action,"scheduleProposals":true
+            "action":action,"mode":"approval","revision":0,"scheduleProposals":true
         }))
         .unwrap();
         let (on, event) = change.apply(&approval(), &operator()).unwrap();
@@ -853,7 +849,7 @@ mod tests {
         };
         for mode in [Mode::Automatic, Mode::Suggestion, Mode::Denied] {
             let mut change: Change = serde_json::from_value(json!({
-                "action":action,"mode":mode,"revision":0,"confirm":action
+                "action":action,"mode":mode,"revision":0
             }))
             .unwrap();
             let (next, exit) = change.apply(&old, &operator()).unwrap();
@@ -888,7 +884,7 @@ mod tests {
             assert!(
                 serde_json::from_value::<Change>(json!({
                     "action":"mail-retry","mode":"approval","revision":0,
-                    "confirm":"mail-retry","scheduleProposals":value
+                    "scheduleProposals":value
                 }))
                 .is_err()
             );
@@ -910,8 +906,9 @@ mod tests {
             };
             for flag in [true, false] {
                 let change: Change = serde_json::from_value(json!({
-                    "action":action,"mode":mode,"revision":0,"confirm":action,"scheduleProposals":flag
-                })).unwrap();
+                    "action":action,"mode":mode,"revision":0,"scheduleProposals":flag
+                }))
+                .unwrap();
                 assert!(change.apply(&old, &operator()).is_err());
             }
         }

@@ -36,7 +36,7 @@
     "copyPublicKey": "نسخ المفتاح العام",
     "downloadAsc": "تحميل .asc",
     "deleteOpenpgpKey": "حذف مفتاح OpenPGP",
-    "keyDeletedPrivatePartHas": "يُحذف المفتاح مع جزئه الخاص إن وُجد. إن لم تكن لديك نسخة أخرى فلن يمكن قراءة الرسائل المشفّرة به. لا يمكن التراجع.",
+    "keyDeletedPrivatePartHas": "يُحذف المفتاح مع جزئه الخاص إن وُجد. إن لم تكن لديك نسخة أخرى فلن يمكن قراءة الرسائل المشفّرة به.",
     "openpgpKeyDeleted": "تم حذف مفتاح OpenPGP"
   },
   "deliverability": {
@@ -176,7 +176,7 @@
     "setListAdministratorPassword": "تعيين كلمة مرور مدير القائمة",
     "newAdministratorPassword": "كلمة مرور المدير الجديدة",
     "deleteMailingList": "حذف القائمة البريدية",
-    "listSubscribersModerationSettingsDeleted": "تُحذف القائمة ومشتركوها وإعدادات الإشراف، ويتوقف عنوانها عن العمل. لا يمكن التراجع.",
+    "listSubscribersModerationSettingsDeleted": "تُحذف القائمة ومشتركوها وإعدادات الإشراف، ويتوقف عنوانها عن العمل.",
     "mailingListDeleted": "تم حذف القائمة البريدية"
   },
   "emailAccounts": {
@@ -257,7 +257,7 @@
     "emptySpamFolder": "إفراغ مجلد البريد المزعج",
     "runCleanup": "تنفيذ التنظيف",
     "deleteEmailAccount": "حذف حساب البريد",
-    "mailboxAllMessagesServerDeleted": "يُحذف صندوق البريد وجميع رسائله على هذا الخادم، ولن يتمكن صاحبه من الدخول. لا يمكن التراجع.",
+    "mailboxAllMessagesServerDeleted": "يُحذف صندوق البريد وجميع رسائله على هذا الخادم، ولن يتمكن صاحبه من الدخول.",
     "mailboxDeleted": "تم حذف صندوق البريد"
   },
   "emailArchive": {
@@ -396,7 +396,7 @@
     "color": "اللون",
     "timeZoneIana": "المنطقة الزمنية (IANA)",
     "deleteCalendar": "حذف التقويم",
-    "calendarEventsDeletedServerEvery": "يُحذف التقويم وأحداثه من الخادم ومن كل جهاز متزامن، ولا يمكن التراجع.",
+    "calendarEventsDeletedServerEvery": "يُحذف التقويم وأحداثه من الخادم ومن كل جهاز متزامن.",
     "calendarDeleted": "تم حذف التقويم",
     "calendarColors": {
       "jade": "أخضر زمردي",
@@ -436,7 +436,7 @@
     "reason": "السبب:",
     "rawHeaders": "الترويسات الكاملة",
     "deleteQuarantinedMessage": "حذف الرسالة المحجوزة",
-    "heldMessageDeletedNeverDelivered": "تُحذف الرسالة المحجوزة ولن تُسلَّم أبدًا. لا يمكن التراجع."
+    "heldMessageDeletedNeverDelivered": "تُحذف الرسالة المحجوزة ولن تُسلَّم أبدًا."
   },
   "forwarders": {
     "forwarderAdded": "تمت إضافة الموحِّل",
@@ -571,7 +571,7 @@
     "mailFilters": "قواعد تصفية البريد",
     "noActiveRulesScope": "لا توجد قواعد نشطة في هذا النطاق",
     "deleteFilterRule": "حذف قاعدة التصفية",
-    "newMailNoLongerSorted": "لن يُفرز البريد الجديد بهذه القاعدة، وتبقى الرسائل المستلمة في مكانها. لا يمكن التراجع.",
+    "newMailNoLongerSorted": "لن يُفرز البريد الجديد بهذه القاعدة، وتبقى الرسائل المستلمة في مكانها.",
     "filterRuleDeleted": "تم حذف القاعدة"
   }
 }

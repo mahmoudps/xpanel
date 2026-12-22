@@ -28,7 +28,9 @@ import { CronBuilder, describeCronExpression } from '../../../components/CronBui
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -102,19 +104,25 @@ interface CronMailtoResponse {
 }
 
 export function CronPage({ surface, section, page }: WorkspacePageProps) {
-  const { locale } = useOpsPageMeta(surface, section, page)
+  const { locale, t } = useOpsPageMeta(surface, section, page)
   const { pushToast } = useToast()
 
   const { data: loaded, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
-    const [cronRes, mailRes] = await Promise.all([
+    const [cronRes, mailRes] = await Promise.allSettled([
       apiGet<CronWorkspaceResponse>('/api/account/cron', { signal }),
-      apiGet<CronMailtoResponse>('/api/account/cron/mailto', { signal }).catch(() => null),
+      apiGet<CronMailtoResponse>('/api/account/cron/mailto', { signal }),
     ])
-    return { cronRes, mailRes }
+    if (cronRes.status === 'rejected') throw cronRes.reason
+    return {
+      cronRes: cronRes.value,
+      mailRes: mailRes.status === 'fulfilled' ? mailRes.value : null,
+      mailFailure: mailRes.status === 'rejected' ? (mailRes.reason as unknown) : null,
+    }
   })
   const error = loadError ? formatApiError(loadError, translate(locale, 'xpanelOps.advanced.couldNotLoadCronJobs')) : null
   const data = loaded?.cronRes ?? null
   const mailtoData = loaded?.mailRes ?? null
+  const mailtoError = loaded?.mailFailure ? formatApiError(loaded.mailFailure, t('states.errorDefaultBody')) : null
 
   const [dialogOpen, setDialogOpen] = useState(false)
   // The revision the dialog's edits are based on; a change saved meanwhile is refused, never overwritten.
@@ -263,7 +271,6 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       try {
         await apiPost(`/api/account/cron/${encodeURIComponent(job.id)}/run`, {
           expectedRevision: data.revision,
-          confirmation: job.command,
         })
         pushToast({
           tone: 'ok',
@@ -289,7 +296,6 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
     try {
       await apiDelete(`/api/account/cron/${encodeURIComponent(confirmDelete.id)}`, {
         expectedRevision: data.revision,
-        confirmation: confirmDelete.command,
       })
       setConfirmDelete(null)
       pushToast({
@@ -435,6 +441,8 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
           label: translate(locale, 'xpanelOps.advanced.outputEmail'),
           value: !data.capabilities.outputEmail ? (
             translate(locale, 'xpanelOps.advanced.noMailServerHost')
+          ) : mailtoError ? (
+            t('states.unavailable')
           ) : mailtoData?.mailto ? (
             <TechnicalCode>{mailtoData.mailto}</TechnicalCode>
           ) : (
@@ -488,6 +496,15 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
           />
           <StatStrip items={stats} />
 
+          {data.capabilities.outputEmail && mailtoError && (
+            <ErrorState
+              tone="warn"
+              title={t('states.partialDataTitle')}
+              message={mailtoError.message}
+              unknownOutcome={mailtoError.unknownOutcome}
+              onRetry={load}
+            />
+          )}
           {data.capabilities.outputEmail && mailtoData && (
             <Card>
               <CardHeader
@@ -645,6 +662,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={confirmDelete !== null}
         onOpenChange={open => {
           if (!open) setConfirmDelete(null)
@@ -655,7 +673,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
             ? `${translate(locale, 'xpanelOps.advanced.schedule')}: ${confirmDelete.schedule}. ${translate(locale, 'xpanelOps.advanced.jobNoLongerRunsCannot')}`
             : ''
         }
-        targetLabel={confirmDelete?.command}
+        targetLabel={confirmDelete?.command ?? ''}
         confirmLabel={translate(locale, 'common.delete')}
         destructive
         onConfirm={() => handleDelete()}
@@ -1318,19 +1336,16 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={translate(locale, 'xpanelOps.advanced.documentPathLabel')} required>
-                {fieldProps => (
-                  <Input
-                    id={fieldProps.id}
-                    aria-describedby={fieldProps.describedBy}
-                    technicalLtr
-                    required
-                    value={newPath}
-                    onChange={e => setNewPath(e.target.value)}
-                    placeholder="/404.html"
-                  />
-                )}
-              </Field>
+              <FolderPathField
+                label={translate(locale, 'xpanelOps.advanced.documentPathLabel')}
+                value={newPath}
+                onChange={setNewPath}
+                expect="file"
+                siteRoot={domains.find(d => d.id === selectedDomainId)?.docRoot}
+                rooted
+                placeholder="/404.html"
+                required
+              />
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
                 <Button type="submit" variant="primary" loading={saving} disabled={!data?.capabilities.canSave || !newPath.trim()}>

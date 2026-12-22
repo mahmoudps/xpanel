@@ -262,7 +262,7 @@
     "suspendingUsernameRevokesActiveSessions": "سيؤدي تعليق {username} إلى إنهاء جلساته النشطة فوراً.",
     "noteOptional": "ملاحظة (اختيارية)",
     "removeTeamMember": "إزالة عضو الفريق",
-    "teamMemberRemovedTheirSessions": "يُزال عضو الفريق وتنتهي جلساته ولن يتمكن من الدخول. لا يمكن التراجع.",
+    "teamMemberRemovedTheirSessions": "يُزال عضو الفريق وتنتهي جلساته ولن يتمكن من الدخول.",
     "roleDefs": {
       "administrator": {
         "name": "مدير",
@@ -314,7 +314,7 @@
     "homerelativeDirectory": "المجلد النسبي في الحساب",
     "examplePublicHtml": "مثال: public_html",
     "deleteServiceUser": "حذف مستخدم الخدمة",
-    "loginEveryServiceUsesEmail": "يتوقف هذا الحساب وكل خدمة يستخدمها (البريد وFTP وWeb Disk). لا يمكن التراجع."
+    "loginEveryServiceUsesEmail": "يتوقف هذا الحساب وكل خدمة يستخدمها (البريد وFTP وWeb Disk)."
   },
   "siteHealth": {
     "httpResponse": "استجابة HTTP",

@@ -569,9 +569,6 @@ pub fn build_generation_manifest(
     }
 }
 
-/// A unit the previous generation started and this one no longer has is stopped and disabled
-/// only when xPanel owns its name: its own services and the anonymous FTP bind views.
-/// A stop that fails (a unit already gone) never fails the generation.
 /// A systemd unit file: changing one needs a manager reload before it takes effect.
 fn is_unit_file(path: &str) -> bool {
     (path.starts_with("/etc/systemd/") || path.starts_with("/run/systemd/"))
@@ -580,6 +577,42 @@ fn is_unit_file(path: &str) -> bool {
         ]
         .iter()
         .any(|ext| path.ends_with(ext))
+}
+
+const UNIT_SUFFIXES: [&str; 7] = [
+    ".service", ".socket", ".timer", ".slice", ".mount", ".path", ".target",
+];
+
+/// The units a generation renders a file or a drop-in for, or acts on, by their manager names.
+/// A template is left out: the manager loads it through its instances, which the actions name.
+fn generation_units<'a>(paths: impl Iterator<Item = &'a str>, post: &[HostAction]) -> Vec<String> {
+    let mut units = BTreeSet::new();
+    for path in paths.filter(|p| is_unit_file(p)).map(Path::new) {
+        let drop_in = path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .and_then(|dir| dir.to_str())
+            .and_then(|dir| dir.strip_suffix(".d"));
+        let Some(name) = drop_in.or_else(|| path.file_name().and_then(|n| n.to_str())) else {
+            continue;
+        };
+        if UNIT_SUFFIXES.iter().any(|s| name.ends_with(s)) && !name.contains("@.") {
+            units.insert(name.to_owned());
+        }
+    }
+    for action in post {
+        if let HostAction::Systemd { unit, .. } | HostAction::RestartOnChange { unit, .. } = action
+        {
+            units.insert(unit.clone());
+        }
+    }
+    units.into_iter().collect()
+}
+
+/// Whether `systemctl show --property=NeedDaemonReload --value` names a unit the manager runs
+/// from an older file than the one on disk.
+fn holds_stale_unit(show_output: &str) -> bool {
+    show_output.lines().any(|line| line.trim() == "yes")
 }
 
 /// Folders of the account configuration tree the candidate leaves without a file or a folder
@@ -617,6 +650,9 @@ fn emptied_account_dirs(
     out.into_iter().collect()
 }
 
+/// A unit the previous generation started and this one no longer has is stopped and disabled
+/// only when xPanel owns its name: its own services and the anonymous FTP bind views.
+/// A stop that fails (a unit already gone) never fails the generation.
 fn stops_when_obsolete(unit: &str) -> bool {
     unit.starts_with("xpanel-") || (unit.starts_with("run-xpanelftp-") && unit.ends_with(".mount"))
 }
@@ -1186,6 +1222,8 @@ pub struct HostReconciler {
     pub os: SupportedOs,
     pub journal: ReconcilerJournal,
     pub events_tx: broadcast::Sender<LiveEvent>,
+    /// What `host_observer` samples; the API listens only while a browser is connected.
+    pub host_changes: broadcast::Sender<LiveEvent>,
     lock: Mutex<()>,
 }
 
@@ -1205,6 +1243,7 @@ impl HostReconciler {
             os,
             journal,
             events_tx,
+            host_changes: broadcast::channel(64).0,
             lock: Mutex::new(()),
         }
     }
@@ -1653,6 +1692,14 @@ impl HostReconciler {
                 .chain(&diff.removed)
                 .map(|f| f.path.as_str())
                 .collect();
+            let units = generation_units(
+                diff.added
+                    .iter()
+                    .chain(&diff.updated)
+                    .chain(&diff.unchanged)
+                    .map(|f| f.path.as_str()),
+                &compiled.post_actions,
+            );
             // One manager reload covers every unit file this generation wrote, so enabling a
             // unit needs none of its own (each `systemctl enable` reloads the whole manager).
             let mut reloaded = false;
@@ -1667,8 +1714,12 @@ impl HostReconciler {
                     // A reload that follows another with no file change between them reads
                     // nothing new.
                     HostAction::SystemdDaemonReload if reloaded => {}
+                    // A generation that wrote no unit file reloads only for a unit the manager
+                    // still runs from an older file (an activation stopped before its reload).
                     HostAction::SystemdDaemonReload => {
-                        self.executor.run_action(action).await?;
+                        if self.manager_is_stale(&units).await {
+                            self.executor.run_action(action).await?;
+                        }
                         reloaded = true;
                     }
                     HostAction::Systemd { verb, unit } if verb == "enable" || verb == "disable" => {
@@ -1937,6 +1988,30 @@ impl HostReconciler {
         if let Err(err) = released {
             tracing::warn!(error = %err, "IP release check failed");
         }
+    }
+
+    /// Whether the manager runs one of `units` from an older file than the one on disk. A
+    /// manager that cannot answer counts as stale: one reload too many costs less than a unit
+    /// left running its old file.
+    async fn manager_is_stale(&self, units: &[String]) -> bool {
+        if units.is_empty() {
+            return false;
+        }
+        let argv: Vec<String> = [
+            "/usr/bin/systemctl",
+            "show",
+            "--property=NeedDaemonReload",
+            "--value",
+            "--",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(units.iter().cloned())
+        .collect();
+        self.executor
+            .run_command(&argv)
+            .await
+            .map_or(true, |res| !res.ok || holds_stale_unit(&res.stdout))
     }
 
     /// Puts the previous generation's files back over a failed or interrupted activation, runs
@@ -2453,8 +2528,8 @@ mod tests {
     use super::{
         GenerationManifest, HOST_TASK_PROGRAM, OwnedFileEntry, PreviousFileBackup,
         RenderedConfigFile, build_generation_manifest, compile_desired_generation_for_root,
-        diff_manifests, emptied_account_dirs, is_unit_file, select_service_reloads,
-        stops_when_obsolete,
+        diff_manifests, emptied_account_dirs, generation_units, holds_stale_unit, is_unit_file,
+        select_service_reloads, stops_when_obsolete,
     };
     use crate::executor::HostAction;
     use crate::ports::{AccountRecord, CronJobRecord, ExtendedAccountFields, StateSnapshot};
@@ -2517,6 +2592,54 @@ mod tests {
             "/etc/xpanel/accounts/alice/php-fpm/8.3.pool.conf"
         ));
         assert!(!is_unit_file("/etc/nginx/conf.d/xpanel.conf"));
+    }
+
+    #[test]
+    fn a_generation_asks_the_manager_about_its_own_units_only() {
+        let paths = [
+            "/etc/systemd/system/xpanel-php-fpm-alice-8.3.service",
+            "/etc/systemd/system/user-20005.slice.d/50-xpanel.conf",
+            "/etc/systemd/system/xpanel-backup@.service",
+            "/etc/systemd/journald.conf.d/xpanel.conf",
+            "/etc/nginx/conf.d/xpanel.conf",
+        ];
+        let post = [
+            HostAction::SystemdDaemonReload,
+            HostAction::Systemd {
+                verb: "enable".to_string(),
+                unit: "xpanel-backup@daily.service".to_string(),
+            },
+            HostAction::RestartOnChange {
+                unit: "nginx.service".to_string(),
+                inputs: vec![],
+            },
+        ];
+        assert_eq!(
+            generation_units(paths.into_iter(), &post),
+            [
+                "nginx.service",
+                "user-20005.slice",
+                "xpanel-backup@daily.service",
+                "xpanel-php-fpm-alice-8.3.service",
+            ]
+        );
+        assert!(generation_units(std::iter::empty(), &[]).is_empty());
+    }
+
+    #[test]
+    fn only_a_unit_on_an_older_file_needs_a_manager_reload() {
+        assert!(!holds_stale_unit("no\n\nno\n\nno\n"));
+        assert!(holds_stale_unit("no\n\nyes\n"));
+        assert!(!holds_stale_unit(""));
+        // Every requested reload is gated by the manager's own answer, never run blindly.
+        let src = include_str!("reconciler.rs");
+        let gate = src
+            .find(concat!("if self.manager_is_", "stale(&units).await {"))
+            .unwrap();
+        let arm = src[..gate]
+            .rfind("HostAction::SystemdDaemonReload => {")
+            .unwrap();
+        assert!(gate - arm < 250);
     }
 
     #[test]

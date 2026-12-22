@@ -473,19 +473,10 @@ impl LifecycleClient {
         &self,
         target_version: &str,
         expected_revision: Option<&str>,
-        confirm: &str,
         actor: &str,
     ) -> Result<serde_json::Value> {
         let target_version = target_version.trim();
         validate_semver(target_version)?;
-
-        let expected_confirm = format!("upgrade {target_version}");
-        if confirm.trim() != expected_confirm {
-            return Err(xpanel_err(
-                ErrorCode::Validation,
-                format!("Confirmation phrase must exactly match '{expected_confirm}'"),
-            ));
-        }
 
         let preflight = self.preflight(target_version, expected_revision).await?;
         let enabled = preflight

@@ -8,6 +8,7 @@ import { DataTable, type DataTableColumn } from '../../../components/DataTable.t
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -34,10 +35,9 @@ import {
   type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
-import {
-  BundlePackages, PackageControls, PackageLogs, PackageProgress, PackageResult, usePackageRefresh,
-  type PackageJob, type ReviewChange,
-} from './package-jobs.tsx'
+import { BundlePackages, type ReviewChange } from './package-jobs.tsx'
+import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
+import { useJobRun } from '../../../lib/jobs.ts'
 import { PluginsSection } from './plugins-section.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { PearPackages } from './PearPackages.tsx'
@@ -71,7 +71,8 @@ interface SoftwareComponentRow {
   readonly phpVersion: string | null
   readonly packages: readonly string[]
   readonly state: 'installed' | 'partial' | 'absent' | 'unavailable'
-  readonly activeJob: PackageJob | null
+  // The package job working on the row now; its meter shows above the table.
+  readonly activeJob: { readonly id: string; readonly phase: string } | null
   readonly installed: readonly { readonly name: string; readonly versions: readonly string[] }[]
   readonly candidates: readonly { readonly name: string; readonly version: string | null }[] | null
   readonly services: readonly string[]
@@ -127,11 +128,10 @@ interface PythonProjectsView {
 function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
   const { t } = useI18n()
   const [pendingId, setPendingId] = useState<string | null>(null)
-  const [logId, setLogId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [preview, setPreview] = useState<SoftwarePreviewPayload['preview'] | null>(null)
-  const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
+  const run = useJobRun()
 
   // The catalog and OS tabs share one package revision, including live transactions.
   const path = kind === 'catalog' ? '/api/server/software-center' : `/api/server/software-center?page=${kind}`
@@ -139,8 +139,6 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
     (signal) => apiGet<SoftwareCenterView>(path, { signal }),
     { topics: ['state', 'job', 'host:services'], deps: [kind, locale] },
   )
-  const active = view?.components.some(row => row.activeJob) ?? false
-  usePackageRefresh(active || stale || (Boolean(jobReceipt) && view?.state === 'unavailable'), reload)
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = useCallback(async () => {
     setError(null)
@@ -178,14 +176,15 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
       setBusy(true)
       setError(null)
       try {
-        const res = await apiPost<{ job: { id: string } }>('/api/server/software-center/apply', {
+        const reply = await apiPost<{ readonly job: { readonly id: string } }>('/api/server/software-center/apply', {
           action: preview.action,
           componentIds: preview.componentIds,
           packageNames: preview.packageNames,
           expectedRevision: preview.revision,
           ...(preview.extraRemovalsFingerprint ? { acceptExtraRemovals: preview.extraRemovalsFingerprint } : {}),
         })
-        setJobReceipt({ id: res.job.id })
+        // The meter shows how the job goes and why it failed; the table reads the outcome after.
+        void run.follow(Promise.resolve(reply)).catch(() => {}).finally(() => void reload())
         await reload()
       } catch (err) {
         setError(parseApiFailure(err, locale))
@@ -196,7 +195,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
         setBusy(false)
       }
     },
-    [reload, locale, preview, stale, view],
+    [reload, locale, preview, stale, view, run],
   )
 
   return {
@@ -215,19 +214,14 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
       busy,
       pendingId,
       canManage: view?.actions.manage === true && !stale,
-      canCancel: view?.actions.cancel === true && !stale,
       onAction: openPreview,
-      onLog: setLogId,
-      reload,
     },
     feedback: (
       <>
         {stale && <ErrorState message={t('xwhmSoftware.softwareCenter.stale')} onRetry={() => void reload()} />}
         {view?.state === 'unavailable' && <ErrorState hostGated message={view.reason || t('common.unavailable')} />}
-        {jobReceipt && !view?.components.some(row => row.activeJob?.id === jobReceipt.id) && (
-          <PackageResult key={`result:${jobReceipt.id}`} id={jobReceipt.id} onLog={setLogId} />
-        )}
-        {logId && <PackageLogs key={`log:${logId}`} id={logId} onClose={() => setLogId(null)} />}
+        {run.job && <JobProgress job={run.job} />}
+        <RunningJobs kindPrefix="packages." except={run.job?.id} />
       </>
     ),
   }
@@ -238,22 +232,16 @@ function ComponentTable({
   locale,
   busy,
   canManage,
-  canCancel,
   onAction,
   pendingId,
-  onLog,
-  reload,
   toolbarExtra,
 }: {
   readonly rows: readonly SoftwareComponentRow[]
   readonly locale: 'en' | 'ar'
   readonly busy: boolean
   readonly canManage: boolean
-  readonly canCancel: boolean
   readonly pendingId: string | null
   readonly onAction: ReviewChange
-  readonly onLog: (jobId: string) => void
-  readonly reload: () => Promise<void>
   readonly toolbarExtra?: React.ReactNode
 }) {
   const { t } = useI18n()
@@ -285,7 +273,7 @@ function ComponentTable({
     {
       id: 'state',
       header: translate(locale, 'xwhmSoftware.common.state'),
-      cell: r => r.activeJob ? <PackageProgress job={r.activeJob} /> :
+      cell: r => r.activeJob ? <StatusBadge label={t('progress.status.running')} tone="info" /> :
         pendingId === r.id ? <StatusBadge label={t('common.pending')} tone="info" /> :
         <ServiceStateBadge state={r.state} locale={locale} />,
       sortValue: r => r.activeJob?.phase ?? r.state,
@@ -308,9 +296,7 @@ function ComponentTable({
       align: 'end',
       mobileRole: 'actions',
       cell: r => {
-        if (r.activeJob) return (
-          <PackageControls key={r.activeJob.id} job={r.activeJob} disabled={!canCancel} onLog={onLog} reload={reload} />
-        )
+        if (r.activeJob) return null
         if (r.state === 'partial') return (
           <BundlePackages key={JSON.stringify(r.installed)} row={r} disabled={busy || !canManage} review={onAction} />
         )
@@ -342,7 +328,7 @@ function ComponentTable({
         )
       },
     },
-  ], [busy, canManage, canCancel, locale, onAction, pendingId, onLog, reload, t])
+  ], [busy, canManage, locale, onAction, pendingId, t])
 
   return (
     <DataTable
@@ -583,7 +569,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
 }
 
 export function AppRuntimesPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
   const sc = useSoftwareCenter('runtime', locale)
   const [runtimeFilter, setRuntimeFilter] = useState('')
@@ -593,9 +579,10 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
   const [pyName, setPyName] = useState('')
   const [confirmRemoveEnv, setConfirmRemoveEnv] = useState<{ account: string; name: string; revision: string } | null>(null)
 
-  const { data: pyData, reload: loadPython } = useLiveResource((signal) =>
-    apiGet<PythonProjectsView>('/api/server/application-projects', { signal }).catch(() => null),
+  const { data: pyData, error: pyLoadError, reload: loadPython } = useLiveResource((signal) =>
+    apiGet<PythonProjectsView>('/api/server/application-projects', { signal }),
   )
+  const pyError = pyLoadError ? parseApiFailure(pyLoadError, locale) : null
   const pyAccount = chosenPyAccount || pyData?.accounts?.[0]?.account || ''
   const pyVersion = chosenPyVersion || (pyData?.python ?? []).find(p => p.installed)?.version || ''
 
@@ -714,7 +701,15 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
             {
               value: 'python-envs',
               label: translate(locale, 'xwhmSoftware.softwareCenter.pythonVirtualEnvironments'),
-              content: (
+              content: pyError ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={pyError.message}
+                  unknownOutcome={pyError.unknownOutcome}
+                  onRetry={() => void loadPython()}
+                />
+              ) : (
                 <div className="space-y-4">
                   <Card>
                     <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.createPythonEnvironment')} />
@@ -811,13 +806,14 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={confirmRemoveEnv !== null}
         onOpenChange={open => {
           if (!open) setConfirmRemoveEnv(null)
         }}
         title={translate(locale, 'xwhmSoftware.softwareCenter.removePythonEnvironment')}
         description={translate(locale, 'xwhmSoftware.softwareCenter.environmentFolderInstalledPackagesDeleted')}
-        targetLabel={confirmRemoveEnv ? `${confirmRemoveEnv.account}/${confirmRemoveEnv.name}` : undefined}
+        targetLabel={confirmRemoveEnv ? `${confirmRemoveEnv.account}/${confirmRemoveEnv.name}` : ''}
         destructive
         onConfirm={async () => {
           if (!confirmRemoveEnv) return
@@ -971,7 +967,7 @@ interface OneClickData {
 }
 
 export function SiteSoftwarePage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [busy, setBusy] = useState(false)
@@ -983,14 +979,18 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       const [sv, inst, oc] = await Promise.all([
         apiGet<SiteSoftwareView>('/api/server/site-software', { signal }),
         readIfAllowed(apiGet<{ instances: readonly SiteInstanceRow[] }>('/api/server/site-software/instances', { signal }), { instances: [] }),
-        apiGet<OneClickData>('/api/server/software/one-click', { signal }).catch(() => null),
+        apiGet<OneClickData>('/api/server/software/one-click', { signal }).then(
+          value => ({ value, failure: null }),
+          (failure: unknown) => ({ value: null, failure }),
+        ),
       ])
-      return { siteView: sv, instances: inst.instances, oneClick: oc }
+      return { siteView: sv, instances: inst.instances, oneClick: oc.value, oneClickFailure: oc.failure }
     },
   )
   const siteView = data?.siteView ?? null
   const instances = data?.instances ?? []
   const oneClick = data?.oneClick ?? null
+  const oneClickError = data?.oneClickFailure ? parseApiFailure(data.oneClickFailure, locale) : null
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = async () => {
     setError(null)
@@ -1016,6 +1016,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
 
   const apps = siteView?.host?.catalog.applications ?? []
   const deployDomainId = chosenDomainId || oneClick?.targets[0]?.domainId || ''
+  const deployTarget = oneClick?.targets.find(target => target.domainId === deployDomainId)
   const deployAppId = chosenAppId || apps[0]?.id || ''
   const deployVersion = chosenVersion || (chosenAppId ? '' : (apps[0]?.versions[0] ?? ''))
   const offeredSet = new Set(siteView?.offer.offered ?? [])
@@ -1397,7 +1398,15 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
             {
               value: 'deploy',
               label: translate(locale, 'xwhmSoftware.softwareCenter.oneclickDeploy'),
-              content: (
+              content: oneClickError ? (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={oneClickError.message}
+                  unknownOutcome={oneClickError.unknownOutcome}
+                  onRetry={() => void load()}
+                />
+              ) : (
                 <Card>
                   <CardHeader
                     title={translate(locale, 'xwhmSoftware.softwareCenter.deploySignedApplicationOntoDomain')}
@@ -1445,18 +1454,16 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.subdirectoryOptional')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            technicalLtr
-                            placeholder="blog"
-                            value={deployPath}
-                            onChange={e => setDeployPath(e.target.value)}
-                            disabled={busy}
-                          />
-                        )}
-                      </Field>
+                      <FolderPathField
+                        label={translate(locale, 'xwhmSoftware.softwareCenter.subdirectoryOptional')}
+                        value={deployPath}
+                        onChange={setDeployPath}
+                        expect="any"
+                        account={deployTarget?.username ?? ''}
+                        siteRoot={deployTarget?.docRoot}
+                        placeholder="blog"
+                        disabled={busy}
+                      />
                     </div>
                     {oneClick && !oneClick.actions.deploy && (
                       <p role="note" className="text-sm text-muted">
@@ -1481,6 +1488,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={confirmInstance !== null}
         onOpenChange={open => {
           if (!open) setConfirmInstance(null)
@@ -1495,7 +1503,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
             ? translate(locale, 'xwhmSoftware.softwareCenter.applicationFilesReplacedNewVersion')
             : translate(locale, 'xwhmSoftware.softwareCenter.applicationFilesDeletedCannotUndone')
         }
-        targetLabel={confirmInstance ? `${confirmInstance.row.domain} (${confirmInstance.row.appId})` : undefined}
+        targetLabel={confirmInstance ? `${confirmInstance.row.domain} (${confirmInstance.row.appId})` : ''}
         destructive={confirmInstance?.action === 'remove'}
         onConfirm={async () => {
           if (!confirmInstance) return

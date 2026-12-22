@@ -107,8 +107,7 @@ export default function OpsAssistantPage() {
             : overall === 'attention' ? translate(locale, 'xwhmMonitoring.opsAssistant.reviewNeeded') : translate(locale, 'xwhmMonitoring.opsAssistant.incompleteData')
         } />
         <span className="text-sm text-text-2">
-          {report.simulation && <strong>{translate(locale, 'xwhmMonitoring.opsAssistant.offlineSimulation')} · </strong>}
-          {translate(locale, 'xwhmMonitoring.common.lastMeasurement')} <Bdi>{formatDateTime(new Date(report.summary.measuredAt * 1000), locale)}</Bdi>
+          {t('xwhmMonitoring.common.lastMeasurement')} <Bdi>{formatDateTime(new Date(report.summary.measuredAt * 1000), locale)}</Bdi>
         </span>
       </>} />
     {loading && <Skeleton heightClass="h-48" />}

@@ -100,7 +100,7 @@
     "automatic": "تلقائي",
     "proxy": "الوكيل",
     "deleteRecordCloudflare": "حذف هذا السجل لدى Cloudflare؟",
-    "whateverDependsRecordStopsBeing": "يتعذر الوصول إلى ما يعتمد على هذا السجل فور تطبيق Cloudflare للتغيير. لا يمكن التراجع."
+    "whateverDependsRecordStopsBeing": "يتعذر الوصول إلى ما يعتمد على هذا السجل فور تطبيق Cloudflare للتغيير."
   },
   "compareZones": {
     "sameVersion": "الإصدار نفسه",
@@ -189,9 +189,9 @@
     "updatingSettingChangesConfigurationOnly": "يغيّر هذا الإعداد التهيئة فقط دون نقل الملفات.",
     "cannotRemoveWhileChildcountChild": "لا يمكن الحذف لوجود {childCount} نطاقات فرعية و {serviceUserCount} حسابات خدمة مرتبطة به.",
     "removeDomain": "حذف النطاق",
-    "siteStopsWorkingDomainSettings": "يتوقف الموقع وتُحذف إعدادات النطاق، وتبقى الملفات على القرص. لا يمكن التراجع.",
+    "siteStopsWorkingDomainSettings": "يتوقف الموقع وتُحذف إعدادات النطاق، وتبقى الملفات على القرص.",
     "deleteSelectedDomains": "حذف النطاقات المحددة",
-    "bulkdeleterowscountDomainSStopWorking": "تتوقف النطاقات المحددة ({bulkDeleteRowsCount}) وتُحذف إعداداتها، وتبقى الملفات على القرص. يُرفض حذف نطاق تعتمد عليه نطاقات أخرى. لا يمكن التراجع."
+    "bulkdeleterowscountDomainSStopWorking": "تتوقف النطاقات المحددة ({bulkDeleteRowsCount}) وتُحذف إعداداتها، وتبقى الملفات على القرص. يُرفض حذف نطاق تعتمد عليه نطاقات أخرى."
   },
   "mailingListsSection": {
     "listPasswordChanged": "تغيّرت كلمة مرور القائمة",
@@ -324,9 +324,9 @@
     "sendTest": "إرسال اختبار",
     "testRecipientAddress": "عنوان المستلم للاختبار",
     "itemDeleted": "تم الحذف",
-    "campaignDeletedCannotUndone": "تُحذف الحملة، ولا يمكن التراجع.",
-    "templateDeletedCannotUndone": "يُحذف القالب، ولا يمكن التراجع.",
-    "flowStopsDeletedCannotUndone": "يتوقف المسار ويُحذف، ولا يمكن التراجع."
+    "campaignDeletedCannotUndone": "تُحذف الحملة.",
+    "templateDeletedCannotUndone": "يُحذف القالب.",
+    "flowStopsDeletedCannotUndone": "يتوقف المسار ويُحذف."
   },
   "deliveryReports": {
     "enterFullEmailAddress": "أدخل عنوان بريد إلكتروني كاملاً",
@@ -572,7 +572,7 @@
     "noQueuedMessagesMatchedSelected": "لا توجد رسائل في الطابور تطابق التصفية المحددة.",
     "messageSize": "حجم الرسالة",
     "forcedExpire": "انتهاء قسري",
-    "messagesDeletedNeverDeliveredCannot": "تُحذف هذه الرسائل ولن تُسلَّم أبدًا. لا يمكن التراجع.",
+    "messagesDeletedNeverDeliveredCannot": "تُحذف هذه الرسائل ولن تُسلَّم أبدًا.",
     "heldMessagesGoOutOnce": "تُرسل الرسائل المعلقة فورًا ولا يمكن استرجاعها."
   },
   "outboundSpam": {
@@ -627,7 +627,7 @@
     "releaseOutboundHold": "فك تعليق الصادر",
     "deleteHeldMessages": "حذف الرسائل المعلقة",
     "heldMessagesGoOutOnce": "تُرسل الرسائل المعلقة فورًا ولا يمكن استرجاعها.",
-    "heldMessagesDeletedNeverDelivered": "تُحذف الرسائل المعلقة ولن تُسلَّم أبدًا. لا يمكن التراجع."
+    "heldMessagesDeletedNeverDelivered": "تُحذف الرسائل المعلقة ولن تُسلَّم أبدًا."
   },
   "dnsProviders": {
     "autodnsUnavailable": "تعذر تحميل Auto-DNS",
@@ -679,7 +679,7 @@
     "linkDomainCloudflare": "ربط نطاق بـ Cloudflare",
     "link": "ربط",
     "removeProviderAccount": "إزالة حساب المزود",
-    "accountSavedTokenDeletedAll": "يُحذف الحساب ورمزه المحفوظ ويُفك ارتباط جميع نطاقاته، وتبقى السجلات لدى المزود. لا يمكن التراجع.",
+    "accountSavedTokenDeletedAll": "يُحذف الحساب ورمزه المحفوظ ويُفك ارتباط جميع نطاقاته، وتبقى السجلات لدى المزود.",
     "providerAccountRemoved": "تمت إزالة حساب المزود",
     "unlinkDomainTitle": "فك ربط النطاق",
     "panelNoLongerUpdatesDomain": "لن تُحدّث اللوحة هذا النطاق لدى Cloudflare. تبقى سجلاته هناك ويمكنك ربطه من جديد.",
@@ -710,7 +710,7 @@
     "scanConfiguration": "فحص الإعدادات",
     "removeLeftovers": "إزالة البقايا",
     "removeNameServerLeftovers": "إزالة بقايا خادم الأسماء",
-    "zoneListWrittenAgainSaved": "تُكتب قائمة المناطق من جديد من المناطق المحفوظة، وتُحذف ملفات المناطق غير المستخدمة. لا يمكن التراجع."
+    "zoneListWrittenAgainSaved": "تُكتب قائمة المناطق من جديد من المناطق المحفوظة، وتُحذف ملفات المناطق غير المستخدمة."
   },
   "mailQuality": {
     "dnsMailQualityCheckCompleted": "اكتمل فحص جودة البريد وDNS",
@@ -804,7 +804,7 @@
     "coveredNamesSans": "الأسماء المغطاة",
     "assignedDomains": "النطاقات المرتبطة",
     "removeStoredCertificate": "حذف الشهادة المحفوظة",
-    "certificateKeyDeletedBrowsersStop": "تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها. لا يمكن التراجع.",
+    "certificateKeyDeletedBrowsersStop": "تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها.",
     "mailServiceCertificateInstalled": "تم تثبيت شهادة خدمة البريد",
     "installFailed": "فشل التثبيت",
     "useMail": "تعيين للبريد",
@@ -894,7 +894,7 @@
     "bindZoneText": "نص ملف BIND",
     "changesDetectedDifferencescount": "التغييرات المكتشفة: {differencesCount}",
     "deleteDnsZone": "حذف منطقة DNS",
-    "allDnsRecordsZoneDeleted": "تُحذف جميع سجلات DNS لهذه المنطقة، ويتعذر الوصول إلى موقعها وبريدها. لا يمكن التراجع.",
+    "allDnsRecordsZoneDeleted": "تُحذف جميع سجلات DNS لهذه المنطقة، ويتعذر الوصول إلى موقعها وبريدها.",
     "zoneNoLongerSignedRegistrar": "لن تكون المنطقة موقّعة. إن بقي سجل DS لدى مسجّل النطاق فسيتعذر الوصول إلى النطاق، لذا احذفه هناك أولًا. يمكنك تفعيل DNSSEC من جديد."
   },
   "mailBcc": {
@@ -1008,8 +1008,6 @@
   },
   "mailboxMaintenance": {
     "unableInspectMailbox": "تعذر فحص صندوق البريد",
-    "maintenanceJobQueued": "تمت جدولة مهمة الصيانة",
-    "jobIdStatusTargetscountMailbox": "المهمة {id} ({status}) لـ {targetsCount} صندوق بريد.",
     "maintenanceJobFailed": "فشلت مهمة الصيانة",
     "mailboxPermissionRepairStarted": "بدأ إصلاح أذونات صناديق البريد",
     "queuedJobscountJobSAcross": "تمت جدولة {jobsCount} مهمة عبر {accounts} حساب لديه بريد.",

@@ -397,11 +397,12 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={t('common.delete')}
         description={translate(locale, 'sslStore.sslFileDeletedStoreCannot')}
-        targetLabel={deleteTarget?.id}
+        targetLabel={deleteTarget?.id ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

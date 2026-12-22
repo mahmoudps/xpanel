@@ -444,11 +444,12 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteListTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteListTarget(null) }}
         title={translate(locale, 'xwhmAccounts.resellerPrivileges.deletePrivilegeList')}
         description={translate(locale, 'xwhmAccounts.resellerPrivileges.listDeletedCannotUndoneResellers')}
-        targetLabel={deleteListTarget?.name}
+        targetLabel={deleteListTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

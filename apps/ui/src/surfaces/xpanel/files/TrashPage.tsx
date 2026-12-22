@@ -316,26 +316,28 @@ export function TrashPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={purgeTarget !== null}
         onOpenChange={(open) => {
           if (!open) setPurgeTarget(null)
         }}
         title={translate(locale, 'xpanelFiles.trash.deletePermanentlyTitle')}
         description={translate(locale, 'xpanelFiles.trash.actionPermanentlyDeletesSelectedItem')}
-        targetLabel={purgeTarget?.map(item => item.originalPath).join(', ')}
+        targetLabel={purgeTarget?.map(item => item.originalPath).join(', ') ?? ''}
         confirmLabel={translate(locale, 'xpanelFiles.trash.deletePermanently')}
         destructive
         onConfirm={handleConfirmPurge}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={overwriteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setOverwriteTarget(null)
         }}
         title={translate(locale, 'xpanelFiles.trash.replaceCurrentFiles')}
         description={translate(locale, 'xpanelFiles.trash.fileNowOriginalPlaceReplaced')}
-        targetLabel={overwriteTarget?.map(item => item.originalPath).join(', ')}
+        targetLabel={overwriteTarget?.map(item => item.originalPath).join(', ') ?? ''}
         confirmLabel={translate(locale, 'xpanelFiles.trash.restoreReplace')}
         destructive
         onConfirm={() => handleRestore(overwriteTarget ?? [], true)}

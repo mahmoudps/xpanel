@@ -141,17 +141,18 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
   const { data: meta, reload: loadMeta } = useLiveResource(
     async () => {
-      // Metadata failure is surfaced truthfully by primary data calls.
-      const [ctx, foldersRes] = await Promise.all([
-        fetchWebmailContext(locale).catch(() => null),
-        fetchImapFolders().catch(() => null),
-      ])
-      return { contextData: ctx, imapFolders: foldersRes?.folders ?? null }
+      // Never throws: the message list opens once this resolves, and a failed part shows its own warning.
+      const [ctx, folders] = await Promise.allSettled([fetchWebmailContext(locale), fetchImapFolders()])
+      return { ctx, folders }
     },
     { topics: MAILBOX_LIVE_TOPICS, deps: [locale] },
   )
-  const contextData = meta?.contextData ?? null
-  const imapFolders: readonly MailFolderView[] = meta?.imapFolders ?? []
+  const contextData = meta?.ctx.status === 'fulfilled' ? meta.ctx.value : null
+  const imapFolders: readonly MailFolderView[] = meta?.folders.status === 'fulfilled' ? meta.folders.value.folders : []
+  const metaFailure = [meta?.ctx, meta?.folders].find(r => r?.status === 'rejected')
+  const metaError = metaFailure?.status === 'rejected'
+    ? (metaFailure.reason instanceof Error && metaFailure.reason.message) || t('states.errorDefaultBody')
+    : null
 
   const seenReports = useRef(new Set<string>())
   const [messages, setMessages] = useState<readonly MailMessageSummary[]>([])
@@ -780,12 +781,12 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     setActionBusy(true)
     try {
       if (confirmPermanentDelete.kind === 'single') {
-        await deleteMessage(confirmPermanentDelete.uid, 'Trash', confirmPermanentDelete.uidValidity, true)
+        await deleteMessage(confirmPermanentDelete.uid, 'Trash', confirmPermanentDelete.uidValidity)
         await Promise.all([loadMeta(), loadFolder(activeFolder)])
         pushToast({ title: translate(locale, 'xmailMail.trashBulkSuccess', { count: '1' }), tone: 'ok' })
       } else if (confirmPermanentDelete.kind === 'bulk') {
         for (const item of confirmPermanentDelete.targets) {
-          await deleteMessage(item.uid, 'Trash', item.uidValidity, true)
+          await deleteMessage(item.uid, 'Trash', item.uidValidity)
         }
         setSelectedUids(new Set())
         await Promise.all([loadMeta(), loadFolder(activeFolder)])
@@ -941,6 +942,10 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         }}
         secondaryActions={secondaryHeaderActions}
       />
+
+      {metaError && (
+        <ErrorState tone="warn" title={t('states.partialDataTitle')} message={metaError} onRetry={() => void loadMeta()} />
+      )}
 
       {uncertainOutcome && (
         <ErrorState
@@ -1862,6 +1867,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
       {/* Confirm Permanent Delete / Empty Folder */}
       <ConfirmDialog
+        reversible={false}
         open={confirmPermanentDelete !== null}
         onOpenChange={(open) => {
           if (!open) setConfirmPermanentDelete(null)
@@ -1891,7 +1897,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             ? confirmPermanentDelete.subject
             : confirmPermanentDelete?.kind === 'empty'
               ? confirmPermanentDelete.folder
-              : undefined
+              : ''
         }
         confirmLabel={
           confirmPermanentDelete?.kind === 'empty'

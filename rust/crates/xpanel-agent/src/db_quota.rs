@@ -89,7 +89,7 @@ pub fn sizes_sql(names: &[&str]) -> Result<String> {
         .map(|n| xpanel_os::db::quote_string(n))
         .collect::<Result<_>>()?;
     Ok(format!(
-        "SELECT table_schema, COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema IN ({}) GROUP BY table_schema;",
+        "SELECT s.schema_name, COALESCE(SUM(t.data_length + t.index_length), 0) FROM information_schema.schemata s LEFT JOIN information_schema.tables t ON t.table_schema = s.schema_name WHERE s.schema_name IN ({}) GROUP BY s.schema_name;",
         quoted.join(", ")
     ))
 }
@@ -161,7 +161,8 @@ fn report(
             json!({
                 "database": name,
                 "account": account,
-                "sizeBytes": sizes.map(|s| s.get(name).copied().unwrap_or(0)),
+                // A database MariaDB did not report was not measured, so its size is unknown.
+                "sizeBytes": sizes.and_then(|s| s.get(name).copied()),
                 "limitMb": limits.get(name),
                 "locked": locks.contains(name),
             })
@@ -345,6 +346,11 @@ mod tests {
     fn sizes_are_queried_with_quoted_names_and_parsed() {
         let sql = sizes_sql(&["a_db", "b_db"]).unwrap();
         assert!(sql.contains("IN ('a_db', 'b_db')"), "{sql}");
+        // A database without tables is measured as 0 bytes, not left out.
+        assert!(
+            sql.contains("information_schema.schemata s LEFT JOIN information_schema.tables t"),
+            "{sql}"
+        );
         let parsed = parse_sizes("a_db\t4096\nb_db\t0\nbroken\n");
         assert_eq!(
             parsed,

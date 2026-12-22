@@ -78,22 +78,26 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     reload: loadUtilities,
   } = useLiveResource(
     async () => {
-      const [ctx, idx, usage] = await Promise.all([
-        fetchWebmailContext(locale).catch(() => null),
-        fetchSearchIndexStatus().catch(() => null),
-        fetchMailboxUsage().catch(() => null),
+      const [ctx, idx, usage] = await Promise.allSettled([
+        fetchWebmailContext(locale),
+        fetchSearchIndexStatus(),
+        fetchMailboxUsage(),
       ])
-      if (!ctx && !idx && !usage) throw new Error(t('states.errorDefaultBody'))
-      return { contextData: ctx, searchIndex: idx, usageView: usage }
+      if (ctx.status === 'rejected' && idx.status === 'rejected' && usage.status === 'rejected') throw ctx.reason
+      return { ctx, idx, usage }
     },
     { topics: ['state', 'job', 'mail.received', 'mail.flags', 'mail.changed'], deps: [locale] },
   )
-  const contextData = meta?.contextData ?? null
+  const failureText = (err: unknown) => (err instanceof Error && err.message) || t('states.errorDefaultBody')
+  const contextData = meta?.ctx.status === 'fulfilled' ? meta.ctx.value : null
+  const contextError = meta?.ctx.status === 'rejected' ? failureText(meta.ctx.reason) : null
   const dateFormat = contextData?.preferences?.dateFormat
   const timeZone = dateFormat === 'utc' ? 'UTC' : dateFormat ?? me?.personalPreferences?.timeZone
-  const searchIndex = meta?.searchIndex ?? null
-  const usageView = meta?.usageView ?? null
-  const metaError = metaFailure ? metaFailure.message || t('states.errorDefaultBody') : null
+  const searchIndex = meta?.idx.status === 'fulfilled' ? meta.idx.value : null
+  const searchIndexError = meta?.idx.status === 'rejected' ? failureText(meta.idx.reason) : null
+  const usageView = meta?.usage.status === 'fulfilled' ? meta.usage.value : null
+  const usageError = meta?.usage.status === 'rejected' ? failureText(meta.usage.reason) : null
+  const metaError = metaFailure ? failureText(metaFailure) : null
   const [rebuilding, setRebuilding] = useState<boolean>(false)
 
   // Search state
@@ -117,6 +121,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
   const [messageDetail, setMessageDetail] = useState<MailMessageDetail | null>(null)
   const [bodyTruncated, setBodyTruncated] = useState<boolean>(false)
   const [attachments, setAttachments] = useState<readonly AttachmentManifestItem[] | null>(null)
+  const [attachmentsError, setAttachmentsError] = useState<string | null>(null)
 
   const activeMailbox = contextData?.mailbox || authMailbox || ''
 
@@ -138,6 +143,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     setReadingMessage(false)
     setMessageDetail(null)
     setAttachments(null)
+    setAttachmentsError(null)
     setSearchError(null)
   }
 
@@ -185,6 +191,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     setReadingMessage(true)
     setMessageDetail(null)
     setAttachments(null)
+    setAttachmentsError(null)
     setSearchError(null)
     try {
       const res = await readSearchMessage({
@@ -196,12 +203,12 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
       setMessageDetail(res.message)
       setBodyTruncated(res.bodyTruncated)
       if (res.message.attachments && res.message.attachments.length > 0) {
-        const manifest = await fetchAttachmentManifest(
-          uid,
-          searchContext.folder,
-          searchContext.uidValidity,
-        ).catch(() => null)
-        if (token === readGeneration.current && manifest) setAttachments(manifest.attachments)
+        try {
+          const manifest = await fetchAttachmentManifest(uid, searchContext.folder, searchContext.uidValidity)
+          if (token === readGeneration.current) setAttachments(manifest.attachments)
+        } catch (err) {
+          if (token === readGeneration.current) setAttachmentsError(failureText(err))
+        }
       }
     } catch (err) {
       if (token === readGeneration.current) setSearchError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
@@ -325,10 +332,12 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
             : contextData?.vacationEnabled === false
               ? t('common.disabled')
               : t('common.unavailable'),
-        badge: {
-          tone: contextData?.vacationEnabled ? 'warn' : 'neutral',
-          label: contextData?.vacationEnabled ? t('common.active') : t('common.disabled'),
-        },
+        badge: contextData
+          ? {
+              tone: contextData.vacationEnabled ? 'warn' : 'neutral',
+              label: contextData.vacationEnabled ? t('common.active') : t('common.disabled'),
+            }
+          : undefined,
       },
       {
         id: 'filters',
@@ -359,6 +368,9 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
       />
 
       {metaError && <ErrorState message={metaError} onRetry={() => void loadUtilities()} />}
+      {contextError && (
+        <ErrorState tone="warn" title={t('states.partialDataTitle')} message={contextError} onRetry={() => void loadUtilities()} />
+      )}
 
       <Tabs
         value={activeTab}
@@ -585,6 +597,9 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                             {messageDetail.body}
                           </div>
 
+                          {attachmentsError && (
+                            <ErrorState tone="warn" title={t('states.partialDataTitle')} message={attachmentsError} />
+                          )}
                           {attachments && attachments.length > 0 && (
                             <div className="border-t border-line pt-4 space-y-2">
                               <h3 className="text-[14px] font-semibold text-text">
@@ -620,6 +635,9 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
             label: translate(locale, 'xmailMail.tabIndexStorage'),
             content: (
               <div className="space-y-6">
+                {usageError && (
+                  <ErrorState tone="warn" title={t('states.partialDataTitle')} message={usageError} onRetry={() => void loadUtilities()} />
+                )}
                 {usageView && (
                   <DataTable
                     rows={usageView.folders}
@@ -651,40 +669,44 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                     }
                   />
                   <CardBody>
-                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] leading-[20px]">
-                      <div className="space-y-1">
-                        <dt className="text-muted">{translate(locale, 'xmailMail.searchIndexStatusLabel')}</dt>
-                        <dd>
-                          <StatusBadge
-                            tone={searchIndex?.fts === 'configured' ? 'ok' : 'neutral'}
-                            label={
-                              searchIndex?.fts === 'configured'
-                                ? translate(locale, 'xmailMail.searchIndexConfigured')
-                                : searchIndex?.fts === 'not_configured'
-                                  ? translate(locale, 'xmailMail.searchIndexNotConfigured')
-                                  : t('common.unavailable')
-                            }
-                          />
-                        </dd>
-                      </div>
-                      <div className="space-y-1">
-                        <dt className="text-muted">{translate(locale, 'xmailMail.searchIndexJobLabel')}</dt>
-                        <dd className="text-text-2">
-                          {searchIndex?.job ? (
-                            <span className="inline-flex items-center gap-2">
-                              <span>{stateLabel(locale, searchIndex.job.status)}</span>
-                              {searchIndex.job.finishedAt && (
-                                <span data-ds-ts="true">
-                                  <Bdi>{formatMailTimestamp(searchIndex.job.finishedAt, locale, timeZone)}</Bdi>
-                                </span>
-                              )}
-                            </span>
-                          ) : (
-                            translate(locale, 'xmailMail.searchIndexNever')
-                          )}
-                        </dd>
-                      </div>
-                    </dl>
+                    {searchIndexError ? (
+                      <ErrorState tone="warn" title={t('states.partialDataTitle')} message={searchIndexError} onRetry={() => void loadUtilities()} />
+                    ) : (
+                      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] leading-[20px]">
+                        <div className="space-y-1">
+                          <dt className="text-muted">{translate(locale, 'xmailMail.searchIndexStatusLabel')}</dt>
+                          <dd>
+                            <StatusBadge
+                              tone={searchIndex?.fts === 'configured' ? 'ok' : 'neutral'}
+                              label={
+                                searchIndex?.fts === 'configured'
+                                  ? translate(locale, 'xmailMail.searchIndexConfigured')
+                                  : searchIndex?.fts === 'not_configured'
+                                    ? translate(locale, 'xmailMail.searchIndexNotConfigured')
+                                    : t('common.unavailable')
+                              }
+                            />
+                          </dd>
+                        </div>
+                        <div className="space-y-1">
+                          <dt className="text-muted">{translate(locale, 'xmailMail.searchIndexJobLabel')}</dt>
+                          <dd className="text-text-2">
+                            {searchIndex?.job ? (
+                              <span className="inline-flex items-center gap-2">
+                                <span>{stateLabel(locale, searchIndex.job.status)}</span>
+                                {searchIndex.job.finishedAt && (
+                                  <span data-ds-ts="true">
+                                    <Bdi>{formatMailTimestamp(searchIndex.job.finishedAt, locale, timeZone)}</Bdi>
+                                  </span>
+                                )}
+                              </span>
+                            ) : (
+                              translate(locale, 'xmailMail.searchIndexNever')
+                            )}
+                          </dd>
+                        </div>
+                      </dl>
+                    )}
                   </CardBody>
                 </Card>
               </div>

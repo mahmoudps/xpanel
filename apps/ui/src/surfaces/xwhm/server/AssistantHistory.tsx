@@ -77,18 +77,22 @@ export function PendingChanges({ snapshot, decide }: { snapshot: AssistantSnapsh
           <CardHeader title={t(`xwhmServer.serverAssistant.mode.${item.run.mode}`)}
             subtitle={<><Bdi>{item.actor}</Bdi> · <Bdi>{formatTimestamp(item.at, locale)}</Bdi> · <Bdi>{item.id}</Bdi></>} />
           <CardBody>
-            <ProposalView proposal={proposal} canApprove={snapshot.settings.enabled} onDecision={running ? undefined : approve => setChoice({
-              proposal, decision: { runId: item.id, proposalId: proposal.id, approve, expectedRevision: snapshot.revision },
-            })} />
+            <ProposalView proposal={proposal} canApprove={snapshot.settings.enabled} onDecision={running ? undefined : approve => {
+              const decision = { runId: item.id, proposalId: proposal.id, approve, expectedRevision: snapshot.revision }
+              // Only a destructive or security-sensitive change asks first; the rest act on the click.
+              if (approve && (proposal.risk === 'destructive' || proposal.risk === 'sensitive')) setChoice({ proposal, decision })
+              else void decide(decision)
+            }} />
           </CardBody>
         </Card>
       ))}
       {choice && (
         <ConfirmDialog open onOpenChange={open => { if (!open) setChoice(null) }}
-          title={choice.decision.approve ? t('xwhmServer.serverAssistant.approve') : t('xwhmServer.serverAssistant.reject')}
-          description={choice.decision.approve ? t('xwhmServer.serverAssistant.confirmApply') : t('xwhmServer.serverAssistant.confirmReject')}
+          title={t('xwhmServer.serverAssistant.approve')}
+          description={t('xwhmServer.serverAssistant.confirmApply')}
           targetLabel={choice.proposal.operation}
-          destructive={choice.decision.approve && choice.proposal.risk === 'destructive'}
+          reversible={false}
+          destructive={choice.proposal.risk === 'destructive'}
           onConfirm={() => decide(choice.decision)}
         />
       )}

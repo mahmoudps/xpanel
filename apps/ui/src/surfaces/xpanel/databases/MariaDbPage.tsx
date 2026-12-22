@@ -212,7 +212,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     if (!db.trashedAt) return
     setRestoringId(db.id)
     try {
-      await restoreMariaDbDatabase(db.id, db.trashedAt, db.name)
+      await restoreMariaDbDatabase(db.id, db.trashedAt)
       pushToast({ title: t('xpanelDatabases.mariadb.restored', { name: db.name }), tone: 'ok' })
       await loadWorkspace()
     } catch (err) {
@@ -1406,16 +1406,17 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Trash Confirm */}
       <ConfirmDialog
+        reversible
         open={trashTarget !== null}
         onOpenChange={(open) => { if (!open) setTrashTarget(null) }}
         title={t('xpanelDatabases.mariadb.trashTitle')}
         description={trashTarget ? t('xpanelDatabases.mariadb.trashDesc', { name: trashTarget.name }) : ''}
-        targetLabel={trashTarget?.name}
+        targetLabel={trashTarget?.name ?? ''}
         confirmLabel={t('xpanelDatabases.mariadb.moveToTrash')}
         destructive
         onConfirm={async () => {
           if (!trashTarget) return
-          await trashMariaDbDatabase(trashTarget.id, trashTarget.trashedAt, trashTarget.name)
+          await trashMariaDbDatabase(trashTarget.id, trashTarget.trashedAt)
           pushToast({ title: t('xpanelDatabases.mariadb.trashed', { name: trashTarget.name }), tone: 'ok' })
           await loadWorkspace()
         }}
@@ -1423,11 +1424,12 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Purge Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={purgeTarget !== null}
         onOpenChange={(open) => { if (!open) setPurgeTarget(null) }}
         title={t('xpanelDatabases.mariadb.purgeTitle')}
         description={purgeTarget ? t('xpanelDatabases.mariadb.purgeDesc', { name: purgeTarget.name }) : ''}
-        targetLabel={purgeTarget?.name}
+        targetLabel={purgeTarget?.name ?? ''}
         confirmLabel={t('xpanelDatabases.mariadb.purge')}
         destructive
         onConfirm={async () => {
@@ -1440,11 +1442,12 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
       {/* Delete User Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={deleteUserTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteUserTarget(null) }}
         title={t('xpanelDatabases.mariadb.deleteUserTitle')}
         description={deleteUserTarget ? t('xpanelDatabases.mariadb.deleteUserDesc', { name: deleteUserTarget.name }) : ''}
-        targetLabel={deleteUserTarget?.name}
+        targetLabel={deleteUserTarget?.name ?? ''}
         confirmLabel={t('xpanelDatabases.mariadb.deleteUser')}
         destructive
         onConfirm={async () => {

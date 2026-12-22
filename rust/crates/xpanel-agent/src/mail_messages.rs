@@ -1034,7 +1034,8 @@ pub async fn report(
     Ok(view)
 }
 
-/// `DELETE /api/webmail/inbox/{uid}`: to Trash, or removed for good with `confirm=delete`.
+/// `DELETE /api/webmail/inbox/{uid}`: to Trash, or removed for good with `permanent=true` or
+/// when it is in Trash.
 pub async fn delete(
     dovecot: &Dovecot<'_>,
     ctx: &ResolvedMailbox,
@@ -1046,18 +1047,14 @@ pub async fn delete(
         payload.get("query").and_then(|q| q.get("uidValidity")),
         "uidValidity",
     )?;
-    let permanent = match query_str(payload, "confirm") {
-        None => false,
-        Some("delete") => true,
-        Some(_) => return Err(unchanged(ErrorCode::Validation, "confirm must be delete")),
+    let permanent = match query_str(payload, "permanent") {
+        None => folder == "Trash",
+        Some("true") => true,
+        Some(_) => {
+            return Err(unchanged(ErrorCode::Validation, "permanent must be true"));
+        }
     };
     if !permanent {
-        if folder == "Trash" {
-            return Err(unchanged(
-                ErrorCode::Conflict,
-                "messages in Trash are removed for good only with confirmation",
-            ));
-        }
         let moved = move_message(dovecot, ctx, &folder, uid, validity, "Trash").await?;
         return Ok(json!({
             "ok": true,
@@ -1848,11 +1845,12 @@ pub async fn folder_change(
                 .await
                 .map(|s| s.messages)
                 .unwrap_or(0);
-            match body.get("confirm") {
+            // The count the page showed: a folder that gained messages since then is refused.
+            match body.get("expectedMessages") {
                 None | Some(Value::Null) if messages > 0 => {
                     return Err(xpanel_err_detail(
                         ErrorCode::Conflict,
-                        "the folder still contains messages; confirm its message count to delete it",
+                        "the folder still contains messages; reload it to see how many",
                         &[
                             ("stateChanged", json!(false)),
                             ("reason", json!("folder_not_empty")),
@@ -1862,9 +1860,7 @@ pub async fn folder_change(
                 }
                 None | Some(Value::Null) => {}
                 Some(c) => {
-                    if c["folder"].as_str() != Some(folder.as_str())
-                        || c["messages"].as_u64() != Some(u64::from(messages))
-                    {
+                    if c.as_u64() != Some(u64::from(messages)) {
                         return Err(xpanel_err_detail(
                             ErrorCode::Conflict,
                             "the folder changed since it was read; review it again",
@@ -2015,14 +2011,19 @@ pub fn quota_view(rows: &[Map<String, Value>]) -> Value {
     let Some(storage) = of("STORAGE") else {
         return json!({ "state": if rows.is_empty() { "no-storage-limit" } else { "not-advertised" } });
     };
+    // A usage Dovecot did not report as a number was not read: never shown as 0 used.
+    let Some(used_kib) = uint(storage.get("value")) else {
+        return json!({ "state": "unavailable" });
+    };
     let limit = uint(storage.get("limit")).filter(|l| *l > 0);
-    let messages = of("MESSAGE").map(|m| {
-        json!({ "used": uint(m.get("value")).unwrap_or(0), "limit": uint(m.get("limit")).filter(|l| *l > 0) })
+    let messages = of("MESSAGE").and_then(|m| {
+        let used = uint(m.get("value"))?;
+        Some(json!({ "used": used, "limit": uint(m.get("limit")).filter(|l| *l > 0) }))
     });
     json!({
         "state": "read",
         "root": storage["root"].as_str().unwrap_or(""),
-        "usedBytes": uint(storage.get("value")).unwrap_or(0) * 1024,
+        "usedBytes": used_kib * 1024,
         "limitBytes": limit.map(|l| l * 1024),
         "messages": messages,
     })
@@ -2413,5 +2414,22 @@ mod tests {
         assert_eq!(q["messages"]["used"], 12);
         assert_eq!(q["messages"]["limit"], Value::Null);
         assert_eq!(quota_view(&[])["state"], "no-storage-limit");
+    }
+
+    #[test]
+    fn a_quota_usage_dovecot_did_not_report_is_not_read_as_zero() {
+        let rows: Vec<Map<String, Value>> = serde_json::from_value(json!([
+            { "root": "User quota", "type": "STORAGE", "value": "-", "limit": "10240" },
+        ]))
+        .unwrap();
+        assert_eq!(quota_view(&rows), json!({ "state": "unavailable" }));
+        let rows: Vec<Map<String, Value>> = serde_json::from_value(json!([
+            { "root": "User quota", "type": "STORAGE", "value": "2048", "limit": "-" },
+            { "root": "User quota", "type": "MESSAGE", "value": "", "limit": "-" },
+        ]))
+        .unwrap();
+        let q = quota_view(&rows);
+        assert_eq!(q["usedBytes"], 2048 * 1024);
+        assert_eq!(q["messages"], Value::Null);
     }
 }

@@ -270,11 +270,12 @@ export function DynamicDnsSection() {
         )}
       </Dialog>
       <ConfirmDialog
+        reversible={false}
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={translate(locale, 'xwhmServer.dynamicDnsSection.stopUpdatingHostName')}
         description={translate(locale, 'xwhmServer.dynamicDnsSection.addressHostNameNoLonger')}
-        targetLabel={removing?.hostname}
+        targetLabel={removing?.hostname ?? ''}
         destructive
         onConfirm={async () => {
           if (!removing) return

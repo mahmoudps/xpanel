@@ -5,7 +5,8 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { extractErrorInfo } from '../server/shared.tsx'
-import { PackageLogs, PackageResult } from './package-jobs.tsx'
+import { JobProgress } from '../../../components/ProgressMeter.tsx'
+import { useJobRun } from '../../../lib/jobs.ts'
 import './messages.ts'
 
 interface PearView {
@@ -39,8 +40,7 @@ export function PearPackages() {
   const [term, setTerm] = useState('')
   const [results, setResults] = useState<readonly PearPackage[] | null>(null)
   const [busy, setBusy] = useState(false)
-  const [job, setJob] = useState<string | null>(null)
-  const [log, setLog] = useState<string | null>(null)
+  const run = useJobRun()
   const [removing, setRemoving] = useState<string | null>(null)
   if (error) return <ErrorState message={extractErrorInfo(error, locale).message} onRetry={() => void reload()} />
   if (!data) return <Skeleton heightClass="h-60" />
@@ -52,8 +52,8 @@ export function PearPackages() {
   const start = async (operation: Operation, name?: string) => {
     setBusy(true)
     try {
-      const answer = await apiPost<{ job: { id: string } }>(`${BASE}/change`, { version, operation, name })
-      setJob(answer.job.id)
+      const answer = await apiPost<{ readonly job: { readonly id: string } }>(`${BASE}/change`, { version, operation, name })
+      void run.follow(Promise.resolve(answer)).catch(() => {}).finally(() => void reload())
       setResults(null)
     } catch (err) {
       pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.pearPackages.pearNotChanged'), description: extractErrorInfo(err, locale).message })
@@ -95,7 +95,7 @@ export function PearPackages() {
           </form>
         )}
       </div>
-      {job && <PackageResult id={job} onLog={setLog} />}
+      {run.job && <JobProgress job={run.job} />}
 
       {results && (
         <DataTable
@@ -149,8 +149,8 @@ export function PearPackages() {
           ]}
         />
       )}
-      {log && <PackageLogs id={log} onClose={() => setLog(null)} />}
       <ConfirmDialog
+        reversible
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={translate(locale, 'xwhmSoftware.pearPackages.removePearPackage')}

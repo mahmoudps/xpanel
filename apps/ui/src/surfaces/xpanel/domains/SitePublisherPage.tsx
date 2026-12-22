@@ -490,11 +490,12 @@ export function SitePublisherPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible
         open={rollbackOpen}
         onOpenChange={setRollbackOpen}
         title={t('xpanelDomains.sitePublisher.restoreTitle')}
         description={t('xpanelDomains.sitePublisher.restoreDesc')}
-        targetLabel={selectedDomain?.name}
+        targetLabel={selectedDomain?.name ?? ''}
         confirmLabel={t('xpanelDomains.sitePublisher.restoreBackup')}
         onConfirm={handleRollback}
       />

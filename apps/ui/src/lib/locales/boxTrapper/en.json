@@ -57,6 +57,6 @@
   "rulesMailboxCouldNotRead": "The rules of this mailbox could not be read.",
   "onlyStartMessageShown": "Only the start of this message is shown.",
   "headers": "Headers",
-  "heldMessagesDeleteRowscountThey": "Held messages to delete: {rowsCount}. They are never delivered. This cannot be undone.",
+  "heldMessagesDeleteRowscountThey": "Held messages to delete: {rowsCount}. They are never delivered.",
   "everyHeldMessageSendersDeleted": "Every held message from these senders is deleted, and a rule is added for each sender. You can remove the rules later, but the messages do not come back."
 }

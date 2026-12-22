@@ -358,6 +358,8 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
         </>
       )}
       <ConfirmDialog
+        targetLabel={lastRun ? formatDateTime(lastRun.appliedAt, locale) : ''}
+        reversible
         open={revertOpen}
         onOpenChange={setRevertOpen}
         title={t('xwhmServer.tuning.revertTitle')}

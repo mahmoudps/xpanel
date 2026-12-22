@@ -108,7 +108,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const [restoring, setRestoring] = useState(false)
   const restoreJob = useJobRun()
   const submitting = restoring || inspection.pending
-  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed' | 'warning'; message: string } | null>(null)
   const hasSelection = selectedMailboxes.length + selectedDbs.length + selectedZones.length > 0
   const canRestore = componentsReady(inventory?.archive, selectedArchive, preview, selectedMailboxes, selectedDbs, selectedZones)
 
@@ -124,7 +123,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   }
   useEffect(() => {
     clearSelection()
-    setJobProgress(null)
     restoreJob.clear()
   }, [selectedUser, selectedArchive])
 
@@ -139,7 +137,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const loadInventory = async () => {
     if (!selectedUser || !selectedArchive || submitting) return
     clearSelection()
-    setJobProgress(null)
     await inspection.inspect(async signal => {
       const inv = await apiPost<InventoryResponse>(
         `/api/backups/components/${encodeURIComponent(selectedUser)}/inventory`,
@@ -179,7 +176,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   const handleRestore = async () => {
     if (submitting || !inventory || !canRestore || (selectedMailboxes.length && !preview)) return
     setRestoring(true)
-    setJobProgress(null)
     const path = `/api/backups/components/${encodeURIComponent(selectedUser)}`
     let mailRestored = false
     try {
@@ -208,7 +204,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       const message = remaining
         ? translate(locale, 'xwhmServer.restoreAccounts.remainingMessagesRemainReviewNext', { remaining: formatCount(remaining, locale) })
         : translate(locale, 'xwhmServer.restoreAccounts.selectedComponentsRestored')
-      setJobProgress({ status: remaining ? 'warning' : 'succeeded', message })
       pushToast({ title: message, tone: remaining ? 'warn' : 'ok' })
       // Never replay a database or DNS restore when reviewing another mail batch.
       setSelectedDbs([])
@@ -221,7 +216,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       const message = mailRestored
         ? translate(locale, 'xwhmServer.restoreAccounts.mailBatchRestoredCheckDatabases')
         : review ? t('states.unknownOutcomeBody') : info.message
-      setJobProgress({ status: review ? 'warning' : 'failed', message })
       pushToast({ title: message, tone: review ? 'warn' : 'bad' })
       clearSelection()
       inspection.clear()
@@ -452,7 +446,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
             { label: translate(locale, 'xwhmServer.common.archive'), value: selectedArchive ? <Bdi>{selectedArchive}</Bdi> : '—' },
             { label: 'SHA-256', value: inventory ? <Bdi>{inventory.archive.sha256.slice(0, 16)}</Bdi> : '—' },
           ]}
-          jobProgress={jobProgress}
           submitting={submitting}
           submitLabel={translate(locale, 'xwhmServer.restoreAccounts.restoreAccountComponents')}
           onSubmit={handleRestore}

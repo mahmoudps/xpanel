@@ -24,6 +24,6 @@
   "pemContent": "محتوى PEM",
   "copiedClipboard": "تم النسخ للحافظة",
   "copyPem": "نسخ PEM",
-  "sslFileDeletedStoreCannot": "يُحذف ملف SSL هذا من المخزن، ولا يمكن التراجع.",
+  "sslFileDeletedStoreCannot": "يُحذف ملف SSL هذا من المخزن.",
   "deleted": "تم الحذف"
 }

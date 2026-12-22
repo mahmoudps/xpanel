@@ -115,7 +115,6 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
     const res = await apiPut<DomainIndexDetail>(`/api/server/default-index/${encodeURIComponent(domain)}`, {
       expectedRevision,
       indexFiles,
-      confirmation: domain,
     })
     // Undo can finish after another domain was opened; that domain's form stays as it is.
     if (shownDomain.current === domain) {
@@ -159,7 +158,6 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
     try {
       const res = await apiPost<DomainIndexDetail>(`/api/server/default-index/${encodeURIComponent(domain)}/reset`, {
         expectedRevision: detail.configuration.revision,
-        confirmation: domain,
       })
       setDetail(res)
       setIndexFilesText(res.configuration.indexFiles.join(', '))

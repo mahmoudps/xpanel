@@ -40,5 +40,6 @@ test('the package install holds back the port-80 daemons that do not run yet', {
   assert.deepEqual(heldDaemons([]), ['apache2.service', 'lighttpd.service'])
   // A resumed install: the running apache2 stays free, so a package upgrade restarts it.
   assert.deepEqual(heldDaemons(['apache2.service']), ['lighttpd.service'])
-  assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*apt-get install -y --no-install-recommends "\$\{PACKAGES\[@\]\}"\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}"/)
+  // The mask is lifted before a failed install stops the script.
+  assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n(?:\s*#.*\n)*\s*package_status=0\n\s*apt-get install -y --no-install-recommends "\$\{PACKAGES\[@\]\}" \|\| package_status=\$\?\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*\(\(package_status == 0\)\) \|\| die /)
 })

@@ -91,6 +91,7 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
         const resolved: LocaleCode = isSupportedLocale(navLang) ? navLang : 'en'
         setLocale(resolved, false)
       }
+      // The save is confirmed above; a failed session refresh only delays the new values elsewhere in this tab.
       await refreshSession().catch(() => undefined)
 
       const targetLang: LocaleCode = isSupportedLocale(nextRemoteLocale) ? nextRemoteLocale : locale

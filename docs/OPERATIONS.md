@@ -54,7 +54,7 @@ Local CLI API operations run through `xwhmapi` / `xuapi` over `AF_UNIX` sockets 
 
 Everyday server commands read `xwhmapi <noun> <verb> [<target>] [key=value ...]`; `xwhmapi --help` lists them. Each is one API call with the same authorization, validation and audit as the web, and values given after the target replace its defaults.
 
-A call that starts a job (a backup, a restore, a scheduled run started by hand) waits for it and shows its progress on standard error: one redrawn line on a terminal, one line a step otherwise. `--json` writes the progress as one JSON object a line on standard output (`{"event":"progress","job":{...}}`), then the result line; `--no-wait` prints the `202` reply with the job and returns at once. The result is what the work answered, and the exit status is the job's: `0` done, `2` refused (the job failed with a `4xx` reason), `3` failed or its state could not be read, `4` stopped before it finished. Stopping the command does not stop the job; `xwhmapi jobs get_item id=<job>` (`xuapi jobs get_item` for the account's own) reads it again.
+A call that starts a job (a backup, a restore, a scheduled run started by hand) waits for it and shows its progress on standard error: one redrawn line on a terminal, one line a step otherwise. `--json` writes the progress as one JSON object a line on standard output (`{"event":"progress","job":{...}}`), then the result line; `--no-wait` prints the `202` reply with the job and returns at once. The result is what the work answered, and the exit status is the job's: `0` done, `2` refused (the job failed with a `4xx` reason), `3` failed or its state could not be read, `4` stopped before it finished. Ctrl-C stops following, never the job: the command prints how to go on and exits `130`. `xwhmapi job watch <id>` (`xuapi job watch <id>` for the account's own) follows it again, `job log <id>` prints its log and `job stop <id>` stops it at its next safe point (an account archive between its steps, a database restore between databases; a job that cannot stop safely refuses), after which the job reports how it ended.
 
 | Command | Does |
 |---|---|
@@ -384,13 +384,15 @@ jobs and upgrades, account disk and bandwidth). The design is in [the alerting n
   switch on the SSH page. Turning off a security rule asks for confirmation; nothing else does.
 - **Channels.** Each owner keeps up to 10 in `<scope>/alerting/channels.json`: email (through the panel's own mail
   server), Telegram (bot token and chat id), SMS (Twilio account SID, sender and auth token, or an HTTPS gateway that
-  takes `{ "to", "text" }` with a bearer token) and webhooks. A channel without its token is saved and shows **Not
-  configured**; nothing is sent to it and the log says so. Every channel has **Send test**, which reports what the
-  receiver answered.
+  takes `{ "to", "text" }` with a bearer token), Slack and Discord (the channel's incoming-webhook address) and
+  webhooks. A channel without its token is saved and shows **Not configured**; nothing is sent to it and the log
+  says so. Every channel has **Send test**, which reports what the receiver answered.
 - **Secrets.** Tokens are written once, stored by the agent in `<scope>/alerting/secrets.json` (root, `0600`) and
   never returned by the API, written to the audit log or put on a command line: the agent passes them to `curl` on
-  standard input. The page shows only whether a token is set. A webhook's signing key is made by the server and shown
-  once, on create and on **New signing key**; the page then shows its fingerprint.
+  standard input. The page shows only whether a token is set; a Slack or Discord address is a token too. A webhook's
+  signing key is made by the server and shown once, on create, on **New signing key** and when its address moves to
+  another host; the page then shows its fingerprint. Changing the SMS provider, the Twilio account or the host of a
+  gateway removes the saved token unless a new one is given, so a token never reaches another receiver.
 - **Webhook verification.** Each request is `POST`ed as JSON with `X-Xpanel-Event: alert.<kind>` and
   `X-Xpanel-Signature: t=<unix>,v1=<hex>`, where the hex is the HMAC-SHA256 of `<unix>.<body>` under the signing
   key. Reject a request whose time is more than 5 minutes off. Only HTTPS addresses on public hosts are accepted, for
@@ -401,7 +403,9 @@ jobs and upgrades, account disk and bandwidth). The design is in [the alerting n
   summary.
 - **Delivery log.** `<scope>/alerting/deliveries.json` keeps the last 500 sends. A send is `sent` only when the
   provider answered 2xx or the local mail server accepted it. A timeout is logged as failed with an unknown outcome
-  and retried with backoff; after the last attempt it is `gave_up`. `sent` does not prove that a person read it.
+  and retried with backoff; after the last attempt it is `gave_up`. An answer of 400, 401, 403, 404, 410 or 422 is
+  `gave_up` at once, as a retry cannot change it. A refusal shows the provider's own words (such as Telegram's *chat
+  not found*), at most 200 characters, never the token. `sent` does not prove that a person read it.
 - **Files.** `server/alerting/alerts.json` holds open alerts and recent resolved ones; `cursors.json` the source
   positions. All of them are plain files the agent writes; deleting `alerts.json` and `cursors.json` starts the
   inbox empty and reads new events only.
@@ -414,9 +418,17 @@ jobs and upgrades, account disk and bandwidth). The design is in [the alerting n
     'categories:=["security","monitoring"]' escalation:=false accounts:=false \
     'settings:={"chatId":"-1001234567890"}' secret:=@- <<< '{"botToken":"<token>"}'
   xwhmapi alert-channel test <id>
+  xwhmapi alert-channel update <id> type=telegram name=Ops enabled:=true minSeverity=critical \
+    'categories:=["security"]' 'settings:={"chatId":"-1001234567890"}'
+  xwhmapi alert-policy save 'quiet:={"start":"22:00","end":"06:00","allowCritical":true}' \
+    escalateAfterMinutes:=30 'muted:=[]'
   xwhmapi alert-delivery list
   xuapi alert list
   ```
+
+  `alert-channel update` takes every field again and keeps the saved token when `secret` is left out and the
+  receiver stays the same. `alert-rule
+  save rules:=<json>` saves the rules for root; `alert-policy show` reads the quiet hours.
 
   `xwhmapi alerting <function>` and `xuapi alerting <function>` reach the same routes (`policy_update`,
   `channel_update`, `channel_signing_key`, `rules_update` for root).
@@ -607,8 +619,9 @@ firewall confirmation window, including in automatic mode. Check access to xWHM 
 **Flood Protection** in the initiating xWHM session and select **Confirm connectivity**
 within 120 seconds of the change. Without confirmation the server attempts to restore
 the previous policy. The assistant cannot confirm it. After confirmation or expiry,
-check the effective limits and pending state before acknowledging the outcome in
-**History**. Acknowledgement does not confirm a change. A failed host apply or a
+check the effective limits and pending state before choosing **Allow another attempt**
+in **History**. That button runs nothing and does not confirm a change; the audit log
+keeps the click. A failed host apply or a
 revoked original principal can prevent recovery. Resolve outstanding firewall
 trials before upgrading.
 
@@ -635,14 +648,14 @@ The following POST operations are relative to that path.
 
 | Operation | Operator contract |
 |---|---|
-| `policy` | For one action, send the action, mode, current revision and exact action ID in `confirm`. Only conditional actions entering or remaining in `approval` accept the optional boolean `scheduleProposals`. Keeping a saved mode requires an explicit change to that flag. |
+| `policy` | For one action, send the action, mode and current revision. Only conditional actions entering or remaining in `approval` accept the optional boolean `scheduleProposals`. Keeping a saved mode requires an explicit change to that flag. |
 | `preview`, `reject` | Queue by action or reject a preview ID. A new review replaces that session's earlier review of the same action. At most 64 reviews can wait. |
-| `execute` | Submit a preview ID and send the action ID in `confirm`. xWHM fills it in. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
+| `execute` | Submit the preview ID; the reviewed request names its action. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
 | `run`, `cycle` | Run an automatic action at its current policy revision or evaluate eligible policies once with an empty object. |
 | `rollback` | Request a reviewed inverse using the history ID. Both the original and inverse actions must permit execution. Run the inverse through `execute` even in automatic mode. |
-| `acknowledge` | After independent verification, submit the history ID and exact action ID. This records the operator's review without asserting success or confirming a firewall change. |
+| `acknowledge` | Submit the history ID of an unconfirmed outcome to allow another attempt. It runs nothing, asserts no success and confirms no firewall change; the audit log records it. |
 
-For a global `POST /policy` change, send `mode`, `confirm: "all"` and a
+For a global `POST /policy` change, send `mode` and a
 `revisions` object mapping **every granted action ID** to its revision in the
 latest report. Use a selectable profile from the [autonomy table](#choose-the-level-of-autonomy).
 The response's `updated` count covers changed policies. Refresh the report and

@@ -38,7 +38,7 @@ const fn c(
     }
 }
 
-use CliApiMethod::{Delete, Get, Post};
+use CliApiMethod::{Delete, Get, Post, Put};
 
 pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     c(
@@ -285,6 +285,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "List the alert rules, their thresholds and severities",
     ),
     c(
+        "alert-rule",
+        "save",
+        Put,
+        "/api/alerting/rules",
+        None,
+        &[],
+        "Save which rules run, their thresholds and severities; give rules:=<json>",
+    ),
+    c(
         "alert-channel",
         "list",
         Get,
@@ -301,6 +310,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         None,
         &[],
         "Add a channel; give name=, type=, settings:=<json> and secret=@-",
+    ),
+    c(
+        "alert-channel",
+        "update",
+        Put,
+        "/api/alerting/channels/{id}",
+        Some("id"),
+        &[],
+        "Change a channel; give every field as on create, and secret=@- only to replace it",
     ),
     c(
         "alert-channel",
@@ -321,6 +339,24 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Send a test message on a channel and show each result",
     ),
     c(
+        "alert-policy",
+        "show",
+        Get,
+        "/api/alerting/policy",
+        None,
+        &[],
+        "Show the quiet hours, the escalation delay and the muted rules",
+    ),
+    c(
+        "alert-policy",
+        "save",
+        Put,
+        "/api/alerting/policy",
+        None,
+        &[],
+        "Save quiet:=<json or null>, escalateAfterMinutes:=<minutes or null> and muted:=<json>",
+    ),
+    c(
         "alert-delivery",
         "list",
         Get,
@@ -328,6 +364,42 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         None,
         &[],
         "List the delivery log, newest first",
+    ),
+    c(
+        "job",
+        "list",
+        Get,
+        "/api/jobs",
+        None,
+        &[],
+        "List the jobs, newest first",
+    ),
+    c(
+        "job",
+        "watch",
+        Get,
+        "/api/jobs/{id}",
+        Some("id"),
+        &[],
+        "Follow a job's progress until it ends",
+    ),
+    c(
+        "job",
+        "log",
+        Get,
+        "/api/jobs/{id}/log",
+        Some("id"),
+        &[],
+        "Show a job's log",
+    ),
+    c(
+        "job",
+        "stop",
+        Post,
+        "/api/jobs/{id}/cancel",
+        Some("id"),
+        &[],
+        "Stop a job where it can stop safely; it reports how it ended",
     ),
 ];
 
@@ -389,6 +461,15 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
     ),
     c(
         "alert-channel",
+        "update",
+        Put,
+        "/api/account/alerting/channels/{id}",
+        Some("id"),
+        &[],
+        "Change a channel; give every field as on create, and secret=@- only to replace it",
+    ),
+    c(
+        "alert-channel",
         "delete",
         Delete,
         "/api/account/alerting/channels/{id}",
@@ -406,6 +487,24 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "Send a test message on a channel and show each result",
     ),
     c(
+        "alert-policy",
+        "show",
+        Get,
+        "/api/account/alerting/policy",
+        None,
+        &[],
+        "Show the quiet hours, the escalation delay and the muted rules",
+    ),
+    c(
+        "alert-policy",
+        "save",
+        Put,
+        "/api/account/alerting/policy",
+        None,
+        &[],
+        "Save quiet:=<json or null>, escalateAfterMinutes:=<minutes or null> and muted:=<json>",
+    ),
+    c(
         "alert-delivery",
         "list",
         Get,
@@ -414,6 +513,42 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         &[],
         "List the delivery log, newest first",
     ),
+    c(
+        "job",
+        "list",
+        Get,
+        "/api/account/jobs",
+        None,
+        &[],
+        "List the jobs, newest first",
+    ),
+    c(
+        "job",
+        "watch",
+        Get,
+        "/api/account/jobs/{id}",
+        Some("id"),
+        &[],
+        "Follow a job's progress until it ends",
+    ),
+    c(
+        "job",
+        "log",
+        Get,
+        "/api/account/jobs/{id}/log",
+        Some("id"),
+        &[],
+        "Show a job's log",
+    ),
+    c(
+        "job",
+        "stop",
+        Post,
+        "/api/account/jobs/{id}/cancel",
+        Some("id"),
+        &[],
+        "Stop a job where it can stop safely; it reports how it ended",
+    ),
 ];
 
 pub fn commands_for(command: CliApiCommand) -> &'static [CliCommand] {
@@ -421,6 +556,11 @@ pub fn commands_for(command: CliApiCommand) -> &'static [CliCommand] {
         CliApiCommand::Xwhmapi => XWHMAPI_COMMANDS,
         CliApiCommand::Xuapi => XUAPI_COMMANDS,
     }
+}
+
+/// Whether the command follows the job it reads until the job ends, as a call that starts one.
+pub fn follows_job(cmd: &CliCommand) -> bool {
+    cmd.noun == "job" && cmd.verb == "watch"
 }
 
 pub fn find_command(command: CliApiCommand, noun: &str, verb: &str) -> Option<&'static CliCommand> {

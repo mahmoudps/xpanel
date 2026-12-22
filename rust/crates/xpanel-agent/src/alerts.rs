@@ -1,8 +1,8 @@
 //! Alerts: the rule catalog applied to what the server records (`alerts::sources`), one alert per
 //! fingerprint with its lifecycle (`alerts::engine`), and delivery to each recipient's channels by
-//! local mail, Telegram, SMS or a signed webhook, with quiet hours, an hourly limit, digests and
-//! retries (`alerts::delivery`). The pass runs every minute (`alerts::pipeline`); the routes are in
-//! `alerts::service`.
+//! local mail, Telegram, SMS, Slack, Discord or a signed webhook, with quiet hours, an hourly
+//! limit, digests and retries (`alerts::delivery`). The pass runs every minute
+//! (`alerts::pipeline`); the routes are in `alerts::service`.
 //!
 //! HTTPS goes through curl with a fixed argv; the URL, headers and body travel in a config on its
 //! standard input, so a bot token or signature never shows in the process list. Every address the
@@ -54,18 +54,20 @@ pub type SendError = (&'static str, Option<u16>);
 
 /// How notices leave the host; tests replace it.
 pub trait AlertTransport {
+    /// Hands one message for one address to the local MTA.
     fn email(
         &self,
-        to: &[String],
+        to: &str,
         subject: &str,
         text: &str,
     ) -> impl Future<Output = std::result::Result<(), SendError>> + Send;
+    /// POSTs over HTTPS and returns the HTTP status and the response body.
     fn post(
         &self,
         url: &str,
         body: &str,
         headers: &[(String, String)],
-    ) -> impl Future<Output = std::result::Result<u16, SendError>> + Send;
+    ) -> impl Future<Output = std::result::Result<(u16, String), SendError>> + Send;
 }
 
 fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
@@ -258,17 +260,16 @@ pub async fn https_request(
 impl AlertTransport for HostTransport<'_> {
     async fn email(
         &self,
-        to: &[String],
+        to: &str,
         subject: &str,
         text: &str,
     ) -> std::result::Result<(), SendError> {
-        let mut any = false;
-        for r in to {
-            any |= crate::schedulers::send_alert(self.executor, &self.sender, r, subject, text)
-                .await
-                .is_ok();
-        }
-        any.then_some(()).ok_or(("refused", None))
+        crate::schedulers::send_alert(self.executor, &self.sender, to, subject, text)
+            .await
+            .map_err(|e| match e.code {
+                ErrorCode::Validation => ("invalid_address", None),
+                _ => ("mail_refused", None),
+            })
     }
 
     async fn post(
@@ -276,14 +277,14 @@ impl AlertTransport for HostTransport<'_> {
         url: &str,
         body: &str,
         headers: &[(String, String)],
-    ) -> std::result::Result<u16, SendError> {
+    ) -> std::result::Result<(u16, String), SendError> {
         let req = HttpsRequest {
             method: "POST",
             url,
             headers,
             body: Some(body),
         };
-        https_request(self.executor, &req).await.map(|(s, _)| s)
+        https_request(self.executor, &req).await
     }
 }
 
@@ -305,20 +306,14 @@ pub(crate) fn server_name(st: &crate::routes::AgentAppState) -> String {
 
 pub(crate) fn host_transport(st: &crate::routes::AgentAppState) -> (HostTransport<'_>, String) {
     let server = server_name(st);
-    let sender = if server.contains('.') {
-        format!("xpanel@{server}")
-    } else {
-        "xpanel@localhost.localdomain".to_owned()
+    let transport = HostTransport {
+        executor: &st.executor,
+        sender: sender_of(&server),
     };
-    (
-        HostTransport {
-            executor: &st.executor,
-            sender,
-        },
-        server,
-    )
+    (transport, server)
 }
 
+/// The panel's own sender address on `server`.
 fn sender_of(server: &str) -> String {
     if server.contains('.') {
         format!("xpanel@{server}")

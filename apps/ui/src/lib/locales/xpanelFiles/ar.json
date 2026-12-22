@@ -70,8 +70,8 @@
     "explicitFtpOverTls": "FTP صريح عبر TLS",
     "rootDirectory": "المجلد الجذري",
     "removeFtpAccount": "إزالة حساب FTP؟",
-    "loginNoLongerUseFtp": "لن يتمكن هذا الحساب من استخدام FTP، ويستمر بريده وWeb Disk وتبقى الملفات في مكانها. لا يمكن التراجع.",
-    "ftpAccountDeletedLoginStops": "يُحذف حساب FTP ويتوقف الدخول به، وتبقى الملفات في مكانها. لا يمكن التراجع.",
+    "loginNoLongerUseFtp": "لن يتمكن هذا الحساب من استخدام FTP، ويستمر بريده وWeb Disk وتبقى الملفات في مكانها.",
+    "ftpAccountDeletedLoginStops": "يُحذف حساب FTP ويتوقف الدخول به، وتبقى الملفات في مكانها.",
     "disconnectFtpSession": "قطع جلسة FTP؟",
     "everyOpenFtpSessionAccount": "تنتهي جميع جلسات FTP المفتوحة لهذا الحساب ويتوقف النقل الجاري. يمكن للمستخدمين الاتصال من جديد.",
     "ftpSessionPidDisconnecttargetEnds": "تنتهي جلسة FTP رقم {disconnectTarget} ويتوقف نقلها الجاري. يمكن للمستخدم الاتصال من جديد."
@@ -240,7 +240,7 @@
     "reloadServerCopy": "إعادة تحميل نسخة الخادم",
     "fileContents": "محتوى الملف",
     "reload": "إعادة تحميل",
-    "changesFileLostCannotUndone": "تضيع تعديلاتك على هذا الملف، ولا يمكن التراجع."
+    "changesFileLostCannotUndone": "تضيع تعديلاتك على هذا الملف."
   },
   "backupWizard": {
     "restoresOver": "تُستعاد فوق",
@@ -317,7 +317,7 @@
     "noSnapshotsRecordedSiteYet": "لا توجد لقطات مسجلة لهذا الموقع بعد.",
     "noSiteSnapshotsAvailableAccount": "لا توجد لقطات مواقع متاحة لهذا الحساب.",
     "deleteWebsiteSnapshot": "حذف لقطة الموقع هذه؟",
-    "snapshotFilesDatabaseDumpsDeleted": "تُحذف ملفات اللقطة ونسخ قواعد البيانات من الخادم، ولا يتغير الموقع الحالي. لا يمكن التراجع.",
+    "snapshotFilesDatabaseDumpsDeleted": "تُحذف ملفات اللقطة ونسخ قواعد البيانات من الخادم، ولا يتغير الموقع الحالي.",
     "deleteSnapshot": "حذف اللقطة",
     "snapshotDeleted": "حُذفت اللقطة",
     "compareArchiveContentsCurrentHome": "قارن محتويات الأرشيف مع المجلد الحالي قبل الاستعادة.",
@@ -559,8 +559,8 @@
     "downloadVbsScript": "تنزيل سكربت .vbs",
     "downloadMobileconfig": "تنزيل .mobileconfig",
     "removeWebDiskAccount": "إزالة حساب Web Disk؟",
-    "loginNoLongerUseWeb": "لن يتمكن هذا الحساب من استخدام Web Disk، ويستمر بريده وFTP وتبقى الملفات في مكانها. لا يمكن التراجع.",
-    "webDiskAccountDeletedLogin": "يُحذف حساب Web Disk ويتوقف الدخول به، وتبقى الملفات في مكانها. لا يمكن التراجع."
+    "loginNoLongerUseWeb": "لن يتمكن هذا الحساب من استخدام Web Disk، ويستمر بريده وFTP وتبقى الملفات في مكانها.",
+    "webDiskAccountDeletedLogin": "يُحذف حساب Web Disk ويتوقف الدخول به، وتبقى الملفات في مكانها."
   },
   "trash": {
     "trashRequiresActiveHostingAccount": "تتطلب سلة المحذوفات سياق حساب استضافة نشط.",
@@ -585,12 +585,12 @@
     "items": "عنصر",
     "fileManager": "مدير الملفات",
     "deletePermanentlyTitle": "حذف نهائي؟",
-    "actionPermanentlyDeletesSelectedItem": "يحذف هذا الإجراء العناصر المحددة نهائياً من السلة ولا يمكن التراجع عنه.",
+    "actionPermanentlyDeletesSelectedItem": "يحذف هذا الإجراء العناصر المحددة نهائياً من السلة.",
     "replaceCurrentFiles": "استبدال الملفات الحالية؟",
-    "fileNowOriginalPlaceReplaced": "يحل الملف المستعاد من السلة محل أي ملف موجود الآن في المكان الأصلي، ولا يمكن التراجع.",
+    "fileNowOriginalPlaceReplaced": "يحل الملف المستعاد من السلة محل أي ملف موجود الآن في المكان الأصلي.",
     "restoreReplace": "استعادة مع الاستبدال",
     "emptyTrashTitle": "إفراغ سلة المحذوفات",
-    "permanentlyRemoveTrashedFilesAction": "إزالة الملفات المحذوفة نهائياً. لا يمكن التراجع عن هذا الإجراء.",
+    "permanentlyRemoveTrashedFilesAction": "إزالة الملفات المحذوفة نهائياً.",
     "removalScope": "نطاق الإزالة",
     "allItemsTrash": "جميع العناصر في السلة",
     "itemsOlderNDays": "العناصر الأقدم من عدد أيام محدد",

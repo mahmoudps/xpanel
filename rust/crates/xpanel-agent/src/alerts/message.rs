@@ -1,5 +1,5 @@
-//! The words and requests of a notice: plain text for mail and Telegram, one short line for SMS, a
-//! JSON body for webhooks, and the HTTPS request each channel type sends. Text is written in
+//! The words and requests of a notice: plain text for mail, Telegram, Slack and Discord, one short
+//! line for SMS, a JSON body for webhooks, and the HTTPS request each channel type sends. Text is written in
 //! English line by line and put into the panel's language through the backend catalog.
 
 use serde_json::{Value, json};
@@ -13,6 +13,8 @@ use crate::alerts::{SendError, webhook_signature};
 /// Alerts a digest lists before it points to the inbox.
 pub const DIGEST_LISTED: usize = 20;
 const TELEGRAM_CHARS: usize = 4000;
+const SLACK_CHARS: usize = 4000;
+const DISCORD_CHARS: usize = 2000;
 const SMS_CHARS: usize = 300;
 
 pub fn rule_title(id: &str) -> &'static str {
@@ -154,6 +156,13 @@ pub fn text(n: &Notice, server: &str) -> (String, String) {
     }
 }
 
+/// The subject and text of a notice as one chat message in `locale`, at most `max` characters.
+fn chat_text(n: &Notice, server: &str, locale: Locale, max: usize) -> String {
+    let (subject, body) = text(n, server);
+    let (subject, text) = in_language(locale, &subject, &body);
+    format!("{subject}\n\n{text}").chars().take(max).collect()
+}
+
 /// One line for SMS: the translated subject and the alert's subject.
 pub fn short(n: &Notice, server: &str, locale: Locale) -> String {
     let (subject, _) = text(n, server);
@@ -260,12 +269,7 @@ pub fn request(
         }
         ChannelKind::Telegram { chat_id } => {
             let token = secret.ok_or(missing)?;
-            let (subject, body) = text(n, server);
-            let (subject, text) = in_language(locale, &subject, &body);
-            let message: String = format!("{subject}\n\n{text}")
-                .chars()
-                .take(TELEGRAM_CHARS)
-                .collect();
+            let message = chat_text(n, server, locale, TELEGRAM_CHARS);
             Ok(Request::Post {
                 url: format!("https://api.telegram.org/bot{token}/sendMessage"),
                 body:
@@ -312,6 +316,28 @@ pub fn request(
                 }),
             }
         }
+        // Slack reads `&`, `<` and `>` as markup, so they are escaped as its docs require.
+        ChannelKind::Slack {} => Ok(Request::Post {
+            url: secret.ok_or(missing)?.to_owned(),
+            body: json!({
+                "text": chat_text(n, server, locale, SLACK_CHARS)
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;"),
+            })
+            .to_string(),
+            headers: json_headers(),
+        }),
+        // No mention in an alert pings anyone.
+        ChannelKind::Discord {} => Ok(Request::Post {
+            url: secret.ok_or(missing)?.to_owned(),
+            body: json!({
+                "content": chat_text(n, server, locale, DISCORD_CHARS),
+                "allowed_mentions": { "parse": [] },
+            })
+            .to_string(),
+            headers: json_headers(),
+        }),
         ChannelKind::Webhook { url } => {
             let key = secret.ok_or(missing)?;
             let body = payload(n, server).to_string();
@@ -485,6 +511,56 @@ pub(crate) mod tests {
         assert!(headers.contains(&("x-xpanel-event".into(), "alert.fired".into())));
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["alerts"][0]["account"]["username"], "alice");
+
+        let slack_url = "https://hooks.slack.com/services/T0/B0/x";
+        assert_eq!(
+            request(&ChannelKind::Slack {}, None, None, &n, "h", Locale::En, NOW),
+            Err(("secret_missing", None))
+        );
+        let (url, body, _) = post(
+            request(
+                &ChannelKind::Slack {},
+                Some(slack_url),
+                None,
+                &n,
+                "<h&>",
+                Locale::En,
+                NOW,
+            )
+            .unwrap(),
+        );
+        assert_eq!(url, slack_url);
+        let text = serde_json::from_str::<Value>(&body).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            text.contains("on &lt;h&amp;&gt;") && !text.contains("<h"),
+            "{text}"
+        );
+        let discord_url = "https://discord.com/api/webhooks/1/abc";
+        let (url, body, _) = post(
+            request(
+                &ChannelKind::Discord {},
+                Some(discord_url),
+                None,
+                &n,
+                "h",
+                Locale::En,
+                NOW,
+            )
+            .unwrap(),
+        );
+        assert_eq!(url, discord_url);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            body["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("[xPanel] Warning")
+        );
+        assert!(body["content"].as_str().unwrap().chars().count() <= DISCORD_CHARS);
+        assert_eq!(body["allowed_mentions"]["parse"], json!([]));
 
         let email = ChannelKind::Email {
             addresses: vec!["ops@example.com".into()],

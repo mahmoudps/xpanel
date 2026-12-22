@@ -899,7 +899,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"job":{"id":"8e3d2c1b-4a5f-4d6e-9f70-2b3c4d5e6f70"}}"#
                     } else if head.starts_with("POST /host/accounts/repair/run ") {
                         if head.contains("ownership") {
-                            r#"{"accounts":1,"job":{"id":"job-11","kind":"accounts.repair.ownership","status":"queued"},"reconcile":null}"#
+                            r#"{"accounts":1,"job":{"id":"1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d","kind":"accounts.repair.ownership","status":"queued"},"reconcile":null}"#
                         } else {
                             r#"{"accounts":1,"job":null,"reconcile":"applied"}"#
                         }
@@ -2240,7 +2240,7 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
     };
     let change = |account: &xpanel_state::StoredAccount, action: &str| {
         json!({
-            "action":action,"accountId":account.id,"confirmUsername":account.username,
+            "action":action,"accountId":account.id,
             "expectedRevision":store.authority().unwrap().revision
         })
     };
@@ -2290,11 +2290,12 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    let mut wrong = first.clone();
-    wrong["confirmUsername"] = json!("bob");
-    assert_ne!(
-        call(Method::POST, PATH, Some(wrong)).await.0,
-        StatusCode::OK
+    // The account id names the account: a typed username is no longer part of the request.
+    let mut echoed = first.clone();
+    echoed["confirmUsername"] = json!(alice.username);
+    assert_eq!(
+        call(Method::POST, PATH, Some(echoed)).await.0,
+        StatusCode::BAD_REQUEST
     );
     let (st, moved) = call(Method::POST, PATH, Some(first.clone())).await;
     assert_eq!(st, StatusCode::OK, "{moved}");
@@ -2346,11 +2347,7 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
     );
     for (method, path, body) in [
         (Method::POST, "/api/accounts/alice/unsuspend", json!({})),
-        (
-            Method::DELETE,
-            "/api/accounts/alice",
-            json!({"confirmUsername":"alice"}),
-        ),
+        (Method::DELETE, "/api/accounts/alice", json!({})),
         (
             Method::PATCH,
             "/api/accounts/alice",
@@ -5622,19 +5619,9 @@ async fn user_database_create_and_list_users_roundtrip() {
         "stale privileges are refused"
     );
 
-    let (bad_trash, _) = post(
-        format!("/api/databases/{db_id}/trash"),
-        json!({ "confirmation": "wrong", "expectedTrashedAt": null }),
-    )
-    .await;
-    assert_eq!(
-        bad_trash,
-        StatusCode::BAD_REQUEST,
-        "trash needs the typed name"
-    );
     let (tr_st, tr_body) = post(
         format!("/api/databases/{db_id}/trash"),
-        json!({ "confirmation": "alice_e2eaudit", "expectedTrashedAt": null }),
+        json!({ "expectedTrashedAt": null }),
     )
     .await;
     assert_eq!(tr_st, StatusCode::OK, "trash db: {tr_body}");
@@ -5654,7 +5641,7 @@ async fn user_database_create_and_list_users_roundtrip() {
     );
     let (rs_st, rs_body) = post(
         format!("/api/databases/{db_id}/restore"),
-        json!({ "confirmation": "alice_e2eaudit", "expectedTrashedAt": trashed_at }),
+        json!({ "expectedTrashedAt": trashed_at }),
     )
     .await;
     assert_eq!(rs_st, StatusCode::OK, "restore db: {rs_body}");
@@ -5853,7 +5840,7 @@ async fn reseller_account_delete_invokes_host_cleanup_with_control_plane_authori
         "/api/accounts/rdelacct",
         &rb_cookie,
         Some(&rb_csrf),
-        Some(json!({ "confirmUsername": "rdelacct" })),
+        None,
     )
     .await;
     assert_eq!(del_st, StatusCode::OK, "delete rdelacct: {del_body}");
@@ -5893,7 +5880,7 @@ async fn reseller_account_delete_invokes_host_cleanup_with_control_plane_authori
         "/api/accounts/rdelerr",
         &rb_cookie,
         Some(&rb_csrf),
-        Some(json!({ "confirmUsername": "rdelerr" })),
+        None,
     )
     .await;
     assert_eq!(
@@ -7133,7 +7120,7 @@ async fn account_termination_reports_a_failed_host_cleanup() {
         "/api/accounts/alice",
         &cookie,
         Some(&csrf),
-        Some(json!({ "confirmUsername": "alice" })),
+        None,
     )
     .await;
     assert!(
@@ -7334,44 +7321,22 @@ async fn postgresql_roles_and_databases_store_verifiers_and_reach_the_host() {
     .await;
     assert_eq!(st, StatusCode::CREATED, "{db}");
     let did = db["database"]["id"].as_str().unwrap().to_owned();
-    let (st, _) = call(
-        Method::DELETE,
-        format!("{base}/users/{uid}"),
-        Some(json!({ "confirmation": "alice_pg" })),
-    )
-    .await;
+    let (st, _) = call(Method::DELETE, format!("{base}/users/{uid}"), None).await;
     assert_eq!(
         st,
         StatusCode::CONFLICT,
         "a role that owns a database stays"
     );
-    let (st, _) = call(
-        Method::DELETE,
-        format!("{base}/databases/{did}"),
-        Some(json!({ "confirmation": "wrong" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "delete needs the typed name");
     let (st, tr) = call(
         Method::POST,
         format!("{base}/databases/{did}/trash"),
-        Some(json!({ "confirmation": "alice_pgdb", "expectedTrashedAt": null })),
+        Some(json!({ "expectedTrashedAt": null })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{tr}");
-    let (st, _) = call(
-        Method::DELETE,
-        format!("{base}/databases/{did}"),
-        Some(json!({ "confirmation": "alice_pgdb" })),
-    )
-    .await;
+    let (st, _) = call(Method::DELETE, format!("{base}/databases/{did}"), None).await;
     assert_eq!(st, StatusCode::OK);
-    let (st, _) = call(
-        Method::DELETE,
-        format!("{base}/users/{uid}"),
-        Some(json!({ "confirmation": "alice_pg" })),
-    )
-    .await;
+    let (st, _) = call(Method::DELETE, format!("{base}/users/{uid}"), None).await;
     assert_eq!(st, StatusCode::OK);
     let log = std::fs::read_to_string(fix._sandbox.root.join("agent-drops.log")).unwrap();
     assert!(
@@ -12151,7 +12116,7 @@ async fn server_tools_change_the_host_for_root_only_and_are_audited() {
         (
             Method::POST,
             "/api/server/sec/admin-group",
-            json!({ "username": "alice", "action": "add", "confirmUsername": "alice" }),
+            json!({ "username": "alice", "action": "add" }),
             "POST /host/security-tools/admin-group ",
         ),
         (
@@ -12207,7 +12172,7 @@ async fn what_makes_or_acts_as_root_needs_a_person_under_every_path() {
     .await;
     assert_eq!(st, StatusCode::CREATED, "{made}");
     let token = made["secret"].as_str().unwrap();
-    let group = json!({ "username": "alice", "action": "add", "confirmUsername": "alice" });
+    let group = json!({ "username": "alice", "action": "add" });
     let paths = [
         ("/api/server/sec/admin-group", StatusCode::FORBIDDEN),
         (
@@ -13323,11 +13288,19 @@ async fn domain_bulk_actions_apply_each_site_and_report_every_outcome() {
     assert_eq!(saved["suspended"], json!(true));
     assert_eq!(state_applies(&fix), applies + 1);
 
-    // A primary cannot be deleted; a wrong typed name is refused before anything changes.
+    // A site is named by its id alone: a typed name is refused before anything changes.
     let (st, body) = root(
         Method::POST,
         "/api/domains/bulk-actions".into(),
-        Some(json!({ "action": "delete", "domains": [{ "id": dom.id, "confirmName": "wrong.example.test" }] })),
+        Some(json!({ "action": "delete", "domains": [{ "id": dom.id, "confirmName": dom.name }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    // A primary cannot be deleted.
+    let (st, body) = root(
+        Method::POST,
+        "/api/domains/bulk-actions".into(),
+        Some(json!({ "action": "delete", "domains": [{ "id": dom.id }] })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
@@ -13576,9 +13549,24 @@ async fn primary_domain_rename_moves_domains_mail_and_zone_and_keeps_an_alias() 
             (st, data(b))
         }
     };
-    let (st, _) = post(json!({ "newDomain": "alice-new.example.test", "confirmCurrentDomain": "wrong.example.test" })).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = post(json!({ "newDomain": "foreign.example.test", "confirmCurrentDomain": "alice.example.test" })).await;
+    let (st, _) = post(json!({ "newDomain": "alice-new.example.test", "confirmCurrentDomain": "alice.example.test" })).await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "the field is now currentDomain"
+    );
+    let (st, _) = post(
+        json!({ "newDomain": "alice-new.example.test", "currentDomain": "wrong.example.test" }),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "a rename read before another one is refused"
+    );
+    let (st, _) =
+        post(json!({ "newDomain": "foreign.example.test", "currentDomain": "alice.example.test" }))
+            .await;
     assert_eq!(
         st,
         StatusCode::CONFLICT,
@@ -13586,7 +13574,7 @@ async fn primary_domain_rename_moves_domains_mail_and_zone_and_keeps_an_alias() 
     );
 
     let applies = state_applies(&fix);
-    let (st, body) = post(json!({ "newDomain": "alice-new.example.test", "confirmCurrentDomain": "alice.example.test", "keepOldAsAlias": true })).await;
+    let (st, body) = post(json!({ "newDomain": "alice-new.example.test", "currentDomain": "alice.example.test", "keepOldAsAlias": true })).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["primaryDomain"], json!("alice-new.example.test"));
     assert_eq!(body["aliasCreated"]["name"], json!("alice.example.test"));
@@ -14337,20 +14325,6 @@ async fn dnssec_changes_run_in_the_agent_and_rollovers_are_recorded() {
         "{}",
         agent_log(&fix)
     );
-
-    // Turning DNSSEC off needs the zone typed back; nothing reaches the agent otherwise.
-    let (st, _) = authed_request(
-        &router,
-        EntryPoint::Xwhm,
-        Method::POST,
-        path,
-        &cookie,
-        Some(&csrf),
-        Some(json!({ "op": "disable", "confirm": "other.test" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert!(!agent_log(&fix).contains(r#""op":"disable""#));
 
     let (st, out) = authed_request(
         &router,
@@ -15801,11 +15775,13 @@ async fn bulk_termination_runs_each_account_through_its_own_checks() {
     }
     let alice = test_store(&fix).get_account("alice").unwrap().unwrap().id;
     let bob = test_store(&fix).get_account("bob").unwrap().unwrap().id;
+    // No account has this id: its refusal changes nothing and the run goes on.
+    let missing = "00000000-0000-4000-8000-000000000000";
     let body = json!({ "accounts": [
-        { "id": created[0], "confirmUsername": "bulkc" },
-        { "id": bob, "confirmUsername": "not-bob" },
-        { "id": alice, "confirmUsername": "alice" },
-        { "id": created[1], "confirmUsername": "bulkd" },
+        { "id": created[0] },
+        { "id": missing },
+        { "id": alice },
+        { "id": created[1] },
     ] });
 
     let (ra_cookie, ra_csrf) = whm_login(&router, "resellera").await;
@@ -15844,7 +15820,7 @@ async fn bulk_termination_runs_each_account_through_its_own_checks() {
         &format!("/api/accounts/{}", created[1]),
         &cookie,
         Some(&csrf),
-        Some(json!({ "confirmUsername": "bulkd" })),
+        None,
     )
     .await;
     assert!(st.is_client_error() || st.is_server_error(), "{st} {res}");
@@ -15886,9 +15862,7 @@ async fn bulk_termination_runs_each_account_through_its_own_checks() {
     assert!(!log.contains("/host/accounts/bulkd/"), "{log}");
 
     let too_many: Vec<Value> = (0..26)
-        .map(
-            |i| json!({ "id": format!("00000000-0000-4000-8000-{i:012}"), "confirmUsername": "x" }),
-        )
+        .map(|i| json!({ "id": format!("00000000-0000-4000-8000-{i:012}") }))
         .collect();
     let (st, _) = authed_request(
         &router,
@@ -16318,7 +16292,6 @@ async fn announcement_email_is_reviewed_then_sent_by_the_host_for_root_only() {
     store
         .set_account_trash(
             &account.id,
-            &account.username,
             false,
             &MutationOptions {
                 expected_revision: Some(store.authority().unwrap().revision),
@@ -17513,7 +17486,8 @@ async fn addon_domain_converts_to_its_own_account_through_a_journaled_move() {
 
     let mut apply = input.clone();
     apply["expectedRevision"] = json!(revision);
-    apply["confirm"] = json!("convert wrong.example.test");
+    // The reviewed revision names the plan; a typed "convert <domain>" is no longer part of it.
+    apply["confirm"] = json!("convert shop.example.test");
     let (st, res) = call(
         "root",
         Method::POST,
@@ -17522,7 +17496,7 @@ async fn addon_domain_converts_to_its_own_account_through_a_journaled_move() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
-    apply["confirm"] = json!("convert shop.example.test");
+    apply.as_object_mut().unwrap().remove("confirm");
     apply["expectedRevision"] = json!("0".repeat(64));
     let (st, res) = call(
         "root",
@@ -20633,29 +20607,24 @@ async fn default_index_order_is_previewed_saved_reset_and_applied_for_root_only(
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
 
-    let save = |rev: Value, confirmation: &str| json!({ "expectedRevision": rev, "indexFiles": "home.html, index.php", "confirmation": confirmation });
-    let (st, res) = req(
-        Method::PUT,
-        page.into(),
-        Some(save(json!("0".repeat(64)), "alice.example.test")),
-    )
-    .await;
+    let save =
+        |rev: Value| json!({ "expectedRevision": rev, "indexFiles": "home.html, index.php" });
+    let (st, res) = req(Method::PUT, page.into(), Some(save(json!("0".repeat(64))))).await;
     assert_eq!(st, StatusCode::CONFLICT, "{res}");
     let (st, res) = req(
         Method::PUT,
         page.into(),
-        Some(save(revision.clone(), "other.example.test")),
+        Some(json!({ "expectedRevision": revision, "indexFiles": "home.html", "confirmation": "alice.example.test" })),
     )
     .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "a typed domain is no longer part of the request: {res}"
+    );
     assert_eq!(state_applies(&fix), 0);
 
-    let (st, saved) = req(
-        Method::PUT,
-        page.into(),
-        Some(save(revision.clone(), "alice.example.test")),
-    )
-    .await;
+    let (st, saved) = req(Method::PUT, page.into(), Some(save(revision.clone()))).await;
     assert_eq!(st, StatusCode::OK, "{saved}");
     assert_eq!(
         saved["configuration"]["indexFiles"],
@@ -20685,14 +20654,14 @@ async fn default_index_order_is_previewed_saved_reset_and_applied_for_root_only(
     let (st, res) = req(
         Method::POST,
         format!("{page}/reset"),
-        Some(json!({ "expectedRevision": revision, "confirmation": "alice.example.test" })),
+        Some(json!({ "expectedRevision": revision })),
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "a stale reset is refused: {res}");
     let (st, reset) = req(
         Method::POST,
         format!("{page}/reset"),
-        Some(json!({ "expectedRevision": saved["configuration"]["revision"], "confirmation": "alice.example.test" })),
+        Some(json!({ "expectedRevision": saved["configuration"]["revision"] })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{reset}");
@@ -21711,6 +21680,13 @@ async fn webmail_requests_reach_the_agent_in_the_shape_the_pages_send() {
         Some(json!({ "folder": "Jobs", "confirm": { "folder": "Jobs", "messages": 2 } })),
     )
     .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "the folder is not typed back");
+    let (st, _) = call(
+        Method::POST,
+        "/api/webmail/folders/delete",
+        Some(json!({ "folder": "Jobs", "expectedMessages": 2 })),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let (st, _) = call(
         Method::POST,
@@ -21792,7 +21768,7 @@ async fn webmail_requests_reach_the_agent_in_the_shape_the_pages_send() {
     );
     assert!(line("webmail.folders.create")[0].contains("\"name\":\"Work\""));
     assert!(line("webmail.folders.rename")[0].contains("\"name\":\"Jobs\""));
-    assert!(line("webmail.folders.delete")[0].contains("\"confirm\":{"));
+    assert!(line("webmail.folders.delete")[0].contains("\"expectedMessages\":2"));
     assert!(line("webmail.identities.create")[0].contains("\"htmlSignature\":\"<b>Inbox</b>\""));
     assert!(line("webmail.contacts.delete")[0].contains("\"expectedRevision\""));
     assert!(line("webmail.contacts.update")[0].contains("\"fullName\":\"Ann\""));
@@ -21929,7 +21905,7 @@ async fn server_service_and_database_admin_routes_reach_the_agent_for_root_only(
             Method::POST,
             "/api/server/configuration-health/repair",
             Some(
-                json!({ "target": "/etc/nginx/conf.d/x.conf", "expectedGenerationId": "g1", "expectedGenerationChecksum": "c1", "confirmation": "REPAIR CONFIGURATION" }),
+                json!({ "target": "/etc/nginx/conf.d/x.conf", "expectedGenerationId": "g1", "expectedGenerationChecksum": "c1" }),
             ),
             "POST /host/configuration-health/repair HTTP",
             r#""target":"/etc/nginx/conf.d/x.conf""#,
@@ -23716,7 +23692,7 @@ async fn nginx_proxy_cache_changes_many_accounts_with_their_revisions() {
 }
 
 #[tokio::test]
-async fn service_manager_actions_name_the_unit_and_a_reboot_its_confirmation() {
+async fn service_manager_actions_name_the_unit_and_a_reboot_none() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let (router, cookie, csrf) = root_session(&fix).await;
     let post = |body: Value| {
@@ -23736,7 +23712,7 @@ async fn service_manager_actions_name_the_unit_and_a_reboot_its_confirmation() {
     };
     for refused in [
         json!({ "action": "restart", "service": "nginx", "expectedRevision": "r" }),
-        json!({ "action": "reboot", "expectedRevision": "r" }),
+        json!({ "action": "reboot", "confirmation": "REBOOT SERVER", "expectedRevision": "r" }),
         json!({ "action": "restart", "unit": "nginx.service" }),
     ] {
         let (st, res) = post(refused).await;
@@ -23747,14 +23723,14 @@ async fn service_manager_actions_name_the_unit_and_a_reboot_its_confirmation() {
         post(json!({ "action": "restart", "unit": "nginx.service", "expectedRevision": "r" }))
             .await;
     assert_eq!(st, StatusCode::OK, "{res}");
-    let (st, res) = post(
-        json!({ "action": "reboot", "confirmation": "REBOOT SERVER", "expectedRevision": "r" }),
-    )
-    .await;
+    let (st, res) = post(json!({ "action": "reboot", "expectedRevision": "r" })).await;
     assert_eq!(st, StatusCode::OK, "{res}");
     let log = agent_log(&fix);
     assert!(log.contains(r#""unit":"nginx.service""#), "{log}");
-    assert!(log.contains(r#""confirmation":"REBOOT SERVER""#), "{log}");
+    assert!(
+        log.contains(r#"{"action":"reboot","expectedRevision":"r"}"#),
+        "{log}"
+    );
 }
 
 #[tokio::test]
@@ -24209,12 +24185,35 @@ async fn repair_runs_answer_accepted_only_for_queued_jobs() {
             .await
         }
     };
+    // The agent saves the repair's job in the shared jobs table; the reply shows that job.
+    xpanel_db::repos::jobs::enqueue_durable_job(
+        fix.base_state.db.as_ref().unwrap(),
+        &xpanel_db::repos::jobs::EnqueueDurableJobInput {
+            id: Some("1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d".into()),
+            kind: "accounts.repair.ownership".into(),
+            account_id: None,
+            actor: "root".into(),
+            summary: Some("Repair ownership of 1 account".into()),
+            detail: BTreeMap::new(),
+            log_path: None,
+            idempotency_key: None,
+            request_fingerprint: None,
+            target_revision: None,
+            max_attempts: Some(1),
+        },
+    )
+    .unwrap();
     let (st, res) = req(
         "/api/accounts/repair/run",
         json!({ "accounts": ["alice"], "fixes": ["ownership"] }),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(
+        res["accounts"],
+        json!(1),
+        "the reply keeps the agent's other fields"
+    );
     assert_eq!(res["job"]["kind"], json!("accounts.repair.ownership"));
     let (st, res) = req(
         "/api/accounts/repair/run",
@@ -27805,10 +27804,8 @@ async fn transfer_source_packages_need_a_scoped_root_token_and_sign_their_manife
     let (st, _) = root(
         Method::POST,
         "/api/server/account-trash".into(),
-        Some(
-            json!({"action":"trash", "accountId":account.id, "confirmUsername":account.username,
-            "expectedRevision":store.authority().unwrap().revision}),
-        ),
+        Some(json!({"action":"trash", "accountId":account.id,
+            "expectedRevision":store.authority().unwrap().revision})),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -28646,8 +28643,8 @@ async fn mongodb_access_databases_and_version_switches_reach_the_host_for_root_o
         ),
         (
             "mongodb/database-delete",
-            json!({ "names": ["shop"], "confirmation": "shop" }),
-            r#"POST /host/databases/services/mongodb/database-delete HTTP/1.1 {"confirmation":"shop","names":["shop"]}"#,
+            json!({ "names": ["shop"] }),
+            r#"POST /host/databases/services/mongodb/database-delete HTTP/1.1 {"names":["shop"]}"#,
             json!({ "removed": ["shop"] }),
         ),
         (
@@ -28664,14 +28661,14 @@ async fn mongodb_access_databases_and_version_switches_reach_the_host_for_root_o
         ),
         (
             "postgresql/version",
-            json!({ "major": 17, "confirmation": "17" }),
-            r#"POST /host/databases/services/postgresql/version HTTP/1.1 {"confirmation":"17","major":17}"#,
+            json!({ "major": 17 }),
+            r#"POST /host/databases/services/postgresql/version HTTP/1.1 {"major":17}"#,
             job.clone(),
         ),
         (
             "postgresql/data-directory",
-            json!({ "target": "/srv/postgresql", "confirmation": "/srv/postgresql" }),
-            r#"POST /host/databases/services/postgresql/data-directory HTTP/1.1 {"confirmation":"/srv/postgresql","target":"/srv/postgresql"}"#,
+            json!({ "target": "/srv/postgresql" }),
+            r#"POST /host/databases/services/postgresql/data-directory HTTP/1.1 {"target":"/srv/postgresql"}"#,
             job.clone(),
         ),
     ] {
@@ -32660,17 +32657,13 @@ async fn ops_assistant_stage_grants_require_the_same_interactive_root_and_one_re
     let first = post(&router, PREVIEW, select.clone()).await.1;
     let (status, plan) = post(&router, PREVIEW, select).await;
     assert_eq!(
-        post(
-            &router,
-            EXECUTE,
-            json!({"preview":first["preview"],"confirm":"rebuild-index"})
-        )
-        .await
-        .0,
+        post(&router, EXECUTE, json!({"preview":first["preview"]}))
+            .await
+            .0,
         StatusCode::CONFLICT
     );
     assert_eq!(status, StatusCode::OK);
-    let approval = json!({"preview":plan["preview"],"confirm":"rebuild-index"});
+    let approval = json!({"preview":plan["preview"]});
     assert_eq!(
         authed_request(
             &router,
@@ -32700,15 +32693,16 @@ async fn ops_assistant_stage_grants_require_the_same_interactive_root_and_one_re
         .0,
         StatusCode::CONFLICT
     );
+    // The preview names its action; an echoed one is no longer part of the request.
     assert_eq!(
         post(
             &router,
             EXECUTE,
-            json!({"preview":plan["preview"],"confirm":"backup"})
+            json!({"preview":plan["preview"],"confirm":"rebuild-index"})
         )
         .await
         .0,
-        StatusCode::CONFLICT
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         post(&read_only, EXECUTE, approval.clone()).await.0,
@@ -32981,10 +32975,10 @@ async fn ops_assistant_policy_revisions_survive_reopening_and_revoke_pending_rev
         })
         .unwrap();
     let root = OpsClient::root(&fix, &["analyze-logs"]);
-    let policy = |mode: &str, revision: u64| json!({"action":"analyze-logs","mode":mode,"revision":revision,"confirm":"analyze-logs"});
+    let policy = |mode: &str, revision: u64| json!({"action":"analyze-logs","mode":mode,"revision":revision});
     let run = |revision: u64| json!({"action":"analyze-logs","revision":revision});
     let select = json!({"action":"analyze-logs"});
-    let approve = |review: &Value| json!({"preview":review["preview"],"confirm":"analyze-logs"});
+    let approve = |review: &Value| json!({"preview":review["preview"]});
     let reject = |review: &Value| json!({"preview":review["preview"]});
 
     root.post("run", run(0), Status::FORBIDDEN).await;
@@ -33005,10 +32999,16 @@ async fn ops_assistant_policy_revisions_survive_reopening_and_revoke_pending_rev
     root.post("execute", approve(&first), Status::CONFLICT)
         .await;
     let pending = root.post("preview", select.clone(), Status::OK).await;
-    let mut wrong_confirm = policy("denied", 0);
-    wrong_confirm["confirm"] = json!("review-security");
-    root.post("policy", wrong_confirm, Status::FORBIDDEN).await;
-    root.post("policy", json!({"action":"review-security","mode":"automatic","revision":0,"confirm":"review-security"}), Status::FORBIDDEN).await;
+    // The click is the approval: an echoed action is no longer part of a policy change.
+    let mut echoed = policy("denied", 0);
+    echoed["confirm"] = json!("analyze-logs");
+    root.post("policy", echoed, Status::BAD_REQUEST).await;
+    root.post(
+        "policy",
+        json!({"action":"review-security","mode":"automatic","revision":0}),
+        Status::FORBIDDEN,
+    )
+    .await;
     assert_eq!(
         root.post("policy", policy("denied", 0), Status::OK).await["revision"],
         1
@@ -33021,7 +33021,8 @@ async fn ops_assistant_policy_revisions_survive_reopening_and_revoke_pending_rev
     assert_eq!(report["history"][2]["status"], "rejected");
     root.post("preview", select.clone(), Status::FORBIDDEN)
         .await;
-    root.post("execute", approve(&pending), Status::FORBIDDEN)
+    // A revoked review is gone, so executing it is a stale request.
+    root.post("execute", approve(&pending), Status::CONFLICT)
         .await;
     root.post("run", run(1), Status::FORBIDDEN).await;
 
@@ -33081,22 +33082,22 @@ async fn ops_assistant_profiles_bind_the_whole_snapshot_and_preserve_explicit_ex
     ];
     let root = OpsClient::root(&fix, &grants);
     let select = |mode: &str, rev: [u64; 4]| {
-        json!({"mode":mode,"confirm":"all","revisions":{
+        json!({"mode":mode,"revisions":{
             "audit-changes":rev[0],"hermes-review":rev[1],"mail-retry":rev[2],"rebuild-index":rev[3]
         }})
     };
     let initial = root.report().await;
     assert_eq!(initial["profile"], "custom");
-    let mut invalid = select("automatic", [0; 4]);
-    invalid["confirm"] = json!("rebuild-index");
-    root.post("policy", invalid, Status::FORBIDDEN).await;
+    let mut echoed = select("automatic", [0; 4]);
+    echoed["confirm"] = json!("all");
+    root.post("policy", echoed, Status::BAD_REQUEST).await;
     for revisions in [
         json!({"mail-retry":0}),
         json!({"audit-changes":0,"hermes-review":0,"mail-retry":0,"review-security":0}),
     ] {
         root.post(
             "policy",
-            json!({"mode":"automatic","confirm":"all","revisions":revisions}),
+            json!({"mode":"automatic","revisions":revisions}),
             Status::CONFLICT,
         )
         .await;
@@ -33115,7 +33116,7 @@ async fn ops_assistant_profiles_bind_the_whole_snapshot_and_preserve_explicit_ex
     assert_eq!(root.report().await["profile"], "automatic");
     root.post(
         "policy",
-        json!({"action":"rebuild-index","mode":"denied","revision":1,"confirm":"rebuild-index"}),
+        json!({"action":"rebuild-index","mode":"denied","revision":1}),
         Status::OK,
     )
     .await;
@@ -33178,7 +33179,7 @@ async fn ops_assistant_automatic_request_trigger_waits_for_an_interactive_run() 
     };
     root.post(
         "policy",
-        json!({"action":action,"mode":"automatic","revision":0,"confirm":action}),
+        json!({"action":action,"mode":"automatic","revision":0}),
         Status::OK,
     )
     .await;
@@ -33224,14 +33225,15 @@ async fn ops_assistant_suggestion_revokes_conditional_approval_and_never_queues_
     let fix = setup_fixture(MfaRuntimeMode::Optional).await;
     let action = "mail-retry";
     let root = OpsClient::root(&fix, &[action]);
-    let policy = |mode: &str, revision: u64| json!({"action":action,"mode":mode,"revision":revision,"confirm":action});
+    let policy =
+        |mode: &str, revision: u64| json!({"action":action,"mode":mode,"revision":revision});
     let mut schedule = policy("approval", 0);
     schedule["scheduleProposals"] = json!(true);
     root.post("policy", schedule, Status::OK).await;
     assert_eq!(root.post("cycle", json!({}), Status::OK).await["queued"], 1);
     let queued = root.report().await["pending"][0].clone();
     assert_eq!(queued["canApprove"], true);
-    let approve = json!({"preview":queued["preview"],"confirm":action});
+    let approve = json!({"preview":queued["preview"]});
     let mut invalid = policy("suggestion", 1);
     invalid["scheduleProposals"] = json!(true);
     root.post("policy", invalid, Status::BAD_REQUEST).await;
@@ -33268,7 +33270,7 @@ async fn ops_assistant_suggestion_revokes_conditional_approval_and_never_queues_
     assert_eq!(report["history"][1]["status"], "revoked");
 
     let before = agent_log(&fix).matches("/host/mail/queue").count();
-    root.post("execute", approve.clone(), Status::FORBIDDEN)
+    root.post("execute", approve.clone(), Status::CONFLICT)
         .await;
     reopened
         .post("preview", json!({"action":action}), Status::FORBIDDEN)
@@ -33320,7 +33322,7 @@ async fn ops_assistant_suggestion_blocks_action_rollback_without_erasing_the_ori
         .unwrap()
     };
     let request = json!({"action":action});
-    let approve = |review: &Value| json!({"preview":review["preview"],"confirm":action});
+    let approve = |review: &Value| json!({"preview":review["preview"]});
     let first = root.post("preview", request.clone(), Status::OK).await;
     root.post("execute", approve(&first), Status::OK).await;
     let saved = read();
@@ -33329,7 +33331,7 @@ async fn ops_assistant_suggestion_blocks_action_rollback_without_erasing_the_ori
     let old = root.post("rollback", target.clone(), Status::OK).await;
     root.post(
         "policy",
-        json!({"action":action,"mode":"suggestion","revision":0,"confirm":action}),
+        json!({"action":action,"mode":"suggestion","revision":0}),
         Status::OK,
     )
     .await;
@@ -33342,12 +33344,12 @@ async fn ops_assistant_suggestion_blocks_action_rollback_without_erasing_the_ori
     assert!(report["history"][2]["rollback"].is_null());
     root.post("rollback", target.clone(), Status::FORBIDDEN)
         .await;
-    root.post("execute", approve(&old), Status::FORBIDDEN).await;
+    root.post("execute", approve(&old), Status::CONFLICT).await;
     root.post("preview", request, Status::FORBIDDEN).await;
     assert_eq!(read(), saved);
     root.post(
         "policy",
-        json!({"action":action,"mode":"approval","revision":1,"confirm":action}),
+        json!({"action":action,"mode":"approval","revision":1}),
         Status::OK,
     )
     .await;
@@ -33366,9 +33368,10 @@ async fn ops_assistant_suggestion_keeps_advisory_scope_separate_from_permission_
     let action = "linux-health";
     let hermes = "hermes-review";
     let root = OpsClient::root(&fix, &[action, hermes]);
-    let change = |id: &str, mode: &str, revision: u64| json!({"action":id,"mode":mode,"revision":revision,"confirm":id});
+    let change =
+        |id: &str, mode: &str, revision: u64| json!({"action":id,"mode":mode,"revision":revision});
     let ask = json!({"action":hermes});
-    let approve = |review: &Value| json!({"preview":review["preview"],"confirm":hermes});
+    let approve = |review: &Value| json!({"preview":review["preview"]});
     root.post("policy", change(action, "automatic", 0), Status::OK)
         .await;
     let prior = root.post("preview", ask.clone(), Status::OK).await;
@@ -33387,7 +33390,7 @@ async fn ops_assistant_suggestion_keeps_advisory_scope_separate_from_permission_
     root.post("policy", change(hermes, "suggestion", 0), Status::OK)
         .await;
     root.post("preview", ask, Status::FORBIDDEN).await;
-    root.post("execute", approve(&advisory), Status::FORBIDDEN)
+    root.post("execute", approve(&advisory), Status::CONFLICT)
         .await;
     root.post(
         "run",
@@ -33418,7 +33421,7 @@ async fn hermes_reviews_through_the_connected_provider_and_keeps_the_reason_of_a
     let (logs, hermes) = ("analyze-logs", "hermes-review");
     let root = OpsClient::root(&fix, &[logs, hermes, "restart:worker@alice.service"]);
     let set = async |id: &str, mode: &str, revision: u64| {
-        let body = json!({"action":id,"mode":mode,"revision":revision,"confirm":id});
+        let body = json!({"action":id,"mode":mode,"revision":revision});
         root.post("policy", body, Status::OK).await;
     };
     set(hermes, "automatic", 0).await;
@@ -33555,7 +33558,7 @@ async fn ops_assistant_archive_rollback_restores_defaults_once_and_refuses_a_cha
     let original = json!({"archive":false,"removePreviousMonthArchive":true,"retentionDays":14});
     let preserve = json!({"archive":true,"removePreviousMonthArchive":false,"retentionDays":null});
     write(&original);
-    let approve = |review: &Value| json!({"preview":review["preview"],"confirm":"archive-logs"});
+    let approve = |review: &Value| json!({"preview":review["preview"]});
     let revert = |review: &Value| json!({"id":review["preview"]});
     let apply = async || {
         let review = root
@@ -33607,7 +33610,7 @@ async fn ops_assistant_cycle_runs_an_authorized_audit_once_during_the_cooldown()
     assert_eq!(root.post("cycle", json!({}), StatusCode::OK).await, idle);
     root.post(
         "policy",
-        json!({"action":"audit-changes","mode":"automatic","revision":0,"confirm":"audit-changes"}),
+        json!({"action":"audit-changes","mode":"automatic","revision":0}),
         StatusCode::OK,
     )
     .await;
@@ -33728,7 +33731,7 @@ async fn ops_assistant_network_actions_leave_firewall_confirmation_to_the_root_s
             })
         );
         assert_eq!(state_applies(&fix), before);
-        let approval = json!({"preview":preview["preview"],"confirm":action});
+        let approval = json!({"preview":preview["preview"]});
         let result = root.post("execute", approval.clone(), Status::OK).await;
         assert_eq!(result["status"], "verify");
         root.post("execute", approval, Status::CONFLICT).await;
@@ -33799,7 +33802,7 @@ async fn adaptive_traffic_rechecks_proposals_and_requires_confirmation_in_both_d
     for action in ["flood-check", "adapt-echo"] {
         root.post(
             "policy",
-            json!({"action":action,"mode":"automatic","revision":0,"confirm":action}),
+            json!({"action":action,"mode":"automatic","revision":0}),
             Status::OK,
         )
         .await;
@@ -33841,12 +33844,12 @@ async fn adaptive_traffic_rechecks_proposals_and_requires_confirmation_in_both_d
         } else {
             first.clone()
         };
-        let approval = json!({"preview":prepared["preview"],"confirm":"adapt-web"});
+        let approval = json!({"preview":prepared["preview"]});
         assert_eq!(
             root.post("execute", approval, Status::OK).await["status"],
             "verify"
         );
-        let ack = json!({"id":prepared["preview"],"confirm":"adapt-web"});
+        let ack = json!({"id":prepared["preview"]});
         root.post("acknowledge", ack.clone(), Status::CONFLICT)
             .await;
         let view = root.flood().await;
@@ -33875,7 +33878,7 @@ async fn ops_assistant_conditional_delivery_requires_current_consent_and_verific
         if automatic {
             root.post(
                 "policy",
-                json!({"action":action,"mode":"automatic","revision":0,"confirm":action}),
+                json!({"action":action,"mode":"automatic","revision":0}),
                 Status::OK,
             )
             .await;
@@ -33892,7 +33895,7 @@ async fn ops_assistant_conditional_delivery_requires_current_consent_and_verific
             let item = &report["pending"][0];
             assert_eq!(item["impact"], json!({"messages":1}));
             assert_eq!(item["canApprove"], true);
-            let approval = json!({"preview":item["preview"],"confirm":action});
+            let approval = json!({"preview":item["preview"]});
             root.post("execute", approval.clone(), Status::OK).await;
             root.post("execute", approval, Status::CONFLICT).await;
         }
@@ -33902,18 +33905,15 @@ async fn ops_assistant_conditional_delivery_requires_current_consent_and_verific
         assert_eq!(event["metrics"], json!({"messages":1}));
         root.post("preview", json!({"action":action}), Status::CONFLICT)
             .await;
-        root.post(
-            "acknowledge",
-            json!({"id":event["id"],"confirm":"mail-check"}),
-            Status::CONFLICT,
-        )
-        .await;
+        // The id alone names the outcome; an echoed action is no longer part of the request.
         root.post(
             "acknowledge",
             json!({"id":event["id"],"confirm":action}),
-            Status::OK,
+            Status::BAD_REQUEST,
         )
         .await;
+        root.post("acknowledge", json!({"id":event["id"]}), Status::OK)
+            .await;
         assert_eq!(root.report().await["history"][0]["status"], "acknowledged");
         assert_eq!(
             root.post("cycle", json!({}), Status::OK).await,
@@ -33937,7 +33937,7 @@ async fn ops_assistant_linux_evidence_and_model_choices_require_separate_permiss
             .await;
     }
     let ask = |id: &str| json!({"action":id});
-    let approval = |review: &Value| json!({"preview":review["preview"],"confirm":review["action"]});
+    let approval = |review: &Value| json!({"preview":review["preview"]});
     let check = root.post("preview", ask(linux), Status::OK).await;
     assert!(!agent_log(&fix).contains("/host/ops/health"));
     let sample = root.post("execute", approval(&check), Status::OK).await;
@@ -33951,7 +33951,7 @@ async fn ops_assistant_linux_evidence_and_model_choices_require_separate_permiss
     // A changed scope invalidates the signed plan before contacting any provider.
     root.post(
         "policy",
-        json!({"action":"rebuild-index","confirm":"rebuild-index","revision":0,"mode":"denied"}),
+        json!({"action":"rebuild-index","revision":0,"mode":"denied"}),
         Status::OK,
     )
     .await;

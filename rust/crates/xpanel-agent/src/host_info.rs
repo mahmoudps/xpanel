@@ -14,7 +14,9 @@ use crate::state_store::FileDesiredStateStore;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -1099,7 +1101,7 @@ async fn read_host_identity(
     store: &FileDesiredStateStore,
 ) -> serde_json::Value {
     let mut map = serde_json::Map::new();
-    if let Ok(Some(os_rel)) = executor.read_file("/etc/os-release").await {
+    if let Ok(Some(os_rel)) = executor.read_file(crate::executor::OS_RELEASE).await {
         for line in os_rel.lines() {
             if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
                 map.insert(
@@ -1177,7 +1179,84 @@ async fn read_host_identity(
     serde_json::Value::Object(map)
 }
 
+/// Where nginx and Apache read their configuration, the accounts' sites included.
+const WEB_CONFIG_ROOTS: [&str; 4] = [
+    "/etc/nginx",
+    "/etc/apache2",
+    "/etc/httpd",
+    xpanel_os::account_config::ACCOUNTS_ROOT,
+];
+
+/// A test also reads what the configuration names elsewhere, such as certificates, so one of
+/// unchanged files runs again after this long.
+const CONFIG_CHECKS_MAX_AGE: Duration = Duration::from_secs(300);
+
+struct ConfigChecks {
+    files: u64,
+    ran: Instant,
+    result: serde_json::Value,
+}
+
+impl ConfigChecks {
+    fn holds_for(&self, files: u64, now: Instant) -> bool {
+        self.files == files && now.duration_since(self.ran) < CONFIG_CHECKS_MAX_AGE
+    }
+}
+
+static CONFIG_CHECKS: Mutex<Option<ConfigChecks>> = Mutex::const_new(None);
+
+/// The path, inode, size and change time of every file under `roots`. A linked file counts as
+/// what it points to; a linked folder (Apache's `logs` and `modules`) is not entered.
+fn config_fingerprint(roots: &[&Path]) -> u64 {
+    fn walk(dir: &Path, seen: &mut BTreeSet<(std::path::PathBuf, u64, u64, i64, i64)>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&path, seen);
+            } else if let Ok(meta) = fs::metadata(&path)
+                && meta.is_file()
+            {
+                seen.insert((
+                    path,
+                    meta.ino(),
+                    meta.len(),
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                ));
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for root in roots {
+        walk(root, &mut seen);
+    }
+    let mut hash = std::hash::DefaultHasher::new();
+    seen.hash(&mut hash);
+    hash.finish()
+}
+
+/// The last web configuration tests while no configuration file changed. Their cost grows with
+/// the hosted sites and every overview refresh asks for them; `at` says when they ran.
 async fn read_host_config_checks(executor: &LinuxHostExecutor) -> serde_json::Value {
+    let Ok(files) =
+        tokio::task::spawn_blocking(|| config_fingerprint(&WEB_CONFIG_ROOTS.map(Path::new))).await
+    else {
+        return run_host_config_checks(executor).await;
+    };
+    let mut last = CONFIG_CHECKS.lock().await;
+    if let Some(checks) = last.as_ref().filter(|c| c.holds_for(files, Instant::now())) {
+        return checks.result.clone();
+    }
+    let result = run_host_config_checks(executor).await;
+    *last = Some(ConfigChecks {
+        files,
+        ran: Instant::now(),
+        result: result.clone(),
+    });
+    result
+}
+
+async fn run_host_config_checks(executor: &LinuxHostExecutor) -> serde_json::Value {
     let at = now_iso_utc();
     let nginx_fut = async {
         for bin in ["/usr/sbin/nginx", "/usr/bin/nginx"] {
@@ -1267,72 +1346,80 @@ fn php_versions_newest_first() -> impl Iterator<Item = &'static str> {
         .copied()
 }
 
-pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<HostServiceStatus>> {
-    let service_futs = HOST_SERVICES.iter().map(|&(id, label, units)| async move {
-        let mut chosen = HostServiceStatus {
-            id: id.to_string(),
-            label: label.to_string(),
-            unit: None,
-            state: "unchecked".to_string(),
-            fpm: None,
-        };
-        let mut probed = false;
-        for &unit in units {
-            let res = executor
-                .run_command(&[
-                    "/usr/bin/systemctl".to_string(),
-                    "show".to_string(),
-                    "-p".to_string(),
-                    "LoadState".to_string(),
-                    "-p".to_string(),
-                    "ActiveState".to_string(),
-                    "--value".to_string(),
-                    "--".to_string(),
-                    unit.to_string(),
-                ])
-                .await?;
-            if !res.ok {
-                continue;
-            }
-            probed = true;
-            let mut lines = res.stdout.trim().lines();
-            let load = lines.next().unwrap_or("");
-            let active = lines.next().unwrap_or("");
-            if load != "loaded" {
-                continue;
-            }
-            chosen = HostServiceStatus {
+/// The load and active state of each unit in `units`, from one `systemctl show` that prints a
+/// blank-line separated block per unit, in the order asked. `None` when a block is missing.
+fn unit_states<'a>(stdout: &'a str, units: &[&'a str]) -> Option<BTreeMap<&'a str, [&'a str; 2]>> {
+    let blocks: Vec<[&str; 2]> = stdout
+        .trim()
+        .split("\n\n")
+        .map(|block| {
+            ["LoadState=", "ActiveState="].map(|key| {
+                block
+                    .lines()
+                    .find_map(|l| l.strip_prefix(key))
+                    .unwrap_or("")
+            })
+        })
+        .collect();
+    (blocks.len() == units.len()).then(|| units.iter().copied().zip(blocks).collect())
+}
+
+/// The rows of the fixed services, each on the first of its units the host has. Without unit
+/// states every row is `unchecked`.
+fn service_rows(states: Option<&BTreeMap<&str, [&str; 2]>>) -> Vec<HostServiceStatus> {
+    HOST_SERVICES
+        .iter()
+        .map(|&(id, label, units)| {
+            let loaded = states.and_then(|states| {
+                units.iter().find_map(|unit| match states.get(unit) {
+                    Some(["loaded", active]) => Some((unit, *active)),
+                    _ => None,
+                })
+            });
+            let state = match (loaded, states) {
+                (Some((_, "active")), _) => "active",
+                (Some((_, "failed")), _) => "failed",
+                (Some(_), _) => "inactive",
+                (None, Some(_)) => "not-installed",
+                (None, None) => "unchecked",
+            };
+            HostServiceStatus {
                 id: id.to_string(),
                 label: label.to_string(),
-                unit: Some(unit.to_string()),
-                state: match active {
-                    "active" => "active",
-                    "failed" => "failed",
-                    _ => "inactive",
-                }
-                .to_string(),
+                unit: loaded.map(|(unit, _)| unit.to_string()),
+                state: state.to_string(),
                 fpm: None,
-            };
-            break;
-        }
-        if chosen.unit.is_none() {
-            chosen.state = if probed {
-                "not-installed".to_string()
-            } else {
-                "unchecked".to_string()
-            };
-        }
-        Ok::<HostServiceStatus, xpanel_core::XpanelError>(chosen)
-    });
+            }
+        })
+        .collect()
+}
 
-    let (service_results, fpm_rows) = tokio::join!(
-        futures::future::join_all(service_futs),
-        read_fpm_version_rows(executor),
-    );
-    let mut rows = Vec::with_capacity(service_results.len() + fpm_rows.len());
-    for item in service_results {
-        rows.push(item?);
-    }
+pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<HostServiceStatus>> {
+    let units: Vec<&str> = HOST_SERVICES
+        .iter()
+        .flat_map(|(_, _, units)| units.iter().copied())
+        .collect();
+    let argv: Vec<String> = [
+        "/usr/bin/systemctl",
+        "show",
+        "-p",
+        "LoadState",
+        "-p",
+        "ActiveState",
+        "--",
+    ]
+    .iter()
+    .chain(&units)
+    .map(|a| (*a).to_owned())
+    .collect();
+    let (shown, fpm_rows) =
+        tokio::join!(executor.run_command(&argv), read_fpm_version_rows(executor));
+    let shown = shown?;
+    let states = shown
+        .ok
+        .then(|| unit_states(&shown.stdout, &units))
+        .flatten();
+    let mut rows = service_rows(states.as_ref());
     if let Some(apache_idx) = rows.iter().position(|r| r.id == "apache") {
         let mut tail = rows.split_off(apache_idx + 1);
         rows.extend(fpm_rows);
@@ -2109,33 +2196,6 @@ pub fn probe_host_capabilities_with_evidence(
     })
 }
 
-pub fn probe_host_capabilities(
-    files_ready: bool,
-    audit_log_ok: bool,
-    host_info_ok: bool,
-    os_family: OsFamily,
-) -> serde_json::Value {
-    let net_ok = fs::read_to_string("/proc/net/dev")
-        .ok()
-        .is_some_and(|raw| parse_net_dev_has_counters(&raw));
-    let acme_reachable = Path::new("/var/lib/xpanel/acme").is_dir();
-    let host_jobs =
-        Path::new("/usr/bin/systemctl").exists() && Path::new("/var/lib/xpanel").is_dir();
-    probe_host_capabilities_with_evidence(
-        files_ready,
-        &HostProbeMeasurements {
-            host_info: host_info_ok,
-            audit_log: audit_log_ok,
-            acme_reachable,
-            host_jobs,
-            network_counters: net_ok,
-            awstats_ok: true,
-            webalizer_ok: Path::new("/usr/bin/webalizer").exists(),
-        },
-        os_family,
-    )
-}
-
 pub async fn probe_host_capabilities_measured(
     executor: &LinuxHostExecutor,
     db: &dyn AgentDbPort,
@@ -2297,6 +2357,47 @@ pub async fn read_account_live_resources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_configuration_is_tested_again_only_when_a_file_changed_or_the_test_is_old() {
+        let dir = crate::test_dir::TestDir::new("xpanel-config-checks");
+        let site = dir.join("sites/alice.conf");
+        fs::create_dir_all(site.parent().unwrap()).unwrap();
+        fs::write(&site, "listen 80;").unwrap();
+        let read = || config_fingerprint(&[&*dir, Path::new("/nonexistent")]);
+        let files = read();
+        assert_eq!(files, read());
+        let ran = Instant::now();
+        let checks = ConfigChecks {
+            files,
+            ran,
+            result: serde_json::json!({}),
+        };
+        assert!(checks.holds_for(files, ran + Duration::from_secs(299)));
+        assert!(!checks.holds_for(files, ran + CONFIG_CHECKS_MAX_AGE));
+        fs::write(&site, "listen 8080;").unwrap();
+        let edited = read();
+        assert!(!checks.holds_for(edited, ran));
+        fs::write(dir.join("sites/bob.conf"), "").unwrap();
+        assert_ne!(edited, read());
+        fs::remove_file(dir.join("sites/bob.conf")).unwrap();
+        assert_eq!(edited, read());
+    }
+
+    #[test]
+    fn one_unit_read_gives_every_service_row() {
+        let units = ["nginx.service", "apache2.service", "httpd.service"];
+        let shown = "LoadState=loaded\nActiveState=active\n\nLoadState=not-found\nActiveState=inactive\n\nActiveState=failed\nLoadState=loaded\n";
+        let states = unit_states(shown, &units).unwrap();
+        let rows = service_rows(Some(&states));
+        let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(row("nginx").state, "active");
+        assert_eq!(row("apache").state, "failed");
+        assert_eq!(row("apache").unit.as_deref(), Some("httpd.service"));
+        assert_eq!(row("mariadb").state, "not-installed");
+        assert!(unit_states("LoadState=loaded\nActiveState=active", &units).is_none());
+        assert!(service_rows(None).iter().all(|r| r.state == "unchecked"));
+    }
 
     #[test]
     fn account_rates_come_from_two_samples() {

@@ -509,22 +509,6 @@ impl WriterLock {
         })
     }
 
-    pub fn read_authority_at_barrier(&self) -> Result<StateAuthorityMetadata> {
-        ensure_state_dir(&self.state_dir, self.opts.state_gid)?;
-        let guard = FlockGuard::acquire(
-            &self.mutex_file_path(),
-            self.opts.acquire_timeout_ms,
-            self.opts.retry_interval_ms,
-            self.opts.state_gid,
-        )?;
-        let res = (|| {
-            self.recover_orphan(&guard)?;
-            self.read_authority()
-        })();
-        let _ = guard.release();
-        res
-    }
-
     pub fn allocate_reference(
         &self,
         kind: &str,
@@ -602,39 +586,6 @@ impl WriterLock {
         Ok(auth
             .allocated_references
             .and_then(|m| m.get(&key).map(|r| r.r#ref.clone())))
-    }
-
-    /// Acquires the generation reconciliation `flock` mutex under `<state_root>/generations/`.
-    pub fn with_generation_reconciliation_lease<T, F>(&self, op: F) -> Result<T>
-    where
-        F: FnOnce() -> Result<T>,
-    {
-        ensure_state_dir(&self.state_dir, self.opts.state_gid)?;
-        let gen_dir = self.state_dir.join("generations");
-        ensure_state_dir(&gen_dir, self.opts.state_gid)?;
-        let mutex_path = gen_dir.join(RECONCILE_MUTEX_FILE);
-        let guard = FlockGuard::acquire(
-            &mutex_path,
-            self.opts.acquire_timeout_ms,
-            self.opts.retry_interval_ms,
-            self.opts.state_gid,
-        )?;
-        let res = (|| -> Result<T> {
-            guard.assert_stable()?;
-            let out = op()?;
-            guard.assert_stable()?;
-            Ok(out)
-        })();
-        match res {
-            Ok(v) => {
-                guard.release()?;
-                Ok(v)
-            }
-            Err(e) => {
-                let _ = guard.release();
-                Err(e)
-            }
-        }
     }
 
     fn validated_intent(&self, holder: &StoredOwnerRecord) -> Result<Option<WriteIntentRecord>> {

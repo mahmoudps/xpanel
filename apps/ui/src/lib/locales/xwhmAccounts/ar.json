@@ -12,11 +12,6 @@
     "capacityCheck": "فحص السعة",
     "exceeds": "متجاوز",
     "fits": "متاح",
-    "preparingAccountProvisioning": "جارٍ تحضير إنشاء الحساب...",
-    "accountCreationQueued": "طلب إنشاء الحساب في قائمة الانتظار.",
-    "provisioningHost": "جارٍ التجهيز على الخادم…",
-    "accountProvisioningDidNotComplete": "لم يكتمل إنشاء الحساب.",
-    "checkPendingOperationJobsBefore": "تحقق من العملية المعلّقة في المهام قبل إعادة المحاولة.",
     "accountCreated": "تم إنشاء الحساب",
     "accountCreationFailed": "تعذر إنشاء الحساب",
     "domainOwner": "النطاق والمالك",
@@ -170,8 +165,8 @@
     "featuresShell": "المزايا والصدفة",
     "default": "الافتراضية",
     "deletePlan": "حذف الخطة",
-    "planDeletedCannotUndonePlan": "تُحذف الخطة ولا يمكن التراجع. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى.",
-    "planDeleted": "تم حذف الخطة"
+    "planDeleted": "تم حذف الخطة",
+    "planDeletedPlanAccountsUse": "تُحذف الخطة. يُرفض حذف خطة تستخدمها حسابات حتى تُنقل إلى خطة أخرى."
   },
   "templates": {
     "accountTemplateSaved": "تم حفظ قالب الحساب",
@@ -214,10 +209,10 @@
     "defaultPageText": "نص الصفحة الافتراضية",
     "suspendedPageText": "نص صفحة التعليق",
     "deleteTemplate": "حذف القالب",
-    "templateDeletedCannotUndoneExisting": "يُحذف القالب ولا يمكن التراجع. تحتفظ الحسابات الحالية بسجلات DNS الخاصة بها.",
+    "templateDeletedCannotUndoneExisting": "يُحذف القالب. تحتفظ الحسابات الحالية بسجلات DNS الخاصة بها.",
     "templateDeleted": "تم حذف القالب",
     "removeSkeletonFile": "إزالة ملف القالب الأولي",
-    "newAccountsNoLongerGet": "لن تحصل الحسابات الجديدة على هذا الملف، وتحتفظ الحسابات الحالية بنسختها. لا يمكن التراجع.",
+    "newAccountsNoLongerGet": "لن تحصل الحسابات الجديدة على هذا الملف، وتحتفظ الحسابات الحالية بنسختها.",
     "fileRemoved": "تمت إزالة الملف"
   },
   "homeMoveDialog": {
@@ -301,7 +296,7 @@
     "websitesMailPanelAccessStop": "تتوقف مواقعه وبريده ودخوله إلى اللوحة. تبقى البيانات في مكانها ويمكنك استعادة الحساب من السلة.",
     "accountMovedTrash": "نُقل الحساب إلى السلة",
     "terminateAccount": "إنهاء الحساب نهائيًا",
-    "accountWebsitesMailboxesDatabasesDeleted": "يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته، ولا يمكن التراجع.",
+    "accountWebsitesMailboxesDatabasesDeleted": "يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته.",
     "accountTerminated": "تم إنهاء الحساب"
   },
   "bulkChangeDialog": {
@@ -335,8 +330,7 @@
     "turnDemoMode": "تفعيل الوضع التجريبي",
     "turnOffDemoMode": "إيقاف الوضع التجريبي",
     "noAccounts": "لا توجد حسابات",
-    "createHostingAccountFirst": "أنشئ حساب استضافة أولًا.",
-    "usersAccountsOpenEveryPage": "يستطيع مستخدمو هذه الحسابات فتح كل الصفحات دون تغيير أي شيء، وتستمر مواقعهم وبريدهم في العمل. يمكنك إيقافه في أي وقت."
+    "createHostingAccountFirst": "أنشئ حساب استضافة أولًا."
   },
   "resellers": {
     "invalidCapacityLimit": "حد السعة غير صالح",
@@ -368,7 +362,7 @@
     "resellerSuspended": "تم تعليق الموزع",
     "suspendFailed": "تعذر التعليق",
     "deleteReseller": "حذف الموزع",
-    "resellerDeletedNoLongerSign": "يُحذف الموزع ولن يتمكن من الدخول، ولا يمكن التراجع. يُرفض حذف موزع يملك حسابات حتى تُنقل إلى مالك آخر.",
+    "resellerDeletedNoLongerSign": "يُحذف الموزع ولن يتمكن من الدخول. يُرفض حذف موزع يملك حسابات حتى تُنقل إلى مالك آخر.",
     "resellerDeleted": "تم حذف الموزع",
     "send": "إرسال"
   },
@@ -426,7 +420,7 @@
     "copyDisabledFeaturesOptional": "نسخ المزايا المعطلة من (اختياري)",
     "startAllToolsEnabled": "البدء بتفعيل جميع الأدوات",
     "deleteFeatureList": "حذف قائمة المزايا",
-    "listDeletedCannotUndoneList": "تُحذف القائمة ولا يمكن التراجع. يُرفض حذف قائمة تستخدمها خطة حتى تُسند إلى الخطة قائمة أخرى.",
+    "listDeletedCannotUndoneList": "تُحذف القائمة. يُرفض حذف قائمة تستخدمها خطة حتى تُسند إلى الخطة قائمة أخرى.",
     "featureListDeleted": "تم حذف قائمة المزايا"
   },
   "resellerIpsNameservers": {
@@ -488,7 +482,7 @@
     "startsOptional": "يبدأ في (اختياري)",
     "endsOptional": "ينتهي في (اختياري)",
     "archiveAnnouncement": "أرشفة الإعلان",
-    "accountOwnersNoLongerSee": "لن يرى أصحاب الحسابات هذا الإعلان بعد الآن، ولا يمكن التراجع.",
+    "accountOwnersNoLongerSee": "لن يرى أصحاب الحسابات هذا الإعلان بعد الآن.",
     "announcementArchived": "تمت أرشفة الإعلان",
     "reviewRecipientsBeforeSendingOne": "راجع المستلمين قبل إرسال رسالة منفردة لكل بريد تواصل للحسابات.",
     "reviewRecipients": "مراجعة المستلمين",
@@ -543,7 +537,7 @@
     "resellerLimitSaved": "تم حفظ حد الموزع",
     "maxAccountsBlankUnlimited": "الحد الأقصى للحسابات (فارغ = غير محدود)",
     "deleteEnhancement": "حذف الترقية",
-    "enhancementAssignmentsResellerLimitsDeleted": "تُحذف الترقية وجميع تعييناتها وحدود الموزعين المرتبطة بها، وتفقد الحسابات ما كانت تمنحه. لا يمكن التراجع.",
+    "enhancementAssignmentsResellerLimitsDeleted": "تُحذف الترقية وجميع تعييناتها وحدود الموزعين المرتبطة بها، وتفقد الحسابات ما كانت تمنحه.",
     "enhancementDeleted": "تم حذف الترقية"
   },
   "resellerPrivileges": {
@@ -565,7 +559,7 @@
     "privilegeList": "قائمة الصلاحيات",
     "resellers": "الموزعون",
     "deletePrivilegeList": "حذف قائمة الصلاحيات",
-    "listDeletedCannotUndoneResellers": "تُحذف القائمة ولا يمكن التراجع. يحتفظ الموزعون بصلاحياتهم الحالية.",
+    "listDeletedCannotUndoneResellers": "تُحذف القائمة. يحتفظ الموزعون بصلاحياتهم الحالية.",
     "privilegeListDeleted": "تم حذف قائمة الصلاحيات",
     "aclForReseller": "{acl} للموزع {reseller}"
   },

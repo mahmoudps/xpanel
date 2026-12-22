@@ -291,13 +291,14 @@ export function ForwardersPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible
         open={Boolean(removeTarget)}
         onOpenChange={(open) => {
           if (!open) setRemoveTarget(null)
         }}
         title={translate(locale, 'xmailSettings.forwarders.removeForwarderDestination')}
         description={translate(locale, 'xmailSettings.forwarders.newMailNoLongerForwarded')}
-        targetLabel={removeTarget ?? undefined}
+        targetLabel={removeTarget ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

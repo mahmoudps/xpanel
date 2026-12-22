@@ -33,6 +33,7 @@
     "ftp": "نقل الملفات FTP: Pure-FTPd",
     "mariadb": "MariaDB",
     "modsecurity": "جدار حماية تطبيقات الويب ModSecurity",
+    "modsecurityHint": "غير متاح على Ubuntu 22.04: لا يوفّر أرشيفها نسخة ModSecurity لخادم Apache.",
     "dns": "خادم الأسماء DNS: PowerDNS",
     "dnsAddress": "عنوان DNS",
     "dnsAddressHint": "عنوان مُسنَد إلى هذا الخادم، مثل {example}."

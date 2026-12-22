@@ -220,6 +220,8 @@ export function ConfigCluster() {
       />
 
       <ConfirmDialog
+        targetLabel={pushing ? translate(locale, 'xwhmServer.configCluster.versionNumber', { number: formatNumber(pushing.number, locale) }) : ''}
+        reversible
         open={pushing !== null}
         onOpenChange={(open) => { if (!open) setPushing(null) }}
         title={translate(locale, 'xwhmServer.configCluster.sendSettingsMembers')}
@@ -234,13 +236,14 @@ export function ConfigCluster() {
       />
 
       <ConfirmDialog
+        reversible={false}
         open={undo !== null}
         onOpenChange={(open) => { if (!open) setUndo(null) }}
         title={translate(locale, 'xwhmServer.configCluster.undoServer')}
         description={undo?.overwrite
           ? translate(locale, 'xwhmServer.configCluster.serverGoesBackSettingsHad')
           : translate(locale, 'xwhmServer.configCluster.serverGoesBackSettingsHadBefore')}
-        targetLabel={undo ? nodeName(undo.member) : undefined}
+        targetLabel={undo ? nodeName(undo.member) : ''}
         destructive
         confirmLabel={translate(locale, 'common.undo')}
         onConfirm={async () => {

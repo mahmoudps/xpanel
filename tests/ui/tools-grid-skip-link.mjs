@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { injectTestScript } from '../browser/csp-violations.mjs'
+import { headerAlertReplies } from './fixtures/header-alerts.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const dist = resolve(root, 'apps/ui/dist')
@@ -20,6 +21,7 @@ async function checkNavigation(browser, surface, language, theme) {
   const origin = admin ? 'https://whm.invalid:2087' : mail ? 'https://mail.invalid:2096' : 'https://panel.invalid:2083'
   const auth = { entryPoint: surface, surface, mfaMode: 'disabled' }
   const responses = {
+    ...headerAlertReplies,
     '/api/auth/context': {
       ...auth, defaultLocale: language, externalProviders: [], offlineMode: false,
       branding: { productName: admin ? 'xWHM' : mail ? 'xMail' : 'xPanel', defaultTheme: theme, defaultDensity: 'comfortable' },
@@ -32,17 +34,29 @@ async function checkNavigation(browser, surface, language, theme) {
     '/api/auth/ui-preferences': { state: 'default', uiTheme: 'tools-grid', stylesheet: null, revision: 'offline' },
     '/api/account/plugins': { items: [] },
     '/api/admin/favorites': { routes: [] },
-    '/api/admin/notifications': { items: [], unread: 0 },
     '/api/account/home': {
       account: { username: 'demo', primaryDomain: 'example.test', ipv4: '192.0.2.1', home: '/home/demo' },
-      plan: { name: 'Example', caps: {}, resources: {} }, lastSignInAt: '2026-01-01T00:00:00Z',
-      announcements: [], domains: [], serviceUsers: [], databases: [], usage: null,
+      plan: {
+        name: 'Example', caps: { addonDomains: 5, subdomains: 'unlimited', aliases: 'unlimited', mailboxes: 20, ftpAccounts: 'unlimited', databases: 10 },
+        resources: { diskMb: 2048, memoryMb: 1024, maxProcesses: 50, bandwidthMbMonth: 'unlimited' },
+      },
+      lastSignInAt: '2026-01-01T00:00:00Z', announcements: [], domains: [], serviceUsers: [], databases: [],
+      usage: { diskBytes: 734003200, memoryBytes: 104857600, processCount: 3, bandwidthMonth: null },
     },
   }
   const context = await browser.newContext({ offline: true, serviceWorkers: 'block', colorScheme: theme })
+  // The account's data comes after the tools are on screen, as it does over a slow connection.
+  let sendAccount
+  const accountDue = new Promise(done => { sendAccount = done })
   try {
+    await context.addInitScript(() => {
+      window.layoutShift = 0
+      new PerformanceObserver(list => {
+        for (const entry of list.getEntries()) if (!entry.hadRecentInput) window.layoutShift += entry.value
+      }).observe({ type: 'layout-shift', buffered: true })
+    })
     await context.routeWebSocket('**/*', () => {})
-    await context.route('**/*', route => {
+    await context.route('**/*', async route => {
       const request = route.request()
       const url = new URL(request.url())
       const path = url.pathname
@@ -51,6 +65,7 @@ async function checkNavigation(browser, surface, language, theme) {
       if (/^\/(assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(path)) {
         return route.fulfill({ path: resolve(dist, path.slice(1)) })
       }
+      if (path === '/api/account/home') await accountDue
       if (Object.hasOwn(responses, path)) return route.fulfill({ json: responses[path] })
       return route.abort()
     })
@@ -63,6 +78,14 @@ async function checkNavigation(browser, surface, language, theme) {
     await page.goto(origin + home)
     await page.locator('.tg-home__head').waitFor({ state: 'attached', timeout: 5000 })
     await page.evaluate(() => document.fonts.ready)
+    const painted = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+    await painted()
+    sendAccount()
+    if (surface === 'xpanel') await expect(page.locator('.tg-fact bdi').first()).toBeVisible()
+    await painted()
+    const shift = await page.evaluate(() => window.layoutShift)
+    console.log(surface, language, theme, 'layout shift', shift.toFixed(3))
+    assert.ok(shift < 0.05, `${surface} ${language}: the tools home moved by ${shift.toFixed(3)} while it loaded`)
     await expect(page.locator('html')).toHaveAttribute('dir', language === 'ar' ? 'rtl' : 'ltr')
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     await expect(page.locator('.tg-brand')).toHaveAccessibleName(responses['/api/auth/context'].branding.productName)

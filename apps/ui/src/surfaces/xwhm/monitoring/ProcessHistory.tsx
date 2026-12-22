@@ -95,7 +95,7 @@ const KILLER = '/api/server/sec/process-killer'
 export function ProcessKiller() {
   const { locale } = useI18n()
   const { pushToast } = useToast()
-  const [reloadView, setReloadView] = useState<(() => Promise<void>) | null>(null)
+  const [pending, setPending] = useState<{ readonly reload: () => Promise<void>; readonly names: readonly string[] } | null>(null)
 
   const run = async () => {
     const result = await apiPost<{ state: string; killed: readonly unknown[] }>(`${KILLER}/run`, {})
@@ -106,7 +106,7 @@ export function ProcessKiller() {
         ? translate(locale, 'xwhmMonitoring.processHistory.stoppedKilledcountProcesses', { killedCount: result.killed.length })
         : translate(locale, 'xwhmMonitoring.processHistory.processListCouldNotRead'),
     })
-    await reloadView?.()
+    await pending?.reload()
   }
 
   return (
@@ -115,8 +115,8 @@ export function ProcessKiller() {
         endpoint={KILLER}
         title={translate(locale, 'xwhmMonitoring.processHistory.backgroundProcessKiller')}
         subtitle={translate(locale, 'xwhmMonitoring.processHistory.everyNightServerStopsPrograms')}
-        actions={(_view, reload) => (
-          <Button size="sm" variant="danger" leadingIcon={<Skull className="size-4" />} onClick={() => setReloadView(() => reload)}>
+        actions={(view, reload) => (
+          <Button size="sm" variant="danger" leadingIcon={<Skull className="size-4" />} onClick={() => setPending({ reload, names: Array.isArray(view.policy.names) ? view.policy.names.map(String) : [] })}>
             {translate(locale, 'xwhmMonitoring.common.runNow')}
           </Button>
         )}
@@ -148,8 +148,10 @@ export function ProcessKiller() {
         ]}
       />
       <ConfirmDialog
-        open={reloadView !== null}
-        onOpenChange={(open) => { if (!open) setReloadView(null) }}
+        targetLabel={pending?.names.join(', ') ?? ''}
+        reversible={false}
+        open={pending !== null}
+        onOpenChange={(open) => { if (!open) setPending(null) }}
         title={translate(locale, 'xwhmMonitoring.processHistory.stopListedProgramsNow')}
         description={translate(locale, 'xwhmMonitoring.processHistory.matchingProcessesHostingAccountsEnd')}
         confirmLabel={translate(locale, 'xwhmMonitoring.processHistory.stopThem')}

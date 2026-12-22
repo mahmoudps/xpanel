@@ -100,7 +100,6 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
   const [withdrawFor, setWithdrawFor] = useState<MigrationNode | null>(null)
   const [preview, setPreview] = useState<{ readonly nodeId: string; readonly value: SettingsPreview } | null>(null)
   const [picked, setPicked] = useState<readonly string[]>([])
-  const [rollbackOpen, setRollbackOpen] = useState(false)
 
   const fail = (title: string, err: unknown) => {
     const info = extractErrorInfo(err, locale)
@@ -181,10 +180,22 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
     }
   }
 
-  const rollbackSettings = async (node: MigrationNode, version: number) => {
+  const rollbackSettings = async (node: MigrationNode, last: NonNullable<SettingsPreview['lastApplied']>) => {
     try {
-      await apiDelete(`/api/transfers/server-settings/${node.id}`, { version, overwrite: false })
-      pushToast({ title: translate(locale, 'xwhmServer.serverMigration.previousSettingsBack'), tone: 'ok' })
+      await apiDelete(`/api/transfers/server-settings/${node.id}`, { version: last.version, overwrite: false })
+      pushToast({
+        title: translate(locale, 'xwhmServer.serverMigration.previousSettingsBack'),
+        tone: 'ok',
+        // Undo takes the same sections again, checked against what the node offers now.
+        onUndo: async () => {
+          try {
+            const fresh = await apiGet<SettingsPreview>(`/api/transfers/server-settings/${node.id}`)
+            await apiPost(`/api/transfers/server-settings/${node.id}`, { sections: last.sections, digest: fresh.digest })
+          } finally {
+            await compareSettings(node)
+          }
+        },
+      })
     } catch (err) {
       fail(translate(locale, 'xwhmServer.serverMigration.settingsNotPutBack'), err)
     } finally {
@@ -397,7 +408,7 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
                           <span className="text-sm text-muted">
                             {translate(locale, 'xwhmServer.serverMigration.lastTaken')} <Bdi>{formatTimestamp(settings.lastApplied.appliedAt, locale)}</Bdi>
                           </span>
-                          <Button variant="ghost" leadingIcon={<RotateCcw className="size-4" />} disabled={busy} onClick={() => setRollbackOpen(true)}>
+                          <Button variant="ghost" leadingIcon={<RotateCcw className="size-4" />} disabled={busy} onClick={() => { if (settings.lastApplied) void rollbackSettings(chosen, settings.lastApplied) }}>
                             {translate(locale, 'xwhmServer.serverMigration.putPreviousSettingsBack')}
                           </Button>
                         </>
@@ -406,17 +417,6 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
                   </CardBody>
                 )}
               </Card>
-
-              <ConfirmDialog
-                open={rollbackOpen}
-                onOpenChange={setRollbackOpen}
-                title={translate(locale, 'xwhmServer.serverMigration.putPreviousSettingsBack')}
-                description={translate(locale, 'xwhmServer.serverMigration.settingsLastTakeReplacedCome')}
-                confirmLabel={translate(locale, 'xwhmServer.serverMigration.putBack')}
-                onConfirm={async () => {
-                  if (settings?.lastApplied) await rollbackSettings(chosen, settings.lastApplied.version)
-                }}
-              />
             </>
           )}
         </>
@@ -451,11 +451,12 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={withdrawFor !== null}
         onOpenChange={open => { if (!open) setWithdrawFor(null) }}
         title={translate(locale, 'xwhmServer.serverMigration.withdrawMigrationAccess')}
         description={translate(locale, 'xwhmServer.serverMigration.labelNoLongerReadAccounts', { label: withdrawFor?.label ?? '' })}
-        targetLabel={withdrawFor?.label}
+        targetLabel={withdrawFor?.label ?? ''}
         confirmLabel={translate(locale, 'xwhmServer.serverMigration.withdraw')}
         destructive
         onConfirm={async () => { if (withdrawFor) await withdraw(withdrawFor) }}

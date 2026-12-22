@@ -630,13 +630,14 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(removeAccount)}
         onOpenChange={(open) => {
           if (!open) setRemoveAccount(null)
         }}
         title={translate(locale, 'xwhmMail.dnsProviders.removeProviderAccount')}
         description={translate(locale, 'xwhmMail.dnsProviders.accountSavedTokenDeletedAll')}
-        targetLabel={removeAccount?.label}
+        targetLabel={removeAccount?.label ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
@@ -651,13 +652,14 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       />
 
       <ConfirmDialog
+        reversible
         open={Boolean(unlinkDomain)}
         onOpenChange={(open) => {
           if (!open) setUnlinkDomain(null)
         }}
         title={translate(locale, 'xwhmMail.dnsProviders.unlinkDomainTitle')}
         description={translate(locale, 'xwhmMail.dnsProviders.panelNoLongerUpdatesDomain')}
-        targetLabel={unlinkDomain?.domain}
+        targetLabel={unlinkDomain?.domain ?? ''}
         destructive
         confirmLabel={translate(locale, 'xwhmMail.dnsProviders.unlink')}
         onConfirm={async () => {

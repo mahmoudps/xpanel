@@ -57,15 +57,21 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [backupsRes, exportRes] = await Promise.all([
+    const [backupsRes, exportRes] = await Promise.allSettled([
       apiGet<PanelBackupsResponse>('/api/server/panel-backups', { signal }),
-      apiGet<ConfigAsCodeExportResponse>('/api/server/config-as-code/export', { signal }).catch(() => null),
+      apiGet<ConfigAsCodeExportResponse>('/api/server/config-as-code/export', { signal }),
     ])
-    return { backupsData: backupsRes, cacExport: exportRes }
+    if (backupsRes.status === 'rejected') throw backupsRes.reason
+    return {
+      backupsData: backupsRes.value,
+      cacExport: exportRes.status === 'fulfilled' ? exportRes.value : null,
+      cacFailure: exportRes.status === 'rejected' ? (exportRes.reason as unknown) : null,
+    }
   })
   const backupsData = data?.backupsData ?? null
   const cacExport = data?.cacExport ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const cacError = data?.cacFailure ? extractErrorInfo(data.cacFailure, locale) : null
 
   const savedBundle = useMemo(
     () => (cacExport ? { bundleJsonText: JSON.stringify(cacExport.files, null, 2), revision: cacExport.revision } : null),
@@ -226,9 +232,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const handleRebuildSearchIndex = async () => {
     setRebuildingIndex(true)
     try {
-      const res = await apiPost<{ ok: boolean; counts?: Record<string, number> }>('/api/server/search-index/rebuild', {
-        confirm: true,
-      })
+      const res = await apiPost<{ ok: boolean; counts?: Record<string, number> }>('/api/server/search-index/rebuild')
       pushToast({
         tone: 'ok',
         title: translate(locale, 'xwhmServer.panelData.searchIndexRebuilt'),
@@ -393,6 +397,15 @@ export default function PanelDataPage(props: WorkspacePageProps) {
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={bundleForm} />
+                    {cacError && (
+                      <ErrorState
+                        tone="warn"
+                        title={t('states.partialDataTitle')}
+                        message={cacError.message}
+                        unknownOutcome={cacError.unknownOutcome}
+                        onRetry={() => void loadAll()}
+                      />
+                    )}
                     <Field label={translate(locale, 'xwhmServer.panelData.configurationFilesMapJson')}>
                       {({ id }) => (
                         <textarea
@@ -440,26 +453,28 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={restoreTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRestoreTarget(null)
         }}
         title={translate(locale, 'xwhmServer.panelData.restoreControlSnapshot')}
         description={overwriteRestore ? translate(locale, 'xwhmServer.panelData.savedPanelDataReplacesCurrent') : translate(locale, 'xwhmServer.panelData.savedFilesMissingNowCome')}
-        targetLabel={restoreTarget?.file}
+        targetLabel={restoreTarget?.file ?? ''}
         confirmLabel={translate(locale, 'xwhmServer.panelData.restoreSnapshot')}
         destructive
         onConfirm={handleRestoreSnapshot}
       />
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={translate(locale, 'xwhmServer.panelData.deleteControlSnapshot')}
         description={translate(locale, 'xwhmServer.panelData.snapshotDeletedNoLongerRestored')}
-        targetLabel={deleteTarget?.file}
+        targetLabel={deleteTarget?.file ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteSnapshot}

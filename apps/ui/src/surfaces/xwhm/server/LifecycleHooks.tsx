@@ -289,6 +289,7 @@ export function LifecycleHooks() {
       </Drawer>
 
       <ConfirmDialog
+        reversible
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={translate(locale, 'xwhmServer.lifecycleHooks.removeHook')}
@@ -303,6 +304,7 @@ export function LifecycleHooks() {
         }}
       />
       <ConfirmDialog
+        reversible={false}
         open={clearing}
         onOpenChange={setClearing}
         title={translate(locale, 'xwhmServer.lifecycleHooks.deleteSavedHooks')}

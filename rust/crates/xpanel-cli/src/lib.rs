@@ -31,6 +31,8 @@ pub const EXIT_REFUSED: i32 = 2;
 pub const EXIT_FAILED: i32 = 3;
 /// A job the call started was stopped before it finished.
 pub const EXIT_CANCELLED: i32 = 4;
+/// Ctrl-C stopped following a job; the job goes on.
+pub const EXIT_INTERRUPTED: i32 = 130;
 
 pub const DEFAULT_SOCKET_DIR: &str = "/run/xpanel-api";
 pub const CLI_ACT_AS_HEADER: &str = "x-xpanel-act-as";
@@ -103,6 +105,8 @@ pub struct CliCall {
     pub wait: bool,
     /// Write the progress of a followed job as one JSON object a line (`--json`).
     pub json: bool,
+    /// The call reads a job to follow it (`job watch`), not to answer it once.
+    pub watch: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -201,8 +205,8 @@ pub fn help_text(command: CliApiCommand) -> String {
         "Passwords, passphrases, secrets, tokens, hashes and private, API, access or signing keys are accepted only through key=@-; settings about them, such as passwordAuth, are not.".to_string(),
         "A call that starts a backup, restore or other job waits for it and shows its progress on standard error: one redrawn line on a terminal, one line a step otherwise.".to_string(),
         "--no-wait answers as soon as the job started; --json writes the progress as one JSON object a line on standard output, then the result.".to_string(),
-        "Stopping the command does not stop the job; read it again with the jobs functions.".to_string(),
-        "Output is one JSON document. Exit status: 0 done, 1 usage error, 2 refused by the API, 3 API failure or unreachable, 4 the job was stopped before it finished.".to_string(),
+        "Ctrl-C stops following, not the job: job watch <id> follows it again, job stop <id> stops it where it can stop safely.".to_string(),
+        "Output is one JSON document. Exit status: 0 done, 1 usage error, 2 refused by the API, 3 API failure or unreachable, 4 the job was stopped before it finished, 130 Ctrl-C stopped following.".to_string(),
     ]);
     lines.join("\n")
 }
@@ -695,6 +699,7 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
         body,
         wait,
         json,
+        watch: shortcut.is_some_and(commands::follows_job),
     }))
 }
 
@@ -926,7 +931,9 @@ where
     } else {
         serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.into_owned()))
     };
-    if call.wait && follow::started_job(response.status, &parsed) {
+    if call.wait
+        && (follow::started_job(response.status, &parsed) || follow::watched_job(&call, &parsed))
+    {
         return follow::follow(&call, parsed, io, &mut transport).await;
     }
 
@@ -1090,6 +1097,64 @@ mod tests {
         assert_eq!(
             io.stderr,
             "Back up alice: archive · 2.0 KiB\nBack up alice: done\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn job_watch_follows_a_running_job_and_a_plain_read_does_not() {
+        let id = "6f1f5c3e-8f7a-4a43-9a52-2f7f0c7b6a11";
+        let (seen, transport) = replies(vec![
+            (200, backup_job("running", json!({}))),
+            (
+                200,
+                backup_job(
+                    "succeeded",
+                    json!({ "result": { "backup": { "file": "a.tar.zst" } } }),
+                ),
+            ),
+        ]);
+        let mut io = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xwhmapi,
+            &s(&["job", "watch", id]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![format!("GET /api/jobs/{id}"), format!("GET /api/jobs/{id}")]
+        );
+        let out: Value = serde_json::from_str(&io.stdout_str()).unwrap();
+        assert_eq!(out["data"]["backup"]["file"], "a.tar.zst");
+
+        let (seen, transport) = replies(vec![(200, backup_job("running", json!({})))]);
+        let mut io = MockIo::new(None, Some("alice"));
+        let code = run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["jobs", "get_item", &format!("id={id}")]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (seen, transport) = replies(vec![(
+            200,
+            json!({ "job": { "id": id, "status": "cancelled" } }),
+        )]);
+        let mut io = MockIo::new(None, Some("alice"));
+        run_cli_api(
+            CliApiCommand::Xuapi,
+            &s(&["job", "stop", id]),
+            &mut io,
+            transport,
+        )
+        .await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![format!("POST /api/account/jobs/{id}/cancel")]
         );
     }
 
@@ -1311,12 +1376,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ack.path, "/api/account/alerting/alerts/al_1/acknowledge");
+        let update = parse_call(
+            CliApiCommand::Xuapi,
+            &["alert-channel", "update", "ch_1", "name=Ops"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (update.method, update.path.as_str()),
+            (CliApiMethod::Put, "/api/account/alerting/channels/ch_1")
+        );
+        let policy = parse_call(CliApiCommand::Xwhmapi, &["alert-policy", "save"], None).unwrap();
+        assert_eq!(
+            (policy.method, policy.path.as_str()),
+            (CliApiMethod::Put, "/api/alerting/policy")
+        );
+        let rules = parse_call(CliApiCommand::Xwhmapi, &["alert-rule", "save"], None).unwrap();
+        assert_eq!(rules.path, "/api/alerting/rules");
+        assert!(parse_call(CliApiCommand::Xuapi, &["alert-rule", "save"], None).is_err());
     }
 
     #[test]
     fn catalog_has_complete_unique_entries() {
-        assert_eq!(XUAPI_FUNCTIONS.len(), 345);
-        assert_eq!(XWHMAPI_FUNCTIONS.len(), 866);
+        assert_eq!(XUAPI_FUNCTIONS.len(), 347);
+        assert_eq!(XWHMAPI_FUNCTIONS.len(), 867);
         for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
             let list = functions_for(cmd);
             let mut names = HashSet::new();

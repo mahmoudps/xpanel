@@ -8,7 +8,9 @@ import { DataTable, type DataTableColumn } from '../../../components/DataTable.t
 import { Dialog } from '../../../components/Dialog.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -356,7 +358,7 @@ interface AppProjectLogResponse {
 }
 
 export function ApplicationProjectsPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs, baseCapability } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs, baseCapability } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [chosenAccount, setSelectedAccount] = useState('')
@@ -389,9 +391,12 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
     async (signal) => {
       const [projectsRes, runtimeRes] = await Promise.all([
         apiGet<AppProjectsResponse>('/api/server/application-projects', { signal }),
-        apiGet<SoftwareCenterRuntimeResponse>('/api/server/software-center?page=runtime', { signal }).catch(() => null),
+        apiGet<SoftwareCenterRuntimeResponse>('/api/server/software-center?page=runtime', { signal }).then(
+          value => ({ value, failure: null }),
+          (failure: unknown) => ({ value: null, failure }),
+        ),
       ])
-      return { projects: projectsRes, runtime: runtimeRes }
+      return { projects: projectsRes, runtime: runtimeRes.value, runtimeFailure: runtimeRes.failure }
     },
     { topics: ['state', 'job', 'host:services'] },
   )
@@ -401,6 +406,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
     [loaded],
   )
   const error = loadError ? parseApiFailure(loadError, locale) : null
+  const runtimeError = loaded?.runtimeFailure ? parseApiFailure(loaded.runtimeFailure, locale) : null
   const selectedAccount = chosenAccount || data?.accounts?.[0]?.account || ''
 
   const activeAccount = useMemo(
@@ -664,6 +670,15 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
           <Card>
             <CardHeader title={translate(locale, 'xwhmSoftware.project.hostApplicationToolchains')} />
             <CardBody className="space-y-4">
+              {runtimeError && (
+                <ErrorState
+                  tone="warn"
+                  title={t('states.partialDataTitle')}
+                  message={runtimeError.message}
+                  unknownOutcome={runtimeError.unknownOutcome}
+                  onRetry={() => void loadAll()}
+                />
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {toolchainComponents.map(comp => (
                   <div key={comp.id} className="rounded-card border border-line bg-subtle p-3 space-y-1.5">
@@ -729,12 +744,24 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={translate(locale, 'xwhmSoftware.project.applicationRoot')} required>
-              {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projRoot} onChange={e => setProjRoot(e.target.value)} placeholder="apps/api" />}
-            </Field>
-            <Field label={translate(locale, 'xwhmSoftware.project.startupBinaryJar')} required>
-              {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projStartup} onChange={e => setProjStartup(e.target.value)} placeholder="server" />}
-            </Field>
+            <FolderPathField
+              label={translate(locale, 'xwhmSoftware.project.applicationRoot')}
+              value={projRoot}
+              onChange={setProjRoot}
+              account={activeAccount?.account ?? ''}
+              placeholder="apps/api"
+              required
+            />
+            <FolderPathField
+              label={translate(locale, 'xwhmSoftware.project.startupBinaryJar')}
+              value={projStartup}
+              onChange={setProjStartup}
+              expect="file"
+              account={activeAccount?.account ?? ''}
+              siteRoot={projRoot.trim()}
+              placeholder="server"
+              required
+            />
             <Field label={translate(locale, 'xwhmSoftware.project.domainBinding')}>
               {({ id, describedBy }) => (
                 <Select
@@ -797,6 +824,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(pendingAppOp)}
         onOpenChange={open => {
           if (!open) setPendingAppOp(null)
@@ -822,7 +850,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
               ? translate(locale, 'xwhmSoftware.common.stop')
               : translate(locale, 'xwhmSoftware.common.restart')
         }
-        targetLabel={pendingAppOp?.name}
+        targetLabel={pendingAppOp?.name ?? ''}
         destructive={pendingAppOp?.op === 'app.remove' || pendingAppOp?.op === 'app.stop'}
         onConfirm={async () => {
           if (!pendingAppOp || !activeAccount) return

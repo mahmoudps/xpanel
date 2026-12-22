@@ -507,11 +507,12 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={translate(locale, 'xwhmAccounts.plans.deletePlan')}
-        description={translate(locale, 'xwhmAccounts.plans.planDeletedCannotUndonePlan')}
-        targetLabel={deleteTarget?.name}
+        description={translate(locale, 'xwhmAccounts.plans.planDeletedPlanAccountsUse')}
+        targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

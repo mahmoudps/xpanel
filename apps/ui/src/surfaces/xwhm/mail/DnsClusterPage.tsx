@@ -746,11 +746,12 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(removeMember)}
         onOpenChange={(open) => { if (!open) setRemoveMember(null) }}
         title={translate(locale, 'xwhmMail.dnsCluster.removeClusterMember')}
         description={translate(locale, 'xwhmMail.dnsCluster.serverNoLongerSendsDns')}
-        targetLabel={removeMember?.name}
+        targetLabel={removeMember?.name ?? ''}
         destructive
         onConfirm={async () => {
           if (!removeMember || !cluster) return
@@ -763,11 +764,12 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
       />
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(revokeInbound)}
         onOpenChange={(open) => { if (!open) setRevokeInbound(null) }}
         title={translate(locale, 'xwhmMail.dnsCluster.revokeInboundToken')}
         description={translate(locale, 'xwhmMail.dnsCluster.serverStopsAcceptingDnsChanges')}
-        targetLabel={revokeInbound?.name}
+        targetLabel={revokeInbound?.name ?? ''}
         destructive
         onConfirm={async () => {
           if (!revokeInbound || !cluster) return

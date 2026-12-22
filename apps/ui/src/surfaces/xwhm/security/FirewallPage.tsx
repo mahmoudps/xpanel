@@ -792,13 +792,14 @@ export function FirewallPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
+        reversible
         open={!rulesLocked && Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={t('xwhmSecurity.firewall.deleteFirewallRule')}
         description={t('xwhmSecurity.firewall.firewallChangesOnceRuleComes')}
-        targetLabel={deleteTarget ? `${deleteTarget.action} ${deleteTarget.port ?? deleteTarget.source ?? deleteTarget.id}` : undefined}
+        targetLabel={deleteTarget ? `${deleteTarget.action} ${deleteTarget.port ?? deleteTarget.source ?? deleteTarget.id}` : ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteRule}

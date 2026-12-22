@@ -456,11 +456,12 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
+        reversible={false}
         open={rotateConfirmOpen}
         onOpenChange={setRotateConfirmOpen}
         title={translate(locale, 'xwhmServer.whmcs.rotateWhmcsProvisioningToken')}
         description={translate(locale, 'xwhmServer.whmcs.whmcsCannotReachServerUntil')}
-        targetLabel={data?.token?.hint}
+        targetLabel={data?.token?.hint ?? ''}
         confirmLabel={translate(locale, 'xwhmServer.whmcs.generateToken')}
         destructive
         onConfirm={handleRotateToken}

@@ -742,6 +742,16 @@ async fn ram_mount(op: HostCall) -> Result<Value> {
 }
 
 async fn ram_remove(op: HostCall) -> Result<Value> {
+    if op
+        .body
+        .as_object()
+        .is_some_and(|body| body.keys().any(|k| k != "expectedRevision"))
+    {
+        return Err(invalid(
+            "field_unknown",
+            "a RAM disk removal takes no field but expectedRevision",
+        ));
+    }
     let mut tools = load(&op)?;
     let id = op.param("id").to_owned();
     let disk = tools
@@ -749,12 +759,6 @@ async fn ram_remove(op: HostCall) -> Result<Value> {
         .iter()
         .find(|d| d.id == id)
         .ok_or_else(unknown)?;
-    if op.body["confirm"] != json!(disk.name) {
-        return Err(invalid(
-            "confirmation",
-            "this request does not name the item it deletes",
-        ));
-    }
     let path = format!("{RAM_ROOT}{}", disk.name);
     if ram_mounts()?.contains_key(&disk.name) {
         let unmount = ["/usr/bin/umount", &path];

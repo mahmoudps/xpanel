@@ -233,11 +233,12 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const filesEndpoint = `/api/accounts/${encodeURIComponent(username)}/files`
 
   // Optional account summary; file operations remain functional via principal.username.
-  const { data: accountContext } = useLiveResource(async (signal) => {
+  const { data: accountContext, error: accountContextError } = useLiveResource(async (signal) => {
     if (!validUsername) return null
-    return apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true, signal }).catch(() => null)
+    return apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true, signal })
   }, { topics: ['state', 'job'], deps: [validUsername] })
-  const accountHome = accountContext?.account?.home || (username ? `/home/${username}` : '')
+  // Unknown when the optional summary did not load: never a guessed path; the views fall back to the username.
+  const accountHome = accountContext?.account?.home ?? ''
   const diskUsedBytes: number | null = accountContext?.usage?.diskBytes ?? null
   const diskLimitMb: number | 'unlimited' | null = accountContext?.plan?.resources?.diskMb ?? null
 
@@ -1250,12 +1251,16 @@ export function FileManagerPage(props: WorkspacePageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-            {diskUsedBytes !== null && (
+            {diskUsedBytes !== null ? (
               <span className="text-[12px] leading-[18px] text-muted tabular-nums">
                 <Bdi>
                   {formatBytes(diskUsedBytes, locale)}
                   {typeof diskLimitMb === 'number' ? ` / ${formatBytes(diskLimitMb * 1024 * 1024, locale)}` : ''}
                 </Bdi>
+              </span>
+            ) : accountContextError && (
+              <span className="text-[12px] leading-[18px] text-muted">
+                {t('toolsGrid.info.diskUsage')}: {t('states.unavailable')}
               </span>
             )}
             <Button
@@ -1963,11 +1968,12 @@ export function FileManagerPage(props: WorkspacePageProps) {
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
       <ConfirmDialog
+        reversible={false}
         open={discardChange !== null}
         onOpenChange={open => { if (!open) setDiscardChange(null) }}
         title={t('states.discardEdits')}
         description={translate(locale, 'xpanelFiles.fileManager.changesFileLostCannotUndone')}
-        targetLabel={editorEntry?.path}
+        targetLabel={editorEntry?.path ?? ''}
         confirmLabel={t('common.discard')}
         destructive
         onConfirm={() => { if (discardChange) return changeEditor(discardChange, true) }}

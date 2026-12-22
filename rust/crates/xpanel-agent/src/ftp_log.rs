@@ -170,6 +170,7 @@ fn argv(since: OffsetDateTime, until: OffsetDateTime) -> Vec<String> {
         journal_time(since),
         "--until".to_owned(),
         journal_time(until),
+        "--reverse".to_owned(),
         "-n".to_owned(),
         MAX_LINES.to_string(),
         "-t".to_owned(),
@@ -222,8 +223,9 @@ async fn read(
     if !out.ok || out.stdout.len() > MAX_OUTPUT_BYTES {
         return None;
     }
-    let limited = out.stdout.lines().count() >= MAX_LINES;
-    Some((out.stdout.lines().filter_map(record).collect(), limited))
+    let log = crate::journal::oldest_first(&out.stdout);
+    let limited = log.lines().count() >= MAX_LINES;
+    Some((log.lines().filter_map(record).collect(), limited))
 }
 
 fn events(records: Vec<(String, String)>) -> impl Iterator<Item = Event> {

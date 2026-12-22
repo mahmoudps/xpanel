@@ -870,13 +870,14 @@ export function FiltersPage(props: WorkspacePageProps) {
       </Dialog>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={translate(locale, 'xmailSettings.filters.deleteEmailFilter')}
         description={translate(locale, 'xmailSettings.filters.filterNoLongerActsNew')}
-        targetLabel={deleteTarget?.name ?? deleteTarget?.id}
+        targetLabel={deleteTarget?.name ?? deleteTarget?.id ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

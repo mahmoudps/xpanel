@@ -15,10 +15,6 @@ function resolveNumberLocale(locale: LocaleCode): string {
   return locale === 'ar' ? 'ar-u-nu-latn' : 'en-US'
 }
 
-function resolveDateLocale(locale: LocaleCode): string {
-  return locale === 'ar' ? 'ar-u-ca-gregory-nu-latn' : 'en-US'
-}
-
 export function formatNumber(value: number, locale: LocaleCode, options?: Intl.NumberFormatOptions): string {
   if (!Number.isFinite(value)) return '0'
   const formatted = new Intl.NumberFormat(resolveNumberLocale(locale), options).format(value)
@@ -110,17 +106,4 @@ export function formatDateTime(
 export function formatDeadline(value: string | Date): string {
   const date = value instanceof Date ? value : new Date(value)
   return Number.isNaN(date.getTime()) ? '—' : date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
-}
-
-export function formatRelativeTime(value: string | number | Date, locale: LocaleCode): string {
-  const date = value instanceof Date ? value : new Date(value)
-  if (Number.isNaN(date.getTime())) return '—'
-  const diffSec = Math.round((date.getTime() - Date.now()) / 1000)
-  const absSec = Math.abs(diffSec)
-  const rtf = new Intl.RelativeTimeFormat(resolveDateLocale(locale), { numeric: 'auto' })
-
-  if (absSec < 60) return toAsciiDigits(rtf.format(diffSec, 'second'))
-  if (absSec < 3600) return toAsciiDigits(rtf.format(Math.round(diffSec / 60), 'minute'))
-  if (absSec < 86_400) return toAsciiDigits(rtf.format(Math.round(diffSec / 3600), 'hour'))
-  return toAsciiDigits(rtf.format(Math.round(diffSec / 86_400), 'day'))
 }

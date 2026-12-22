@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { injectTestScript } from '../browser/csp-violations.mjs'
+import { headerAlertReplies } from './fixtures/header-alerts.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const dist = resolve(root, 'apps/ui/dist')
@@ -24,6 +25,7 @@ async function check(browser, language, theme, width) {
     primaryDomain: 'example.test', ipv4: '192.0.2.3', createdAt: '2026-01-01T10:00:00Z', planId: 'demo',
   }
   const responses = {
+    ...headerAlertReplies,
     '/api/auth/context': {
       ...auth, defaultLocale: language, externalProviders: [], offlineMode: false,
       branding: { productName: 'xWHM', defaultTheme: theme, defaultDensity: 'comfortable' },
@@ -57,8 +59,7 @@ async function check(browser, language, theme, width) {
       }
       if (url.origin === origin && request.method() === 'POST' && path === trash) {
         assert.deepEqual(request.postDataJSON(), {
-          action: held ? 'restore' : 'trash', accountId: account.id, confirmUsername: account.username,
-          expectedRevision: revision,
+          action: held ? 'restore' : 'trash', accountId: account.id, expectedRevision: revision,
         })
         revision++
         held = !held

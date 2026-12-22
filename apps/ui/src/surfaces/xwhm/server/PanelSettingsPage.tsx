@@ -83,17 +83,26 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [panelRes, tlsRes, tweakRes] = await Promise.all([
+    const [panelRes, tlsRes, tweakRes] = await Promise.allSettled([
       apiGet<PanelSettingsResponse>('/api/server/panel/settings', { signal }),
-      apiGet<PanelTlsResponse>('/api/server/panel-tls', { signal }).catch(() => null),
-      apiGet<TweakSettingsResponse>('/api/server/tweak-settings', { signal }).catch(() => null),
+      apiGet<PanelTlsResponse>('/api/server/panel-tls', { signal }),
+      apiGet<TweakSettingsResponse>('/api/server/tweak-settings', { signal }),
     ])
-    return { panelData: panelRes, tlsData: tlsRes, tweakData: tweakRes }
+    if (panelRes.status === 'rejected') throw panelRes.reason
+    return {
+      panelData: panelRes.value,
+      tlsData: tlsRes.status === 'fulfilled' ? tlsRes.value : null,
+      tlsFailure: tlsRes.status === 'rejected' ? (tlsRes.reason as unknown) : null,
+      tweakData: tweakRes.status === 'fulfilled' ? tweakRes.value : null,
+      tweakFailure: tweakRes.status === 'rejected' ? (tweakRes.reason as unknown) : null,
+    }
   })
   const panelData = data?.panelData ?? null
   const tlsData = data?.tlsData ?? null
   const tweakData = data?.tweakData ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const tlsError = data?.tlsFailure ? extractErrorInfo(data.tlsFailure, locale) : null
+  const tweakError = data?.tweakFailure ? extractErrorInfo(data.tweakFailure, locale) : null
 
   const savedPanel = useMemo(
     () =>
@@ -374,29 +383,41 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={tlsForm} />
-                    <Switch
-                      checked={tls12}
-                      onCheckedChange={setTls12}
-                      label="TLSv1.2"
-                    />
-                    <Switch
-                      checked={tls13}
-                      onCheckedChange={setTls13}
-                      label="TLSv1.3"
-                    />
-                    <Field
-                      label={translate(locale, 'xwhmServer.panelSettings.opensslCipherList')}
-                      hint={translate(locale, 'xwhmServer.panelSettings.exampleHighAnullMd5')}
-                    >
-                      {({ id }) => (
-                        <Input
-                          id={id}
-                          technicalLtr
-                          value={ciphers}
-                          onChange={(e) => setCiphers(e.target.value)}
+                    {tlsError ? (
+                      <ErrorState
+                        tone="warn"
+                        title={t('states.partialDataTitle')}
+                        message={tlsError.message}
+                        unknownOutcome={tlsError.unknownOutcome}
+                        onRetry={() => void loadAll()}
+                      />
+                    ) : (
+                      <>
+                        <Switch
+                          checked={tls12}
+                          onCheckedChange={setTls12}
+                          label="TLSv1.2"
                         />
-                      )}
-                    </Field>
+                        <Switch
+                          checked={tls13}
+                          onCheckedChange={setTls13}
+                          label="TLSv1.3"
+                        />
+                        <Field
+                          label={translate(locale, 'xwhmServer.panelSettings.opensslCipherList')}
+                          hint={translate(locale, 'xwhmServer.panelSettings.exampleHighAnullMd5')}
+                        >
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              technicalLtr
+                              value={ciphers}
+                              onChange={(e) => setCiphers(e.target.value)}
+                            />
+                          )}
+                        </Field>
+                      </>
+                    )}
                   </CardBody>
                   <CardFooter>
                     <Button
@@ -423,7 +444,15 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={tweakForm} />
-                    {tweakEntries.length === 0 ? (
+                    {tweakError ? (
+                      <ErrorState
+                        tone="warn"
+                        title={t('states.partialDataTitle')}
+                        message={tweakError.message}
+                        unknownOutcome={tweakError.unknownOutcome}
+                        onRetry={() => void loadAll()}
+                      />
+                    ) : tweakEntries.length === 0 ? (
                       <p className="text-[14px] text-text-2">
                         {translate(locale, 'xwhmServer.panelSettings.noAdjustableTweakEntriesReturned')}
                       </p>

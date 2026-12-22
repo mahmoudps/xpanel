@@ -497,13 +497,14 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={deletingUser !== null}
         onOpenChange={(open) => {
           if (!open) setDeletingUser(null)
         }}
         title={translate(locale, 'xpanelGeneral.userManager.deleteServiceUser')}
         description={translate(locale, 'xpanelGeneral.userManager.loginEveryServiceUsesEmail')}
-        targetLabel={deletingUser?.login}
+        targetLabel={deletingUser?.login ?? ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteUser}

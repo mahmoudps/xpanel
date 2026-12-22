@@ -143,20 +143,40 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
 
   const [activeTab, setActiveTab] = useState('endpoints')
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [davRes, collabRes, colRes] = await Promise.all([
-      apiGet<DavConfigView>('/api/account/calendars-contacts/connection', { signal }).catch(() => null),
-      apiGet<CollaborationView>('/api/account/collaboration', { signal }).catch(() => null),
-      apiGet<CollectionsView>('/api/account/mailx/collections', { signal }).catch(() => null),
+    const [davRes, collabRes, colRes] = await Promise.allSettled([
+      apiGet<DavConfigView>('/api/account/calendars-contacts/connection', { signal }),
+      apiGet<CollaborationView>('/api/account/collaboration', { signal }),
+      apiGet<CollectionsView>('/api/account/mailx/collections', { signal }),
     ])
-    if (!davRes && !collabRes && !colRes) {
-      throw new Error(t('states.errorDefaultBody'))
+    if (davRes.status === 'rejected' && collabRes.status === 'rejected' && colRes.status === 'rejected') {
+      throw davRes.reason
     }
-    return { davConfig: davRes, collab: collabRes, collections: colRes }
+    const value = <T,>(read: PromiseSettledResult<T>) => (read.status === 'fulfilled' ? read.value : null)
+    const failure = (read: PromiseSettledResult<unknown>) => (read.status === 'rejected' ? (read.reason as unknown) : null)
+    return {
+      davConfig: value(davRes),
+      collab: value(collabRes),
+      collections: value(colRes),
+      failures: { endpoints: failure(davRes), calendars: failure(collabRes), collections: failure(colRes) },
+    }
   }, { topics: ['state', 'job'] })
   const error = useMemo(
     () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
     [loadError, t],
   )
+  const partFailure = (reason: unknown) => {
+    if (!reason) return null
+    const detail = getErrorDetail(reason, t('states.errorDefaultBody'))
+    return (
+      <ErrorState
+        tone="warn"
+        title={t('states.partialDataTitle')}
+        message={detail.message}
+        unknownOutcome={detail.unknownOutcome}
+        onRetry={loadAll}
+      />
+    )
+  }
   const davConfig = data?.davConfig ?? null
   const collab = data?.collab ?? null
   const collections = data?.collections ?? null
@@ -540,7 +560,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
             {
               value: 'endpoints',
               label: t('xpanelEmail.calendarsContacts.caldavCarddavSync'),
-              content: (
+              content: partFailure(data?.failures.endpoints) ?? (
                 <div className="space-y-4">
                   <DataTable
                     rows={[...(davConfig?.principals ?? [])]}
@@ -573,7 +593,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
             {
               value: 'calendars',
               label: t('xpanelEmail.calendarsContacts.calendarsDelegation'),
-              content: (
+              content: partFailure(data?.failures.calendars) ?? (
                 <DataTable
                   rows={calendarRows}
                   columns={calColumns}
@@ -592,7 +612,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
             {
               value: 'collections',
               label: t('xpanelEmail.calendarsContacts.addressBooksTaskLists'),
-              content: (
+              content: partFailure(data?.failures.collections) ?? (
                 <div className="space-y-6">
                   <Card className="space-y-4">
                     <LiveFormNotice form={colForm} />
@@ -865,13 +885,14 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
 
       {/* Delete Calendar Confirm */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteCal)}
         onOpenChange={(open) => {
           if (!open) setDeleteCal(null)
         }}
         title={t('xpanelEmail.calendarsContacts.deleteCalendar')}
         description={t('xpanelEmail.calendarsContacts.calendarEventsDeletedServerEvery')}
-        targetLabel={deleteCal?.name}
+        targetLabel={deleteCal?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

@@ -998,13 +998,14 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
 
       {/* Delete Confirmation */}
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title={t('xpanelEmail.emailAccounts.deleteEmailAccount')}
         description={t('xpanelEmail.emailAccounts.mailboxAllMessagesServerDeleted')}
-        targetLabel={deleteTarget?.login}
+        targetLabel={deleteTarget?.login ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

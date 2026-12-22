@@ -196,7 +196,7 @@ pub async fn profile(state: &AgentAppState) -> Result<Value> {
     let (cpuinfo, meminfo, os_release, kernel, virt, journal) = tokio::join!(
         ex.read_file("/proc/cpuinfo"),
         ex.read_file("/proc/meminfo"),
-        ex.read_file("/etc/os-release"),
+        ex.read_file(crate::executor::OS_RELEASE),
         ex.run_command(&uname),
         ex.run_command(&detect_virt),
         ex.run_command(&journald),

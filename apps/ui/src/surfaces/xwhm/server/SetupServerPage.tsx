@@ -60,19 +60,33 @@ export default function SetupServerPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
-    const [settingsRes, resolversRes, wizardRes, networkRes] = await Promise.all([
+    const [settingsRes, resolversRes, wizardRes, networkRes] = await Promise.allSettled([
       apiGet<{ settings: ServerSettingsPayload | null; setupComplete: boolean }>('/api/server/settings', { signal }),
       apiGet<{ revision: string; resolvers: readonly string[] | null }>('/api/server/resolvers', { signal }),
-      apiGet<SetupWizardResponse>('/api/setup/wizard', { signal }).catch(() => null),
+      apiGet<SetupWizardResponse>('/api/setup/wizard', { signal }),
       // The resolvers this server uses now, shown while xPanel does not manage them yet.
-      apiGet<{ resolvers?: { state: string; value: readonly string[] } }>('/api/server/server-observation/network', { signal }).catch(() => null),
+      apiGet<{ resolvers?: { state: string; value: readonly string[] } }>('/api/server/server-observation/network', { signal }),
     ])
-    const hostResolvers = networkRes?.resolvers?.state === 'read' ? networkRes.resolvers.value : null
-    return { settings: settingsRes.settings, resolvers: resolversRes, wizardInfo: wizardRes, hostResolvers }
+    if (settingsRes.status === 'rejected') throw settingsRes.reason
+    if (resolversRes.status === 'rejected') throw resolversRes.reason
+    const network = networkRes.status === 'fulfilled' ? networkRes.value : null
+    return {
+      settings: settingsRes.value.settings,
+      resolvers: resolversRes.value,
+      wizardInfo: wizardRes.status === 'fulfilled' ? wizardRes.value : null,
+      wizardFailure: wizardRes.status === 'rejected' ? (wizardRes.reason as unknown) : null,
+      hostResolvers: network?.resolvers?.state === 'read' ? network.resolvers.value : null,
+      hostResolversFailure: networkRes.status === 'rejected' ? (networkRes.reason as unknown) : null,
+    }
   })
   const settings = data?.settings ?? null
   const wizardInfo = data?.wizardInfo ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const wizardError = data?.wizardFailure ? extractErrorInfo(data.wizardFailure, locale) : null
+  // The host's own resolvers only fill the form while xPanel does not manage them yet.
+  const hostResolversError = data?.hostResolversFailure && data.resolvers.resolvers === null
+    ? extractErrorInfo(data.hostResolversFailure, locale)
+    : null
 
   const savedSettings = useMemo(
     () =>
@@ -241,8 +255,10 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               {
                 id: 'setup-complete',
                 label: translate(locale, 'xwhmServer.setupServer.setupStatus'),
-                value: wizardInfo?.setupComplete ? translate(locale, 'xwhmServer.setupServer.completed') : translate(locale, 'xwhmServer.setupServer.pending'),
-                badge: { tone: wizardInfo?.setupComplete ? 'ok' : 'warn', label: wizardInfo?.setupComplete ? translate(locale, 'xwhmServer.common.ready') : translate(locale, 'xwhmServer.setupServer.setup') },
+                value: !wizardInfo ? t('states.unavailable') : wizardInfo.setupComplete ? translate(locale, 'xwhmServer.setupServer.completed') : translate(locale, 'xwhmServer.setupServer.pending'),
+                badge: wizardInfo
+                  ? { tone: wizardInfo.setupComplete ? 'ok' : 'warn', label: wizardInfo.setupComplete ? translate(locale, 'xwhmServer.common.ready') : translate(locale, 'xwhmServer.setupServer.setup') }
+                  : undefined,
               },
               {
                 id: 'hostname',
@@ -257,11 +273,13 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               {
                 id: 'quotas',
                 label: translate(locale, 'xwhmServer.setupServer.filesystemQuotas'),
-                value: wizardInfo?.quotaInitialized ? t('states.verified') : t('states.hostGated'),
-                badge: {
-                  tone: wizardInfo?.quotaInitialized ? 'ok' : 'warn',
-                  label: stateLabel(locale, wizardInfo?.quotaInitialization?.status ?? 'unchecked'),
-                },
+                value: !wizardInfo ? t('states.unavailable') : wizardInfo.quotaInitialized ? t('states.verified') : t('states.hostGated'),
+                badge: wizardInfo
+                  ? {
+                      tone: wizardInfo.quotaInitialized ? 'ok' : 'warn',
+                      label: stateLabel(locale, wizardInfo.quotaInitialization?.status ?? 'unchecked'),
+                    }
+                  : undefined,
               },
             ]}
           />
@@ -330,6 +348,15 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                 <CardHeader title={translate(locale, 'xwhmServer.setupServer.dnsResolversEtcResolvConf')} />
                 <CardBody className="ds-form">
                   <LiveFormNotice form={resolversForm} />
+                  {hostResolversError && (
+                    <ErrorState
+                      tone="warn"
+                      title={t('states.partialDataTitle')}
+                      message={hostResolversError.message}
+                      unknownOutcome={hostResolversError.unknownOutcome}
+                      onRetry={() => void loadAll()}
+                    />
+                  )}
                   <Field
                     label={translate(locale, 'xwhmServer.setupServer.resolverIpAddressesOnePer')}
                     hint={data && data.resolvers.resolvers === null && data.hostResolvers
@@ -358,14 +385,26 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               <Card>
                 <CardHeader title={translate(locale, 'xwhmServer.setupServer.filesystemQuotasTitle')} />
                 <CardBody className="space-y-3">
-                  <div className="flex items-center justify-between text-[14px]">
-                    <span className="text-text-2">{translate(locale, 'xwhmServer.setupServer.mountPoint')}</span>
-                    <span className="font-mono"><Bdi>{wizardInfo?.quotaInitialization?.filesystem ?? '/home'}</Bdi></span>
-                  </div>
-                  <StatusBadge
-                    tone={wizardInfo?.quotaInitialized ? 'ok' : 'warn'}
-                    label={wizardInfo?.quotaInitialized ? translate(locale, 'xwhmServer.setupServer.quotasEnforced') : reasonLabel(locale, wizardInfo?.quotaInitialization?.reason) ?? translate(locale, 'xwhmServer.setupServer.needsInitialization')}
-                  />
+                  {wizardError ? (
+                    <ErrorState
+                      tone="warn"
+                      title={t('states.partialDataTitle')}
+                      message={wizardError.message}
+                      unknownOutcome={wizardError.unknownOutcome}
+                      onRetry={() => void loadAll()}
+                    />
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between text-[14px]">
+                        <span className="text-text-2">{translate(locale, 'xwhmServer.setupServer.mountPoint')}</span>
+                        <span className="font-mono"><Bdi>{wizardInfo?.quotaInitialization?.filesystem ?? '/home'}</Bdi></span>
+                      </div>
+                      <StatusBadge
+                        tone={wizardInfo?.quotaInitialized ? 'ok' : 'warn'}
+                        label={wizardInfo?.quotaInitialized ? translate(locale, 'xwhmServer.setupServer.quotasEnforced') : reasonLabel(locale, wizardInfo?.quotaInitialization?.reason) ?? translate(locale, 'xwhmServer.setupServer.needsInitialization')}
+                      />
+                    </>
+                  )}
                 </CardBody>
                 <CardFooter>
                   <Button variant="secondary" leadingIcon={<CheckCircle2 className="size-4" />} loading={initQuotasPending} onClick={() => void handleInitQuotas()}>

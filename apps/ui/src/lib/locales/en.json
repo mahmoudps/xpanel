@@ -1,7 +1,6 @@
 {
   "common": {
     "discard": "Discard",
-    "appName": "xPanel",
     "save": "Save",
     "cancel": "Cancel",
     "close": "Close",
@@ -144,7 +143,6 @@
     "notFoundMessage": "The requested destination is not registered on this panel.",
     "returnHome": "Return to dashboard",
     "sessionExpired": "Your session expired. Please sign in again.",
-    "listenerMismatch": "This request belongs to a different panel listener.",
     "poweredBy": "Powered by xPanel",
     "questionsTitle": "Answer your security questions",
     "questionsSubtitle": "You have not signed in from this address before.",
@@ -171,7 +169,8 @@
     "noResultsBody": "No items match \"{query}\". Clear filters to view all entries.",
     "errorDefaultTitle": "Could not load data",
     "errorDefaultBody": "An unexpected error prevented loading this section.",
-    "notSetOnServer": "Not set on this server"
+    "notSetOnServer": "Not set on this server",
+    "notMeasured": "Not measured"
   },
   "table": {
     "jumpToPage": "Go to page",
@@ -228,15 +227,6 @@
     "liveProgressTitle": "Execution progress"
   },
   "workspace": {
-    "batchReady": "Foundation workspace route mounted cleanly behind canonical catalog authority.",
-    "templateLabel": "Template",
-    "capabilityStateLabel": "Capability posture",
-    "routeLabel": "Canonical route",
-    "sampleItemsTitle": "Registered workspace inventory",
-    "sampleItemColumn": "Resource",
-    "sampleScopeColumn": "Scope",
-    "sampleStatusColumn": "Status",
-    "sampleUpdatedColumn": "Observed",
     "viewMissing": "Registered workspace view \"{view}\" is missing from the surface registry."
   },
   "nav": {
@@ -601,7 +591,7 @@
     "revoke": "Revoke",
     "revoked": "API token revoked",
     "revokeTitle": "Revoke API token",
-    "revokeBody": "Revoke the token \"{name}\" now? Anything that uses it stops working. This cannot be undone.",
+    "revokeBody": "Revoke the token \"{name}\" now? Anything that uses it stops working.",
     "emptyTitle": "No API tokens yet",
     "emptyBody": "Create a token for a script, a billing system or an AI agent. It never reaches more than you do.",
     "secretTitle": "Your new API token",
@@ -728,7 +718,11 @@
     "unmeasured": "{phase}, total not known yet",
     "announceFailed": "Failed: {reason}",
     "stop": "Stop",
-    "stopping": "Stopping after the current account"
+    "stopping": "Stopping at the next safe point",
+    "stopFailed": "The job could not be stopped",
+    "log": "Log",
+    "logEmpty": "The job has written no log yet.",
+    "logFailed": "The log could not be read."
   },
   "alerting": {
     "evaluate": "Evaluate now",
@@ -763,7 +757,9 @@
       "email": "Email",
       "telegram": "Telegram",
       "sms": "SMS",
-      "webhook": "Webhook"
+      "webhook": "Webhook",
+      "slack": "Slack",
+      "discord": "Discord"
     },
     "result": {
       "sent": "Sent",
@@ -785,7 +781,8 @@
       "botToken": "Bot token",
       "authToken": "Auth token",
       "token": "Gateway token",
-      "signingKey": "Signing key"
+      "signingKey": "Signing key",
+      "webhookUrl": "Webhook address"
     },
     "unit": {
       "percent": "%",
@@ -860,7 +857,9 @@
       "quiet_hours": "held by quiet hours",
       "rate_limited": "held by the hourly limit",
       "rules_invalid": "the saved rules cannot be read",
-      "withStatus": "{error} (HTTP {status})"
+      "withStatus": "{error} (HTTP {status})",
+      "mail_refused": "the local mail server did not accept the message",
+      "invalid_address": "the address is not valid"
     },
     "inbox": {
       "colAlert": "Alert",
@@ -960,7 +959,7 @@
       "rotateFailed": "A new signing key could not be made",
       "delete": "Delete channel",
       "deleteTitle": "Delete this channel?",
-      "deleteBody": "Alerts stop going to it and its saved token is removed. This cannot be undone.",
+      "deleteBody": "Alerts stop going to it and its saved token is removed.",
       "deleted": "{name} deleted",
       "deleteFailed": "The channel could not be deleted",
       "keyTitle": "Signing key for {name}",
@@ -977,7 +976,9 @@
         "email": "Sends through the panel’s own mail server.",
         "telegram": "Sends through a Telegram bot. Add the bot to the chat first.",
         "sms": "Sends a short text through Twilio or your own HTTP gateway.",
-        "webhook": "Posts a JSON body signed with HMAC-SHA256 to your HTTPS address."
+        "webhook": "Posts a JSON body signed with HMAC-SHA256 to your HTTPS address.",
+        "slack": "Posts to a Slack channel through an incoming webhook. Add an Incoming Webhook to the channel in Slack and paste its address.",
+        "discord": "Posts to a Discord channel through its webhook. Make one under the channel’s Integrations, then Webhooks, and paste its address."
       },
       "type": "Channel type",
       "typeFixed": "The type cannot change. Add a new channel instead.",
@@ -1018,7 +1019,9 @@
       "enabled": "Channel on",
       "save": "Save channel",
       "saved": "{name} saved",
-      "saveUnknown": "The server did not confirm the save"
+      "saveUnknown": "The server did not confirm the save",
+      "secretRebound": "The receiver changed, so the saved token is not kept. Enter the one for the new receiver.",
+      "keyRebound": "The address is on a new host, so saving makes a new signing key and shows it once."
     },
     "deliveries": {
       "colAt": "Time",
@@ -1029,7 +1032,8 @@
       "queue": "{pending} waiting to send, {held} held by quiet hours or the hourly limit.",
       "search": "Search deliveries",
       "emptyTitle": "Nothing sent yet",
-      "emptyBody": "Each send to a channel is listed here with what the receiver answered."
+      "emptyBody": "Each send to a channel is listed here with what the receiver answered.",
+      "providerSaid": "Provider said:"
     },
     "quiet": {
       "title": "Quiet hours",
@@ -1074,5 +1078,38 @@
     "favouritesHint": "Pin the pages you open most.",
     "favouritePages": "Favourite pages",
     "applications": "Registered applications"
+  },
+  "pathField": {
+    "checkingFile": "Checking the file",
+    "fileExists": "This file exists",
+    "fileMissing": "This file does not exist",
+    "folderNotFile": "This is a folder; choose a file in it",
+    "linkToFile": "This is a link; choose the file it points to",
+    "serverInvalid": "Enter a full path that starts with /, without . or ..",
+    "serverRoot": "The top folder of the server",
+    "siteRoot": "The site's root folder",
+    "browseFiles": "Browse files",
+    "filesAndFolders": "Files and folders",
+    "nothingHere": "No files or folders here",
+    "moreItems": "{count} more; type to narrow the list"
+  },
+  "confirmDialog": {
+    "reversible": "Can be undone",
+    "permanent": "Cannot be undone"
+  },
+  "domainForwards": {
+    "deleteTitle": "Delete domain forward",
+    "deleteEffect": "Visitors to this domain are no longer sent to {url}.",
+    "deleted": "Domain forward deleted"
+  },
+  "ftpSessions": {
+    "all": "Every open FTP session"
+  },
+  "mailReset": {
+    "full": "All mail settings",
+    "advanced": "Advanced mail settings"
+  },
+  "mailingLists": {
+    "delivery": "Mailing list delivery"
   }
 }

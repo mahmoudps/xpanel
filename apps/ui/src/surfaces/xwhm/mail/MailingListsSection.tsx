@@ -140,6 +140,8 @@ export function MailingListsSection() {
         </form>
       </Dialog>
       <ConfirmDialog
+        targetLabel={t('mailingLists.delivery')}
+        reversible={false}
         open={confirmRestart}
         onOpenChange={setConfirmRestart}
         title={translate(locale, 'xwhmMail.mailingListsSection.restartListDelivery')}

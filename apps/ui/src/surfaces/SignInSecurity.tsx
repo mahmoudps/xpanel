@@ -608,11 +608,12 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
         </div>
       </Dialog>
       <ConfirmDialog
+        reversible
         open={unlink !== null}
         onOpenChange={(open) => { if (!open) setUnlink(null) }}
         title={t('signInSecurity.unlinkIdentity')}
         description={t('signInSecurity.identityNoLongerSignPassword')}
-        targetLabel={unlink ? name(unlink) : undefined}
+        targetLabel={unlink ? name(unlink) : ''}
         destructive
         confirmLabel={t('signInSecurity.unlink')}
         onConfirm={async () => {

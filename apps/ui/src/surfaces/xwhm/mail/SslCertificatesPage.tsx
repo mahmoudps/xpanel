@@ -765,13 +765,14 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       </Drawer>
 
       <ConfirmDialog
+        reversible={false}
         open={Boolean(deleteCert)}
         onOpenChange={(open) => {
           if (!open) setDeleteCert(null)
         }}
         title={translate(locale, 'xwhmMail.sslCertificates.removeStoredCertificate')}
         description={translate(locale, 'xwhmMail.sslCertificates.certificateKeyDeletedBrowsersStop')}
-        targetLabel={deleteCert?.names[0] ?? deleteCert?.id}
+        targetLabel={deleteCert?.names[0] ?? deleteCert?.id ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteCert}
