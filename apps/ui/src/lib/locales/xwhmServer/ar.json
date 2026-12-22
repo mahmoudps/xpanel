@@ -1855,7 +1855,14 @@
     "activeRoutes": "المسارات النشطة",
     "observed": "آخر قراءة",
     "domainName": "اسم النطاق",
-    "destinationUrl": "الرابط المستهدف"
+    "destinationUrl": "الرابط المستهدف",
+    "loopback": "واجهة محلية داخلية",
+    "destination": "الوجهة",
+    "gateway": "البوابة",
+    "directlyConnected": "متصل مباشرة",
+    "protocol": "البروتوكول",
+    "metric": "الأولوية",
+    "noRoutesRead": "لم تُقرأ أي مسارات من هذا الخادم"
   },
   "myPreferences": {
     "preferencesSaved": "تم حفظ التفضيلات",

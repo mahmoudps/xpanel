@@ -1855,7 +1855,14 @@
     "activeRoutes": "Active routes",
     "observed": "Observed",
     "domainName": "Domain name",
-    "destinationUrl": "Destination URL"
+    "destinationUrl": "Destination URL",
+    "loopback": "Loopback",
+    "destination": "Destination",
+    "gateway": "Gateway",
+    "directlyConnected": "Directly connected",
+    "protocol": "Protocol",
+    "metric": "Metric",
+    "noRoutesRead": "No routes were read from this server"
   },
   "myPreferences": {
     "preferencesSaved": "Preferences saved",
