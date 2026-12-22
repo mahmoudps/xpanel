@@ -19,6 +19,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface ProxyAccountRow {
   readonly id: string
@@ -61,7 +62,7 @@ interface DomainProxyDetail {
 }
 
 export function NginxProxyPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'accounts' | 'domains'>('accounts')
@@ -90,7 +91,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Failed to load domain proxy rules', 'تعذر تحميل قواعد الوكيل للنطاق'),
+        title: t('xwhmSecurity.nginxProxy.failedLoadDomainProxyRules'),
         description: describeApiError(err, locale).message,
       })
       setActiveDomain(null)
@@ -114,7 +115,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
         const rec = res.reconcile ? describeReconcile(res.reconcile, locale) : null
         pushToast({
           tone: 'ok',
-          title: text('Edge cache updated ({count} accounts)', 'تم تحديث ذاكرة الحافة ({count} حساب)', {
+          title: t('xwhmSecurity.nginxProxy.edgeCacheUpdatedCountAccounts', {
             count: formatNum(res.changed),
           }),
           description: rec?.label,
@@ -122,14 +123,14 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       } catch (err) {
         pushToast({
           tone: 'bad',
-          title: text('Cache update failed', 'فشل تحديث ذاكرة التخزين المؤقت'),
+          title: t('xwhmSecurity.nginxProxy.cacheUpdateFailed'),
           description: describeApiError(err, locale).message,
         })
       } finally {
         setSaving(false)
       }
     },
-    [locale, text, formatNum, pushToast, loadOverview],
+    [locale, t, formatNum, pushToast, loadOverview],
   )
 
   const handleAddRule = async () => {
@@ -151,14 +152,14 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       setDomainDetail(res)
       pushToast({
         tone: 'ok',
-        title: text('Proxy rule added', 'تمت إضافة قاعدة الوكيل'),
+        title: t('xwhmSecurity.nginxProxy.proxyRuleAdded'),
         description: rulePath.trim(),
       })
       await loadOverview()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Rule refused', 'تم رفض القاعدة'),
+        title: t('xwhmSecurity.common.ruleRefused'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -180,14 +181,14 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       setDomainDetail(res)
       pushToast({
         tone: 'ok',
-        title: text('Proxy rule removed', 'تمت إزالة قاعدة الوكيل'),
+        title: t('xwhmSecurity.nginxProxy.proxyRuleRemoved'),
         description: pathToRemove,
       })
       await loadOverview()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Remove failed', 'فشلت الإزالة'),
+        title: t('xwhmSecurity.common.removeFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -199,7 +200,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'username',
-        header: text('Account', 'الحساب'),
+        header: t('xwhmSecurity.common.account'),
         sortValue: (row) => row.username,
         mobileRole: 'primary',
         cell: (row) => (
@@ -215,7 +216,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       },
       {
         id: 'rules',
-        header: text('Proxy rules', 'قواعد الوكيل'),
+        header: t('xwhmSecurity.nginxProxy.proxyRules'),
         numeric: true,
         sortValue: (row) => row.rules ?? 0,
         mobileRole: 'secondary',
@@ -223,7 +224,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       },
       {
         id: 'cache',
-        header: text('Response cache', 'ذاكرة الاستجابة'),
+        header: t('xwhmSecurity.nginxProxy.responseCache'),
         sortValue: (row) => String(row.cache.enabled),
         mobileRole: 'metric',
         cell: (row) => (
@@ -231,17 +232,17 @@ export function NginxProxyPage(props: WorkspacePageProps) {
             tone={row.cache.enabled === true ? 'ok' : row.cache.enabled === false ? 'neutral' : 'warn'}
             label={
               row.cache.enabled === true
-                ? text('Enabled', 'مفعّل')
+                ? t('common.enabled')
                 : row.cache.enabled === false
-                  ? text('Disabled', 'معطّل')
-                  : text('Invalid', 'غير صالح')
+                  ? t('common.disabled')
+                  : t('xwhmSecurity.nginxProxy.invalid')
             }
           />
         ),
       },
       {
         id: 'purged',
-        header: text('Last purged', 'آخر إفراغ'),
+        header: t('xwhmSecurity.nginxProxy.lastPurged'),
         cell: (row) =>
           row.cache.purgedAt ? (
             <span className="text-[13px] text-text-2" data-ds-ts="true">
@@ -253,7 +254,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -264,49 +265,49 @@ export function NginxProxyPage(props: WorkspacePageProps) {
               disabled={saving}
               onClick={() => void handleBulkCache('purge', [row])}
             >
-              {text('Purge', 'إفراغ')}
+              {t('xwhmSecurity.nginxProxy.purge')}
             </Button>
             <Button
               variant="ghost"
               size="sm"
               onClick={() => void openDomain(row.primaryDomain)}
             >
-              {text('Rules', 'القواعد')}
+              {t('xwhmSecurity.nginxProxy.rules')}
             </Button>
           </div>
         ),
       },
     ],
-    [text, formatNum, formatTs, saving, handleBulkCache],
+    [t, formatNum, formatTs, saving, handleBulkCache],
   )
 
   const bulkActions = useMemo<DataTableBulkAction<ProxyAccountRow>[]>(
     () => [
       {
         id: 'purge',
-        label: text('Purge cache', 'إفراغ الذاكرة'),
+        label: t('xwhmSecurity.nginxProxy.purgeCache'),
         onAction: (rows) => void handleBulkCache('purge', rows),
       },
       {
         id: 'enable',
-        label: text('Enable cache', 'تفعيل الذاكرة'),
+        label: t('xwhmSecurity.nginxProxy.enableCache'),
         onAction: (rows) => void handleBulkCache('enable', rows),
       },
       {
         id: 'disable',
-        label: text('Disable cache', 'تعطيل الذاكرة'),
+        label: t('xwhmSecurity.nginxProxy.disableCache'),
         variant: 'danger',
         onAction: (rows) => void handleBulkCache('disable', rows),
       },
     ],
-    [text, handleBulkCache],
+    [t, handleBulkCache],
   )
 
   const domainColumns = useMemo<DataTableColumn<ProxyDomainRow>[]>(
     () => [
       {
         id: 'name',
-        header: text('Domain', 'النطاق'),
+        header: t('xwhmSecurity.common.domain'),
         sortValue: (row) => row.name,
         mobileRole: 'primary',
         cell: (row) => (
@@ -317,7 +318,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       },
       {
         id: 'account',
-        header: text('Account', 'الحساب'),
+        header: t('xwhmSecurity.common.account'),
         sortValue: (row) => row.account,
         mobileRole: 'secondary',
         cell: (row) => (
@@ -328,7 +329,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -339,13 +340,13 @@ export function NginxProxyPage(props: WorkspacePageProps) {
               leadingIcon={<Globe className="size-3.5" aria-hidden="true" />}
               onClick={() => void openDomain(row.name)}
             >
-              {text('Manage rules', 'إدارة القواعد')}
+              {t('xwhmSecurity.nginxProxy.manageRules')}
             </Button>
           </div>
         ),
       },
     ],
-    [text],
+    [t],
   )
 
   return (
@@ -355,7 +356,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadOverview()}
       primaryAction={{
-        label: text('Refresh', 'تحديث'),
+        label: t('common.refresh'),
         icon: <RefreshCw className="size-4" aria-hidden="true" />,
         onClick: () => void loadOverview(),
       }}
@@ -366,7 +367,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'accounts',
-            label: text('Accounts & edge cache ({count})', 'الحسابات وذاكرة الحافة ({count})', {
+            label: t('xwhmSecurity.nginxProxy.accountsEdgeCacheCount', {
               count: formatNum(overview?.accounts.length ?? 0),
             }),
             content: (
@@ -377,7 +378,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
                 getRowLabel={(row) => row.username}
                 selectable
                 bulkActions={bulkActions}
-                searchPlaceholder={text('Search accounts...', 'ابحث في الحسابات...')}
+                searchPlaceholder={t('xwhmSecurity.nginxProxy.searchAccounts')}
                 searchMatcher={(row, q) =>
                   row.username.toLowerCase().includes(q) || row.primaryDomain.toLowerCase().includes(q)
                 }
@@ -386,7 +387,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
           },
           {
             value: 'domains',
-            label: text('Domain proxy rules ({count})', 'قواعد الوكيل للنطاقات ({count})', {
+            label: t('xwhmSecurity.nginxProxy.domainProxyRulesCount', {
               count: formatNum(overview?.domains.length ?? 0),
             }),
             content: (
@@ -395,7 +396,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
                 columns={domainColumns}
                 getRowId={(row) => row.name}
                 getRowLabel={(row) => row.name}
-                searchPlaceholder={text('Search domains...', 'ابحث في النطاقات...')}
+                searchPlaceholder={t('xwhmSecurity.common.searchDomains')}
                 searchMatcher={(row, q) =>
                   row.name.toLowerCase().includes(q) || row.account.toLowerCase().includes(q)
                 }
@@ -410,23 +411,23 @@ export function NginxProxyPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setActiveDomain(null)
         }}
-        title={text('Reverse proxy rules', 'قواعد الوكيل العكسي')}
+        title={t('xwhmSecurity.nginxProxy.reverseProxyRules')}
         description={activeDomain ?? undefined}
       >
         {domainLoading ? (
-          <p className="text-[14px] text-muted">{text('Loading rules...', 'جارٍ تحميل القواعد...')}</p>
+          <p className="text-[14px] text-muted">{t('xwhmSecurity.nginxProxy.loadingRules')}</p>
         ) : domainDetail ? (
           <div className="space-y-6">
             <div className="space-y-3">
               <div className="text-[14px] font-semibold text-text">
-                {text('Configured routes ({count}/{limit})', 'المسارات المكونة ({count}/{limit})', {
+                {t('xwhmSecurity.nginxProxy.configuredRoutesCountLimit', {
                   count: formatNum(domainDetail.rules.length),
                   limit: formatNum(domainDetail.limit),
                 })}
               </div>
               {domainDetail.rules.length === 0 ? (
                 <p className="text-[13px] text-muted">
-                  {text('No custom proxy routes for this domain yet.', 'لا توجد مسارات وكيل مخصصة لهذا النطاق بعد.')}
+                  {t('xwhmSecurity.nginxProxy.noCustomProxyRoutesDomain')}
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -446,7 +447,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
                       <Button
                         variant="ghost"
                         size="sm"
-                        aria-label={text('Remove rule', 'إزالة القاعدة')}
+                        aria-label={t('xwhmSecurity.common.removeRule')}
                         disabled={saving}
                         onClick={() => void handleRemoveRule(rule.path)}
                       >
@@ -459,8 +460,8 @@ export function NginxProxyPage(props: WorkspacePageProps) {
             </div>
 
             <div className="border-t border-line pt-4 ds-form">
-              <div className="text-[14px] font-semibold text-text">{text('Add proxy rule', 'إضافة قاعدة وكيل')}</div>
-              <Field label={text('Location path', 'مسار الموقع')}>
+              <div className="text-[14px] font-semibold text-text">{t('xwhmSecurity.nginxProxy.addProxyRule')}</div>
+              <Field label={t('xwhmSecurity.nginxProxy.locationPath')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -471,7 +472,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={text('Upstream target URL', 'عنوان الوجهة الخلفية')}>
+              <Field label={t('xwhmSecurity.nginxProxy.upstreamTargetUrl')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -485,12 +486,12 @@ export function NginxProxyPage(props: WorkspacePageProps) {
               <Switch
                 checked={ruleWebsocket}
                 onCheckedChange={setRuleWebsocket}
-                label={text('Proxy WebSocket upgrades', 'تمرير ترقيات WebSocket')}
+                label={t('xwhmSecurity.nginxProxy.proxyWebsocketUpgrades')}
               />
               <Switch
                 checked={ruleHostHeader}
                 onCheckedChange={setRuleHostHeader}
-                label={text('Preserve Host header', 'الاحتفاظ بترويسة Host')}
+                label={t('xwhmSecurity.nginxProxy.preserveHostHeader')}
               />
               <Button
                 variant="primary"
@@ -498,7 +499,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
                 loading={saving}
                 onClick={() => void handleAddRule()}
               >
-                {text('Add rule', 'إضافة قاعدة')}
+                {t('xwhmSecurity.common.addRule')}
               </Button>
             </div>
           </div>

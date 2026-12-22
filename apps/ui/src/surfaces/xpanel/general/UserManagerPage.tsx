@@ -18,10 +18,9 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatMibLimit,
@@ -31,6 +30,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { FolderPathField } from '../files/FolderPathField.tsx'
+import './messages.ts'
 
 interface ServiceUsersResponse {
   readonly serviceUsers: readonly ServiceUserInfo[]
@@ -106,26 +106,26 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
   const handleSaveUser = async (event: React.FormEvent) => {
     event.preventDefault()
     if (!svcEmail && !svcFtp && !svcWebdisk) {
-      setFormError(bi(locale, 'Enable at least one service (Email, FTP, or Web Disk).', 'فعّل خدمة واحدة على الأقل (البريد أو FTP أو Web Disk).'))
+      setFormError(translate(locale, 'xpanelGeneral.userManager.enableLeastOneServiceEmail'))
       return
     }
     const parsedQuota = Number.parseInt(mailboxQuotaMb, 10)
     if (svcEmail && (!Number.isFinite(parsedQuota) || parsedQuota < 1)) {
-      setFormError(bi(locale, 'Mailbox quota must be a positive number in MiB.', 'يجب أن تكون حصة صندوق البريد رقماً موجباً بالميجابايت.'))
+      setFormError(translate(locale, 'xpanelGeneral.userManager.mailboxQuotaMustPositiveNumber'))
       return
     }
 
     if (!editingUser) {
       if (!localPart.trim()) {
-        setFormError(bi(locale, 'Username is required.', 'اسم المستخدم مطلوب.'))
+        setFormError(translate(locale, 'xpanelGeneral.common.usernameRequired'))
         return
       }
       if (!domainId) {
-        setFormError(bi(locale, 'Select a domain.', 'اختر النطاق.'))
+        setFormError(translate(locale, 'xpanelGeneral.userManager.selectDomain'))
         return
       }
       if (!password) {
-        setFormError(bi(locale, 'Password is required for a new user.', 'كلمة المرور مطلوبة للمستخدم الجديد.'))
+        setFormError(translate(locale, 'xpanelGeneral.userManager.passwordRequiredNewUser'))
         return
       }
     }
@@ -150,7 +150,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
           ...(password ? { password } : {}),
         })
         pushToast({
-          title: bi(locale, 'Service user updated', 'تم تحديث المستخدم'),
+          title: translate(locale, 'xpanelGeneral.userManager.serviceUserUpdated'),
           description: editingUser.login,
           tone: 'ok',
         })
@@ -163,7 +163,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
           ...serviceFields,
         })
         pushToast({
-          title: bi(locale, 'Service user created', 'تم إنشاء المستخدم'),
+          title: translate(locale, 'xpanelGeneral.userManager.serviceUserCreated'),
           tone: 'ok',
         })
       }
@@ -188,7 +188,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
     if (!deletingUser) return
     await apiDelete(`/api/service-users/${encodeURIComponent(deletingUser.id)}`)
     pushToast({
-      title: bi(locale, 'Service user deleted', 'تم حذف المستخدم'),
+      title: translate(locale, 'xpanelGeneral.userManager.serviceUserDeleted'),
       description: deletingUser.login,
       tone: 'ok',
     })
@@ -202,22 +202,22 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
     return [
       {
         id: 'total',
-        label: bi(locale, 'Total service users', 'إجمالي مستخدمي الخدمات'),
+        label: translate(locale, 'xpanelGeneral.userManager.totalServiceUsers'),
         value: formatNumber(users.length, locale),
       },
       {
         id: 'email',
-        label: bi(locale, 'Email enabled', 'البريد مفعّل'),
+        label: translate(locale, 'xpanelGeneral.userManager.emailEnabled'),
         value: formatNumber(emailCount, locale),
       },
       {
         id: 'ftp',
-        label: bi(locale, 'FTP enabled', 'FTP مفعّل'),
+        label: translate(locale, 'xpanelGeneral.userManager.ftpEnabled'),
         value: formatNumber(ftpCount, locale),
       },
       {
         id: 'webdisk',
-        label: bi(locale, 'Web Disk enabled', 'Web Disk مفعّل'),
+        label: translate(locale, 'xpanelGeneral.userManager.webDiskEnabled'),
         value: formatNumber(webdiskCount, locale),
       },
     ]
@@ -226,7 +226,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
   const columns = useMemo<DataTableColumn<ServiceUserInfo>[]>(() => [
     {
       id: 'login',
-      header: bi(locale, 'Login', 'اسم الدخول'),
+      header: translate(locale, 'xpanelGeneral.userManager.login'),
       sortValue: row => row.login,
       mobileRole: 'primary',
       cell: row => (
@@ -237,16 +237,16 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'services',
-      header: bi(locale, 'Services', 'الخدمات'),
+      header: translate(locale, 'xpanelGeneral.userManager.services'),
       mobileRole: 'secondary',
       cell: row => (
         <div className="flex flex-wrap items-center gap-1.5">
-          {row.services.email && <StatusBadge tone="info" label={bi(locale, 'Email', 'البريد')} />}
+          {row.services.email && <StatusBadge tone="info" label={translate(locale, 'xpanelGeneral.userManager.email')} />}
           {row.services.ftp && <StatusBadge tone="ok" label="FTP" />}
           {row.services.webdisk && (
             <StatusBadge
               tone="neutral"
-              label={row.webdiskReadOnly ? bi(locale, 'Web Disk (RO)', 'Web Disk (قراءة)') : bi(locale, 'Web Disk', 'قرص الويب (Web Disk)')}
+              label={row.webdiskReadOnly ? translate(locale, 'xpanelGeneral.userManager.webDiskRo') : translate(locale, 'xpanelGeneral.userManager.webDisk')}
             />
           )}
         </div>
@@ -254,7 +254,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'quota',
-      header: bi(locale, 'Quota / Folder', 'الحصة / المجلد'),
+      header: translate(locale, 'xpanelGeneral.userManager.quotaFolder'),
       mobileRole: 'metric',
       cell: row => (
         <div className="text-[13px] leading-[20px] text-text-2 space-y-0.5">
@@ -307,7 +307,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
         breadcrumbs={breadcrumbs}
         statusPill={!loading && !error ? <LiveReadState state="verified" /> : error ? <LiveReadState state="unavailable" /> : undefined}
         primaryAction={{
-          label: bi(locale, 'Add user', 'إضافة مستخدم'),
+          label: translate(locale, 'xpanelGeneral.userManager.addUser'),
           icon: <Plus className="size-4" aria-hidden="true" />,
           disabled: loading || domains.length === 0,
           onClick: openCreateDrawer,
@@ -339,14 +339,14 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
             getRowId={row => row.id}
             getRowLabel={row => row.login}
             searchable
-            searchPlaceholder={bi(locale, 'Search service users...', 'ابحث عن مستخدم...')}
+            searchPlaceholder={translate(locale, 'xpanelGeneral.userManager.searchServiceUsers')}
             searchMatcher={(row, q) => row.login.toLowerCase().includes(q) || row.ftpDir.toLowerCase().includes(q)}
             pageSize={25}
-            emptyTitle={bi(locale, 'No service users yet', 'لا يوجد مستخدمو خدمات بعد')}
-            emptyDescription={bi(locale, 'Create a service login for Email, FTP, or Web Disk.', 'أنشئ حساب دخول لخدمات البريد أو FTP أو Web Disk.')}
+            emptyTitle={translate(locale, 'xpanelGeneral.userManager.noServiceUsersYet')}
+            emptyDescription={translate(locale, 'xpanelGeneral.userManager.createServiceLoginEmailFtp')}
             emptyAction={
               <Button variant="primary" size="sm" onClick={openCreateDrawer} disabled={domains.length === 0}>
-                {bi(locale, 'Add user', 'إضافة مستخدم')}
+                {translate(locale, 'xpanelGeneral.userManager.addUser')}
               </Button>
             }
           />
@@ -359,11 +359,11 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
         onOpenChange={(open) => {
           if (!formSaving) setDrawerOpen(open)
         }}
-        title={editingUser ? bi(locale, 'Edit service user', 'تعديل مستخدم الخدمة') : bi(locale, 'Add service user', 'إضافة مستخدم خدمة')}
+        title={editingUser ? translate(locale, 'xpanelGeneral.userManager.editServiceUser') : translate(locale, 'xpanelGeneral.userManager.addServiceUser')}
         description={
           editingUser
             ? editingUser.login
-            : bi(locale, 'One login and password shared across selected services. Service users cannot sign in to xPanel.', 'اسم دخول وكلمة مرور واحدة للخدمات المحددة. لا يمكن لهذه الحسابات تسجيل الدخول إلى لوحة التحكم.')
+            : translate(locale, 'xpanelGeneral.userManager.oneLoginPasswordSharedAcross')
         }
         footer={
           <>
@@ -399,7 +399,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
                   />
                 )}
               </Field>
-              <Field label={bi(locale, 'Domain', 'النطاق')} required>
+              <Field label={translate(locale, 'xpanelGeneral.common.domain')} required>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -420,7 +420,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
           <Field
             label={t('auth.passwordLabel')}
             required={!editingUser}
-            hint={editingUser ? bi(locale, 'Leave empty to keep the current password.', 'اتركه فارغاً للإبقاء على كلمة المرور الحالية.') : undefined}
+            hint={editingUser ? translate(locale, 'xpanelGeneral.userManager.leaveEmptyKeepCurrentPassword') : undefined}
           >
             {({ id }) => (
               <Input
@@ -441,7 +441,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
               checked={svcEmail}
               onCheckedChange={setSvcEmail}
               disabled={formSaving}
-              label={bi(locale, 'Email (IMAP / SMTP / xMail)', 'البريد الإلكتروني (IMAP / SMTP / xMail)')}
+              label={translate(locale, 'xpanelGeneral.userManager.emailImapSmtpXmail')}
             />
             <Switch
               checked={svcFtp}
@@ -453,20 +453,20 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
               checked={svcWebdisk}
               onCheckedChange={setSvcWebdisk}
               disabled={formSaving}
-              label={bi(locale, 'Web Disk', 'قرص الويب (Web Disk)')}
+              label={translate(locale, 'xpanelGeneral.userManager.webDisk')}
             />
             {svcWebdisk && (
               <Switch
                 checked={webdiskReadOnly}
                 onCheckedChange={setWebdiskReadOnly}
                 disabled={formSaving}
-                label={bi(locale, 'Web Disk read-only', 'Web Disk للقراءة فقط')}
+                label={translate(locale, 'xpanelGeneral.userManager.webDiskReadonly')}
               />
             )}
           </div>
 
           {svcEmail && (
-            <Field label={bi(locale, 'Mailbox quota (MiB)', 'حصة صندوق البريد (MiB)')}>
+            <Field label={translate(locale, 'xpanelGeneral.userManager.mailboxQuotaMib')}>
               {({ id }) => (
                 <Input
                   id={id}
@@ -484,8 +484,8 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
 
           {(svcFtp || svcWebdisk) && (
             <FolderPathField
-              label={bi(locale, 'Home-relative directory', 'المجلد النسبي في الحساب')}
-              hint={bi(locale, 'Example: public_html', 'مثال: public_html')}
+              label={translate(locale, 'xpanelGeneral.userManager.homerelativeDirectory')}
+              hint={translate(locale, 'xpanelGeneral.userManager.examplePublicHtml')}
               value={ftpDir}
               onChange={setFtpDir}
               disabled={formSaving}
@@ -502,12 +502,8 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
         onOpenChange={(open) => {
           if (!open) setDeletingUser(null)
         }}
-        title={bi(locale, 'Delete service user', 'حذف مستخدم الخدمة')}
-        description={bi(
-          locale,
-          'The login and every service it uses (email, FTP, Web Disk) stop working.',
-          'يتوقف هذا الحساب وكل خدمة يستخدمها (البريد وFTP وWeb Disk).',
-        )}
+        title={translate(locale, 'xpanelGeneral.userManager.deleteServiceUser')}
+        description={translate(locale, 'xpanelGeneral.userManager.loginEveryServiceUsesEmail')}
         targetLabel={deletingUser?.login ?? ''}
         confirmLabel={t('common.delete')}
         destructive

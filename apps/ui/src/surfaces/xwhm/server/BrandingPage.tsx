@@ -23,13 +23,14 @@ import { apiDelete, apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import {
-  bi,
   extractErrorInfo,
   formatTimestamp,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { ThemePackagesCard } from './ThemePackagesCard.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface BrandingAsset {
   readonly sha256: string
@@ -160,13 +161,13 @@ export default function BrandingPage(props: WorkspacePageProps) {
       await refreshContext()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Branding settings saved', 'تم حفظ إعدادات العلامة التجارية'),
+        title: translate(locale, 'xwhmServer.branding.brandingSettingsSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save branding', 'تعذر حفظ العلامة التجارية'),
+        title: translate(locale, 'xwhmServer.branding.failedSaveBranding'),
         description: parsed.message,
       })
     } finally {
@@ -188,14 +189,14 @@ export default function BrandingPage(props: WorkspacePageProps) {
       pushToast({
         tone: 'ok',
         title: kind === 'logo'
-          ? bi(locale, 'Logo uploaded', 'تم رفع الشعار')
-          : bi(locale, 'Favicon uploaded', 'تم رفع أيقونة الموقع'),
+          ? translate(locale, 'xwhmServer.branding.logoUploaded')
+          : translate(locale, 'xwhmServer.branding.faviconUploaded'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Asset upload failed', 'فشل رفع الملف'),
+        title: translate(locale, 'xwhmServer.branding.assetUploadFailed'),
         description: parsed.message,
       })
     } finally {
@@ -214,14 +215,14 @@ export default function BrandingPage(props: WorkspacePageProps) {
       pushToast({
         tone: 'ok',
         title: kind === 'logo'
-          ? bi(locale, 'Logo removed', 'تمت إزالة الشعار')
-          : bi(locale, 'Favicon removed', 'تمت إزالة الأيقونة'),
+          ? translate(locale, 'xwhmServer.branding.logoRemoved')
+          : translate(locale, 'xwhmServer.branding.faviconRemoved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Could not remove asset', 'تعذرت إزالة الملف'),
+        title: translate(locale, 'xwhmServer.branding.couldNotRemoveAsset'),
         description: parsed.message,
       })
     }
@@ -238,7 +239,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
     await refreshContext()
     pushToast({
       tone: 'ok',
-      title: bi(locale, 'Branding reset to defaults', 'تمت إعادة ضبط العلامة التجارية للافتراضي'),
+      title: translate(locale, 'xwhmServer.branding.brandingResetDefaults'),
     })
   }
 
@@ -249,7 +250,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Save branding', 'حفظ العلامة التجارية'),
+          label: translate(locale, 'xwhmServer.branding.saveBranding'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSave(),
           disabled: loading || saving || !data,
@@ -257,7 +258,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'reset',
-            label: bi(locale, 'Reset to defaults', 'إعادة للافتراضي'),
+            label: translate(locale, 'xwhmServer.branding.resetDefaults'),
             icon: <RotateCcw className="size-4" />,
             onSelect: () => setResetOpen(true),
             disabled: loading || !data,
@@ -285,29 +286,25 @@ export default function BrandingPage(props: WorkspacePageProps) {
         ) : (
           <Card className="xl:col-span-7">
             <CardHeader
-              title={bi(locale, 'Identity & color palette', 'الهوية ولوحة الألوان')}
-              subtitle={bi(
-                locale,
-                `Last updated: ${formatTimestamp(data?.updatedAt, locale)}`,
-                `آخر تحديث: ${formatTimestamp(data?.updatedAt, locale)}`,
-              )}
+              title={translate(locale, 'xwhmServer.branding.identityColorPalette')}
+              subtitle={translate(locale, 'xwhmServer.common.lastUpdatedUpdatedat', { updatedAt: formatTimestamp(data?.updatedAt, locale) })}
               actions={<Palette className="size-4 text-text-2" />}
             />
             <CardBody className="ds-form">
               <LiveFormNotice form={form} />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label={bi(locale, 'Company name', 'اسم الشركة')}>
+                <Field label={translate(locale, 'xwhmServer.branding.companyName')}>
                   {({ id }) => <Input id={id} value={companyName} onChange={(e) => setCompanyName(e.target.value)} />}
                 </Field>
-                <Field label={bi(locale, 'Product title', 'اسم المنتج')}>
+                <Field label={translate(locale, 'xwhmServer.branding.productTitle')}>
                   {({ id }) => <Input id={id} value={productName} onChange={(e) => setProductName(e.target.value)} />}
                 </Field>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field
-                  label={bi(locale, 'Primary brand color', 'اللون الأساسي للعلامة')}
-                  hint={bi(locale, 'Six-digit hex value (e.g. 0A6A5F with hash prefix)', 'قيمة لونية سداسية من ست خانات')}
+                  label={translate(locale, 'xwhmServer.branding.primaryBrandColor')}
+                  hint={translate(locale, 'xwhmServer.branding.sixdigitHexValueEG')}
                 >
                   {({ id }) => (
                     <Input
@@ -318,7 +315,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'Accent color', 'اللون المميز')}>
+                <Field label={translate(locale, 'xwhmServer.branding.accentColor')}>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -331,7 +328,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label={bi(locale, 'Support URL', 'رابط الدعم الفني')}>
+                <Field label={translate(locale, 'xwhmServer.branding.supportUrl')}>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -343,7 +340,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'Support email', 'بريد الدعم الفني')}>
+                <Field label={translate(locale, 'xwhmServer.branding.supportEmail')}>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -357,33 +354,33 @@ export default function BrandingPage(props: WorkspacePageProps) {
                 </Field>
               </div>
 
-              <Field label={bi(locale, 'Footer text', 'نص التذييل')}>
+              <Field label={translate(locale, 'xwhmServer.branding.footerText')}>
                 {({ id }) => <Input id={id} value={footerText} onChange={(e) => setFooterText(e.target.value)} />}
               </Field>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label={bi(locale, 'Default theme', 'السمة الافتراضية')}>
+                <Field label={translate(locale, 'xwhmServer.branding.defaultTheme')}>
                   {({ id }) => (
                     <Select
                       id={id}
                       value={defaultTheme}
                       onValueChange={(v) => setDefaultTheme(v as 'light' | 'dark')}
                       options={[
-                        { value: 'light', label: bi(locale, 'Light', 'فاتح') },
-                        { value: 'dark', label: bi(locale, 'Dark', 'داكن') },
+                        { value: 'light', label: translate(locale, 'xwhmServer.common.light') },
+                        { value: 'dark', label: translate(locale, 'xwhmServer.common.dark') },
                       ]}
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'Default density', 'الكثافة الافتراضية')}>
+                <Field label={translate(locale, 'xwhmServer.branding.defaultDensity')}>
                   {({ id }) => (
                     <Select
                       id={id}
                       value={defaultDensity}
                       onValueChange={(v) => setDefaultDensity(v as 'comfortable' | 'compact')}
                       options={[
-                        { value: 'comfortable', label: bi(locale, 'Comfortable', 'مريح') },
-                        { value: 'compact', label: bi(locale, 'Compact', 'مضغوط') },
+                        { value: 'comfortable', label: translate(locale, 'xwhmServer.common.comfortable') },
+                        { value: 'compact', label: translate(locale, 'xwhmServer.common.compact') },
                       ]}
                     />
                   )}
@@ -393,7 +390,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
               <Switch
                 checked={hidePoweredBy}
                 onCheckedChange={setHidePoweredBy}
-                label={bi(locale, 'Hide default powered-by footer badge', 'إخفاء شارة المزود الافتراضية في التذييل')}
+                label={translate(locale, 'xwhmServer.branding.hideDefaultPoweredbyFooterBadge')}
               />
             </CardBody>
             <CardFooter>
@@ -403,7 +400,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
                 loading={saving}
                 onClick={() => void handleSave()}
               >
-                {bi(locale, 'Save branding', 'حفظ العلامة التجارية')}
+                {translate(locale, 'xwhmServer.branding.saveBranding')}
               </Button>
             </CardFooter>
           </Card>
@@ -414,12 +411,12 @@ export default function BrandingPage(props: WorkspacePageProps) {
             <>
               <Card>
                 <CardHeader
-                  title={bi(locale, 'Custom brand logo', 'شعار العلامة المخصص')}
-                  subtitle={bi(locale, 'PNG or JPEG, up to 512 KiB.', 'PNG أو JPEG بحد أقصى 512 كيلوبايت.')}
+                  title={translate(locale, 'xwhmServer.branding.customBrandLogo')}
+                  subtitle={translate(locale, 'xwhmServer.branding.pngJpegUp512Kib')}
                   actions={
                     <StatusBadge
                       tone={data?.branding.logo ? 'ok' : 'neutral'}
-                      label={data?.branding.logo ? bi(locale, 'Uploaded', 'مرفوع') : bi(locale, 'Default', 'افتراضي')}
+                      label={data?.branding.logo ? translate(locale, 'xwhmServer.branding.uploaded') : translate(locale, 'xwhmServer.branding.default')}
                     />
                   }
                 />
@@ -427,7 +424,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
                   {data?.branding.logo ? (
                     <img
                       src={assetUrl('logo', data.branding.logo)}
-                      alt={bi(locale, 'Uploaded company logo', 'شعار الشركة المرفوع')}
+                      alt={translate(locale, 'xwhmServer.branding.uploadedCompanyLogo')}
                       className="max-h-16 w-auto rounded border border-border-1 p-2"
                     />
                   ) : null}
@@ -450,7 +447,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
                     loading={uploadingAsset === 'logo'}
                     onClick={() => logoInputRef.current?.click()}
                   >
-                    {bi(locale, 'Upload logo', 'رفع شعار')}
+                    {translate(locale, 'xwhmServer.branding.uploadLogo')}
                   </Button>
                   {data?.branding.logo ? (
                     <Button
@@ -458,7 +455,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
                       leadingIcon={<Trash2 className="size-4" />}
                       onClick={() => void handleRemoveAsset('logo')}
                     >
-                      {bi(locale, 'Remove', 'إزالة')}
+                      {translate(locale, 'xwhmServer.common.remove')}
                     </Button>
                   ) : null}
                 </CardFooter>
@@ -466,12 +463,12 @@ export default function BrandingPage(props: WorkspacePageProps) {
 
               <Card>
                 <CardHeader
-                  title={bi(locale, 'Browser favicon', 'أيقونة المتصفح')}
-                  subtitle={bi(locale, 'Square PNG or ICO (16–512 px), up to 128 KiB.', 'صيغة PNG أو ICO مربعة بحد أقصى 128 كيلوبايت.')}
+                  title={translate(locale, 'xwhmServer.branding.browserFavicon')}
+                  subtitle={translate(locale, 'xwhmServer.branding.squarePngIco16512')}
                   actions={
                     <StatusBadge
                       tone={data?.branding.favicon ? 'ok' : 'neutral'}
-                      label={data?.branding.favicon ? bi(locale, 'Uploaded', 'مرفوع') : bi(locale, 'Default', 'افتراضي')}
+                      label={data?.branding.favicon ? translate(locale, 'xwhmServer.branding.uploaded') : translate(locale, 'xwhmServer.branding.default')}
                     />
                   }
                 />
@@ -479,7 +476,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
                   {data?.branding.favicon ? (
                     <img
                       src={assetUrl('favicon', data.branding.favicon)}
-                      alt={bi(locale, 'Uploaded favicon', 'أيقونة الموقع المرفوعة')}
+                      alt={translate(locale, 'xwhmServer.branding.uploadedFavicon')}
                       className="size-10 rounded border border-border-1 p-1"
                     />
                   ) : null}
@@ -502,7 +499,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
                     loading={uploadingAsset === 'favicon'}
                     onClick={() => faviconInputRef.current?.click()}
                   >
-                    {bi(locale, 'Upload favicon', 'رفع أيقونة')}
+                    {translate(locale, 'xwhmServer.branding.uploadFavicon')}
                   </Button>
                   {data?.branding.favicon ? (
                     <Button
@@ -510,7 +507,7 @@ export default function BrandingPage(props: WorkspacePageProps) {
                       leadingIcon={<Trash2 className="size-4" />}
                       onClick={() => void handleRemoveAsset('favicon')}
                     >
-                      {bi(locale, 'Remove', 'إزالة')}
+                      {translate(locale, 'xwhmServer.common.remove')}
                     </Button>
                   ) : null}
                 </CardFooter>
@@ -526,13 +523,9 @@ export default function BrandingPage(props: WorkspacePageProps) {
         reversible={false}
         open={resetOpen}
         onOpenChange={setResetOpen}
-        title={bi(locale, 'Reset panel branding', 'إعادة ضبط العلامة التجارية')}
-        description={bi(
-          locale,
-          'Your branding text, colors and images are deleted and the panel uses its defaults.',
-          'تُحذف نصوص علامتك وألوانها وصورها وتعود اللوحة إلى القيم الافتراضية.',
-        )}
-        confirmLabel={bi(locale, 'Reset', 'إعادة ضبط')}
+        title={translate(locale, 'xwhmServer.branding.resetPanelBranding')}
+        description={translate(locale, 'xwhmServer.branding.brandingTextColorsImagesDeleted')}
+        confirmLabel={translate(locale, 'common.reset')}
         destructive
         onConfirm={handleResetBranding}
       />

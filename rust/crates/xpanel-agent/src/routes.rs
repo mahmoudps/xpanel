@@ -4665,7 +4665,6 @@ async fn account_backup_preview_csv_handler(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AccountBackupRestoreBody {
     expected_revision: String,
-    confirmation: String,
 }
 
 async fn account_backup_restore_handler(
@@ -4703,7 +4702,6 @@ async fn account_backup_restore_handler(
                 &acc,
                 &backup,
                 &parsed.expected_revision,
-                &parsed.confirmation,
                 state.os.family,
             )
             .await?;

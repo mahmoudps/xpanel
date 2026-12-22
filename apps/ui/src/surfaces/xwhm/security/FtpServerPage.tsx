@@ -24,6 +24,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface ServerFtpSettings {
   readonly enabled: boolean
@@ -61,7 +62,7 @@ interface FtpServiceDetail {
 }
 
 export function FtpServerPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'policy' | 'host'>('policy')
@@ -166,14 +167,14 @@ export function FtpServerPage(props: WorkspacePageProps) {
       const rec = describeReconcile(res.application?.status ?? 'applied', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
-        title: text('FTP settings saved', 'تم حفظ إعدادات خادم FTP'),
+        title: t('xwhmSecurity.ftpServer.ftpSettingsSaved'),
         description: rec.label,
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save failed', 'فشل الحفظ'),
+        title: t('xwhmSecurity.common.saveFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -185,7 +186,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'name',
-        header: text('Directive', 'التوجيه'),
+        header: t('xwhmSecurity.ftpServer.directive'),
         sortValue: (row) => row.name,
         mobileRole: 'primary',
         cell: (row) => (
@@ -196,7 +197,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
       },
       {
         id: 'desired',
-        header: text('Desired value', 'القيمة المطلوبة'),
+        header: t('xwhmSecurity.ftpServer.desiredValue'),
         mobileRole: 'secondary',
         cell: (row) => (
           <span className="font-mono text-[13px] text-text-2">
@@ -206,7 +207,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
       },
       {
         id: 'observed',
-        header: text('Observed on host', 'المرصود على الخادم'),
+        header: t('xwhmSecurity.ftpServer.observedHost'),
         cell: (row) =>
           row.observed !== null ? (
             <span className="font-mono text-[13px] text-text-2">
@@ -218,7 +219,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
       },
       {
         id: 'state',
-        header: text('Status', 'الحالة'),
+        header: t('common.status'),
         sortValue: (row) => row.state,
         mobileRole: 'metric',
         cell: (row) => {
@@ -226,17 +227,17 @@ export function FtpServerPage(props: WorkspacePageProps) {
             row.state === 'match' ? 'ok' : row.state === 'drift' ? 'warn' : 'bad'
           const label =
             row.state === 'match'
-              ? text('Matched', 'متطابق')
+              ? t('xwhmSecurity.ftpServer.matched')
               : row.state === 'drift'
-                ? text('Drift', 'اختلاف')
+                ? t('xwhmSecurity.common.drift')
                 : row.state === 'missing'
-                  ? text('Missing', 'مفقود')
-                  : text('Unreadable', 'غير مقروء')
+                  ? t('xwhmSecurity.common.missing')
+                  : t('xwhmSecurity.ftpServer.unreadable')
           return <StatusBadge tone={tone} label={label} />
         },
       },
     ],
-    [text],
+    [t],
   )
 
   return (
@@ -246,7 +247,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Review & apply', 'مراجعة وتطبيق'),
+        label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving,
         onClick: () => void handleSave(),
@@ -254,7 +255,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -266,16 +267,13 @@ export function FtpServerPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'policy',
-            label: text('Pure-FTPd configuration', 'إعدادات Pure-FTPd'),
+            label: t('xwhmSecurity.ftpServer.pureftpdConfiguration'),
             content: (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <Card>
                   <CardHeader
-                    title={text('Daemon & TLS policy', 'الخدمة وسياسة TLS')}
-                    subtitle={text(
-                      'Control Pure-FTPd availability, encryption enforcement, and anonymous access.',
-                      'إدارة تشغيل Pure-FTPd وفرض التشفير والوصول المجهول.',
-                    )}
+                    title={t('xwhmSecurity.ftpServer.daemonTlsPolicy')}
+                    subtitle={t('xwhmSecurity.ftpServer.controlPureftpdAvailabilityEncryptionEnforcement')}
                   />
                   <CardBody>
                     <div className="ds-form">
@@ -283,22 +281,22 @@ export function FtpServerPage(props: WorkspacePageProps) {
                       <Switch
                         checked={enabled}
                         onCheckedChange={setEnabled}
-                        label={text('Enable FTP server (Pure-FTPd)', 'تفعيل خادم FTP (Pure-FTPd)')}
+                        label={t('xwhmSecurity.ftpServer.enableFtpServerPureftpd')}
                       />
-                      <Field label={text('TLS encryption mode', 'وضع تشفير TLS')}>
+                      <Field label={t('xwhmSecurity.ftpServer.tlsEncryptionMode')}>
                         {({ id }) => (
                           <Select
                             id={id}
                             value={tls}
                             onValueChange={(v) => setTls(v as 'required' | 'optional')}
                             options={[
-                              { value: 'required', label: text('Required (TLS only)', 'إلزامي (TLS فقط)') },
-                              { value: 'optional', label: text('Optional (TLS + plaintext)', 'اختياري (TLS ونص عادي)') },
+                              { value: 'required', label: t('xwhmSecurity.ftpServer.requiredTlsOnly') },
+                              { value: 'optional', label: t('xwhmSecurity.ftpServer.optionalTlsPlaintext') },
                             ]}
                           />
                         )}
                       </Field>
-                      <Field label={text('TLS cipher suite', 'مجموعة تشفير TLS')}>
+                      <Field label={t('xwhmSecurity.common.tlsCipherSuite')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -314,13 +312,13 @@ export function FtpServerPage(props: WorkspacePageProps) {
                           setAnonymous(checked)
                           if (!checked) setAnonymousUploads(false)
                         }}
-                        label={text('Allow anonymous FTP', 'السماح بالاتصال المجهول (Anonymous)')}
+                        label={t('xwhmSecurity.ftpServer.allowAnonymousFtp')}
                       />
                       <Switch
                         checked={anonymousUploads}
                         onCheckedChange={setAnonymousUploads}
                         disabled={!anonymous}
-                        label={text('Allow anonymous uploads', 'السماح بالرفع المجهول')}
+                        label={t('xwhmSecurity.ftpServer.allowAnonymousUploads')}
                       />
                     </div>
                   </CardBody>
@@ -328,16 +326,13 @@ export function FtpServerPage(props: WorkspacePageProps) {
 
                 <Card>
                   <CardHeader
-                    title={text('Connection & passive port limits', 'حدود الاتصال والمنافذ السلبية')}
-                    subtitle={text(
-                      'Throttle idle sessions, per-IP concurrency, and passive data ports.',
-                      'تحديد مهلة الخمول، والتزامن لكل عنوان IP، ونطاق المنافذ السلبية.',
-                    )}
+                    title={t('xwhmSecurity.ftpServer.connectionPassivePortLimits')}
+                    subtitle={t('xwhmSecurity.ftpServer.throttleIdleSessionsPeripConcurrency')}
                   />
                   <CardBody>
                     <div className="ds-form">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={text('Max connections', 'الحد الأقصى للاتصالات')}>
+                        <Field label={t('xwhmSecurity.ftpServer.maxConnections')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -348,7 +343,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={text('Max per IP', 'الحد لكل عنوان IP')}>
+                        <Field label={t('xwhmSecurity.ftpServer.maxPerIp')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -359,7 +354,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={text('Max idle (minutes)', 'مهلة الخمول (دقائق)')}>
+                        <Field label={t('xwhmSecurity.ftpServer.maxIdleMinutes')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -370,7 +365,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={text('Directory listing limit', 'حد سرد الملفات')}>
+                        <Field label={t('xwhmSecurity.ftpServer.directoryListingLimit')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -381,7 +376,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={text('Passive port range start', 'بداية المنافذ السلبية')}>
+                        <Field label={t('xwhmSecurity.ftpServer.passivePortRangeStart')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -392,7 +387,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={text('Passive port range end', 'نهاية المنافذ السلبية')}>
+                        <Field label={t('xwhmSecurity.ftpServer.passivePortRangeEnd')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -407,13 +402,13 @@ export function FtpServerPage(props: WorkspacePageProps) {
                       <Switch
                         checked={brokenClients}
                         onCheckedChange={setBrokenClients}
-                        label={text('Broken clients compatibility', 'توافق عملاء FTP القدامى')}
+                        label={t('xwhmSecurity.ftpServer.brokenClientsCompatibility')}
                       />
                     </div>
                   </CardBody>
                   <CardFooter>
                     <Button variant="primary" loading={saving} onClick={() => void handleSave()}>
-                      {text('Review & apply', 'مراجعة وتطبيق')}
+                      {t('xwhmSecurity.common.reviewApply')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -422,7 +417,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
           },
           {
             value: 'host',
-            label: text('Host daemon verification', 'التحقق من الخادم'),
+            label: t('xwhmSecurity.ftpServer.hostDaemonVerification'),
             content: detail ? (
               <div className="space-y-6">
                 <FactGrid
@@ -430,8 +425,8 @@ export function FtpServerPage(props: WorkspacePageProps) {
                   items={[
                     {
                       id: 'svc',
-                      label: text('Daemon status', 'حالة الخدمة'),
-                      value: detail.service?.state ?? text('Unavailable', 'غير متاح'),
+                      label: t('xwhmSecurity.ftpServer.daemonStatus'),
+                      value: detail.service?.state ?? t('common.unavailable'),
                       badge: {
                         tone: detail.service?.state === 'active' ? 'ok' : detail.service?.state === 'failed' ? 'bad' : 'warn',
                         label: detail.service?.unit ?? 'pure-ftpd',
@@ -439,18 +434,18 @@ export function FtpServerPage(props: WorkspacePageProps) {
                     },
                     {
                       id: 'confDir',
-                      label: text('Configuration path', 'مسار الإعدادات'),
+                      label: t('xwhmSecurity.ftpServer.configurationPath'),
                       value: detail.confDir,
                       technical: true,
                     },
                     {
                       id: 'accounts',
-                      label: text('FTP accounts', 'حسابات FTP'),
+                      label: t('xwhmSecurity.ftpServer.ftpAccounts'),
                       value: detail.ftpAccounts !== null ? formatNum(detail.ftpAccounts) : '—',
                     },
                     {
                       id: 'observedAt',
-                      label: text('Last observed', 'آخر رصد'),
+                      label: t('xwhmSecurity.common.lastObserved'),
                       value: (
                         <span data-ds-ts="true">
                           <Bdi>{formatTs(detail.observedAt)}</Bdi>
@@ -464,17 +459,14 @@ export function FtpServerPage(props: WorkspacePageProps) {
                   columns={hostColumns}
                   getRowId={(row) => row.name}
                   getRowLabel={(row) => row.name}
-                  searchPlaceholder={text('Filter directives...', 'تصفية التوجيهات...')}
+                  searchPlaceholder={t('xwhmSecurity.ftpServer.filterDirectives')}
                   searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
                 />
               </div>
             ) : (
               <HostNoticeCard
-                title={text('Host FTP observation unavailable', 'ملاحظة FTP من المضيف غير متاحة')}
-                message={text(
-                  'Connect the host agent to compare live Pure-FTPd config files against desired policy.',
-                  'قم بتوصيل وكيل المضيف لمقارنة ملفات إعداد Pure-FTPd الحية بالسياسة المحفوظة.',
-                )}
+                title={t('xwhmSecurity.ftpServer.hostFtpObservationUnavailable')}
+                message={t('xwhmSecurity.ftpServer.connectHostAgentCompareLive')}
                 onRefresh={() => void loadData()}
               />
             ),

@@ -989,8 +989,3 @@ async fn cluster_dns_peer(
         )
         .await
 }
-
-#[allow(dead_code)]
-fn _unused_status_check(s: StatusCode) -> u16 {
-    s.as_u16()
-}

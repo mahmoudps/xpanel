@@ -18,7 +18,8 @@ import {
   type PimContact,
   type PimContactGroupsSnapshot,
 } from './pim-api.ts'
-import { usePimI18n } from './pim-i18n.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export interface ContactDrawerProps {
   readonly open: boolean
@@ -41,7 +42,7 @@ export function ContactDrawer({
   groupsSnapshot,
   onChanged,
 }: ContactDrawerProps) {
-  const { t, pt } = usePimI18n()
+  const { t } = useI18n()
   const { pushToast } = useToast()
 
   const [fullName, setFullName] = useState('')
@@ -128,10 +129,10 @@ export function ContactDrawer({
     const cleanTitle = title.trim()
 
     if (!cleanName) {
-      nextErrors.fullName = pt('contacts.errNameRequired')
+      nextErrors.fullName = t('xmailPim.contacts.errNameRequired')
     }
     if (cleanEmail && !EMAIL_RE.test(cleanEmail)) {
-      nextErrors.email = pt('contacts.errEmailInvalid')
+      nextErrors.email = t('xmailPim.contacts.errEmailInvalid')
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -191,7 +192,7 @@ export function ContactDrawer({
       }
 
       pushToast({
-        title: editingContact ? pt('contacts.updated') : pt('contacts.created'),
+        title: editingContact ? t('xmailPim.contacts.updated') : t('xmailPim.contacts.created'),
         description: cleanName,
         tone: 'ok',
       })
@@ -200,10 +201,10 @@ export function ContactDrawer({
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 409) {
-          setFormError({ message: pt('pim.conflictError'), unknownOutcome: false })
+          setFormError({ message: t('xmailPim.pim.conflictError'), unknownOutcome: false })
         } else {
           setFormError({
-            message: err.unknownOutcome ? pt('pim.unknownOutcome') : err.message,
+            message: err.unknownOutcome ? t('xmailPim.pim.unknownOutcome') : err.message,
             unknownOutcome: err.unknownOutcome,
           })
         }
@@ -219,7 +220,7 @@ export function ContactDrawer({
     if (!editingContact || !isOwned) return
     await deleteContact(editingContact.id, editingContact.revision)
     pushToast({
-      title: pt('contacts.deleted'),
+      title: t('xmailPim.contacts.deleted'),
       description: editingContact.fullName,
       tone: 'ok',
     })
@@ -234,8 +235,8 @@ export function ContactDrawer({
         onOpenChange={(next) => {
           if (!saving) onOpenChange(next)
         }}
-        title={editingContact ? pt('contacts.editContact') : pt('contacts.addContact')}
-        description={editingContact ? pt('contacts.drawerEditDesc') : pt('contacts.drawerCreateDesc')}
+        title={editingContact ? t('xmailPim.contacts.editContact') : t('xmailPim.contacts.addContact')}
+        description={editingContact ? t('xmailPim.contacts.drawerEditDesc') : t('xmailPim.contacts.drawerCreateDesc')}
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-3">
             <div>
@@ -279,8 +280,8 @@ export function ContactDrawer({
         >
           {readOnly && (
             <div className="rounded-control border border-warn-line bg-warn-soft p-3 flex items-center justify-between gap-2">
-              <span className="text-[13px] leading-[20px] text-text">{pt('contacts.drawerReadOnly')}</span>
-              <StatusBadge tone="warn" label={pt('pim.readOnly')} />
+              <span className="text-[13px] leading-[20px] text-text">{t('xmailPim.contacts.drawerReadOnly')}</span>
+              <StatusBadge tone="warn" label={t('xmailPim.pim.readOnly')} />
             </div>
           )}
 
@@ -291,13 +292,13 @@ export function ContactDrawer({
             />
           )}
 
-          <Field label={pt('contacts.fieldFullName')} required error={fieldErrors.fullName}>
+          <Field label={t('xmailPim.contacts.fieldFullName')} required error={fieldErrors.fullName}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder={pt('contacts.fieldFullNamePlaceholder')}
+                placeholder={t('xmailPim.contacts.fieldFullNamePlaceholder')}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
                 disabled={readOnly || saving}
@@ -307,14 +308,14 @@ export function ContactDrawer({
             )}
           </Field>
 
-          <Field label={pt('contacts.fieldEmail')} error={fieldErrors.email}>
+          <Field label={t('xmailPim.contacts.fieldEmail')} error={fieldErrors.email}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder={pt('contacts.fieldEmailPlaceholder')}
+                placeholder={t('xmailPim.contacts.fieldEmailPlaceholder')}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
                 disabled={readOnly || saving}
@@ -324,14 +325,14 @@ export function ContactDrawer({
             )}
           </Field>
 
-          <Field label={pt('contacts.fieldPhone')}>
+          <Field label={t('xmailPim.contacts.fieldPhone')}>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
                 type="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder={pt('contacts.fieldPhonePlaceholder')}
+                placeholder={t('xmailPim.contacts.fieldPhonePlaceholder')}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
                 disabled={readOnly || saving}
@@ -343,13 +344,13 @@ export function ContactDrawer({
           </Field>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={pt('contacts.fieldOrganization')}>
+            <Field label={t('xmailPim.contacts.fieldOrganization')}>
               {({ id, describedBy, invalid }) => (
                 <Input
                   id={id}
                   value={organization}
                   onChange={(e) => setOrganization(e.target.value)}
-                  placeholder={pt('contacts.fieldOrganizationPlaceholder')}
+                  placeholder={t('xmailPim.contacts.fieldOrganizationPlaceholder')}
                   aria-describedby={describedBy}
                   aria-invalid={invalid || undefined}
                   disabled={readOnly || saving}
@@ -358,13 +359,13 @@ export function ContactDrawer({
               )}
             </Field>
 
-            <Field label={pt('contacts.fieldTitle')}>
+            <Field label={t('xmailPim.contacts.fieldTitle')}>
               {({ id, describedBy, invalid }) => (
                 <Input
                   id={id}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder={pt('contacts.fieldTitlePlaceholder')}
+                  placeholder={t('xmailPim.contacts.fieldTitlePlaceholder')}
                   aria-describedby={describedBy}
                   aria-invalid={invalid || undefined}
                   disabled={readOnly || saving}
@@ -377,7 +378,7 @@ export function ContactDrawer({
           {isOwned && groupsSnapshot && (
             <div className="ds-field pt-2 border-t border-line">
               <span className="text-[14px] leading-[22px] font-medium text-text">
-                {pt('contacts.fieldGroups')}
+                {t('xmailPim.contacts.fieldGroups')}
               </span>
 
               {allGroupChoices.length > 0 && (
@@ -408,8 +409,8 @@ export function ContactDrawer({
                 <Input
                   value={newGroupName}
                   onChange={(e) => setNewGroupName(e.target.value)}
-                  placeholder={pt('contacts.newGroupPlaceholder')}
-                  aria-label={pt('contacts.newGroupPlaceholder')}
+                  placeholder={t('xmailPim.contacts.newGroupPlaceholder')}
+                  aria-label={t('xmailPim.contacts.newGroupPlaceholder')}
                   disabled={saving}
                   maxLength={64}
                   onKeyDown={(e) => {
@@ -439,8 +440,8 @@ export function ContactDrawer({
           reversible={false}
           open={confirmDeleteOpen}
           onOpenChange={setConfirmDeleteOpen}
-          title={pt('contacts.deleteTitle')}
-          description={pt('contacts.deleteBody')}
+          title={t('xmailPim.contacts.deleteTitle')}
+          description={t('xmailPim.contacts.deleteBody')}
           targetLabel={editingContact.fullName}
           confirmLabel={t('common.delete')}
           destructive

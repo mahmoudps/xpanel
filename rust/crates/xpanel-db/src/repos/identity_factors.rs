@@ -428,16 +428,6 @@ pub fn unlink_external_identity(
     })
 }
 
-pub fn revoke_provider_identities(db: &Db, provider_id: &str) -> Result<usize> {
-    db.transaction(|tx| {
-        tx.execute(
-            "DELETE FROM external_identities WHERE provider_id = ?1",
-            params![provider_id],
-        )
-        .map_db()
-    })
-}
-
 pub fn touch_external_identity(db: &Db, id: &str, now: Option<&str>) -> Result<()> {
     let eid = assert_id(id, "id")?;
     let at = match now {

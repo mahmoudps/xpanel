@@ -27,6 +27,7 @@ import { TracerouteCard } from './AccessPolicies.tsx'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface IsolationCheck {
   readonly id: string
@@ -122,26 +123,26 @@ function JailExceptions({
   readonly exceptions: ShellJailPolicy['exceptions']
   readonly onChange: (value: ShellJailPolicy['exceptions']) => void
 }) {
-  const { text } = useSecurityText()
+  const { t } = useSecurityText()
   const [username, setUsername] = useState('')
   const [reason, setReason] = useState('')
   return (
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-[1fr_1fr_auto]">
-        <Field label={text('Exception account', 'حساب مستثنى')}>
+        <Field label={t('xwhmSecurity.accountIsolation.exceptionAccount')}>
           {({ id }) => (
             <Combobox
               id={id}
               value={username}
               onChange={setUsername}
-              placeholder={text('Select account', 'اختر حسابًا')}
+              placeholder={t('xwhmSecurity.accountIsolation.selectAccount')}
               options={accounts
                 .filter((name) => !exceptions.some((item) => item.username === name))
                 .map((name) => ({ value: name, label: name }))}
             />
           )}
         </Field>
-        <Field label={text('Note (optional)', 'ملاحظة (اختيارية)')}>
+        <Field label={t('xwhmSecurity.accountIsolation.noteOptional')}>
           {({ id }) => <Input id={id} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />}
         </Field>
         <Button
@@ -153,7 +154,7 @@ function JailExceptions({
             setReason('')
           }}
         >
-          {text('Add exception', 'إضافة استثناء')}
+          {t('xwhmSecurity.accountIsolation.addException')}
         </Button>
       </div>
       {exceptions.length > 0 && (
@@ -166,7 +167,7 @@ function JailExceptions({
                 variant="ghost"
                 size="sm"
                 iconOnly
-                aria-label={text('Remove {account}', 'إزالة {account}', { account: item.username })}
+                aria-label={t('xwhmSecurity.accountIsolation.removeAccount', { account: item.username })}
                 onClick={() => onChange(exceptions.filter((other) => other.username !== item.username))}
               >
                 <X className="size-4" aria-hidden="true" />
@@ -180,7 +181,7 @@ function JailExceptions({
 }
 
 export function AccountIsolationPage(props: WorkspacePageProps) {
-  const { locale, text, formatNum } = useSecurityText()
+  const { locale, t, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'inspect' | 'boundaries' | 'php' | 'traceroute'>('inspect')
@@ -326,12 +327,12 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       boundariesForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: text('Account isolation policies applied', 'تم تطبيق سياسات عزل الحسابات'),
+        title: t('xwhmSecurity.accountIsolation.accountIsolationPoliciesApplied'),
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save failed', 'فشل الحفظ'),
+        title: t('xwhmSecurity.common.saveFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -343,22 +344,22 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
 
   const jailStatus = (seen: ShellJailResponse['observation']): { readonly tone: StatusTone; readonly label: string } =>
     seen.application === 'applied'
-      ? { tone: 'ok', label: text('The login view is installed', 'عرض جلسات الدخول مثبّت') }
+      ? { tone: 'ok', label: t('xwhmSecurity.accountIsolation.loginViewInstalled') }
       : seen.application === 'off'
-        ? { tone: 'neutral', label: text('Off', 'متوقف') }
-        : { tone: 'warn', label: text('The host differs from this policy', 'حالة الخادم تختلف عن هذه السياسة') }
+        ? { tone: 'neutral', label: t('xwhmSecurity.common.off') }
+        : { tone: 'warn', label: t('xwhmSecurity.common.hostDiffersPolicy') }
 
   const compilerStatus = (seen: CompilerAccessResponse['observation']): { readonly tone: StatusTone; readonly label: string } => {
     if (!seen.commands.some((command) => command.present)) {
-      return { tone: 'neutral', label: text('No compiler is installed', 'لا يوجد مترجم مثبّت') }
+      return { tone: 'neutral', label: t('xwhmSecurity.accountIsolation.noCompilerInstalled') }
     }
     if (seen.application === 'drift') {
-      return { tone: 'warn', label: text('The host differs from this policy', 'حالة الخادم تختلف عن هذه السياسة') }
+      return { tone: 'warn', label: t('xwhmSecurity.common.hostDiffersPolicy') }
     }
     if (seen.commands.some((command) => command.restricted)) {
-      return { tone: 'ok', label: text('Restricted on the host', 'مقيّدة على الخادم') }
+      return { tone: 'ok', label: t('xwhmSecurity.accountIsolation.restrictedHost') }
     }
-    return { tone: 'neutral', label: text('Open to every user', 'متاحة لكل المستخدمين') }
+    return { tone: 'neutral', label: t('xwhmSecurity.accountIsolation.openEveryUser') }
   }
 
   const forkBombStatus = (seen: ForkBombResponse['observation']): { readonly tone: StatusTone; readonly label: string } => {
@@ -366,16 +367,16 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       case 'applied':
         return {
           tone: 'ok',
-          label: text('Limits apply to {count} shell accounts', 'الحدود مطبّقة على {count} من حسابات الصدفة', { count: formatNum(seen.limitedUsers) }),
+          label: t('xwhmSecurity.accountIsolation.limitsApplyCountShellAccounts', { count: formatNum(seen.limitedUsers) }),
         }
       case 'off':
-        return { tone: 'neutral', label: text('Off', 'متوقف') }
+        return { tone: 'neutral', label: t('xwhmSecurity.common.off') }
       case 'pam_missing':
-        return { tone: 'warn', label: text('SSH logins do not read the limits (pam_limits is off)', 'لا تقرأ جلسات SSH هذه الحدود (pam_limits متوقف)') }
+        return { tone: 'warn', label: t('xwhmSecurity.accountIsolation.sshLoginsDoNotRead') }
       default:
         return {
           tone: 'warn',
-          label: text('{matching} of {count} shell accounts are limited', '{matching} من {count} من حسابات الصدفة محدودة', {
+          label: t('xwhmSecurity.accountIsolation.matchingCountShellAccountsLimited', {
             matching: formatNum(seen.limitedUsers),
             count: formatNum(seen.expectedUsers),
           }),
@@ -385,16 +386,16 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
 
   const phpFunctionsStatus = (seen: PhpFunctionsResponse['observation']): { readonly tone: StatusTone; readonly label: string } =>
     seen.application === 'applied'
-      ? { tone: 'ok', label: text('Applied to all PHP site files ({count})', 'مطبّقة على كل ملفات مواقع PHP ({count})', { count: formatNum(seen.files) }) }
+      ? { tone: 'ok', label: t('xwhmSecurity.accountIsolation.appliedAllPhpSiteFiles', { count: formatNum(seen.files) }) }
       : seen.application === 'drift'
         ? {
             tone: 'warn',
-            label: text('{matching} of {count} PHP site files match', '{matching} من {count} من ملفات مواقع PHP مطابقة', {
+            label: t('xwhmSecurity.accountIsolation.matchingCountPhpSiteFiles', {
               matching: formatNum(seen.matching),
               count: formatNum(seen.files),
             }),
           }
-        : { tone: 'neutral', label: text('No PHP site uses the list yet', 'لا يستخدم القائمة أي موقع PHP بعد') }
+        : { tone: 'neutral', label: t('xwhmSecurity.accountIsolation.noPhpSiteUsesList') }
 
   const handleSavePhpFunctions = async () => {
     if (!phpFuncsResp) return
@@ -408,14 +409,14 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       const applied = phpFunctionsStatus(res.observation)
       pushToast({
         tone: applied.tone === 'warn' ? 'warn' : 'ok',
-        title: text('Disabled PHP functions updated', 'تم تحديث دوال PHP المعطلة'),
+        title: t('xwhmSecurity.accountIsolation.disabledPhpFunctionsUpdated'),
         description: applied.label,
       })
       await policies.reload()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save failed', 'فشل الحفظ'),
+        title: t('xwhmSecurity.common.saveFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -436,16 +437,16 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       pushToast({
         tone: drift || unproven ? 'warn' : 'ok',
         title: drift
-          ? text('The login shell differs from the policy', 'صدفة الدخول تختلف عن السياسة')
+          ? t('xwhmSecurity.accountIsolation.loginShellDiffersPolicy')
           : unproven
-            ? text('This account has no login shell to check', 'لا توجد صدفة دخول لهذا الحساب لفحصها')
-            : text('Login shell verified', 'تم التحقق من صدفة الدخول'),
+            ? t('xwhmSecurity.accountIsolation.accountHasNoLoginShell')
+            : t('xwhmSecurity.accountIsolation.loginShellVerified'),
         description: selectedAccount,
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Verification failed', 'فشل التحقق'),
+        title: t('xwhmSecurity.accountIsolation.verificationFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -457,7 +458,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'id',
-        header: text('Kernel / cgroup check', 'فحص النواة / cgroup'),
+        header: t('xwhmSecurity.accountIsolation.kernelCgroupCheck'),
         sortValue: (row) => row.id,
         mobileRole: 'primary',
         cell: (row) => (
@@ -468,7 +469,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       },
       {
         id: 'expected',
-        header: text('Expected boundary', 'الحد المتوقع'),
+        header: t('xwhmSecurity.accountIsolation.expectedBoundary'),
         mobileRole: 'secondary',
         cell: (row) => (
           <span className="font-mono text-[13px] text-text-2">
@@ -478,7 +479,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       },
       {
         id: 'observed',
-        header: text('Observed on host', 'المرصود على المضيف'),
+        header: t('xwhmSecurity.accountIsolation.observedHost'),
         cell: (row) => (
           <span className="font-mono text-[13px] text-text-2">
             <Bdi>{row.observed ?? '—'}</Bdi>
@@ -487,7 +488,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       },
       {
         id: 'state',
-        header: text('Status', 'الحالة'),
+        header: t('common.status'),
         sortValue: (row) => row.state,
         mobileRole: 'metric',
         cell: (row) => {
@@ -495,15 +496,15 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
             row.state === 'ok' ? 'ok' : row.state === 'drift' ? 'bad' : 'warn'
           const label =
             row.state === 'ok'
-              ? text('Isolated', 'معزول')
+              ? t('xwhmSecurity.accountIsolation.isolated')
               : row.state === 'drift'
-                ? text('Drift', 'اختلاف')
-                : text('Unavailable', 'غير متاح')
+                ? t('xwhmSecurity.common.drift')
+                : t('common.unavailable')
           return <StatusBadge tone={tone} label={label} />
         },
       },
     ],
-    [text],
+    [t],
   )
 
   return (
@@ -513,7 +514,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Review & apply', 'مراجعة وتطبيق'),
+        label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving,
         onClick: () => void (tab === 'php' ? handleSavePhpFunctions() : handleSaveBoundaries()),
@@ -521,7 +522,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -533,22 +534,22 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'inspect',
-            label: text('Cgroup & UID verification', 'التحقق من cgroup وUID'),
+            label: t('xwhmSecurity.accountIsolation.cgroupUidVerification'),
             content: isolation ? (
               <DataTable
                 rows={[...(isolation.report?.checks ?? []), ...(loginProof?.account === selectedAccount ? loginProof.checks : [])]}
                 columns={checkColumns}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.id}
-                searchPlaceholder={text('Search checks...', 'ابحث في الفحوصات...')}
+                searchPlaceholder={t('xwhmSecurity.common.searchChecks')}
                 searchMatcher={(row, q) => row.id.toLowerCase().includes(q)}
                 toolbarExtra={
                   <div className="flex flex-wrap items-center gap-2">
                     <Select
                       value={selectedAccount}
                       onValueChange={setSelectedAccount}
-                      ariaLabel={text('Inspect account', 'فحص حساب')}
-                      placeholder={text('Select account', 'اختر حسابًا')}
+                      ariaLabel={t('xwhmSecurity.accountIsolation.inspectAccount')}
+                      placeholder={t('xwhmSecurity.accountIsolation.selectAccount')}
                       options={isolation.accounts.map((a) => ({
                         value: a.username,
                         label: `${a.username} (${stateLabel(locale, a.status)})`,
@@ -561,62 +562,50 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                       disabled={!selectedAccount || saving}
                       onClick={() => void handleVerifyJail()}
                     >
-                      {text('Verify login shell', 'فحص صدفة الدخول')}
+                      {t('xwhmSecurity.accountIsolation.verifyLoginShell')}
                     </Button>
                   </div>
                 }
-                emptyTitle={text('Select an account to verify isolation', 'اختر حسابًا للتحقق من العزل')}
-                emptyDescription={text(
-                  'Per-account systemd slice limits, home directory modes, and passwd entries appear here.',
-                  'تظهر حدود شرائح systemd وصلاحيات المجلد الرئيسي وسجلات النظام لكل حساب هنا.',
-                )}
+                emptyTitle={t('xwhmSecurity.accountIsolation.selectAccountVerifyIsolation')}
+                emptyDescription={t('xwhmSecurity.accountIsolation.peraccountSystemdSliceLimitsHome')}
               />
             ) : (
               <HostNoticeCard
-                title={text('Host isolation inspection unavailable', 'فحص العزل من المضيف غير متاح')}
-                message={text(
-                  'Connect the host agent to inspect live per-account cgroup v2 slices and kernel boundaries.',
-                  'قم بتوصيل وكيل المضيف لفحص حدود cgroup v2 وحدود النواة لكل حساب.',
-                )}
+                title={t('xwhmSecurity.accountIsolation.hostIsolationInspectionUnavailable')}
+                message={t('xwhmSecurity.accountIsolation.connectHostAgentInspectLive')}
                 onRefresh={() => void loadData()}
               />
             ),
           },
           {
             value: 'boundaries',
-            label: text('Shell jail & kernel limits', 'حبس الصدفة وحدود النواة'),
+            label: t('xwhmSecurity.accountIsolation.shellJailKernelLimits'),
             content: (
               <Card>
                 <CardHeader
-                  title={text('Multi-tenant isolation boundaries', 'حدود عزل الحسابات المتعددة')}
-                  subtitle={text(
-                    'Control mount namespace isolation, compiler access, and fork-bomb process caps.',
-                    'التحكم في عزل مساحات الأسماء وتقييد المترجمات والحد من استنزاف العمليات.',
-                  )}
+                  title={t('xwhmSecurity.accountIsolation.multitenantIsolationBoundaries')}
+                  subtitle={t('xwhmSecurity.accountIsolation.controlMountNamespaceIsolationCompiler')}
                 />
                 <CardBody>
                   <div className="ds-form max-w-2xl">
                     <LiveFormNotice form={boundariesForm} />
                     <p className="text-[13px] text-text-2">
-                      {text(
-                        'PHP, cron jobs, the browser terminal and web applications always run in a private view. These switches give SSH logins the same view.',
-                        'تعمل PHP ومهام cron والطرفية في المتصفح وتطبيقات الويب دائمًا ضمن عرض خاص. تمنح هذه المفاتيح جلسات SSH العرض نفسه.',
-                      )}
+                      {t('xwhmSecurity.accountIsolation.phpCronJobsBrowserTerminal')}
                     </p>
                     <Switch
                       checked={privateTmp}
                       onCheckedChange={(value) => boundariesForm.set('privateTmp', value)}
-                      label={text('Private /tmp for each login', 'مجلد ‎/tmp خاص لكل جلسة دخول')}
+                      label={t('xwhmSecurity.accountIsolation.privateTmpEachLogin')}
                     />
                     <Switch
                       checked={hiddenHomes}
                       onCheckedChange={(value) => boundariesForm.set('hiddenHomes', value)}
-                      label={text('Hide other account directories in /home', 'إخفاء مجلدات الحسابات الأخرى في /home')}
+                      label={t('xwhmSecurity.accountIsolation.hideOtherAccountDirectoriesHome')}
                     />
                     <BoundarySwitch
                       checked={systemView}
                       onCheckedChange={(value) => boundariesForm.set('systemView', value)}
-                      label={text('Hide other users, their processes and host logs', 'إخفاء المستخدمين الآخرين وعملياتهم وسجلات الخادم')}
+                      label={t('xwhmSecurity.accountIsolation.hideOtherUsersTheirProcesses')}
                       status={jailResp && jailStatus(jailResp.observation)}
                     />
                     {(privateTmp || hiddenHomes || systemView) && (
@@ -629,21 +618,18 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                     <BoundarySwitch
                       checked={compilerRestricted}
                       onCheckedChange={setCompilerRestricted}
-                      label={text('Restrict C/C++ compilers (gcc, cc, as, ld) to root', 'تقييد المترجمات (gcc, cc, as, ld) لـ root')}
+                      label={t('xwhmSecurity.accountIsolation.restrictCCCompilersGcc')}
                       description={
                         compilerResp && !compilerResp.observation.hook.available
-                          ? text(
-                              'This server has no package hook, so a compiler update opens the compilers until the next apply.',
-                              'لا يوجد خطاف حزم على هذا الخادم، لذلك يعيد تحديث المترجم فتحه حتى التطبيق التالي.',
-                            )
-                          : text('Package updates keep the restriction.', 'تحافظ تحديثات الحزم على هذا التقييد.')
+                          ? t('xwhmSecurity.accountIsolation.serverHasNoPackageHook')
+                          : t('xwhmSecurity.accountIsolation.packageUpdatesKeepRestriction')
                       }
                       status={compilerResp && compilerStatus(compilerResp.observation)}
                     />
                     {compilerRestricted && compilerResp && (
                       <Field
-                        label={text('Accounts that may compile', 'الحسابات المسموح لها بالترجمة')}
-                        hint={text('An account with a jailed shell stays restricted.', 'يبقى الحساب ذو الصدفة المحصورة مقيّدًا.')}
+                        label={t('xwhmSecurity.accountIsolation.accountsMayCompile')}
+                        hint={t('xwhmSecurity.accountIsolation.accountJailedShellStaysRestricted')}
                       >
                         {({ id }) => (
                           <div className="flex flex-col gap-2">
@@ -651,7 +637,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                               id={id}
                               value=""
                               onChange={(account) => setCompilerAccounts([...compilerAccounts, account])}
-                              placeholder={text('Add an account', 'إضافة حساب')}
+                              placeholder={t('xwhmSecurity.accountIsolation.addAccount')}
                               options={compilerResp.accounts
                                 .filter((account) => !account.jailedShell && !compilerAccounts.includes(account.id))
                                 .map((account) => ({ value: account.id, label: account.username }))}
@@ -666,7 +652,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                                       variant="secondary"
                                       size="sm"
                                       trailingIcon={<X className="size-3.5" aria-hidden="true" />}
-                                      aria-label={text('Remove {account}', 'إزالة {account}', { account: username })}
+                                      aria-label={t('xwhmSecurity.accountIsolation.removeAccount', { account: username })}
                                       onClick={() => setCompilerAccounts(compilerAccounts.filter((account) => account !== granted))}
                                     >
                                       <Bdi>{username}</Bdi>
@@ -682,23 +668,23 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                     <BoundarySwitch
                       checked={forkBombEnabled}
                       onCheckedChange={setForkBombEnabled}
-                      label={text('Enable shell fork-bomb protection (RLIMIT_NPROC)', 'تفعيل الحماية من انفجار العمليات في الصدفة')}
+                      label={t('xwhmSecurity.accountIsolation.enableShellForkbombProtectionRlimit')}
                       status={forkBombResp && forkBombStatus(forkBombResp.observation)}
                       description={[
-                        text('A shell may run 35 processes and open 100 files.', 'يمكن للصدفة تشغيل 35 عملية وفتح 100 ملف.'),
+                        t('xwhmSecurity.accountIsolation.shellMayRun35Processes'),
                         forkBombResp?.observation.slices
-                          ? text('The plan caps all processes of {capped} of {total} shell accounts.', 'تحدّ الباقة كل عمليات {capped} من {total} من حسابات الصدفة.', {
+                          ? t('xwhmSecurity.accountIsolation.planCapsAllProcessesCapped', {
                               capped: formatNum(forkBombResp.observation.slices.capped),
                               total: formatNum(forkBombResp.observation.slices.total),
                             })
-                          : text('The plan process caps could not be read.', 'تعذّرت قراءة حدود العمليات في الباقات.'),
+                          : t('xwhmSecurity.accountIsolation.planProcessCapsCouldNot'),
                       ].join(' ')}
                     />
                   </div>
                 </CardBody>
                 <CardFooter>
                   <Button variant="primary" loading={saving} onClick={() => void handleSaveBoundaries()}>
-                    {text('Review & apply', 'مراجعة وتطبيق')}
+                    {t('xwhmSecurity.common.reviewApply')}
                   </Button>
                 </CardFooter>
               </Card>
@@ -706,17 +692,14 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
           },
           {
             value: 'php',
-            label: text('Global disabled PHP functions ({count})', 'دوال PHP المعطلة ({count})', {
+            label: t('xwhmSecurity.accountIsolation.globalDisabledPhpFunctionsCount', {
               count: formatNum(disabledPhpFuncs.length),
             }),
             content: (
               <Card>
                 <CardHeader
-                  title={text('Global PHP disable_functions baseline', 'القائمة العامة لدوال PHP المعطلة')}
-                  subtitle={text(
-                    'Functions disabled across all PHP-FPM pools unless explicitly exempted per account.',
-                    'الدوال المعطلة في جميع تجمعات PHP-FPM ما لم يُستثنَ حساب محدد.',
-                  )}
+                  title={t('xwhmSecurity.accountIsolation.globalPhpDisableFunctionsBaseline')}
+                  subtitle={t('xwhmSecurity.accountIsolation.functionsDisabledAcrossAllPhpfpm')}
                   actions={phpFuncsResp && <StatusBadge {...phpFunctionsStatus(phpFuncsResp.observation)} />}
                 />
                 <CardBody>
@@ -743,14 +726,14 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                   </div>
                   {phpFuncsResp && (
                     <p className="mt-4 text-[13px] text-text-2">
-                      {text('Always disabled for every site:', 'معطّلة دائمًا لكل المواقع:')}{' '}
+                      {t('xwhmSecurity.accountIsolation.alwaysDisabledEverySite')}{' '}
                       <Bdi className="font-mono wrap-anywhere">{phpFuncsResp.alwaysDisabled.join(', ')}</Bdi>
                     </p>
                   )}
                 </CardBody>
                 <CardFooter>
                   <Button variant="primary" loading={saving} onClick={() => void handleSavePhpFunctions()}>
-                    {text('Save disabled functions', 'حفظ الدوال المعطلة')}
+                    {t('xwhmSecurity.accountIsolation.saveDisabledFunctions')}
                   </Button>
                 </CardFooter>
               </Card>
@@ -758,7 +741,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
           },
           {
             value: 'traceroute',
-            label: text('Traceroute', 'Traceroute'),
+            label: 'Traceroute',
             content: <TracerouteCard />,
           },
         ]}

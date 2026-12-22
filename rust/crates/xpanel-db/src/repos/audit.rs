@@ -4,14 +4,10 @@ use crate::errors::{
 };
 use crate::repos::util::clamp_limit;
 use crate::validation::{
-    assert_id_or_null, assert_ip, assert_iso_date, canonicalize_json, clean_string, format_iso_ms,
-    now_iso, parse_iso_ms, redact_inline_secrets, redact_secrets, sha256_hex,
-    validate_non_empty_path,
+    assert_id_or_null, assert_ip, assert_iso_date, canonicalize_json, clean_string, now_iso,
+    redact_inline_secrets, redact_secrets, sha256_hex, validate_non_empty_path,
 };
-use crate::{
-    AuditChainVerificationResult, AuditFileRecord, AuditRepository, AuditRotationResult,
-    NewAuditEntry,
-};
+use crate::{AuditChainVerificationResult, AuditFileRecord, AuditRepository, NewAuditEntry};
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
@@ -21,7 +17,6 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use xpanel_core::{AuditOutcome, GENESIS_AUDIT_HASH, Result};
 
@@ -1332,92 +1327,6 @@ pub fn verify_audit_chain(
     })
 }
 
-pub fn rotate_audit_log(
-    audit_log_path: &Path,
-    archive_path: Option<&Path>,
-    archive_paths: &[PathBuf],
-) -> Result<AuditRotationResult> {
-    with_audit_file_guard(audit_log_path, |canonical| {
-        let verification = verify_audit_chain_unlocked(canonical, archive_paths, false)?;
-        if !verification.valid {
-            return Err(fail_precondition(format!(
-                "cannot rotate tampered or invalid audit log: {}",
-                verification.error.unwrap_or_default()
-            )));
-        }
-
-        let now = now_iso();
-        let safe_ts = now.replace([':', '.'], "-");
-        let archive = match archive_path {
-            Some(p) => p.to_path_buf(),
-            None => PathBuf::from(format!(
-                "{}.{}.{}.jsonl",
-                canonical.display(),
-                verification.last_seq,
-                safe_ts
-            )),
-        };
-        let anchor_path = anchor_path_for(canonical);
-        if archive == canonical || archive == anchor_path {
-            return Err(fail_validation(
-                "audit archive must not replace the active log or anchor",
-            ));
-        }
-        if std::fs::symlink_metadata(&archive).is_ok() {
-            return Err(fail_conflict("audit archive already exists"));
-        }
-        if let Some(parent) = archive.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| fail_service_unavailable(format!("cannot create archive dir: {e}")))?;
-        }
-
-        match std::fs::metadata(canonical) {
-            Ok(_) => std::fs::rename(canonical, &archive).map_err(|e| {
-                fail_service_unavailable(format!("cannot rename audit log to archive: {e}"))
-            })?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let f = OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(&archive)
-                    .map_err(|err| {
-                        fail_service_unavailable(format!("cannot create empty archive: {err}"))
-                    })?;
-                f.sync_all().map_err(|err| {
-                    fail_service_unavailable(format!("cannot fsync archive: {err}"))
-                })?;
-            }
-            Err(e) => {
-                return Err(fail_service_unavailable(format!(
-                    "cannot stat audit log: {e}"
-                )));
-            }
-        }
-
-        let archive_str = archive.to_string_lossy().into_owned();
-        let anchor = AuditChainAnchor {
-            schema_version: 1,
-            rotated_at: now,
-            archive_path: archive_str.clone(),
-            last_seq: verification.last_seq,
-            last_entry_hash: verification.last_entry_hash.clone(),
-        };
-        let anchor_json = serde_json::to_string_pretty(&anchor)
-            .map_err(|e| fail_validation(format!("cannot serialize audit anchor: {e}")))?;
-        fsync_write_full_file(&anchor_path, &anchor_json)?;
-        fsync_write_full_file(canonical, "")?;
-
-        Ok(AuditRotationResult {
-            archive_path: archive_str,
-            anchor_path: anchor_path.to_string_lossy().into_owned(),
-            rotated_entries: verification.entries_verified,
-            last_seq: verification.last_seq,
-            last_entry_hash: verification.last_entry_hash,
-        })
-    })
-}
-
 pub fn replay_audit_log_to_index(
     db: &Db,
     audit_log_path: &Path,
@@ -1807,76 +1716,6 @@ pub fn verify_audit_log_status(db: &Db) -> Result<AuditChainSummary> {
             total_entries,
             last_seq,
             broken_at_seq: None,
-        })
-    })
-}
-
-pub fn prune_expired_operational_records(
-    db: &Db,
-    now: Option<&str>,
-    metrics_retention_days: i64,
-    login_attempts_retention_days: i64,
-    finished_jobs_retention_days: i64,
-) -> Result<PruneOperationalResult> {
-    let now_dt = match now {
-        Some(s) => parse_iso_ms(s, "now")?,
-        None => OffsetDateTime::now_utc(),
-    };
-    let metrics_cutoff = format_iso_ms(now_dt - Duration::days(metrics_retention_days));
-    let login_cutoff = format_iso_ms(now_dt - Duration::days(login_attempts_retention_days));
-    let jobs_cutoff = format_iso_ms(now_dt - Duration::days(finished_jobs_retention_days));
-
-    db.transaction(|tx| {
-        let metrics_deleted = tx
-            .execute(
-                "DELETE FROM metrics_history WHERE at < ?1",
-                params![metrics_cutoff],
-            )
-            .map_db()?;
-        let login_attempts_deleted = tx
-            .execute(
-                "DELETE FROM login_attempts WHERE at < ?1",
-                params![login_cutoff],
-            )
-            .map_db()?;
-
-        let lease_exists: Option<String> = tx
-            .query_row(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'job_runtime_leases'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_db()?;
-
-        let jobs_deleted = if lease_exists.is_some() {
-            tx.execute(
-                "DELETE FROM jobs
-                 WHERE status IN ('succeeded', 'failed', 'cancelled')
-                   AND finished_at IS NOT NULL
-                   AND finished_at < ?1
-                   AND id NOT IN (SELECT job_id FROM job_runtime_leases WHERE needs_attention = 1)
-                   AND NOT EXISTS (SELECT 1 FROM reconcile_operations o WHERE o.job_id = jobs.id)
-                   AND NOT EXISTS (SELECT 1 FROM legacy_reference_repairs r WHERE r.job_id = jobs.id AND r.state = 'awaiting_intent')",
-                params![jobs_cutoff],
-            )
-            .map_db()?
-        } else {
-            tx.execute(
-                "DELETE FROM jobs
-                 WHERE status IN ('succeeded', 'failed', 'cancelled')
-                   AND finished_at IS NOT NULL
-                   AND finished_at < ?1",
-                params![jobs_cutoff],
-            )
-            .map_db()?
-        };
-
-        Ok(PruneOperationalResult {
-            metrics_deleted,
-            login_attempts_deleted,
-            jobs_deleted,
-            audit_deleted: 0,
         })
     })
 }

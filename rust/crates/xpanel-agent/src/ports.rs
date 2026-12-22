@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use xpanel_core::{
     Account, AccountStatus, ApacheMpm, DomainKind, Engine, Id, Limit, PhpHandler, PlanCaps,
-    Principal, ResourceLimits, Result, SiteType,
+    ResourceLimits, Result, SiteType,
 };
 use xpanel_db::{AuditFileRecord, NewAuditEntry};
 use xpanel_state::GenerationStatus;
@@ -60,26 +60,7 @@ pub struct PrincipalRecord {
     pub disabled: bool,
 }
 
-impl PrincipalRecord {
-    pub fn to_principal(&self) -> Option<Principal> {
-        match self.kind.as_str() {
-            "root" => Some(Principal::Root {
-                id: self.id.clone(),
-                username: self.username.clone(),
-            }),
-            "reseller" => Some(Principal::Reseller {
-                id: self.id.clone(),
-                username: self.username.clone(),
-            }),
-            "user" => Some(Principal::User {
-                id: self.id.clone(),
-                username: self.username.clone(),
-                account_id: self.account_id.clone()?,
-            }),
-            _ => None,
-        }
-    }
-}
+impl PrincipalRecord {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

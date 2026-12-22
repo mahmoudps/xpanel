@@ -26,15 +26,15 @@ import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 type DeliveryStatus = 'sent' | 'deferred' | 'bounced' | 'expired' | 'rejected' | 'queued';
 
@@ -151,7 +151,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
     if (!address.includes('@')) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Enter a full email address', 'أدخل عنوان بريد إلكتروني كاملاً'),
+        title: translate(locale, 'xwhmMail.deliveryReports.enterFullEmailAddress'),
       });
       return;
     }
@@ -162,7 +162,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Trace failed', 'فشل تتبع المسار'),
+        title: translate(locale, 'xwhmMail.deliveryReports.traceFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -180,13 +180,13 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
   const columns: DataTableColumn<DeliveryMessage>[] = [
     {
       id: 'lastSeen',
-      header: bi(locale, 'Time', 'الوقت'),
+      header: translate(locale, 'xwhmMail.common.time'),
       sortValue: (r) => r.lastSeen,
       cell: (r) => formatTimestamp(r.lastSeen, locale),
     },
     {
       id: 'sender',
-      header: bi(locale, 'Sender', 'المرسل'),
+      header: translate(locale, 'xwhmMail.common.sender'),
       sortValue: (r) => r.sender,
       cell: (r) => (
         <div className="space-y-2">
@@ -197,7 +197,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
     },
     {
       id: 'recipients',
-      header: bi(locale, 'Recipients', 'المستلمون'),
+      header: translate(locale, 'xwhmMail.common.recipients'),
       cell: (r) => {
         const first = r.recipients[0];
         const extra = (r.recipientCount ?? r.recipients.length) - 1;
@@ -211,7 +211,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
     },
     {
       id: 'status',
-      header: bi(locale, 'Status', 'الحالة'),
+      header: translate(locale, 'common.status'),
       sortValue: (r) => r.status,
       cell: (r) => <StatusBadge tone={statusTone(r.status)} label={stateLabel(locale, r.status)} />,
     },
@@ -226,7 +226,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
       align: 'end',
       cell: (r) => (
         <Button size="sm" variant="ghost" onClick={() => setSelectedMessage(r)}>
-          {bi(locale, 'Inspect', 'معاينة')}
+          {translate(locale, 'xwhmMail.common.inspect')}
         </Button>
       ),
     },
@@ -246,12 +246,8 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
               tone={data.state === 'read' ? 'ok' : 'warn'}
               label={
                 data.state === 'read'
-                  ? bi(
-                      locale,
-                      `${formatNumber(data.matched, locale)} matched`,
-                      `${formatNumber(data.matched, locale)} مطابق`,
-                    )
-                  : bi(locale, 'Logs unavailable', 'السجلات غير متاحة')
+                  ? translate(locale, 'xwhmMail.deliveryReports.matchedMatched', { matched: formatNumber(data.matched, locale) })
+                  : translate(locale, 'xwhmMail.deliveryReports.logsUnavailable')
               }
             />
           ) : undefined
@@ -270,10 +266,10 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
         items={[
           {
             value: 'delivery',
-            label: bi(locale, 'Delivery log', 'سجل التسليم'),
+            label: translate(locale, 'xwhmMail.deliveryReports.deliveryLog'),
             content: error ? (
               <ErrorState
-                title={bi(locale, 'Unable to read delivery logs', 'تعذر قراءة سجلات التسليم')}
+                title={translate(locale, 'xwhmMail.deliveryReports.unableReadDeliveryLogs')}
                 message={error}
                 onRetry={() => void loadDelivery()}
               />
@@ -283,8 +279,8 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
               <Card>
                 <CardBody>
                   <EmptyState
-                    title={bi(locale, 'Delivery log telemetry unavailable', 'سجل التسليم غير متاح')}
-                    description={data.reason ?? bi(locale, 'Log observation unavailable.', 'مراقبة السجل غير متاحة.')}
+                    title={translate(locale, 'xwhmMail.deliveryReports.deliveryLogTelemetryUnavailable')}
+                    description={data.reason ?? translate(locale, 'xwhmMail.deliveryReports.logObservationUnavailable')}
                     action={<LiveReadState state="unavailable" detail={formatTimestamp(data.observedAt, locale)} />}
                   />
                 </CardBody>
@@ -296,7 +292,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                   columns={columns}
                   getRowId={(r) => r.queueId ?? `refused-${(data?.messages ?? []).indexOf(r)}`}
                   searchable
-                  searchPlaceholder={bi(locale, 'Filter table rows', 'تصفية صفوف الجدول')}
+                  searchPlaceholder={translate(locale, 'xwhmMail.deliveryReports.filterTableRows')}
                   searchMatcher={(r, q) =>
                     (r.queueId?.toLowerCase().includes(q) ?? false) ||
                     r.sender.toLowerCase().includes(q) ||
@@ -306,47 +302,43 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="w-44">
                         <Select
-                          ariaLabel={bi(locale, 'Time window', 'النطاق الزمني')}
+                          ariaLabel={translate(locale, 'xwhmMail.common.timeWindow')}
                           value={windowPreset}
                           onValueChange={(val) => setWindowPreset(val as '6h' | '24h' | '72h' | '7d')}
                           options={[
-                            { value: '6h', label: bi(locale, '6 hours', '6 ساعات') },
-                            { value: '24h', label: bi(locale, '24 hours', '24 ساعة') },
-                            { value: '72h', label: bi(locale, '72 hours', '72 ساعة') },
-                            { value: '7d', label: bi(locale, '7 days', '7 أيام') },
+                            { value: '6h', label: translate(locale, 'xwhmMail.deliveryReports.6Hours') },
+                            { value: '24h', label: translate(locale, 'xwhmMail.deliveryReports.24Hours') },
+                            { value: '72h', label: translate(locale, 'xwhmMail.deliveryReports.72Hours') },
+                            { value: '7d', label: translate(locale, 'xwhmMail.deliveryReports.7Days') },
                           ]}
                         />
                       </div>
                       <div className="w-44">
                         <Select
-                          ariaLabel={bi(locale, 'Delivery status', 'حالة التسليم')}
+                          ariaLabel={translate(locale, 'xwhmMail.deliveryReports.deliveryStatus')}
                           value={statusFilter}
                           onValueChange={(val) => setStatusFilter(val as 'all' | DeliveryStatus)}
                           options={[
-                            { value: 'all', label: bi(locale, 'All statuses', 'كل الحالات') },
-                            { value: 'sent', label: bi(locale, 'Sent', 'مرسل') },
-                            { value: 'deferred', label: bi(locale, 'Deferred', 'مؤجل') },
-                            { value: 'bounced', label: bi(locale, 'Bounced', 'مرتد') },
-                            { value: 'rejected', label: bi(locale, 'Rejected', 'مرفوض') },
-                            { value: 'queued', label: bi(locale, 'Queued', 'في الطابور') },
+                            { value: 'all', label: translate(locale, 'xwhmMail.deliveryReports.allStatuses') },
+                            { value: 'sent', label: translate(locale, 'xwhmMail.common.sent') },
+                            { value: 'deferred', label: translate(locale, 'xwhmMail.common.deferred') },
+                            { value: 'bounced', label: translate(locale, 'xwhmMail.deliveryReports.bounced') },
+                            { value: 'rejected', label: translate(locale, 'xwhmMail.deliveryReports.rejected') },
+                            { value: 'queued', label: translate(locale, 'xwhmMail.deliveryReports.queued') },
                           ]}
                         />
                       </div>
                     </div>
                   }
-                  emptyTitle={bi(locale, 'No matching delivery records', 'لا توجد سجلات تسليم مطابقة')}
-                  emptyDescription={bi(
-                    locale,
-                    'Adjust the time window or filters to query another interval.',
-                    'عدّل النطاق الزمني أو عوامل التصفية للاستعلام عن فترة أخرى.',
-                  )}
+                  emptyTitle={translate(locale, 'xwhmMail.deliveryReports.noMatchingDeliveryRecords')}
+                  emptyDescription={translate(locale, 'xwhmMail.deliveryReports.adjustTimeWindowFiltersQuery')}
                 />
 
                 <Card>
-                  <CardHeader title={bi(locale, 'Server log query filters', 'مرشحات استعلام السجل')} />
+                  <CardHeader title={translate(locale, 'xwhmMail.deliveryReports.serverLogQueryFilters')} />
                   <CardBody>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <Field label={bi(locale, 'Sender substring', 'جزء من عنوان المرسل')}>
+                      <Field label={translate(locale, 'xwhmMail.deliveryReports.senderSubstring')}>
                         {({ id, describedBy }) => (
                           <Input
                             id={id}
@@ -358,7 +350,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Recipient substring', 'جزء من عنوان المستلم')}>
+                      <Field label={translate(locale, 'xwhmMail.deliveryReports.recipientSubstring')}>
                         {({ id, describedBy }) => (
                           <Input
                             id={id}
@@ -373,13 +365,13 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                       <Switch
                         checked={showDeliveries}
                         onCheckedChange={setShowDeliveries}
-                        label={bi(locale, 'Include successful deliveries', 'تضمين عمليات التسليم الناجحة')}
+                        label={translate(locale, 'xwhmMail.deliveryReports.includeSuccessfulDeliveries')}
                       />
                     </div>
                   </CardBody>
                   <CardFooter>
                     <Button variant="secondary" onClick={() => void loadDelivery()} loading={loading}>
-                      {bi(locale, 'Run query', 'تنفيذ الاستعلام')}
+                      {translate(locale, 'xwhmMail.deliveryReports.runQuery')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -388,21 +380,17 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
           },
           {
             value: 'trace',
-            label: bi(locale, 'Address trace', 'تتبع المسار'),
+            label: translate(locale, 'xwhmMail.deliveryReports.addressTrace'),
             content: (
               <div className="space-y-4">
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Mail delivery path trace', 'تتبع مسار تسليم البريد')}
-                    subtitle={bi(
-                      locale,
-                      'Test DNS, MX, DNSSEC, and SMTP reachability for a destination address.',
-                      'اختبر DNS وMX وDNSSEC وإمكانية الوصول عبر SMTP لعنوان الوجهة.',
-                    )}
+                    title={translate(locale, 'xwhmMail.deliveryReports.mailDeliveryPathTrace')}
+                    subtitle={translate(locale, 'xwhmMail.deliveryReports.testDnsMxDnssecSmtp')}
                   />
                   <CardBody>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Field label={bi(locale, 'Destination email address', 'عنوان البريد الوجهة')}>
+                      <Field label={translate(locale, 'xwhmMail.deliveryReports.destinationEmailAddress')}>
                         {({ id, describedBy }) => (
                           <Input
                             id={id}
@@ -415,7 +403,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                         )}
                       </Field>
                       <Button variant="primary" loading={tracing} onClick={() => void handleTrace()}>
-                        {bi(locale, 'Trace route', 'تتبع المسار')}
+                        {translate(locale, 'xwhmMail.deliveryReports.traceRoute')}
                       </Button>
                     </div>
                   </CardBody>
@@ -425,18 +413,14 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                   <Card>
                     <CardHeader
                       title={<Bdi>{traceResult.address}</Bdi>}
-                      subtitle={bi(
-                        locale,
-                        `Route: ${traceResult.route} • Observed ${formatTimestamp(traceResult.observedAt, locale)}`,
-                        `المسار: ${traceResult.route} • رُصد ${formatTimestamp(traceResult.observedAt, locale)}`,
-                      )}
+                      subtitle={translate(locale, 'xwhmMail.deliveryReports.routeRouteObservedObservedat', { route: traceResult.route, observedAt: formatTimestamp(traceResult.observedAt, locale) })}
                       actions={
                         <StatusBadge
                           tone={traceResult.deliverable ? 'ok' : 'bad'}
                           label={
                             traceResult.deliverable
-                              ? bi(locale, 'Deliverable', 'قابل للتسليم')
-                              : bi(locale, 'Blocked', 'متعذر')
+                              ? translate(locale, 'xwhmMail.deliveryReports.deliverable')
+                              : translate(locale, 'xwhmMail.deliveryReports.blocked')
                           }
                         />
                       }
@@ -455,8 +439,8 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                               tone={step.state === 'passed' ? 'ok' : 'bad'}
                               label={
                                 step.state === 'passed'
-                                  ? bi(locale, 'Passed', 'ناجح')
-                                  : bi(locale, 'Failed', 'فشل')
+                                  ? translate(locale, 'xwhmMail.deliveryReports.passed')
+                                  : translate(locale, 'common.failed')
                               }
                             />
                           </div>
@@ -476,30 +460,30 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
         onOpenChange={(open) => {
           if (!open) setSelectedMessage(null);
         }}
-        title={selectedMessage ? selectedMessage.queueId ?? bi(locale, 'Refused before queueing', 'رُفضت قبل دخول الطابور') : ''}
+        title={selectedMessage ? selectedMessage.queueId ?? translate(locale, 'xwhmMail.deliveryReports.refusedBeforeQueueing') : ''}
         description={selectedMessage ? formatTimestamp(selectedMessage.lastSeen, locale) : undefined}
       >
         {selectedMessage ? (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted">{bi(locale, 'Sender', 'المرسل')}</span>
+              <span className="text-muted">{translate(locale, 'xwhmMail.common.sender')}</span>
               <Bdi>{selectedMessage.sender || '<>'}</Bdi>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted">{bi(locale, 'Size', 'الحجم')}</span>
+              <span className="text-muted">{translate(locale, 'xwhmMail.common.size')}</span>
               <span>
                 {selectedMessage.size !== null ? formatBytes(selectedMessage.size, locale) : '-'}
               </span>
             </div>
             {selectedMessage.client ? (
               <div className="flex items-center justify-between gap-2">
-                <span className="text-muted">{bi(locale, 'Client', 'العميل')}</span>
+                <span className="text-muted">{translate(locale, 'xwhmMail.deliveryReports.client')}</span>
                 <Bdi>{selectedMessage.client}</Bdi>
               </div>
             ) : null}
 
             <div className="space-y-2">
-              <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Recipients', 'المستلمون')}</h3>
+              <h3 className="text-[15px] font-semibold text-text">{translate(locale, 'xwhmMail.common.recipients')}</h3>
               {selectedMessage.recipients.map((rec, idx) => (
                 <div key={`${rec.address}-${idx}`} className="ds-card p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -517,7 +501,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
             </div>
 
             <div className="space-y-2">
-              <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Timeline events', 'الخط الزمني للأحداث')}</h3>
+              <h3 className="text-[15px] font-semibold text-text">{translate(locale, 'xwhmMail.deliveryReports.timelineEvents')}</h3>
               {selectedMessage.events.map((ev, idx) => (
                 <div key={`${ev.at}-${idx}`} className="ds-card p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">

@@ -14,6 +14,7 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
+import './messages.ts'
 
 const ROUTE = '/api/firewall/staged'
 const MAX_IMPORT_BYTES = 1024 * 1024
@@ -46,7 +47,7 @@ export function StagedRulesCard({ staged, revision, locked, onChanged }: {
   readonly locked: boolean
   readonly onChanged: () => Promise<void>
 }) {
-  const { locale, text, formatNum, formatTs } = useSecurityText()
+  const { locale, t, formatNum, formatTs } = useSecurityText()
   const { pushToast } = useToast()
   const [applying, setApplying] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -69,26 +70,26 @@ export function StagedRulesCard({ staged, revision, locked, onChanged }: {
   return (
     <Card>
       <CardHeader
-        title={text('Rules waiting for review', 'قواعد بانتظار المراجعة')}
+        title={t('xwhmSecurity.firewallDraft.rulesWaitingReview')}
         subtitle={<><Bdi>{staged.actor}</Bdi> · <Bdi>{formatTs(staged.updatedAt)}</Bdi></>}
         actions={
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" loading={busy} onClick={() => void discard()}>{text('Discard', 'تجاهل')}</Button>
-            <Button variant="primary" disabled={locked || staged.stale || busy} onClick={() => setApplying(true)}>{text('Apply rules', 'تطبيق القواعد')}</Button>
+            <Button variant="secondary" loading={busy} onClick={() => void discard()}>{t('common.discard')}</Button>
+            <Button variant="primary" disabled={locked || staged.stale || busy} onClick={() => setApplying(true)}>{t('xwhmSecurity.firewallDraft.applyRules')}</Button>
           </div>
         }
       />
       <CardBody className="space-y-4">
         <p>
-          {text('{added} added, {changed} changed, {removed} removed', '{added} مضافة، {changed} معدّلة، {removed} محذوفة', {
+          {t('xwhmSecurity.firewallDraft.addedAddedChangedChangedRemoved', {
             added: formatNum(added.length),
             changed: formatNum(changed.length),
             removed: formatNum(removed.length),
           })}
         </p>
-        {staged.stale && <ErrorState tone="warn" message={text('The active rules changed after this file was imported. Import it again.', 'تغيّرت القواعد النشطة بعد استيراد هذا الملف. استورده مجددًا.')} />}
+        {staged.stale && <ErrorState tone="warn" message={t('xwhmSecurity.firewallDraft.activeRulesChangedAfterFile')} />}
         {listed.length > 0 && (
-          <ul className="max-h-60 space-y-1 overflow-y-auto" tabIndex={0} aria-label={text('New and changed rules', 'القواعد الجديدة والمعدّلة')}>
+          <ul className="max-h-60 space-y-1 overflow-y-auto" tabIndex={0} aria-label={t('xwhmSecurity.firewallDraft.newChangedRules')}>
             {listed.map(rule => <li key={rule.id}><Bdi className="font-mono text-[13px] wrap-anywhere">{ruleText(rule)}</Bdi></li>)}
           </ul>
         )}
@@ -98,8 +99,8 @@ export function StagedRulesCard({ staged, revision, locked, onChanged }: {
         reversible
         open={applying}
         onOpenChange={setApplying}
-        title={text('Apply the reviewed rules', 'تطبيق القواعد المراجَعة')}
-        description={text('They replace all current rules. The server returns to the current rules unless you confirm the connection in time.', 'تحل محل كل القواعد الحالية. يعود الخادم إلى القواعد الحالية ما لم تؤكّد الاتصال في الوقت المحدد.')}
+        title={t('xwhmSecurity.firewallDraft.applyReviewedRules')}
+        description={t('xwhmSecurity.firewallDraft.theyReplaceAllCurrentRules')}
         destructive
         onConfirm={async () => {
           await apiPost(`${ROUTE}/apply`, { expectedRevision: revision })
@@ -116,7 +117,7 @@ export function FirewallImportDialog({ open, onOpenChange, revision, onChanged }
   readonly revision: string
   readonly onChanged: () => Promise<void>
 }) {
-  const { locale, t, text } = useSecurityText()
+  const { locale, t } = useSecurityText()
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -130,7 +131,7 @@ export function FirewallImportDialog({ open, onOpenChange, revision, onChanged }
     event.preventDefault()
     if (!file || busy) return
     if (file.size > MAX_IMPORT_BYTES) {
-      setProblem(text('The file is larger than 1 MiB.', 'الملف أكبر من 1 ميبيبايت.'))
+      setProblem(t('xwhmSecurity.firewallDraft.fileLarger1Mib'))
       return
     }
     setBusy(true)
@@ -151,18 +152,18 @@ export function FirewallImportDialog({ open, onOpenChange, revision, onChanged }
       open={open}
       onOpenChange={(next) => { if (!next) close() }}
       busy={busy}
-      title={text('Import firewall rules', 'استيراد قواعد جدار الحماية')}
-      description={text('The rules wait for your review; nothing changes until you apply them.', 'تنتظر القواعد مراجعتك؛ لا يتغير شيء حتى تطبّقها.')}
+      title={t('xwhmSecurity.firewallDraft.importFirewallRules')}
+      description={t('xwhmSecurity.firewallDraft.rulesWaitReviewNothingChanges')}
       footer={
         <>
           <Button variant="secondary" disabled={busy} onClick={close}>{t('common.cancel')}</Button>
-          <Button type="submit" form="firewall-import-form" variant="primary" loading={busy} disabled={!file}>{text('Review rules', 'مراجعة القواعد')}</Button>
+          <Button type="submit" form="firewall-import-form" variant="primary" loading={busy} disabled={!file}>{t('xwhmSecurity.firewallDraft.reviewRules')}</Button>
         </>
       }
     >
       <form id="firewall-import-form" className="ds-form" onSubmit={event => void submit(event)}>
         {problem && <ErrorState message={problem} />}
-        <Field label={text('xPanel firewall export (JSON)', 'ملف تصدير جدار حماية xPanel ‏(JSON)')} required>
+        <Field label={t('xwhmSecurity.firewallDraft.xpanelFirewallExportJson')} required>
           {({ id }) => <Input id={id} type="file" accept="application/json,.json" onChange={event => setFile(event.target.files?.[0] ?? null)} />}
         </Field>
       </form>

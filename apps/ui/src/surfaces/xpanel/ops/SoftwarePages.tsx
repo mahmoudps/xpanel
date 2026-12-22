@@ -16,7 +16,7 @@ import { apiGet, apiPost, apiPut, apiPatch } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { containerReasonLabel } from '../../../lib/container-reasons.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useJobRun } from '../../../lib/jobs.ts'
 import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -45,12 +45,12 @@ import {
   FormattedTime,
   OpsPageShell,
   TechnicalCode,
-  tr,
   useOwnedDomains,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { PerlModules } from './PerlModules.tsx'
+import './messages.ts'
 
 // ---------------------------------------------------------------------------
 // Shared Runtime View type (/api/account/runtime)
@@ -221,21 +221,21 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
         <Card>
           <EmptyState
             icon={<Cpu className="size-5" />}
-            title={tr(locale, 'No PHP domains available', 'لا توجد نطاقات PHP متاحة')}
-            description={tr(locale, 'Create or switch a domain to PHP site type to manage PHP versions and INI overrides.', 'أنشئ نطاقًا من نوع PHP لإدارة الإصدارات وإعدادات php.ini.')}
+            title={translate(locale, 'xpanelOps.software.noPhpDomainsAvailable')}
+            description={translate(locale, 'xpanelOps.software.createSwitchDomainPhpSite')}
           />
         </Card>
       ) : (
         <div className="space-y-6">
           <Card>
             <CardHeader
-              title={tr(locale, 'PHP version & handler', 'إصدار PHP والمعالج')}
+              title={translate(locale, 'xpanelOps.software.phpVersionHandler')}
               subtitle={selectedDomain ? selectedDomain.name : undefined}
               actions={
                 <div className="min-w-[220px]">
                   <Select
                     value={domainId}
-                    ariaLabel={tr(locale, 'Select PHP domain', 'اختر نطاق PHP')}
+                    ariaLabel={translate(locale, 'xpanelOps.software.selectPhpDomain')}
                     options={phpDomains.map(d => ({ value: d.id, label: d.name }))}
                     onValueChange={selectDomain}
                   />
@@ -260,7 +260,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                       },
                     })
                     runtimeForm.markSaved()
-                    pushToast({ title: tr(locale, 'PHP version updated', 'تم تحديث إصدار PHP'), description: selectedDomain.name, tone: 'ok' })
+                    pushToast({ title: translate(locale, 'xpanelOps.software.phpVersionUpdated'), description: selectedDomain.name, tone: 'ok' })
                     await reloadDomains()
                     await loadIni()
                   } catch (err) {
@@ -270,7 +270,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                   }
                 }}
               >
-                <Field label={tr(locale, 'PHP version', 'إصدار PHP')}>
+                <Field label={translate(locale, 'xpanelOps.software.phpVersion')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -280,7 +280,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={tr(locale, 'Handler', 'المعالج')}>
+                <Field label={translate(locale, 'xpanelOps.common.handler')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -301,8 +301,8 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
 
           <Card>
             <CardHeader
-              title={tr(locale, 'PHP INI directives', 'إعدادات php.ini')}
-              subtitle={tr(locale, 'Leave empty to inherit server defaults.', 'اترك الحقل فارغًا لوراثة الإعداد الافتراضي للخادم.')}
+              title={translate(locale, 'xpanelOps.software.phpIniDirectives')}
+              subtitle={translate(locale, 'xpanelOps.software.leaveEmptyInheritServerDefaults')}
             />
             <CardBody className="space-y-6">
               <LiveFormNotice form={iniForm} />
@@ -330,7 +330,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                     try {
                       const res = await apiPost<AccountPhpIniView>('/api/account/php/ini/preview', { domainId, ini: iniValues })
                       setPreviewText(res.previewText)
-                      pushToast({ title: tr(locale, 'Preview updated', 'تم تحديث المعاينة'), tone: 'info' })
+                      pushToast({ title: translate(locale, 'xpanelOps.software.previewUpdated'), tone: 'info' })
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                     } finally {
@@ -338,7 +338,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                     }
                   }}
                 >
-                  {tr(locale, 'Preview INI', 'معاينة INI')}
+                  {translate(locale, 'xpanelOps.software.previewIni')}
                 </Button>
                 <Button
                   variant="primary"
@@ -350,7 +350,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                       const res = await apiPost<AccountPhpIniView>('/api/account/php/ini/apply', { domainId, ini: iniValues })
                       iniForm.markSaved()
                       setPreviewText(res.previewText)
-                      pushToast({ title: tr(locale, 'PHP INI applied', 'تم تطبيق إعدادات PHP INI'), tone: 'ok' })
+                      pushToast({ title: translate(locale, 'xpanelOps.software.phpIniApplied'), tone: 'ok' })
                       await reloadDomains()
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -363,7 +363,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                 </Button>
               </div>
               {previewText && (
-                <CodeBlock title={tr(locale, 'INI preview', 'معاينة INI')} language="INI" code={previewText} />
+                <CodeBlock title={translate(locale, 'xpanelOps.software.iniPreview')} language="INI" code={previewText} />
               )}
             </CardBody>
           </Card>
@@ -472,7 +472,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
   const instanceCols = useMemo<DataTableColumn<SwApplicationsView['instances'][number]>[]>(() => [
     {
       id: 'app',
-      header: tr(locale, 'Application', 'التطبيق'),
+      header: translate(locale, 'xpanelOps.software.application'),
       cell: r => (
         <div>
           <div className="font-medium text-text">{r.appId}</div>
@@ -484,13 +484,13 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
     },
     {
       id: 'version',
-      header: tr(locale, 'Version', 'الإصدار'),
+      header: translate(locale, 'xpanelOps.common.version'),
       cell: r => <StatusBadge tone="ok" label={toAsciiDigits(r.version)} />,
       mobileRole: 'metric',
     },
     {
       id: 'updated',
-      header: tr(locale, 'Updated', 'آخر تحديث'),
+      header: translate(locale, 'xpanelOps.software.updated'),
       cell: r => <FormattedTime value={r.updatedAt} locale={locale} />,
       sortValue: r => r.updatedAt,
       mobileRole: 'secondary',
@@ -529,7 +529,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                   }
                 }}
               >
-                {tr(locale, 'Update', 'تحديث')}
+                {translate(locale, 'xpanelOps.common.update')}
               </Button>
             )}
             <Button
@@ -580,27 +580,27 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
           items={[
             {
               value: 'installed',
-              label: `${tr(locale, 'Installed apps', 'التطبيقات المثبتة')} (${formatNumber(data.instances.length, locale)})`,
+              label: `${translate(locale, 'xpanelOps.software.installedApps')} (${formatNumber(data.instances.length, locale)})`,
               content: (
                 <DataTable
                   rows={data.instances}
                   columns={instanceCols}
                   getRowId={r => `${r.domainId}:${r.path}:${r.appId}`}
                   getRowLabel={r => `${r.appId} (${r.domain})`}
-                  emptyTitle={tr(locale, 'No applications installed', 'لا توجد تطبيقات مثبتة')}
-                  emptyDescription={tr(locale, 'Switch to the Install wizard tab to deploy an application from the signed catalog.', 'انتقل إلى تبويب معالج التثبيت لنشر تطبيق من الكتالوج الموقّع.')}
+                  emptyTitle={translate(locale, 'xpanelOps.software.noApplicationsInstalled')}
+                  emptyDescription={translate(locale, 'xpanelOps.software.switchInstallWizardTabDeploy')}
                 />
               ),
             },
             {
               value: 'wizard',
-              label: tr(locale, 'Install wizard', 'معالج التثبيت'),
+              label: translate(locale, 'xpanelOps.software.installWizard'),
               content: data.catalog.state !== 'read' ? (
                 <Card>
                   <EmptyState
                     icon={<Package className="size-5" />}
-                    title={tr(locale, 'Signed application catalog unavailable', 'كتالوج التطبيقات الموقّع غير متاح')}
-                    description={tr(locale, 'Ask your server administrator to import a verified application catalog envelope.', 'اطلب من مدير الخادم استيراد كتالوج تطبيقات موقّع.')}
+                    title={translate(locale, 'xpanelOps.software.signedApplicationCatalogUnavailable')}
+                    description={translate(locale, 'xpanelOps.software.askServerAdministratorImportVerified')}
                   />
                 </Card>
               ) : (
@@ -608,11 +608,11 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                   steps={[
                     {
                       id: 'app',
-                      title: tr(locale, 'Choose application & target', 'اختيار التطبيق والوجهة'),
+                      title: translate(locale, 'xpanelOps.software.chooseApplicationTarget'),
                       validate: () => Boolean(appId && version && domainId),
                       content: (
                         <div className="ds-form">
-                          <Field label={tr(locale, 'Application', 'التطبيق')} required>
+                          <Field label={translate(locale, 'xpanelOps.software.application')} required>
                             {({ id }) => (
                               <Select
                                 id={id}
@@ -626,7 +626,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                               />
                             )}
                           </Field>
-                          <Field label={tr(locale, 'Version', 'الإصدار')} required>
+                          <Field label={translate(locale, 'xpanelOps.common.version')} required>
                             {({ id }) => (
                               <Select
                                 id={id}
@@ -636,7 +636,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                               />
                             )}
                           </Field>
-                          <Field label={tr(locale, 'Domain', 'النطاق')} required>
+                          <Field label={translate(locale, 'xpanelOps.common.domain')} required>
                             {({ id }) => (
                               <Select
                                 id={id}
@@ -647,7 +647,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                             )}
                           </Field>
                           <FolderPathField
-                            label={tr(locale, 'Subdirectory (optional)', 'مجلد فرعي (اختياري)')}
+                            label={translate(locale, 'xpanelOps.software.subdirectoryOptional')}
                             value={subPath}
                             onChange={setSubPath}
                             expect="any"
@@ -663,7 +663,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                       content: (
                         <div className="space-y-3 text-[14px] text-text-2">
                           <p>
-                            {tr(locale, 'The installer verifies target directory cleanliness, creates any required database, and installs signed artifacts atomically.', 'يتحقق المثبّت من جاهزية المجلد المستهدف وينشئ قاعدة البيانات المطلوبة ويثبت الحزم الموقّعة بأمان.')}
+                            {translate(locale, 'xpanelOps.software.installerVerifiesTargetDirectoryCleanliness')}
                           </p>
                           {checked?.recoveryRequired && (
                             <Button
@@ -673,7 +673,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                                 setSubmitting(true)
                                 try {
                                   await apiPost('/api/account/applications/recover', { domainId, path: subPath.trim() })
-                                  pushToast({ title: tr(locale, 'Recovery checked', 'تم فحص الاسترداد'), tone: 'ok' })
+                                  pushToast({ title: translate(locale, 'xpanelOps.software.recoveryChecked'), tone: 'ok' })
                                   await load()
                                 } catch (error) {
                                   pushToast({ title: formatApiError(error, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -684,7 +684,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                               }}
                               disabled={submitting}
                             >
-                              {tr(locale, 'Recover pending transaction', 'استرداد العملية المعلقة')}
+                              {translate(locale, 'xpanelOps.software.recoverPendingTransaction')}
                             </Button>
                           )}
                         </div>
@@ -695,18 +695,18 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                   submitDisabled={!checked?.writesAvailable || !checked.revision || !selectedApp?.versions.includes(version)}
                   onPreflight={runPreflight}
                   summaryItems={[
-                    { label: tr(locale, 'Application', 'التطبيق'), value: selectedApp?.name ?? '—' },
-                    { label: tr(locale, 'Version', 'الإصدار'), value: <Bdi>{toAsciiDigits(version || '—')}</Bdi> },
-                    { label: tr(locale, 'Path', 'المسار'), value: <Bdi>{subPath.trim() || '/'}</Bdi> },
+                    { label: translate(locale, 'xpanelOps.software.application'), value: selectedApp?.name ?? '—' },
+                    { label: translate(locale, 'xpanelOps.common.version'), value: <Bdi>{toAsciiDigits(version || '—')}</Bdi> },
+                    { label: translate(locale, 'xpanelOps.common.path'), value: <Bdi>{subPath.trim() || '/'}</Bdi> },
                   ]}
-                  submitLabel={tr(locale, 'Install application', 'تثبيت التطبيق')}
+                  submitLabel={translate(locale, 'xpanelOps.software.installApplication')}
                   submitting={submitting}
                   onSubmit={async () => {
                     if (!domainId || !appId || !version) return
                     setSubmitting(true)
                     try {
                       if (!checked?.writesAvailable || !checked.revision || !data.catalog.revision || !selectedApp?.versions.includes(version)) {
-                        throw new Error(tr(locale, 'Target revision unavailable', 'مراجعة الهدف غير متاحة'))
+                        throw new Error(translate(locale, 'xpanelOps.software.targetRevisionUnavailable'))
                       }
                       followChange(await apiPost<{ readonly job: { readonly id: string } }>('/api/account/applications/jobs', {
                         domainId,
@@ -765,7 +765,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
     if (!data) return
     try {
       await apiPost('/api/account/runtime', { op, expectedRevision: data.revision, name })
-      pushToast({ title: tr(locale, 'Operation completed', 'تم تنفيذ العملية'), description: `${name} (${op})`, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelOps.software.operationCompleted'), description: `${name} (${op})`, tone: 'ok' })
       await load()
     } catch (err) {
       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -778,23 +778,23 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
     return [
       {
         id: 'apps',
-        label: tr(locale, 'Applications', 'التطبيقات'),
+        label: translate(locale, 'xpanelOps.software.applications'),
         value: data ? `${formatNumber(data.apps.length, locale)} / ${formatNumber(data.plan.maxApps, locale)}` : '0',
       },
       {
         id: 'running',
-        label: tr(locale, 'Running', 'قيد التشغيل'),
+        label: translate(locale, 'xpanelOps.software.running'),
         value: formatNumber(running, locale),
-        badge: { tone: running > 0 ? 'ok' : 'neutral', label: running > 0 ? t('common.active') : tr(locale, 'Idle', 'خامل') },
+        badge: { tone: running > 0 ? 'ok' : 'neutral', label: running > 0 ? t('common.active') : translate(locale, 'xpanelOps.software.idle') },
       },
       {
         id: 'runtimes',
-        label: tr(locale, 'Available runtimes', 'البيئات المتاحة'),
+        label: translate(locale, 'xpanelOps.software.availableRuntimes'),
         value: avail || '—',
       },
       {
         id: 'memory',
-        label: tr(locale, 'Memory cap', 'حد الذاكرة'),
+        label: translate(locale, 'xpanelOps.software.memoryCap'),
         value: data?.plan.memoryMb ? `${formatNumber(data.plan.memoryMb, locale)} MiB` : '—',
       },
     ]
@@ -803,7 +803,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
   const columns = useMemo<DataTableColumn<AccountRuntimeView['apps'][number]>[]>(() => [
     {
       id: 'name',
-      header: tr(locale, 'Application', 'التطبيق'),
+      header: translate(locale, 'xpanelOps.software.application'),
       cell: r => (
         <div>
           <div className="font-medium text-text"><TechnicalCode>{r.name}</TechnicalCode></div>
@@ -815,7 +815,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
     },
     {
       id: 'runtime',
-      header: tr(locale, 'Runtime', 'البيئة'),
+      header: translate(locale, 'xpanelOps.software.runtime'),
       cell: r => <StatusBadge tone="info" label={r.runtime.toUpperCase()} />,
       sortValue: r => r.runtime,
       mobileRole: 'secondary',
@@ -837,15 +837,15 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
           {r.state === 'running' ? (
             <>
               <Button variant="secondary" size="sm" leadingIcon={<RotateCw className="size-3.5" />} onClick={() => { void runOp('app.restart', r.name) }}>
-                {tr(locale, 'Restart', 'إعادة تشغيل')}
+                {translate(locale, 'xpanelOps.software.restart')}
               </Button>
               <Button variant="secondary" size="sm" leadingIcon={<Square className="size-3.5" />} onClick={() => { void runOp('app.stop', r.name) }}>
-                {tr(locale, 'Stop', 'إيقاف')}
+                {translate(locale, 'xpanelOps.software.stop')}
               </Button>
             </>
           ) : (
             <Button variant="secondary" size="sm" leadingIcon={<Play className="size-3.5" />} onClick={() => { void runOp('app.start', r.name) }}>
-              {tr(locale, 'Start', 'تشغيل')}
+              {translate(locale, 'xpanelOps.software.start')}
             </Button>
           )}
           <Button
@@ -860,7 +860,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
               }
             }}
           >
-            {tr(locale, 'Logs', 'السجل')}
+            {translate(locale, 'xpanelOps.software.logs')}
           </Button>
           <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
             <Trash2 className="size-3.5" aria-hidden="true" />
@@ -879,7 +879,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
       error={error}
       onRetry={load}
       primaryAction={{
-        label: tr(locale, 'Create application', 'إنشاء تطبيق'),
+        label: translate(locale, 'xpanelOps.software.createApplication'),
         icon: <Plus className="size-4" />,
         disabled: !data?.plan.apps,
         onClick: () => {
@@ -895,14 +895,14 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
             columns={columns}
             getRowId={r => r.name}
             getRowLabel={r => r.name}
-            emptyTitle={tr(locale, 'No runtime applications', 'لا توجد تطبيقات وقت تشغيل')}
-            emptyDescription={tr(locale, 'Deploy a Node.js, Python, or Ruby service under your account slice.', 'انشر خدمة Node.js أو Python أو Ruby ضمن موارد حسابك.')}
+            emptyTitle={translate(locale, 'xpanelOps.software.noRuntimeApplications')}
+            emptyDescription={translate(locale, 'xpanelOps.software.deployNodeJsPythonRuby')}
           />
           <StatStrip items={stats} />
         </div>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen} title={tr(locale, 'Create application', 'إنشاء تطبيق')}>
+      <Dialog open={createOpen} onOpenChange={setCreateOpen} title={translate(locale, 'xpanelOps.software.createApplication')}>
         <form
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
@@ -923,7 +923,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
                   env: {},
                 },
               })
-              pushToast({ title: tr(locale, 'Application saved', 'تم حفظ التطبيق'), tone: 'ok' })
+              pushToast({ title: translate(locale, 'xpanelOps.software.applicationSaved'), tone: 'ok' })
               setCreateOpen(false)
               setAppName('')
               setAppRoot('')
@@ -936,10 +936,10 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
             }
           }}
         >
-          <Field label={tr(locale, 'Application name', 'اسم التطبيق')} required>
+          <Field label={translate(locale, 'xpanelOps.software.applicationName')} required>
             {({ id }) => <Input id={id} value={appName} onChange={(e) => setAppName(e.target.value)} placeholder="web-api" technicalLtr required />}
           </Field>
-          <Field label={tr(locale, 'Runtime', 'البيئة')} required>
+          <Field label={translate(locale, 'xpanelOps.software.runtime')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -953,7 +953,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
               />
             )}
           </Field>
-          <Field label={tr(locale, 'Domain', 'النطاق')} required>
+          <Field label={translate(locale, 'xpanelOps.common.domain')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -963,18 +963,18 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
               />
             )}
           </Field>
-          <Field label={tr(locale, 'Route path', 'مسار التوجيه')} required>
+          <Field label={translate(locale, 'xpanelOps.software.routePath')} required>
             {({ id }) => <Input id={id} value={appPath} onChange={(e) => setAppPath(e.target.value)} placeholder="/" technicalLtr required />}
           </Field>
           <FolderPathField
-            label={tr(locale, 'Application directory (relative to home)', 'مجلد التطبيق (نسبي للمجلد الرئيسي)')}
+            label={translate(locale, 'xpanelOps.software.applicationDirectoryRelativeHome')}
             value={appRoot}
             onChange={setAppRoot}
             placeholder="apps/web-api"
             required
           />
           <FolderPathField
-            label={tr(locale, 'Startup file', 'ملف التشغيل')}
+            label={translate(locale, 'xpanelOps.software.startupFile')}
             value={appStartup}
             onChange={setAppStartup}
             expect="file"
@@ -989,10 +989,10 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
         </form>
       </Dialog>
 
-      <Dialog open={logDialog !== null} onOpenChange={(open) => { if (!open) setLogDialog(null) }} title={logDialog ? `${tr(locale, 'Logs', 'السجلات')}: ${logDialog.name}` : ''}>
+      <Dialog open={logDialog !== null} onOpenChange={(open) => { if (!open) setLogDialog(null) }} title={logDialog ? `${translate(locale, 'xpanelOps.software.logsTitle')}: ${logDialog.name}` : ''}>
         {logDialog && (
-          <pre dir="ltr" tabIndex={0} role="region" aria-label={tr(locale, 'Log output', 'مخرجات السجل')} className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto max-h-80">
-            {logDialog.lines.length ? logDialog.lines.join('\n') : tr(locale, 'No log output yet.', 'لا توجد مخرجات سجل بعد.')}
+          <pre dir="ltr" tabIndex={0} role="region" aria-label={translate(locale, 'xpanelOps.software.logOutput')} className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto max-h-80">
+            {logDialog.lines.length ? logDialog.lines.join('\n') : translate(locale, 'xpanelOps.software.noLogOutputYet')}
           </pre>
         )}
       </Dialog>
@@ -1001,8 +1001,8 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
         reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
-        title={tr(locale, 'Remove application', 'إزالة التطبيق')}
-        description={tr(locale, 'The application stops and leaves the panel. Its files stay on disk. This cannot be undone, but you can register it again.', 'يتوقف التطبيق ويخرج من اللوحة، وتبقى ملفاته على القرص. لا يمكن التراجع، لكن يمكنك تسجيله من جديد.')}
+        title={translate(locale, 'xpanelOps.software.removeApplication')}
+        description={translate(locale, 'xpanelOps.software.applicationStopsLeavesPanelFiles')}
         targetLabel={removeTarget ?? ''}
         confirmLabel={t('common.delete')}
         destructive
@@ -1050,7 +1050,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     if (!data) return
     try {
       await apiPost('/api/account/runtime', { op, expectedRevision: data.revision, ...(name ? { name } : {}) })
-      pushToast({ title: tr(locale, 'Container updated', 'تم تحديث الحاوية'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelOps.software.containerUpdated'), tone: 'ok' })
       await load()
     } catch (err) {
       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1060,23 +1060,23 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'engine',
-      label: tr(locale, 'Container engine', 'محرك الحاويات'),
+      label: translate(locale, 'xpanelOps.software.containerEngine'),
       value: data?.host.containers.available ? (data.host.containers.version ? <Bdi>{toAsciiDigits(data.host.containers.version)}</Bdi> : t('common.active')) : t('common.unavailable'),
       badge: { tone: data?.host.containers.available ? 'ok' : 'warn', label: containerReasonLabel(locale, data?.host.containers.reason) ?? t('common.active') },
     },
     {
       id: 'count',
-      label: tr(locale, 'Containers', 'الحاويات'),
+      label: translate(locale, 'xpanelOps.software.containers'),
       value: data ? `${formatNumber(data.containers.length, locale)} / ${formatNumber(data.plan.maxContainers, locale)}` : '0',
     },
     {
       id: 'running',
-      label: tr(locale, 'Running', 'قيد التشغيل'),
+      label: translate(locale, 'xpanelOps.software.running'),
       value: formatNumber(data?.containers.filter(c => c.state === 'running').length ?? 0, locale),
     },
     {
       id: 'stacks',
-      label: tr(locale, 'Managed stacks', 'المجموعات المدارة'),
+      label: translate(locale, 'xpanelOps.software.managedStacks'),
       value: formatNumber(data?.stacks.length ?? 0, locale),
     },
   ], [data, locale, t])
@@ -1084,7 +1084,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<AccountRuntimeView['containers'][number]>[]>(() => [
     {
       id: 'name',
-      header: tr(locale, 'Container', 'الحاوية'),
+      header: translate(locale, 'xpanelOps.software.container'),
       cell: r => (
         <div>
           <div className="font-medium text-text"><TechnicalCode>{r.name}</TechnicalCode></div>
@@ -1103,7 +1103,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'publish',
-      header: tr(locale, 'Published port', 'المنفذ المنشور'),
+      header: translate(locale, 'xpanelOps.software.publishedPort'),
       cell: r => r.publish ? (
         <TechnicalCode>{`127.0.0.1:${toAsciiDigits(String(r.publish.port))} → ${toAsciiDigits(String(r.publish.containerPort))}`}</TechnicalCode>
       ) : '—',
@@ -1111,13 +1111,13 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'mounts',
-      header: tr(locale, 'Mounts', 'نقاط الربط'),
+      header: translate(locale, 'xpanelOps.software.mounts'),
       cell: r => r.mounts.length === 0 ? '—' : (
         <ul className="space-y-1">
           {r.mounts.map(m => (
             <li key={m.target} className="text-[12px]">
               <TechnicalCode>{`~/${m.source} → ${m.target}`}</TechnicalCode>
-              {m.readOnly ? <span className="ms-2 text-muted">{tr(locale, 'read-only', 'للقراءة فقط')}</span> : null}
+              {m.readOnly ? <span className="ms-2 text-muted">{translate(locale, 'xpanelOps.software.readonly')}</span> : null}
             </li>
           ))}
         </ul>
@@ -1126,7 +1126,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'memory',
-      header: tr(locale, 'Memory', 'الذاكرة'),
+      header: translate(locale, 'xpanelOps.software.memory'),
       cell: r => r.memoryBytes !== null ? formatBytes(r.memoryBytes, locale, 'iec') : '—',
       numeric: true,
       mobileRole: 'secondary',
@@ -1140,11 +1140,11 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
         <div className="inline-flex flex-wrap justify-end gap-2">
           {r.state === 'running' ? (
             <>
-              <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.restart', r.name) }}>{tr(locale, 'Restart', 'إعادة تشغيل')}</Button>
-              <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.stop', r.name) }}>{tr(locale, 'Stop', 'إيقاف')}</Button>
+              <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.restart', r.name) }}>{translate(locale, 'xpanelOps.software.restart')}</Button>
+              <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.stop', r.name) }}>{translate(locale, 'xpanelOps.software.stop')}</Button>
             </>
           ) : (
-            <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.start', r.name) }}>{tr(locale, 'Start', 'تشغيل')}</Button>
+            <Button variant="secondary" size="sm" onClick={() => { void ctrOp('container.start', r.name) }}>{translate(locale, 'xpanelOps.software.start')}</Button>
           )}
           <Button variant="danger" size="sm" iconOnly aria-label={t('common.delete')} onClick={() => setRemoveTarget(r.name)}>
             <Trash2 className="size-3.5" aria-hidden="true" />
@@ -1164,7 +1164,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
       error={error}
       onRetry={load}
       primaryAction={{
-        label: tr(locale, 'Run container', 'تشغيل حاوية'),
+        label: translate(locale, 'xpanelOps.software.runContainer'),
         icon: <Box className="size-4" />,
         disabled: !data?.host.containers.available || !data?.plan.containers,
         onClick: () => {
@@ -1175,7 +1175,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'prune',
-          label: tr(locale, 'Prune unused images', 'تنظيف الصور غير المستخدمة'),
+          label: translate(locale, 'xpanelOps.software.pruneUnusedImages'),
           onSelect: () => { void ctrOp('container.prune') },
         },
       ]}
@@ -1187,14 +1187,14 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
             columns={columns}
             getRowId={r => r.name}
             getRowLabel={r => r.name}
-            emptyTitle={tr(locale, 'No rootless containers', 'لا توجد حاويات')}
-            emptyDescription={tr(locale, 'Run a rootless OCI container from docker.io, quay.io, or ghcr.io.', 'شغّل حاوية OCI معزولة من docker.io أو quay.io أو ghcr.io.')}
+            emptyTitle={translate(locale, 'xpanelOps.software.noRootlessContainers')}
+            emptyDescription={translate(locale, 'xpanelOps.software.runRootlessOciContainerDocker')}
           />
           <StatStrip items={stats} />
         </div>
       )}
 
-      <Dialog open={runOpen} onOpenChange={setRunOpen} title={tr(locale, 'Run rootless container', 'تشغيل حاوية')}>
+      <Dialog open={runOpen} onOpenChange={setRunOpen} title={translate(locale, 'xpanelOps.software.runRootlessContainer')}>
         <form
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
@@ -1213,7 +1213,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
                   mounts: ctrMounts.map(m => ({ source: m.source.trim(), target: m.target.trim(), readOnly: m.readOnly })),
                 },
               })
-              pushToast({ title: tr(locale, 'Container started', 'تم تشغيل الحاوية'), tone: 'ok' })
+              pushToast({ title: translate(locale, 'xpanelOps.software.containerStarted'), tone: 'ok' })
               setRunOpen(false)
               setCtrName('')
               setCtrImage('')
@@ -1227,15 +1227,15 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
             }
           }}
         >
-          <Field label={tr(locale, 'Container name', 'اسم الحاوية')} required>
+          <Field label={translate(locale, 'xpanelOps.software.containerName')} required>
             {({ id }) => <Input id={id} value={ctrName} onChange={(e) => setCtrName(e.target.value)} placeholder="worker-1" technicalLtr required />}
           </Field>
-          <Field label={tr(locale, 'Image (docker.io / quay.io / ghcr.io)', 'الصورة (docker.io / quay.io / ghcr.io)')} required>
+          <Field label={translate(locale, 'xpanelOps.software.imageDockerIoQuayIo')} required>
             {({ id }) => <Input id={id} value={ctrImage} onChange={(e) => setCtrImage(e.target.value)} placeholder="docker.io/library/nginx:alpine" technicalLtr required />}
           </Field>
           <Field
-            label={tr(locale, 'Container port to publish', 'منفذ الحاوية المراد نشره')}
-            hint={tr(locale, 'Leave empty to publish nothing. The host port on 127.0.0.1 is chosen for you.', 'اتركه فارغاً لعدم النشر. يُختار منفذ المضيف على 127.0.0.1 تلقائياً.')}
+            label={translate(locale, 'xpanelOps.software.containerPortPublish')}
+            hint={translate(locale, 'xpanelOps.software.leaveEmptyPublishNothingHost')}
           >
             {({ id, describedBy }) => (
               <Input
@@ -1250,18 +1250,18 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
             )}
           </Field>
           <fieldset className="space-y-4">
-            <legend className="text-[13px] font-medium text-text">{tr(locale, 'Mounts', 'نقاط الربط')}</legend>
+            <legend className="text-[13px] font-medium text-text">{translate(locale, 'xpanelOps.software.mounts')}</legend>
             {ctrMounts.map((m, index) => (
               <div key={index} className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 <FolderPathField
-                  label={tr(locale, 'Folder under ~/containers', 'مجلد داخل ~/containers')}
+                  label={translate(locale, 'xpanelOps.software.folderUnderContainers')}
                   value={m.source}
                   onChange={source => setMount(index, { source })}
                   expect="any"
                   placeholder="containers/web/html"
                   required
                 />
-                <Field label={tr(locale, 'Path in the container', 'المسار داخل الحاوية')} required>
+                <Field label={translate(locale, 'xpanelOps.software.pathContainer')} required>
                   {({ id }) => (
                     <Input id={id} value={m.target} onChange={(e) => setMount(index, { target: e.target.value })} placeholder="/usr/share/nginx/html" technicalLtr required />
                   )}
@@ -1269,11 +1269,11 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
                 <Switch
                   checked={m.readOnly}
                   onCheckedChange={(checked) => setMount(index, { readOnly: checked })}
-                  label={tr(locale, 'Read-only', 'للقراءة فقط')}
+                  label={translate(locale, 'xpanelOps.software.readonlyLabel')}
                 />
                 <div className="flex justify-end">
                   <Button variant="secondary" size="sm" onClick={() => setCtrMounts(current => current.filter((_, i) => i !== index))}>
-                    {tr(locale, 'Remove mount', 'إزالة الربط')}
+                    {translate(locale, 'xpanelOps.software.removeMount')}
                   </Button>
                 </div>
               </div>
@@ -1285,13 +1285,13 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
                 leadingIcon={<Plus className="size-4" />}
                 onClick={() => setCtrMounts(current => [...current, { source: 'containers/', target: '', readOnly: true }])}
               >
-                {tr(locale, 'Add mount', 'إضافة ربط')}
+                {translate(locale, 'xpanelOps.software.addMount')}
               </Button>
             )}
           </fieldset>
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="secondary" onClick={() => setRunOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
-            <Button type="submit" variant="primary" loading={submitting}>{tr(locale, 'Run', 'تشغيل')}</Button>
+            <Button type="submit" variant="primary" loading={submitting}>{translate(locale, 'xpanelOps.common.run')}</Button>
           </div>
         </form>
       </Dialog>
@@ -1300,8 +1300,8 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
         reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
-        title={tr(locale, 'Remove container', 'حذف الحاوية')}
-        description={tr(locale, 'The container stops and everything stored inside it is deleted. Folders of your account that it uses stay.', 'تتوقف الحاوية ويُحذف كل ما هو مخزن داخلها، وتبقى مجلدات حسابك التي تستخدمها.')}
+        title={translate(locale, 'xpanelOps.software.removeContainer')}
+        description={translate(locale, 'xpanelOps.software.containerStopsEverythingStoredInside')}
         targetLabel={removeTarget ?? ''}
         confirmLabel={t('common.delete')}
         destructive
@@ -1389,12 +1389,12 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                   />
                   <CardBody className="ds-form">
                     <div className="text-[13px] text-text-2">
-                      {tr(locale, 'Unix socket', 'مقبس Unix')}: <TechnicalCode>{item.socket}</TechnicalCode>
+                      {translate(locale, 'xpanelOps.software.unixSocket')}: <TechnicalCode>{item.socket}</TechnicalCode>
                     </div>
                     <div className="text-[13px] text-text-2">
-                      {tr(locale, 'Current usage', 'الاستخدام الحالي')}: {item.memoryBytes !== null ? formatBytes(item.memoryBytes, locale, 'iec') : '—'}
+                      {translate(locale, 'xpanelOps.software.currentUsage')}: {item.memoryBytes !== null ? formatBytes(item.memoryBytes, locale, 'iec') : '—'}
                     </div>
-                    <Field label={tr(locale, 'Memory limit (MiB)', 'حد الذاكرة (MiB)')}>
+                    <Field label={translate(locale, 'xpanelOps.software.memoryLimitMib')}>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -1423,7 +1423,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                               memoryMb: Number(memMb[item.service]) || 64,
                             })
                             memForm.markSaved()
-                            pushToast({ title: tr(locale, 'Cache updated', 'تم تحديث التخزين المؤقت'), tone: 'ok' })
+                            pushToast({ title: translate(locale, 'xpanelOps.software.cacheUpdated'), tone: 'ok' })
                             await load()
                           } catch (err) {
                             pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1432,7 +1432,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                           }
                         }}
                       >
-                        {item.enabled ? tr(locale, 'Disable', 'تعطيل') : tr(locale, 'Enable', 'تفعيل')}
+                        {item.enabled ? translate(locale, 'xpanelOps.software.disable') : translate(locale, 'xpanelOps.software.enable')}
                       </Button>
                       <Button
                         variant="secondary"
@@ -1447,7 +1447,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                               expectedRevision: runtime.revision,
                               service: item.service,
                             })
-                            pushToast({ title: tr(locale, 'Cache flushed', 'تم تفريغ الذاكرة المؤقتة'), tone: 'ok' })
+                            pushToast({ title: translate(locale, 'xpanelOps.software.cacheFlushed'), tone: 'ok' })
                             await load()
                           } catch (err) {
                             pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1456,7 +1456,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                           }
                         }}
                       >
-                        {tr(locale, 'Flush keys', 'تفريغ المفاتيح')}
+                        {translate(locale, 'xpanelOps.software.flushKeys')}
                       </Button>
                     </div>
                   </CardBody>
@@ -1477,8 +1477,8 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
           {edgeCache && (
             <Card>
               <CardHeader
-                title={tr(locale, 'NGINX edge page cache', 'التخزين المؤقت للحافة NGINX')}
-                subtitle={edgeCache.purgedAt ? `${tr(locale, 'Last purged', 'آخر تفريغ')}: ${toAsciiDigits(edgeCache.purgedAt.slice(0, 10))}` : undefined}
+                title={translate(locale, 'xpanelOps.software.nginxEdgePageCache')}
+                subtitle={edgeCache.purgedAt ? `${translate(locale, 'xpanelOps.software.lastPurged')}: ${toAsciiDigits(edgeCache.purgedAt.slice(0, 10))}` : undefined}
                 actions={<StatusBadge tone={edgeCache.enabled ? 'ok' : 'neutral'} label={edgeCache.enabled ? t('common.enabled') : t('common.disabled')} />}
               />
               <CardBody className="flex flex-wrap gap-3">
@@ -1494,7 +1494,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                         op: edgeCache.enabled ? 'disable' : 'enable',
                       })
                       await load()
-                      pushToast({ title: tr(locale, 'Edge cache updated', 'تم تحديث التخزين المؤقت للحافة'), tone: 'ok' })
+                      pushToast({ title: translate(locale, 'xpanelOps.software.edgeCacheUpdated'), tone: 'ok' })
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                     } finally {
@@ -1502,7 +1502,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                     }
                   }}
                 >
-                  {edgeCache.enabled ? tr(locale, 'Disable edge cache', 'تعطيل') : tr(locale, 'Enable edge cache', 'تفعيل')}
+                  {edgeCache.enabled ? translate(locale, 'xpanelOps.software.disableEdgeCache') : translate(locale, 'xpanelOps.software.enableEdgeCache')}
                 </Button>
                 <Button
                   variant="secondary"
@@ -1516,7 +1516,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                         op: 'purge',
                       })
                       await load()
-                      pushToast({ title: tr(locale, 'Edge cache purged', 'تم تفريغ التخزين المؤقت للحافة'), tone: 'ok' })
+                      pushToast({ title: translate(locale, 'xpanelOps.software.edgeCachePurged'), tone: 'ok' })
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                     } finally {
@@ -1524,7 +1524,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                     }
                   }}
                 >
-                  {tr(locale, 'Purge all cache', 'تفريغ الكل')}
+                  {translate(locale, 'xpanelOps.software.purgeAllCache')}
                 </Button>
               </CardBody>
             </Card>
@@ -1582,7 +1582,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
   const versionCols = useMemo<DataTableColumn<HtaccessView['versions'][number]>[]>(() => [
     {
       id: 'at',
-      header: tr(locale, 'Timestamp', 'التوقيت'),
+      header: translate(locale, 'xpanelOps.software.timestamp'),
       cell: r => <FormattedTime value={r.at} locale={locale} />,
       sortValue: r => r.at,
       mobileRole: 'primary',
@@ -1590,12 +1590,12 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: r => <StatusBadge tone={r.current ? 'ok' : r.state === 'failed' ? 'bad' : 'neutral'} label={r.current ? tr(locale, 'Current', 'الحالي') : r.state} />,
+      cell: r => <StatusBadge tone={r.current ? 'ok' : r.state === 'failed' ? 'bad' : 'neutral'} label={r.current ? translate(locale, 'xpanelOps.software.current') : r.state} />,
       mobileRole: 'metric',
     },
     {
       id: 'size',
-      header: tr(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xpanelOps.common.size'),
       cell: r => formatBytes(r.sizeBytes, locale, 'iec'),
       numeric: true,
       mobileRole: 'secondary',
@@ -1620,7 +1620,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
               })
               contentForm.setValues({ content: res.document.content, revision: res.document.revision })
               await load()
-              pushToast({ title: tr(locale, '.htaccess restored', 'تمت استعادة .htaccess'), tone: 'ok' })
+              pushToast({ title: translate(locale, 'xpanelOps.software.htaccessRestored'), tone: 'ok' })
             } catch (err) {
               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
             } finally {
@@ -1628,7 +1628,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
             }
           }}
         >
-          {tr(locale, 'Restore', 'استعادة')}
+          {translate(locale, 'xpanelOps.software.restore')}
         </Button>
       ),
     },
@@ -1649,13 +1649,13 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
           <Card>
             <CardHeader
               title={<TechnicalCode>{view.context.path}</TechnicalCode>}
-              subtitle={view.capabilities.reason ?? `${tr(locale, 'Engine', 'المحرك')}: ${view.context.engine}`}
+              subtitle={view.capabilities.reason ?? `${translate(locale, 'xpanelOps.common.engine')}: ${view.context.engine}`}
               actions={
                 domains.length > 0 ? (
                   <div className="min-w-[200px]">
                     <Select
                       value={domainId}
-                      ariaLabel={tr(locale, 'Domain', 'النطاق')}
+                      ariaLabel={translate(locale, 'xpanelOps.common.domain')}
                       options={domains.map(d => ({ value: d.id, label: d.name }))}
                       onValueChange={selectDomain}
                     />
@@ -1665,7 +1665,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
             />
             <CardBody className="space-y-4">
               <LiveFormNotice form={contentForm} />
-              <Field label={tr(locale, '.htaccess directives (64 KiB max)', 'محتوى .htaccess (الحد الأقصى 64 KiB)')}>
+              <Field label={translate(locale, 'xpanelOps.software.htaccessDirectives64KibMax')}>
                 {({ id }) => (
                   <textarea
                     id={id}
@@ -1679,7 +1679,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
               </Field>
               {validation && !validation.valid && (
                 <ErrorState
-                  title={tr(locale, 'Syntax or policy validation failed', 'فشل التحقق من الصياغة أو السياسة')}
+                  title={translate(locale, 'xpanelOps.software.syntaxPolicyValidationFailed')}
                   message={validation.issues.map(i => `L${i.line}: ${i.code}`).join('; ')}
                 />
               )}
@@ -1697,7 +1697,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
                       })
                       setChecked({ base: view, validation: res.validation })
                       pushToast({
-                        title: res.validation?.valid ? tr(locale, 'Syntax valid', 'الصياغة سليمة') : tr(locale, 'Validation issues found', 'وُجدت أخطاء في الصياغة'),
+                        title: res.validation?.valid ? translate(locale, 'xpanelOps.software.syntaxValid') : translate(locale, 'xpanelOps.software.validationIssuesFound'),
                         tone: res.validation?.valid ? 'ok' : 'warn',
                       })
                     } catch (err) {
@@ -1707,7 +1707,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
                     }
                   }}
                 >
-                  {tr(locale, 'Validate', 'تحقق')}
+                  {translate(locale, 'xpanelOps.software.validate')}
                 </Button>
                 <Button
                   variant="primary"
@@ -1722,7 +1722,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
                       })
                       contentForm.markSaved()
                       await load()
-                      pushToast({ title: tr(locale, '.htaccess saved', 'تم حفظ .htaccess'), tone: 'ok' })
+                      pushToast({ title: translate(locale, 'xpanelOps.software.htaccessSaved'), tone: 'ok' })
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                     } finally {
@@ -1742,7 +1742,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
             getRowId={r => r.id}
             getRowLabel={r => r.at}
             searchable={false}
-            emptyTitle={tr(locale, 'No saved history yet', 'لا يوجد سجل محفوظات بعد')}
+            emptyTitle={translate(locale, 'xpanelOps.software.noSavedHistoryYet')}
           />
         </div>
       )}
@@ -1812,27 +1812,27 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'gzip',
-      label: tr(locale, 'Server default', 'افتراضي الخادم'),
+      label: translate(locale, 'xpanelOps.software.serverDefault'),
       value: data?.policy
         ? data.policy.compression === 'on' ? t('common.enabled') : t('common.disabled')
         : '—',
       helper: data && !data.policy
-        ? tr(locale, "The server's compression settings could not be read.", 'تعذّرت قراءة إعدادات الضغط في الخادم.')
+        ? translate(locale, 'xpanelOps.software.serversCompressionSettingsCouldNot')
         : undefined,
     },
     {
       id: 'min',
-      label: tr(locale, 'Min length', 'الحد الأدنى للحجم'),
+      label: translate(locale, 'xpanelOps.software.minLength'),
       value: data?.policy?.minLength !== null && data?.policy?.minLength !== undefined ? formatBytes(data.policy.minLength, locale, 'iec') : '—',
     },
     {
       id: 'types',
-      label: tr(locale, 'MIME types', 'أنواع MIME'),
+      label: translate(locale, 'xpanelOps.software.mimeTypes'),
       value: data?.policy ? formatNumber(data.policy.types.length, locale) : '—',
     },
     {
       id: 'domains',
-      label: tr(locale, 'Eligible sites', 'المواقع المؤهلة'),
+      label: translate(locale, 'xpanelOps.software.eligibleSites'),
       value: formatNumber(data?.domains.filter(d => !d.suspended && !d.redirect).length ?? 0, locale),
     },
   ], [data, locale])
@@ -1851,7 +1851,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
         <div className="space-y-6">
           <StatStrip items={stats} />
           <Card>
-            <CardHeader title={tr(locale, 'Compression configuration', 'إعدادات الضغط')} />
+            <CardHeader title={translate(locale, 'xpanelOps.software.compressionConfiguration')} />
             <CardBody>
               {runtimeError ? (
                 <ErrorState
@@ -1879,7 +1879,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                         types,
                       })
                       compressionForm.markSaved()
-                      pushToast({ title: tr(locale, 'Compression policy saved', 'تم حفظ سياسة الضغط'), tone: 'ok' })
+                      pushToast({ title: translate(locale, 'xpanelOps.software.compressionPolicySaved'), tone: 'ok' })
                       await load()
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1889,23 +1889,23 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                   }}
                 >
                   <LiveFormNotice form={compressionForm} />
-                  <Field label={tr(locale, 'Compression mode', 'وضع الضغط')}>
+                  <Field label={translate(locale, 'xpanelOps.software.compressionMode')}>
                     {({ id }) => (
                       <Select
                         id={id}
                         value={compMode}
                         onValueChange={(v) => setCompMode(v as typeof compMode)}
                         options={[
-                          { value: 'default', label: tr(locale, 'Server default', 'افتراضي الخادم') },
-                          { value: 'all', label: tr(locale, 'Compress all eligible content', 'ضغط جميع المحتوى المؤهل') },
-                          { value: 'types', label: tr(locale, 'Specific MIME types', 'أنواع MIME محددة') },
-                          { value: 'disabled', label: tr(locale, 'Disabled', 'معطل') },
+                          { value: 'default', label: translate(locale, 'xpanelOps.software.serverDefault') },
+                          { value: 'all', label: translate(locale, 'xpanelOps.software.compressAllEligibleContent') },
+                          { value: 'types', label: translate(locale, 'xpanelOps.software.specificMimeTypes') },
+                          { value: 'disabled', label: translate(locale, 'xpanelOps.software.disabled') },
                         ]}
                       />
                     )}
                   </Field>
                   {compMode === 'types' && (
-                    <Field label={tr(locale, 'MIME types (comma-separated)', 'أنواع MIME (مفصولة بفاصلة)')}>
+                    <Field label={translate(locale, 'xpanelOps.software.mimeTypesCommaseparated')}>
                       {({ id }) => (
                         <Input id={id} value={compTypes} onChange={(e) => setCompTypes(e.target.value)} technicalLtr />
                       )}
@@ -1913,11 +1913,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
                   )}
                   {runtimeRev && !compressionAvailable && (
                     <p role="note" className="text-sm text-muted">
-                      {tr(
-                        locale,
-                        'This server does not apply per-site compression settings yet, so they cannot be saved here.',
-                        'لا يطبّق هذا الخادم إعدادات الضغط لكل موقع بعد، لذا لا يمكن حفظها هنا.',
-                      )}
+                      {translate(locale, 'xpanelOps.software.serverDoesNotApplyPersite')}
                     </p>
                   )}
                   <div>
@@ -1977,7 +1973,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       })
       setResults(next.results)
       await load()
-      pushToast({ title: tr(locale, 'Package updated', 'تم تحديث الحزمة'), description: name, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelOps.software.packageUpdated'), description: name, tone: 'ok' })
     } catch (err) {
       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
     } finally {
@@ -1988,23 +1984,23 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'php',
-      label: tr(locale, 'PHP version', 'إصدار PHP'),
+      label: translate(locale, 'xpanelOps.software.phpVersion'),
       value: data?.phpVersion ? <Bdi>{toAsciiDigits(data.phpVersion)}</Bdi> : '—',
     },
     {
       id: 'engine',
-      label: tr(locale, 'PEAR installer', 'مثبّت PEAR'),
+      label: translate(locale, 'xpanelOps.software.pearInstaller'),
       value: data?.engine ? t('common.active') : t('common.unavailable'),
       badge: { tone: data?.engine ? 'ok' : 'warn', label: data?.engine ? t('common.enabled') : t('common.unavailable') },
     },
     {
       id: 'installed',
-      label: tr(locale, 'Installed packages', 'الحزم المثبتة'),
+      label: translate(locale, 'xpanelOps.software.installedPackages'),
       value: formatNumber(data?.packages.length ?? 0, locale),
     },
     {
       id: 'system',
-      label: tr(locale, 'System packages', 'حزم النظام'),
+      label: translate(locale, 'xpanelOps.software.systemPackages'),
       value: formatNumber(data?.system.length ?? 0, locale),
     },
   ], [data, locale, t])
@@ -2012,14 +2008,14 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
   const installedCols = useMemo<DataTableColumn<{ readonly name: string; readonly version: string }>[]>(() => [
     {
       id: 'name',
-      header: tr(locale, 'Package', 'الحزمة'),
+      header: translate(locale, 'xpanelOps.software.package'),
       cell: r => <TechnicalCode>{r.name}</TechnicalCode>,
       sortValue: r => r.name,
       mobileRole: 'primary',
     },
     {
       id: 'version',
-      header: tr(locale, 'Version', 'الإصدار'),
+      header: translate(locale, 'xpanelOps.common.version'),
       cell: r => <StatusBadge tone="ok" label={toAsciiDigits(r.version)} />,
       mobileRole: 'metric',
     },
@@ -2031,7 +2027,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       cell: r => (
         <div className="inline-flex flex-wrap justify-end gap-2">
           <Button variant="secondary" size="sm" disabled={busy} onClick={() => { void pkgOp('update', r.name) }}>
-            {tr(locale, 'Update', 'تحديث')}
+            {translate(locale, 'xpanelOps.common.update')}
           </Button>
           <Button variant="danger" size="sm" disabled={busy} onClick={() => { void pkgOp('remove', r.name) }}>
             {t('common.delete')}
@@ -2044,7 +2040,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
   const searchCols = useMemo<DataTableColumn<AccountPackagesView['results'][number]>[]>(() => [
     {
       id: 'name',
-      header: tr(locale, 'Available package', 'الحزمة المتاحة'),
+      header: translate(locale, 'xpanelOps.software.availablePackage'),
       cell: r => (
         <div>
           <div className="font-medium text-text"><TechnicalCode>{r.name}</TechnicalCode></div>
@@ -2055,7 +2051,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'version',
-      header: tr(locale, 'Version', 'الإصدار'),
+      header: translate(locale, 'xpanelOps.common.version'),
       cell: r => <Bdi>{toAsciiDigits(r.version ?? '—')}</Bdi>,
       mobileRole: 'metric',
     },
@@ -2066,7 +2062,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'actions',
       cell: r => (
         <Button variant="primary" size="sm" disabled={busy || !data?.engine} leadingIcon={<Download className="size-3.5" />} onClick={() => { void pkgOp('install', r.name) }}>
-          {tr(locale, 'Install', 'تثبيت')}
+          {translate(locale, 'xpanelOps.common.install')}
         </Button>
       ),
     },
@@ -2077,7 +2073,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       <StatStrip items={stats} />
 
       <Card>
-        <CardHeader title={tr(locale, 'Include path & PEAR search', 'مسار التضمين والبحث عن PEAR')} />
+        <CardHeader title={translate(locale, 'xpanelOps.software.includePathPearSearch')} />
         <CardBody className="space-y-4">
           <div className="rounded-control bg-code text-code-text p-3 font-mono text-[12px] overflow-x-auto">
             <Bdi>{data.includeSnippet}</Bdi>
@@ -2102,7 +2098,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
             }}
           >
             <div className="flex-1 min-w-[220px]">
-              <Field label={tr(locale, 'Search PEAR repository', 'بحث في مستودع PEAR')}>
+              <Field label={translate(locale, 'xpanelOps.software.searchPearRepository')}>
                 {({ id }) => (
                   <Input id={id} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Mail_Mime" technicalLtr />
                 )}
@@ -2129,7 +2125,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
         columns={installedCols}
         getRowId={r => r.name}
         getRowLabel={r => r.name}
-        emptyTitle={tr(locale, 'No user PEAR packages installed', 'لا توجد حزم PEAR مثبتة للمستخدم')}
+        emptyTitle={translate(locale, 'xpanelOps.software.noUserPearPackagesInstalled')}
       />
     </div>
   )
@@ -2147,8 +2143,8 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       <Tabs
         defaultValue={data ? 'pear' : 'perl'}
         items={[
-          { value: 'pear', label: tr(locale, 'PHP packages', 'حزم PHP'), content: data ? pear(data) : null },
-          { value: 'perl', label: tr(locale, 'Perl modules', 'وحدات Perl'), content: <PerlModules /> },
+          { value: 'pear', label: translate(locale, 'xpanelOps.software.phpPackages'), content: data ? pear(data) : null },
+          { value: 'perl', label: translate(locale, 'xpanelOps.software.perlModules'), content: <PerlModules /> },
         ]}
       />
     </OpsPageShell>

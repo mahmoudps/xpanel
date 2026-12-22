@@ -21,11 +21,10 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { HostnameRecordCard, ZoneCatalogCard } from './DnsUpkeep.tsx'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -34,6 +33,7 @@ import {
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { RECORD_TYPES, VALUE_EXAMPLE, type DnsRecordType } from '../../xpanel/domains/types.ts'
+import './messages.ts'
 
 interface DnsRecordRow {
   readonly id: string
@@ -198,7 +198,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         return await apiGet<DnsToolsOverview>('/api/server/dns-tools', { signal })
       } catch (err) {
         if (!signal.aborted) {
-          pushToast({ title: bi(locale, 'DNS tools unavailable', 'تعذر تحميل أدوات DNS'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
+          pushToast({ title: translate(locale, 'xwhmMail.dnsZones.dnsToolsUnavailable'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
         }
         throw err
       }
@@ -252,7 +252,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     if (creatingZone) return
     const name = newZoneName.trim().toLowerCase()
     if (!name) {
-      setCreateZoneError(bi(locale, 'Zone domain name is required.', 'اسم النطاق مطلوب.'))
+      setCreateZoneError(translate(locale, 'xwhmMail.dnsZones.zoneDomainNameRequired'))
       return
     }
     setCreatingZone(true)
@@ -281,7 +281,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           expectedZoneRevision: null,
         })
       }
-      pushToast({ title: bi(locale, 'DNS zone created', 'تم إنشاء منطقة DNS'), description: name, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.dnsZoneCreated'), description: name, tone: 'ok' })
       setCreateOpen(false)
       setNewZoneName('')
       setSelectedZoneName(name)
@@ -304,7 +304,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       })
       zoneForm.markSaved()
       pushToast({
-        title: bi(locale, 'DNS zone saved', 'تم حفظ منطقة DNS'),
+        title: translate(locale, 'xwhmMail.dnsZones.dnsZoneSaved'),
         description: selectedZone.name,
         tone: 'ok',
       })
@@ -312,7 +312,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Failed to save zone', 'فشل حفظ المنطقة'),
+        title: translate(locale, 'xwhmMail.dnsZones.failedSaveZone'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -326,7 +326,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     await apiDelete(`/api/dns/zones/${encodeURIComponent(deleteTarget.name)}`, {
       expectedZoneRevision: deleteTarget.revision,
     })
-    pushToast({ title: bi(locale, 'Zone deleted', 'تم حذف المنطقة'), description: deleteTarget.name, tone: 'ok' })
+    pushToast({ title: translate(locale, 'xwhmMail.dnsZones.zoneDeleted'), description: deleteTarget.name, tone: 'ok' })
     setDeleteTarget(null)
     await loadZones()
   }
@@ -382,7 +382,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       const res = await apiGet<{ text: string }>(`/api/dns/zones/${encodeURIComponent(selectedZone.name)}/zone-file`)
       setZoneFileText(res.text)
     } catch (err) {
-      pushToast({ title: bi(locale, 'Zone file export failed', 'فشل تصدير ملف المنطقة'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.zoneFileExportFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setZoneFileBusy(false)
     }
@@ -398,7 +398,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       )
       setZoneFilePreview(preview)
     } catch (err) {
-      pushToast({ title: bi(locale, 'BIND parse failed', 'فشل تحليل ملف BIND'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.bindParseFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setZoneFileBusy(false)
     }
@@ -413,11 +413,11 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         accountId: selectedZone.accountId,
         expectedZoneRevision: zoneFilePreview.revision,
       })
-      pushToast({ title: bi(locale, 'BIND zone imported', 'تم استيراد ملف BIND'), description: selectedZone.name, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.bindZoneImported'), description: selectedZone.name, tone: 'ok' })
       setZoneFileOpen(false)
       await loadZones()
     } catch (err) {
-      pushToast({ title: bi(locale, 'Import failed', 'فشل الاستيراد'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.importFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setZoneFileBusy(false)
     }
@@ -428,10 +428,10 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     setDnssecLoading(true)
     try {
       await apiPost<DnssecStatus>(`/api/dns/zones/${encodeURIComponent(selectedZone.name)}/dnssec`, body)
-      pushToast({ title: bi(locale, 'DNSSEC updated', 'تم تحديث DNSSEC'), description: selectedZone.name, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.dnssecUpdated'), description: selectedZone.name, tone: 'ok' })
       await loadDnssec(selectedZone.name)
     } catch (err) {
-      pushToast({ title: bi(locale, 'DNSSEC request failed', 'فشل طلب DNSSEC'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.dnssecRequestFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setDnssecLoading(false)
     }
@@ -448,7 +448,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       )
       setBulkTtlPreview(res.zones)
     } catch (err) {
-      pushToast({ title: bi(locale, 'TTL preview failed', 'فشلت معاينة TTL'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.ttlPreviewFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setToolsLoading(false)
     }
@@ -465,11 +465,11 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         ttl,
         zones: ready.map(z => ({ zone: z.zone, expectedZoneRevision: z.revision })),
       })
-      pushToast({ title: bi(locale, 'TTL updated', 'تم تحديث TTL'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.ttlUpdated'), tone: 'ok' })
       setBulkTtlPreview(null)
       await Promise.all([loadTools(), loadZones()])
     } catch (err) {
-      pushToast({ title: bi(locale, 'TTL update failed', 'فشل تحديث TTL'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.ttlUpdateFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setToolsLoading(false)
     }
@@ -481,7 +481,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       const res = await apiGet<{ zones: typeof compareRows }>('/api/server/dns-tools/compare?page=1')
       setCompareRows(res.zones ?? [])
     } catch (err) {
-      pushToast({ title: bi(locale, 'Comparison failed', 'فشلت المقارنة'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.comparisonFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setToolsLoading(false)
     }
@@ -493,7 +493,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       const res = await apiGet<{ zones: typeof nsRows }>('/api/server/dns-tools/nameservers?page=1')
       setNsRows(res.zones ?? [])
     } catch (err) {
-      pushToast({ title: bi(locale, 'Nameserver audit failed', 'فشل فحص خوادم الأسماء'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.nameserverAuditFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setToolsLoading(false)
     }
@@ -505,31 +505,31 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       setCleanupPreview(res)
       if (!dryRun) {
         pushToast({
-          title: bi(locale, 'Orphaned zones cleaned up', 'تم تنظيف المناطق اليتيمة'),
-          description: bi(locale, `Removed ${formatNumber(res.removedZones.length, locale)} zone(s)`, `تمت إزالة ${formatNumber(res.removedZones.length, locale)} منطقة`),
+          title: translate(locale, 'xwhmMail.dnsZones.orphanedZonesCleanedUp'),
+          description: translate(locale, 'xwhmMail.dnsZones.removedRemovedzonescountZoneS', { removedZonesCount: formatNumber(res.removedZones.length, locale) }),
           tone: 'ok',
         })
         await loadZones()
       }
     } catch (err) {
-      pushToast({ title: bi(locale, 'Cleanup failed', 'فشل التنظيف'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsZones.cleanupFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     }
   }
 
   const zoneColumns = useMemo<DataTableColumn<DnsZoneItem>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Zone', 'المنطقة'),
+      header: translate(locale, 'xwhmMail.common.zone'),
       cell: row => <Bdi className="font-mono font-medium text-text">{row.name}</Bdi>,
       sortValue: row => row.name,
       mobileRole: 'primary',
     },
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmMail.common.account'),
       cell: row => (
         <span className="font-mono text-[13px] text-text-2">
-          <Bdi>{row.accountId ? (accountMap.get(row.accountId) ?? row.accountId) : bi(locale, 'Server', 'الخادم')}</Bdi>
+          <Bdi>{row.accountId ? (accountMap.get(row.accountId) ?? row.accountId) : translate(locale, 'xwhmMail.common.server')}</Bdi>
         </span>
       ),
       sortValue: row => (row.accountId ? accountMap.get(row.accountId) ?? '' : ''),
@@ -537,7 +537,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'records',
-      header: bi(locale, 'Records', 'السجلات'),
+      header: translate(locale, 'xwhmMail.dnsZones.records'),
       numeric: true,
       cell: row => formatNumber(row.records.length, locale),
       sortValue: row => row.records.length,
@@ -545,7 +545,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'serial',
-      header: bi(locale, 'Serial', 'الرقم التسلسلي'),
+      header: translate(locale, 'xwhmMail.dnsZones.serial'),
       numeric: true,
       cell: row => <Bdi className="font-mono text-[13px]">{String(row.serial)}</Bdi>,
       sortValue: row => row.serial,
@@ -565,13 +565,13 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
               setActiveTab('editor')
             }}
           >
-            {bi(locale, 'Edit records', 'تعديل السجلات')}
+            {translate(locale, 'xwhmMail.dnsZones.editRecords')}
           </Button>
           <Button
             variant="ghost"
             size="sm"
             iconOnly
-            aria-label={bi(locale, `Delete ${row.name}`, `حذف ${row.name}`)}
+            aria-label={translate(locale, 'xwhmMail.dnsZones.deleteName', { name: row.name })}
             onClick={() => setDeleteTarget(row)}
           >
             <Trash2 className="size-4 text-bad" aria-hidden="true" />
@@ -584,14 +584,14 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const recordColumns = useMemo<DataTableColumn<DnsRecordRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Host / Name', 'المضيف / الاسم'),
+      header: translate(locale, 'xwhmMail.dnsZones.hostName'),
       cell: row => <Bdi className="font-mono text-[13px] font-medium text-text">{row.name}</Bdi>,
       sortValue: row => row.name,
       mobileRole: 'primary',
     },
     {
       id: 'type',
-      header: bi(locale, 'Type', 'النوع'),
+      header: translate(locale, 'xwhmMail.common.type'),
       cell: row => <StatusBadge tone="info" label={row.type} />,
       sortValue: row => row.type,
       mobileRole: 'secondary',
@@ -605,7 +605,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'content',
-      header: bi(locale, 'Content / Target', 'المحتوى / الوجهة'),
+      header: translate(locale, 'xwhmMail.dnsZones.contentTarget'),
       cell: row => (
         <div className="max-w-[320px] truncate font-mono text-[13px] text-text-2">
           <Bdi>{row.content}</Bdi>
@@ -615,7 +615,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'priority',
-      header: bi(locale, 'Priority', 'الأولوية'),
+      header: translate(locale, 'xwhmMail.common.priority'),
       numeric: true,
       cell: row => (row.priority !== null ? formatNumber(row.priority, locale) : '—'),
       sortValue: row => row.priority ?? -1,
@@ -654,12 +654,12 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       getRowId={r => r.name}
       getRowLabel={r => r.name}
       searchable
-      searchPlaceholder={bi(locale, 'Search DNS zones...', 'ابحث عن مناطق DNS...')}
-      emptyTitle={bi(locale, 'No DNS zones found', 'لا توجد مناطق DNS')}
-      emptyDescription={bi(locale, 'Create a DNS zone to manage authoritative records.', 'أنشئ منطقة DNS لإدارة السجلات المعتمدة.')}
+      searchPlaceholder={translate(locale, 'xwhmMail.dnsZones.searchDnsZones')}
+      emptyTitle={translate(locale, 'xwhmMail.dnsZones.noDnsZonesFound')}
+      emptyDescription={translate(locale, 'xwhmMail.dnsZones.createDnsZoneManageAuthoritative')}
       emptyAction={
         <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>
-          {bi(locale, 'Add zone', 'إضافة منطقة')}
+          {translate(locale, 'xwhmMail.dnsZones.addZone')}
         </Button>
       }
     />
@@ -674,7 +674,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         getRowId={r => r.id}
         getRowLabel={r => `${r.name} ${r.type}`}
         searchable
-        searchPlaceholder={bi(locale, 'Filter records...', 'تصفية السجلات...')}
+        searchPlaceholder={translate(locale, 'xwhmMail.dnsZones.filterRecords')}
         searchMatcher={(row, q) =>
           row.name.toLowerCase().includes(q)
           || row.type.toLowerCase().includes(q)
@@ -684,18 +684,18 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             <Select
               value={selectedZoneName}
               onValueChange={setSelectedZoneName}
-              ariaLabel={bi(locale, 'Select zone', 'اختر المنطقة')}
+              ariaLabel={translate(locale, 'xwhmMail.dnsZones.selectZone')}
               className="w-52"
               options={zones.map(z => ({ value: z.name, label: z.name }))}
             />
             <Button variant="secondary" size="sm" leadingIcon={<Plus className="size-4" />} disabled={!selectedZone} onClick={openAddRecord}>
-              {bi(locale, 'Add record', 'إضافة سجل')}
+              {translate(locale, 'xwhmMail.common.addRecord')}
             </Button>
             <Button variant="secondary" size="sm" leadingIcon={<FileCode2 className="size-4" />} disabled={!selectedZone} onClick={() => void openZoneFileModal()}>
-              {bi(locale, 'Zone file', 'ملف المنطقة')}
+              {translate(locale, 'xwhmMail.dnsZones.zoneFile')}
             </Button>
             <Button variant="primary" size="sm" loading={savingZone} disabled={!selectedZone} onClick={() => void handleSaveZone()}>
-              {bi(locale, 'Save zone', 'حفظ المنطقة')}
+              {translate(locale, 'xwhmMail.dnsZones.saveZone')}
             </Button>
           </div>
         }
@@ -707,8 +707,8 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     <div className="space-y-6">
       <Card>
         <CardHeader
-          title={bi(locale, 'DNSSEC signing & keys', 'توقيع ومفاتيح DNSSEC')}
-          subtitle={bi(locale, 'Inspect DS records, key rollover timing, and signing state.', 'استعراض سجلات DS وتوقيت تدوير المفاتيح وحالة التوقيع.')}
+          title={translate(locale, 'xwhmMail.dnsZones.dnssecSigningKeys')}
+          subtitle={translate(locale, 'xwhmMail.dnsZones.inspectDsRecordsKeyRollover')}
           actions={
             <div className="flex items-center gap-2">
               <Select
@@ -717,7 +717,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                   setSelectedZoneName(val)
                   void loadDnssec(val)
                 }}
-                ariaLabel={bi(locale, 'Zone for DNSSEC', 'منطقة DNSSEC')}
+                ariaLabel={translate(locale, 'xwhmMail.dnsZones.zoneDnssec')}
                 className="w-52"
                 options={zones.map(z => ({ value: z.name, label: z.name }))}
               />
@@ -732,7 +732,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             <ErrorState message={dnssecError} onRetry={() => void loadDnssec(selectedZoneName)} />
           ) : !dnssecData ? (
             <Button variant="secondary" onClick={() => void loadDnssec(selectedZoneName)} disabled={!selectedZoneName}>
-              {bi(locale, 'Read DNSSEC state', 'قراءة حالة DNSSEC')}
+              {translate(locale, 'xwhmMail.dnsZones.readDnssecState')}
             </Button>
           ) : (
             <div className="space-y-4">
@@ -742,7 +742,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                   label={dnssecData.view.signing}
                 />
                 <span className="text-[13px] text-muted">
-                  {bi(locale, 'Observed:', 'رُصد في:')}{' '}
+                  {translate(locale, 'xwhmMail.dnsZones.observed')}{' '}
                   <Bdi data-ds-ts="true">{formatTimestamp(dnssecData.view.observedAt, locale)}</Bdi>
                 </span>
               </div>
@@ -755,11 +755,11 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                     leadingIcon={<ShieldCheck className="size-4" />}
                     onClick={() => void handleDnssecAction({ op: 'enable', algorithm: 'ECDSAP256SHA256', layout: 'csk' })}
                   >
-                    {bi(locale, 'Enable DNSSEC (CSK)', 'تفعيل DNSSEC')}
+                    {translate(locale, 'xwhmMail.dnsZones.enableDnssecCsk')}
                   </Button>
                 ) : (
                   <Button variant="danger" size="sm" onClick={() => setDnssecDisableOpen(true)}>
-                    {bi(locale, 'Disable DNSSEC', 'تعطيل DNSSEC')}
+                    {translate(locale, 'xwhmMail.dnsZones.disableDnssec')}
                   </Button>
                 )}
               </div>
@@ -771,9 +771,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                   getRowLabel={k => `${k.type} ${k.tag}`}
                   searchable={false}
                   columns={[
-                    { id: 'type', header: bi(locale, 'Type', 'النوع'), cell: k => <StatusBadge tone="info" label={k.type} />, mobileRole: 'primary' },
-                    { id: 'tag', header: bi(locale, 'Key tag', 'وسم المفتاح'), numeric: true, cell: k => <Bdi className="font-mono">{String(k.tag)}</Bdi>, mobileRole: 'metric' },
-                    { id: 'algo', header: bi(locale, 'Algorithm', 'الخوارزمية'), cell: k => <Bdi className="font-mono text-[13px]">{k.algorithm}</Bdi>, mobileRole: 'secondary' },
+                    { id: 'type', header: translate(locale, 'xwhmMail.common.type'), cell: k => <StatusBadge tone="info" label={k.type} />, mobileRole: 'primary' },
+                    { id: 'tag', header: translate(locale, 'xwhmMail.dnsZones.keyTag'), numeric: true, cell: k => <Bdi className="font-mono">{String(k.tag)}</Bdi>, mobileRole: 'metric' },
+                    { id: 'algo', header: translate(locale, 'xwhmMail.dnsZones.algorithm'), cell: k => <Bdi className="font-mono text-[13px]">{k.algorithm}</Bdi>, mobileRole: 'secondary' },
                     { id: 'active', header: t('common.status'), cell: k => <StatusBadge tone={k.active ? 'ok' : 'neutral'} label={k.active ? t('common.active') : t('common.disabled')} /> },
                     {
                       id: 'ds',
@@ -799,8 +799,8 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
           <CardHeader
-            title={bi(locale, 'Bulk TTL update', 'تحديث TTL الجماعي')}
-            subtitle={bi(locale, 'Preview and apply a uniform TTL across up to 32 zones.', 'معاينة وتطبيق مدة بقاء TTL موحدة على ما يصل إلى 32 منطقة.')}
+            title={translate(locale, 'xwhmMail.dnsZones.bulkTtlUpdate')}
+            subtitle={translate(locale, 'xwhmMail.dnsZones.previewApplyUniformTtlAcross')}
             actions={
               <Button variant="secondary" size="sm" onClick={() => void loadTools()} loading={toolsLoading}>
                 {t('common.refresh')}
@@ -809,7 +809,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           />
           <CardBody>
             <div className="ds-form">
-              <Field label={bi(locale, 'Target TTL (seconds)', 'قيمة TTL المستهدفة (بالثواني)')}>
+              <Field label={translate(locale, 'xwhmMail.dnsZones.targetTtlSeconds')}>
                 {({ id, describedBy, invalid }) => (
                   <Input
                     id={id}
@@ -825,11 +825,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 )}
               </Field>
               <p className="text-[13px] text-muted">
-                {bi(
-                  locale,
-                  `Selected zones (${formatNumber(bulkTtlZones.length, locale)}): ${bulkTtlZones.slice(0, 5).join(', ')}${bulkTtlZones.length > 5 ? '…' : ''}`,
-                  `المناطق المحددة (${formatNumber(bulkTtlZones.length, locale)}): ${bulkTtlZones.slice(0, 5).join('، ')}${bulkTtlZones.length > 5 ? '…' : ''}`,
-                )}
+                {translate(locale, 'xwhmMail.dnsZones.selectedZonesBulkttlzonescountBulkttlzonesBulkttlzonescount2', { bulkTtlZonesCount: formatNumber(bulkTtlZones.length, locale), bulkTtlZones: bulkTtlZones.slice(0, 5).join(translate(locale, 'common.listSeparator')), bulkTtlZonesCount2: bulkTtlZones.length > 5 ? '…' : '' })}
               </p>
               {bulkTtlPreview && (
                 <ul className="ps-5 space-y-1 text-[13px] text-text-2">
@@ -844,7 +840,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           </CardBody>
           <CardFooter>
             <Button variant="secondary" onClick={() => void runBulkTtlPreview()} disabled={toolsLoading || bulkTtlZones.length === 0}>
-              {bi(locale, 'Preview TTL changes', 'معاينة التغييرات')}
+              {translate(locale, 'xwhmMail.dnsZones.previewTtlChanges')}
             </Button>
             {bulkTtlPreview && (
               <Button variant="primary" onClick={() => void runBulkTtlApply()} disabled={toolsLoading}>
@@ -856,14 +852,14 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
 
         <Card>
           <CardHeader
-            title={bi(locale, 'Orphaned zone cleanup', 'تنظيف المناطق اليتيمة')}
-            subtitle={bi(locale, 'Find and remove DNS zones without an active hosted domain.', 'البحث عن مناطق DNS غير المرتبطة بنطاق مستضاف نشط وإزالتها.')}
+            title={translate(locale, 'xwhmMail.dnsZones.orphanedZoneCleanup')}
+            subtitle={translate(locale, 'xwhmMail.dnsZones.findRemoveDnsZonesWithout')}
           />
           <CardBody>
             {cleanupPreview ? (
               <div className="space-y-2 text-[13px]">
                 <p className="font-medium text-text">
-                  {bi(locale, `Orphaned zones found: ${formatNumber(cleanupPreview.removedZones.length, locale)}`, `المناطق اليتيمة المكتشفة: ${formatNumber(cleanupPreview.removedZones.length, locale)}`)}
+                  {translate(locale, 'xwhmMail.dnsZones.orphanedZonesFoundRemovedzonescount', { removedZonesCount: formatNumber(cleanupPreview.removedZones.length, locale) })}
                 </p>
                 {cleanupPreview.removedZones.length > 0 && (
                   <p className="font-mono text-text-2">
@@ -873,17 +869,17 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
               </div>
             ) : (
               <p className="text-[13px] text-muted">
-                {bi(locale, 'Run a dry-run scan before deleting orphaned zones.', 'شغّل فحصاً تجريبياً قبل حذف المناطق اليتيمة.')}
+                {translate(locale, 'xwhmMail.dnsZones.runDryrunScanBeforeDeleting')}
               </p>
             )}
           </CardBody>
           <CardFooter>
             <Button variant="secondary" onClick={() => void runCleanup(true)}>
-              {bi(locale, 'Scan (dry run)', 'فحص تجريبي')}
+              {translate(locale, 'xwhmMail.dnsZones.scanDryRun')}
             </Button>
             {cleanupPreview && cleanupPreview.removedZones.length > 0 && (
               <Button variant="danger" onClick={() => void runCleanup(false)}>
-                {bi(locale, 'Delete orphaned zones', 'حذف المناطق اليتيمة')}
+                {translate(locale, 'xwhmMail.dnsZones.deleteOrphanedZones')}
               </Button>
             )}
           </CardFooter>
@@ -895,15 +891,15 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
 
       <Card>
         <CardHeader
-          title={bi(locale, 'Zone consistency & nameserver audit', 'فحص اتساق المناطق وخوادم الأسماء')}
-          subtitle={bi(locale, 'Compare saved zones against live PowerDNS answers and check nameserver reachability.', 'مقارنة المناطق المحفوظة باستجابات PowerDNS الحية وفحص خوادم الأسماء.')}
+          title={translate(locale, 'xwhmMail.dnsZones.zoneConsistencyNameserverAudit')}
+          subtitle={translate(locale, 'xwhmMail.dnsZones.compareSavedZonesAgainstLive')}
           actions={
             <div className="flex flex-wrap gap-2">
               <Button variant="secondary" size="sm" leadingIcon={<Wrench className="size-4" />} onClick={() => void runZoneCompare()} loading={toolsLoading}>
-                {bi(locale, 'Compare live vs saved', 'مقارنة الحية بالمحفوظة')}
+                {translate(locale, 'xwhmMail.dnsZones.compareLiveVsSaved')}
               </Button>
               <Button variant="secondary" size="sm" onClick={() => void runNameserverAudit()} loading={toolsLoading}>
-                {bi(locale, 'Audit nameservers', 'فحص خوادم الأسماء')}
+                {translate(locale, 'xwhmMail.dnsZones.auditNameservers')}
               </Button>
             </div>
           }
@@ -916,10 +912,10 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
               getRowLabel={r => r.zone}
               searchable={false}
               columns={[
-                { id: 'zone', header: bi(locale, 'Zone', 'المنطقة'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
-                { id: 'saved', header: bi(locale, 'Saved serial', 'التسلسلي المحفوظ'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
-                { id: 'live', header: bi(locale, 'Live serial', 'التسلسلي الحي'), numeric: true, cell: r => <Bdi className="font-mono">{r.live.serial ?? stateLabel(locale, r.live.state)}</Bdi>, mobileRole: 'secondary' },
-                { id: 'drift', header: bi(locale, 'Drift', 'الانحراف'), cell: r => <StatusBadge tone={r.drift.length === 0 ? 'ok' : 'warn'} label={r.drift.length === 0 ? bi(locale, 'In sync', 'متطابق') : r.drift.join(', ')} />, mobileRole: 'metric' },
+                { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
+                { id: 'saved', header: translate(locale, 'xwhmMail.dnsZones.savedSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.saved.stateSerial ?? '—'}</Bdi> },
+                { id: 'live', header: translate(locale, 'xwhmMail.dnsZones.liveSerial'), numeric: true, cell: r => <Bdi className="font-mono">{r.live.serial ?? stateLabel(locale, r.live.state)}</Bdi>, mobileRole: 'secondary' },
+                { id: 'drift', header: translate(locale, 'xwhmMail.dnsZones.drift'), cell: r => <StatusBadge tone={r.drift.length === 0 ? 'ok' : 'warn'} label={r.drift.length === 0 ? translate(locale, 'xwhmMail.dnsZones.sync') : r.drift.join(', ')} />, mobileRole: 'metric' },
               ]}
             />
           )}
@@ -931,9 +927,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 getRowLabel={r => r.zone}
                 searchable={false}
                 columns={[
-                  { id: 'zone', header: bi(locale, 'Zone', 'المنطقة'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
+                  { id: 'zone', header: translate(locale, 'xwhmMail.common.zone'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
                   { id: 'soa', header: 'SOA', cell: r => <StatusBadge tone={r.soa === 'answered' ? 'ok' : 'warn'} label={stateLabel(locale, r.soa)} />, mobileRole: 'secondary' },
-                  { id: 'ns', header: bi(locale, 'Nameservers', 'خوادم الأسماء'), cell: r => <Bdi className="font-mono text-[12px]">{r.nameservers.map(n => `${n.host} (${n.result})`).join(', ')}</Bdi>, mobileRole: 'metric' },
+                  { id: 'ns', header: translate(locale, 'xwhmMail.dnsZones.nameservers'), cell: r => <Bdi className="font-mono text-[12px]">{r.nameservers.map(n => `${n.host} (${n.result})`).join(', ')}</Bdi>, mobileRole: 'metric' },
                 ]}
               />
             </div>
@@ -944,10 +940,10 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   )
 
   const tabItems: TabItem[] = [
-    { value: 'zones', label: bi(locale, 'Zones', 'المناطق'), content: zonesTab },
-    { value: 'editor', label: bi(locale, 'Record editor', 'محرر السجلات'), content: editorTab },
+    { value: 'zones', label: translate(locale, 'xwhmMail.dnsZones.zones'), content: zonesTab },
+    { value: 'editor', label: translate(locale, 'xwhmMail.dnsZones.recordEditor'), content: editorTab },
     { value: 'dnssec', label: 'DNSSEC', content: dnssecTab },
-    ...(isRoot ? [{ value: 'tools', label: bi(locale, 'Diagnostics & TTL', 'التشخيص و TTL'), content: toolsTab }] : []),
+    ...(isRoot ? [{ value: 'tools', label: translate(locale, 'xwhmMail.dnsZones.diagnosticsTtl'), content: toolsTab }] : []),
   ]
 
   return (
@@ -957,7 +953,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state="verified" />}
         primaryAction={{
-          label: bi(locale, 'Add zone', 'إضافة منطقة'),
+          label: translate(locale, 'xwhmMail.dnsZones.addZone'),
           icon: <Plus className="size-4" />,
           onClick: () => setCreateOpen(true),
         }}
@@ -990,7 +986,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       <Dialog
         open={createOpen}
         onOpenChange={setCreateOpen}
-        title={bi(locale, 'Add DNS zone', 'إضافة منطقة DNS')}
+        title={translate(locale, 'xwhmMail.dnsZones.addDnsZone')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={creatingZone}>
@@ -1003,7 +999,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Zone domain name', 'اسم نطاق المنطقة')} required>
+          <Field label={translate(locale, 'xwhmMail.dnsZones.zoneDomainName')} required>
             {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
@@ -1016,7 +1012,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Account owner', 'الحساب المالك')}>
+          <Field label={translate(locale, 'xwhmMail.dnsZones.accountOwner')}>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -1025,14 +1021,14 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 value={newZoneAccountId}
                 onValueChange={setNewZoneAccountId}
                 options={[
-                  ...(isRoot ? [{ value: '', label: bi(locale, 'Server-level (unassigned)', 'على مستوى الخادم') }] : []),
+                  ...(isRoot ? [{ value: '', label: translate(locale, 'xwhmMail.dnsZones.serverlevelUnassigned') }] : []),
                   ...accounts.map(a => ({ value: a.id, label: a.username })),
                 ]}
               />
             )}
           </Field>
           {newZoneAccountId && (
-            <Field label={bi(locale, 'Initial DNS template', 'قالب DNS الأولي')}>
+            <Field label={translate(locale, 'xwhmMail.dnsZones.initialDnsTemplate')}>
               {({ id, describedBy, invalid }) => (
                 <Select
                   id={id}
@@ -1041,10 +1037,10 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                   value={newZoneTemplate}
                   onValueChange={v => setNewZoneTemplate(v as typeof newZoneTemplate)}
                   options={[
-                    { value: 'standard', label: bi(locale, 'Standard web + mail', 'القياسي (ويب + بريد)') },
-                    { value: 'simple', label: bi(locale, 'Simple A record', 'سجل A بسيط') },
+                    { value: 'standard', label: translate(locale, 'xwhmMail.dnsZones.standardWebMail') },
+                    { value: 'simple', label: translate(locale, 'xwhmMail.dnsZones.simpleRecord') },
                     { value: 'virtualftp', label: 'VirtualFTP' },
-                    { value: 'none', label: bi(locale, 'Minimal single record', 'سجل واحد مبدئي') },
+                    { value: 'none', label: translate(locale, 'xwhmMail.dnsZones.minimalSingleRecord') },
                   ]}
                 />
               )}
@@ -1057,7 +1053,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       <Dialog
         open={recordDialogOpen}
         onOpenChange={setRecordDialogOpen}
-        title={editingRecordId ? bi(locale, 'Edit DNS record', 'تعديل سجل DNS') : bi(locale, 'Add DNS record', 'إضافة سجل DNS')}
+        title={editingRecordId ? translate(locale, 'xwhmMail.dnsZones.editDnsRecord') : translate(locale, 'xwhmMail.dnsZones.addDnsRecord')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setRecordDialogOpen(false)}>
@@ -1071,12 +1067,12 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       >
         <div className="ds-form">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Host / Name', 'المضيف / الاسم')} required>
+            <Field label={translate(locale, 'xwhmMail.dnsZones.hostName')} required>
               {({ id, describedBy, invalid }) => (
                 <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} technicalLtr value={recName} onChange={e => setRecName(e.target.value)} />
               )}
             </Field>
-            <Field label={bi(locale, 'Type', 'النوع')} required>
+            <Field label={translate(locale, 'xwhmMail.common.type')} required>
               {({ id, describedBy, invalid }) => (
                 <Select
                   id={id}
@@ -1096,14 +1092,14 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
               )}
             </Field>
             {(recType === 'MX' || recType === 'SRV') && (
-              <Field label={bi(locale, 'Priority', 'الأولوية')}>
+              <Field label={translate(locale, 'xwhmMail.common.priority')}>
                 {({ id, describedBy, invalid }) => (
                   <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={0} max={65535} technicalLtr value={recPriority} onChange={e => setRecPriority(e.target.value)} />
                 )}
               </Field>
             )}
           </div>
-          <Field label={bi(locale, 'Content / Target', 'المحتوى / الوجهة')} required>
+          <Field label={translate(locale, 'xwhmMail.dnsZones.contentTarget')} required>
             {({ id, describedBy, invalid }) => (
               <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} technicalLtr value={recContent} onChange={e => setRecContent(e.target.value)} placeholder={VALUE_EXAMPLE[recType]} />
             )}
@@ -1114,25 +1110,25 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       <Dialog
         open={zoneFileOpen}
         onOpenChange={setZoneFileOpen}
-        title={bi(locale, `BIND zone file: ${selectedZone?.name ?? ''}`, `ملف منطقة BIND: ${selectedZone?.name ?? ''}`)}
+        title={translate(locale, 'xwhmMail.dnsZones.bindZoneFileName', { name: selectedZone?.name ?? '' })}
         footer={
           <>
             <Button variant="secondary" onClick={() => setZoneFileOpen(false)} disabled={zoneFileBusy}>
               {t('common.close')}
             </Button>
             <Button variant="secondary" onClick={() => void previewBindImport()} loading={zoneFileBusy}>
-              {bi(locale, 'Preview import diff', 'معاينة الفروقات')}
+              {translate(locale, 'xwhmMail.dnsZones.previewImportDiff')}
             </Button>
             {zoneFilePreview && (
               <Button variant="primary" onClick={() => void applyBindImport()} loading={zoneFileBusy}>
-                {bi(locale, 'Apply imported zone', 'تطبيق الملف المستورد')}
+                {translate(locale, 'xwhmMail.dnsZones.applyImportedZone')}
               </Button>
             )}
           </>
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'BIND zone text', 'نص ملف BIND')}>
+          <Field label={translate(locale, 'xwhmMail.dnsZones.bindZoneText')}>
             {({ id, describedBy }) => (
               <Textarea
                 id={id}
@@ -1147,11 +1143,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           {zoneFilePreview && (
             <div className="rounded-control border border-line bg-subtle p-3 space-y-2 text-[13px]">
               <p className="font-semibold text-text">
-                {bi(
-                  locale,
-                  `Changes detected: ${formatNumber(zoneFilePreview.differences.length, locale)}`,
-                  `التغييرات المكتشفة: ${formatNumber(zoneFilePreview.differences.length, locale)}`,
-                )}
+                {translate(locale, 'xwhmMail.dnsZones.changesDetectedDifferencescount', { differencesCount: formatNumber(zoneFilePreview.differences.length, locale) })}
               </p>
               <ul className="ps-5 space-y-1 text-text-2 max-h-40 overflow-y-auto">
                 {zoneFilePreview.differences.map((d, idx) => (
@@ -1172,8 +1164,8 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={bi(locale, 'Delete DNS zone', 'حذف منطقة DNS')}
-        description={bi(locale, 'All DNS records of this zone are deleted, and its site and mail stop being found.', 'تُحذف جميع سجلات DNS لهذه المنطقة، ويتعذر الوصول إلى موقعها وبريدها.')}
+        title={translate(locale, 'xwhmMail.dnsZones.deleteDnsZone')}
+        description={translate(locale, 'xwhmMail.dnsZones.allDnsRecordsZoneDeleted')}
         targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
@@ -1184,14 +1176,14 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         reversible
         open={dnssecDisableOpen}
         onOpenChange={setDnssecDisableOpen}
-        title={bi(locale, 'Disable DNSSEC', 'تعطيل DNSSEC')}
-        description={bi(locale, 'The zone is no longer signed. If the registrar still has its DS record, the domain stops being found, so remove that record there first. You can turn DNSSEC on again.', 'لن تكون المنطقة موقّعة. إن بقي سجل DS لدى مسجّل النطاق فسيتعذر الوصول إلى النطاق، لذا احذفه هناك أولًا. يمكنك تفعيل DNSSEC من جديد.')}
+        title={translate(locale, 'xwhmMail.dnsZones.disableDnssec')}
+        description={translate(locale, 'xwhmMail.dnsZones.zoneNoLongerSignedRegistrar')}
         targetLabel={selectedZone?.name ?? ''}
         destructive
-        confirmLabel={bi(locale, 'Disable DNSSEC', 'تعطيل DNSSEC')}
+        confirmLabel={translate(locale, 'xwhmMail.dnsZones.disableDnssec')}
         onConfirm={async () => {
           if (!selectedZone) return
-          await handleDnssecAction({ op: 'disable', confirm: selectedZone.name })
+          await handleDnssecAction({ op: 'disable' })
         }}
       />
     </div>

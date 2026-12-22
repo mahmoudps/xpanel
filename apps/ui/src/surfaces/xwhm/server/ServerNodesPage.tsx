@@ -29,13 +29,14 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { ConfigCluster } from './ConfigCluster.tsx'
 import {
-  bi,
   extractErrorInfo,
   formatCount,
   formatTimestamp,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type NodeRole = 'web' | 'dns' | 'mail' | 'db' | 'all'
 
@@ -84,19 +85,19 @@ function reasonText(reason: string | null, locale: LocaleCode): string | undefin
     case null:
       return undefined
     case 'public_origin_required':
-      return bi(locale, 'Set the public xWHM address of this server before linking.', 'اضبط عنوان xWHM العام لهذا الخادم قبل الربط.')
+      return translate(locale, 'xwhmServer.serverNodes.setPublicXwhmAddressServer')
     case 'management_tls_unavailable':
-      return bi(locale, 'The management certificate of this server could not be read.', 'تعذرت قراءة شهادة الإدارة لهذا الخادم.')
+      return translate(locale, 'xwhmServer.serverNodes.managementCertificateServerCouldNot')
     case 'fingerprint_mismatch':
-      return bi(locale, 'The node presents a different certificate than the pinned one. Nothing was sent.', 'تقدم العقدة شهادة غير الشهادة المثبتة. لم يُرسل شيء.')
+      return translate(locale, 'xwhmServer.serverNodes.nodePresentsDifferentCertificatePinned')
     case 'node_unreachable':
-      return bi(locale, 'The node could not be reached.', 'تعذر الوصول إلى العقدة.')
+      return translate(locale, 'xwhmServer.serverNodes.nodeCouldNotReached')
     case 'auth_refused':
-      return bi(locale, 'The node refused the credential of this server.', 'رفضت العقدة بيانات اعتماد هذا الخادم.')
+      return translate(locale, 'xwhmServer.serverNodes.nodeRefusedCredentialServer')
     case 'identity_mismatch':
-      return bi(locale, 'The node answered with another identity.', 'أجابت العقدة بهوية أخرى.')
+      return translate(locale, 'xwhmServer.serverNodes.nodeAnsweredAnotherIdentity')
     case 'node_credential_missing':
-      return bi(locale, 'The stored link credential is missing; link the node again.', 'بيانات اعتماد الربط المحفوظة مفقودة؛ اربط العقدة من جديد.')
+      return translate(locale, 'xwhmServer.serverNodes.storedLinkCredentialMissingLink')
     default:
       return reason
   }
@@ -136,11 +137,11 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
 
   const roleOptions = useMemo(
     () => [
-      { value: 'all', label: bi(locale, 'All roles (full node)', 'جميع الأدوار (عقدة كاملة)') },
-      { value: 'web', label: bi(locale, 'Web hosting node', 'عقدة استضافة الويب') },
-      { value: 'dns', label: bi(locale, 'DNS cluster node', 'عقدة DNS') },
-      { value: 'mail', label: bi(locale, 'Mail relay / MX node', 'عقدة البريد') },
-      { value: 'db', label: bi(locale, 'Database node', 'عقدة قواعد البيانات') },
+      { value: 'all', label: translate(locale, 'xwhmServer.serverNodes.allRolesFullNode') },
+      { value: 'web', label: translate(locale, 'xwhmServer.serverNodes.webHostingNode') },
+      { value: 'dns', label: translate(locale, 'xwhmServer.serverNodes.dnsClusterNode') },
+      { value: 'mail', label: translate(locale, 'xwhmServer.serverNodes.mailRelayMxNode') },
+      { value: 'db', label: translate(locale, 'xwhmServer.serverNodes.databaseNode') },
     ],
     [locale],
   )
@@ -155,7 +156,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Could not generate link code', 'تعذر إنشاء رمز الربط'),
+        title: translate(locale, 'xwhmServer.serverNodes.couldNotGenerateLinkCode'),
         description: parsed.message,
       })
     } finally {
@@ -167,7 +168,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
     if (!joinCode.trim() || !joinLabel.trim()) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Link code and node label are required', 'رمز الربط وتسمية العقدة مطلوبان'),
+        title: translate(locale, 'xwhmServer.serverNodes.linkCodeNodeLabelRequired'),
       })
       return
     }
@@ -183,14 +184,14 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       setJoinLabel('')
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Server node linked', 'تم ربط عقدة الخادم'),
+        title: translate(locale, 'xwhmServer.serverNodes.serverNodeLinked'),
       })
       await loadNodes()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Node link failed', 'فشل ربط العقدة'),
+        title: translate(locale, 'xwhmServer.serverNodes.nodeLinkFailed'),
         description: parsed.message,
       })
     } finally {
@@ -206,15 +207,15 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       pushToast({
         tone: res.enrollment === 'verified' ? 'ok' : 'warn',
         title: res.enrollment === 'verified'
-          ? bi(locale, 'Peer channel verified', 'تم التحقق من قناة النظير')
-          : bi(locale, 'Peer node unreachable', 'تعذر الوصول إلى العقدة'),
+          ? translate(locale, 'xwhmServer.serverNodes.peerChannelVerified')
+          : translate(locale, 'xwhmServer.serverNodes.peerNodeUnreachable'),
         description: reasonText(res.reason, locale),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Verification check failed', 'فشل فحص التحقق'),
+        title: translate(locale, 'xwhmServer.serverNodes.verificationCheckFailed'),
         description: parsed.message,
       })
     } finally {
@@ -237,14 +238,14 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       setEditingNode(null)
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Node updated', 'تم تحديث العقدة'),
+        title: translate(locale, 'xwhmServer.serverNodes.nodeUpdated'),
       })
       await loadNodes()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to update node', 'تعذر تحديث العقدة'),
+        title: translate(locale, 'xwhmServer.serverNodes.failedUpdateNode'),
         description: parsed.message,
       })
     } finally {
@@ -261,10 +262,10 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       })
       pushToast({
         tone: res.peerNotified ? 'ok' : 'warn',
-        title: bi(locale, 'Node unlinked', 'تم إلغاء ربط العقدة'),
+        title: translate(locale, 'xwhmServer.serverNodes.nodeUnlinked'),
         description: res.peerNotified
           ? undefined
-          : bi(locale, 'The peer was not told; remove this server on the peer too.', 'لم يُبلَّغ الخادم الآخر؛ أزل هذا الخادم منه أيضاً.'),
+          : translate(locale, 'xwhmServer.serverNodes.peerNotToldRemoveServer'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
@@ -274,7 +275,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       }
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Could not unlink the node', 'تعذر إلغاء ربط العقدة'),
+        title: translate(locale, 'xwhmServer.serverNodes.couldNotUnlinkNode'),
         description: reasonText(parsed.reason, locale) ?? parsed.message,
       })
     }
@@ -285,7 +286,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'label',
-        header: bi(locale, 'Node', 'العقدة'),
+        header: translate(locale, 'xwhmServer.serverNodes.node'),
         mobileRole: 'primary',
         sortValue: (row) => row.label,
         cell: (row) => (
@@ -299,13 +300,13 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       },
       {
         id: 'role',
-        header: bi(locale, 'Role', 'الدور'),
+        header: translate(locale, 'xwhmServer.common.role'),
         mobileRole: 'secondary',
         cell: (row) => <StatusBadge tone="info" label={roleOptions.find((o) => o.value === row.role)?.label ?? row.role} />,
       },
       {
         id: 'fingerprint',
-        header: bi(locale, 'TLS fingerprint', 'بصمة TLS'),
+        header: translate(locale, 'xwhmServer.serverNodes.tlsFingerprint'),
         cell: (row) => (
           <span className="font-mono text-[12px] text-text-2">
             <Bdi>{row.fingerprint.slice(0, 16)}…</Bdi>
@@ -314,7 +315,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       },
       {
         id: 'status',
-        header: bi(locale, 'Channel', 'القناة'),
+        header: translate(locale, 'xwhmServer.serverNodes.channel'),
         mobileRole: 'metric',
         cell: (row) => {
           const v = verificationMap[row.id]
@@ -324,7 +325,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
           return (
             <StatusBadge
               tone={v.enrollment === 'verified' ? 'ok' : 'warn'}
-              label={v.enrollment === 'verified' ? bi(locale, 'Verified', 'متحقق') : bi(locale, 'Unreachable', 'غير متصل')}
+              label={v.enrollment === 'verified' ? translate(locale, 'xwhmServer.serverNodes.verified') : translate(locale, 'xwhmServer.serverNodes.unreachable')}
             />
           )
         },
@@ -340,7 +341,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
               size="sm"
               variant="ghost"
               loading={verifyingId === row.id}
-              aria-label={bi(locale, 'Check channel', 'فحص القناة')}
+              aria-label={translate(locale, 'xwhmServer.serverNodes.checkChannel')}
               onClick={() => void handleVerifyNode(row)}
             >
               <CheckCircle2 className="size-4" />
@@ -361,7 +362,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
             <Button
               size="sm"
               variant="ghost"
-              aria-label={bi(locale, 'Unlink', 'إلغاء الربط')}
+              aria-label={translate(locale, 'xwhmServer.serverNodes.unlink')}
               onClick={() => setUnlinkTarget(row)}
             >
               <Trash2 className="size-4" />
@@ -382,7 +383,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={data?.channel.verification === 'unavailable' ? 'host-gated' : capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Link remote node', 'ربط عقدة بعيدة'),
+          label: translate(locale, 'xwhmServer.serverNodes.linkRemoteNode'),
           icon: <Link2 className="size-4" />,
           onClick: () => setLinkDrawerOpen(true),
           disabled: loading,
@@ -390,7 +391,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'create-invite',
-            label: bi(locale, 'Generate link code', 'إنشاء رمز ربط'),
+            label: translate(locale, 'xwhmServer.serverNodes.generateLinkCode'),
             icon: <KeyRound className="size-4" />,
             onSelect: () => void handleCreateInvitation(),
             disabled: loading || creatingInvite,
@@ -408,7 +409,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'nodes',
-            label: bi(locale, 'Linked servers', 'الخوادم المرتبطة'),
+            label: translate(locale, 'xwhmServer.serverNodes.linkedServers'),
             content: loading ? (
               <Skeleton heightClass="h-56" />
             ) : error ? (
@@ -425,21 +426,17 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
                   getRowId={(r) => r.id}
                   getRowLabel={(r) => r.label}
                   searchable
-                  searchPlaceholder={bi(locale, 'Filter linked nodes…', 'تصفية العقد المرتبطة…')}
+                  searchPlaceholder={translate(locale, 'xwhmServer.serverNodes.filterLinkedNodes')}
                   searchMatcher={(r, q) =>
                     r.label.toLowerCase().includes(q)
                     || r.hostname.toLowerCase().includes(q)
                     || r.role.toLowerCase().includes(q)
                   }
-                  emptyTitle={bi(locale, 'No linked server nodes', 'لا توجد عقد خوادم مرتبطة')}
-                  emptyDescription={bi(
-                    locale,
-                    'Generate a one-time link code on the peer server, or link an existing peer using its invitation code.',
-                    'أنشئ رمز ربط لمرة واحدة على الخادم النظير، أو اربط عقدة قائمة باستخدام رمز الدعوة.',
-                  )}
+                  emptyTitle={translate(locale, 'xwhmServer.serverNodes.noLinkedServerNodes')}
+                  emptyDescription={translate(locale, 'xwhmServer.serverNodes.generateOnetimeLinkCodePeer')}
                   emptyAction={
                     <Button variant="primary" onClick={() => setLinkDrawerOpen(true)}>
-                      {bi(locale, 'Link remote node', 'ربط عقدة بعيدة')}
+                      {translate(locale, 'xwhmServer.serverNodes.linkRemoteNode')}
                     </Button>
                   }
                 />
@@ -448,29 +445,29 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
                   items={[
                     {
                       id: 'topology',
-                      label: bi(locale, 'Cluster mode', 'وضع العنقود'),
+                      label: translate(locale, 'xwhmServer.serverNodes.clusterMode'),
                       value: data?.singleNode
-                        ? bi(locale, 'Single server', 'خادم منفرد')
-                        : bi(locale, 'Linked cluster', 'عنقود مرتبط'),
+                        ? translate(locale, 'xwhmServer.serverNodes.singleServer')
+                        : translate(locale, 'xwhmServer.serverNodes.linkedCluster'),
                       helper: data?.thisServer.hostname ?? data?.thisServer.id ?? '—',
                     },
                     {
                       id: 'linked-count',
-                      label: bi(locale, 'Linked peer nodes', 'العقد النظيرة المرتبطة'),
+                      label: translate(locale, 'xwhmServer.serverNodes.linkedPeerNodes'),
                       value: formatCount(nodes.length, locale),
                     },
                     {
                       id: 'invitations',
-                      label: bi(locale, 'Active link codes', 'رموز الربط النشطة'),
+                      label: translate(locale, 'xwhmServer.serverNodes.activeLinkCodes'),
                       value: formatCount(data?.invitations.active ?? 0, locale),
                       helper: data?.invitations.expiresAt ? formatTimestamp(data.invitations.expiresAt, locale) : undefined,
                     },
                     {
                       id: 'channel-check',
-                      label: bi(locale, 'Peer channel', 'قناة النظراء'),
+                      label: translate(locale, 'xwhmServer.serverNodes.peerChannel'),
                       value: data?.channel.verification === 'available'
-                        ? bi(locale, 'Available', 'متاحة')
-                        : bi(locale, 'Unavailable', 'غير متاحة'),
+                        ? translate(locale, 'xwhmServer.serverNodes.available')
+                        : translate(locale, 'xwhmServer.serverNodes.unavailable'),
                       badge: {
                         tone: data?.channel.verification === 'available' ? 'ok' : 'warn',
                         label: stateLabel(locale, data?.channel.verification ?? 'unavailable'),
@@ -481,16 +478,16 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
 
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Local node identity', 'هوية العقدة المحلية')}
+                    title={translate(locale, 'xwhmServer.serverNodes.localNodeIdentity')}
                     actions={<Server className="size-4 text-text-2" />}
                   />
                   <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[14px]">
                     <div>
-                      <div className="text-text-2 text-[13px]">{bi(locale, 'Hostname', 'اسم المضيف')}</div>
+                      <div className="text-text-2 text-[13px]">{translate(locale, 'xwhmServer.common.hostname')}</div>
                       <div className="font-mono"><Bdi>{data?.thisServer.hostname ?? '—'}</Bdi></div>
                     </div>
                     <div>
-                      <div className="text-text-2 text-[13px]">{bi(locale, 'Node identifier', 'معرّف العقدة')}</div>
+                      <div className="text-text-2 text-[13px]">{translate(locale, 'xwhmServer.serverNodes.nodeIdentifier')}</div>
                       <div className="font-mono"><Bdi>{data?.thisServer.id ?? '—'}</Bdi></div>
                     </div>
                     {data?.channel.reason ? (
@@ -503,7 +500,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
           },
           {
             value: 'settings',
-            label: bi(locale, 'Shared settings', 'الإعدادات المشتركة'),
+            label: translate(locale, 'xwhmServer.serverNodes.sharedSettings'),
             content: <ConfigCluster />,
           },
         ]}
@@ -512,7 +509,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       <Drawer
         open={linkDrawerOpen}
         onOpenChange={setLinkDrawerOpen}
-        title={bi(locale, 'Link a peer xPanel node', 'ربط عقدة xPanel نظيرة')}
+        title={translate(locale, 'xwhmServer.serverNodes.linkPeerXpanelNode')}
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => setLinkDrawerOpen(false)}>{t('common.cancel')}</Button>
@@ -522,20 +519,16 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
               loading={linking}
               onClick={() => void handleLinkNode()}
             >
-              {bi(locale, 'Link node', 'ربط العقدة')}
+              {translate(locale, 'xwhmServer.serverNodes.linkNode')}
             </Button>
           </div>
         }
       >
         <div className="ds-form">
           <Field
-            label={bi(locale, 'Invitation link code', 'رمز دعوة الربط')}
+            label={translate(locale, 'xwhmServer.serverNodes.invitationLinkCode')}
             required
-            hint={bi(
-              locale,
-              'Generated on the remote xWHM Server Nodes screen.',
-              'يُنشأ من شاشة عقد الخادم على الخادم البعيد.',
-            )}
+            hint={translate(locale, 'xwhmServer.serverNodes.generatedRemoteXwhmServerNodes')}
           >
             {({ id }) => (
               <Input
@@ -547,18 +540,18 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={bi(locale, 'Display label', 'التسمية الظاهرة')} required>
+          <Field label={translate(locale, 'xwhmServer.serverNodes.displayLabel')} required>
             {({ id }) => (
               <Input
                 id={id}
                 value={joinLabel}
                 onChange={(e) => setJoinLabel(e.target.value)}
-                placeholder={bi(locale, 'eu-west-mail-1', 'عقدة البريد الأوروبية')}
+                placeholder={translate(locale, 'xwhmServer.serverNodes.euwestmail1')}
               />
             )}
           </Field>
 
-          <Field label={bi(locale, 'Assigned cluster role', 'الدور المعين في العنقود')}>
+          <Field label={translate(locale, 'xwhmServer.serverNodes.assignedClusterRole')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -576,7 +569,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setEditingNode(null)
         }}
-        title={bi(locale, 'Update linked node', 'تحديث العقدة المرتبطة')}
+        title={translate(locale, 'xwhmServer.serverNodes.updateLinkedNode')}
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => setEditingNode(null)}>{t('common.cancel')}</Button>
@@ -587,10 +580,10 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Display label', 'التسمية الظاهرة')} required>
+          <Field label={translate(locale, 'xwhmServer.serverNodes.displayLabel')} required>
             {({ id }) => <Input id={id} value={editLabel} onChange={(e) => setEditLabel(e.target.value)} />}
           </Field>
-          <Field label={bi(locale, 'Assigned role', 'الدور المعين')}>
+          <Field label={translate(locale, 'xwhmServer.serverNodes.assignedRole')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -601,12 +594,8 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
             )}
           </Field>
           <Field
-            label={bi(locale, 'New certificate fingerprint', 'بصمة الشهادة الجديدة')}
-            hint={bi(
-              locale,
-              'SHA-256 of the certificate the node presents now. It is saved only if the node answers on it with its own identity. Leave empty to keep the pinned one.',
-              'بصمة SHA-256 للشهادة التي تقدمها العقدة الآن. لا تُحفظ إلا إذا أجابت العقدة عليها بهويتها. اتركها فارغة لإبقاء البصمة المثبتة.',
-            )}
+            label={translate(locale, 'xwhmServer.serverNodes.newCertificateFingerprint')}
+            hint={translate(locale, 'xwhmServer.serverNodes.sha256CertificateNodePresentsNow')}
           >
             {({ id }) => (
               <Input
@@ -625,7 +614,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setInvitationResult(null)
         }}
-        title={bi(locale, 'Node link code created', 'تم إنشاء رمز ربط العقدة')}
+        title={translate(locale, 'xwhmServer.serverNodes.nodeLinkCodeCreated')}
         footer={
           <Button variant="primary" onClick={() => setInvitationResult(null)}>
             {t('common.close')}
@@ -634,17 +623,13 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
       >
         <div className="space-y-3 text-[14px]">
           <p className="text-text-2">
-            {bi(
-              locale,
-              'Enter this short-lived code on the other xPanel server to establish pinned mutual TLS trust.',
-              'أدخل هذا الرمز قصير الصلاحية في خادم xPanel الآخر لإنشاء ثقة متبادلة مثبتة.',
-            )}
+            {translate(locale, 'xwhmServer.serverNodes.enterShortlivedCodeOtherXpanel')}
           </p>
           <pre dir="ltr" className="ds-code text-[13px] break-all whitespace-pre-wrap">
             {invitationResult?.code ?? ''}
           </pre>
           <p className="text-[12px] text-text-2">
-            {bi(locale, 'Expires at:', 'ينتهي في:')} {formatTimestamp(invitationResult?.expiresAt, locale)}
+            {translate(locale, 'xwhmServer.serverNodes.expires')} {formatTimestamp(invitationResult?.expiresAt, locale)}
           </p>
         </div>
       </Dialog>
@@ -655,14 +640,10 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setUnlinkTarget(null)
         }}
-        title={bi(locale, 'Unlink server node', 'إلغاء ربط عقدة الخادم')}
-        description={bi(
-          locale,
-          'The two servers stop working together and the token is revoked. The peer is told to remove this server too. This cannot be undone, but you can link them again.',
-          'يتوقف عمل الخادمين معًا ويُلغى الرمز، ويُطلب من الخادم الآخر إزالة هذا الخادم أيضًا. لا يمكن التراجع، لكن يمكنك ربطهما من جديد.',
-        )}
+        title={translate(locale, 'xwhmServer.serverNodes.unlinkServerNode')}
+        description={translate(locale, 'xwhmServer.serverNodes.twoServersStopWorkingTogether')}
         targetLabel={unlinkTarget?.label ?? ''}
-        confirmLabel={bi(locale, 'Unlink node', 'إلغاء الربط')}
+        confirmLabel={translate(locale, 'xwhmServer.serverNodes.unlinkNode')}
         destructive
         onConfirm={async () => {
           if (unlinkTarget) await unlink(unlinkTarget, false)
@@ -674,14 +655,10 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setForceTarget(null)
         }}
-        title={bi(locale, 'The peer could not be told', 'تعذر إبلاغ الخادم الآخر')}
-        description={bi(
-          locale,
-          'The peer did not answer. It is unlinked here only and its token is revoked, so remove this server on the peer too. This cannot be undone, but you can link them again.',
-          'لم يُجب الخادم الآخر. يُلغى ربطه هنا فقط ويُلغى رمزه، لذا أزل هذا الخادم منه أيضًا. لا يمكن التراجع، لكن يمكنك ربطهما من جديد.',
-        )}
+        title={translate(locale, 'xwhmServer.serverNodes.peerCouldNotTold')}
+        description={translate(locale, 'xwhmServer.serverNodes.peerDidNotAnswerUnlinked')}
         targetLabel={forceTarget?.label ?? ''}
-        confirmLabel={bi(locale, 'Unlink here only', 'إلغاء الربط هنا فقط')}
+        confirmLabel={translate(locale, 'xwhmServer.serverNodes.unlinkHereOnly')}
         destructive
         onConfirm={async () => {
           if (forceTarget) await unlink(forceTarget, true)

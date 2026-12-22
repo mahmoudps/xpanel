@@ -25,7 +25,6 @@ import { ApiError, apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-c
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DomainItem,
@@ -37,11 +36,11 @@ import type {
   ProxyRulesResponse,
   WorkspacePageProps,
 } from './types.ts'
+import './messages.ts'
 
 export function ReverseProxyPage(props: WorkspacePageProps) {
   const { page } = props
-  const { t } = useI18n()
-  const { locale, copy } = useDomainCopy()
+  const { locale, t } = useI18n()
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
@@ -138,9 +137,9 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
       await apiPut<DomainWorkspaceResponse>(`/api/domains/${modeTarget.id}/reverse-proxy`, payload)
       await loadAll()
       setModeTarget(null)
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setModeError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -208,9 +207,9 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         await loadAll()
       }
       setRuleDrawerOpen(false)
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setRuleError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -228,7 +227,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
       },
     )
     await loadAll()
-    pushToast({ title: copy.common.deleted, description: `${deleteRuleTarget.domain}${deleteRuleTarget.path}`, tone: 'ok' })
+    pushToast({ title: t('xpanelDomains.common.deleted'), description: `${deleteRuleTarget.domain}${deleteRuleTarget.path}`, tone: 'ok' })
   }
 
   const openAddProjectDrawer = useCallback(() => {
@@ -299,9 +298,9 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         await loadAll()
       }
       setProjectDrawerOpen(false)
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setProjectError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -315,20 +314,20 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
       expectedRevision: projectsView.revision,
     })
     await loadAll()
-    pushToast({ title: copy.common.deleted, description: deleteProjectTarget.name, tone: 'ok' })
+    pushToast({ title: t('xpanelDomains.common.deleted'), description: deleteProjectTarget.name, tone: 'ok' })
   }
 
   const domainColumns = useMemo<DataTableColumn<DomainItem>[]>(() => [
     {
       id: 'domain',
-      header: copy.common.domain,
+      header: t('xpanelDomains.common.domain'),
       sortValue: d => d.name,
       mobileRole: 'primary',
       cell: d => <span className="font-semibold text-text"><Bdi>{d.name}</Bdi></span>,
     },
     {
       id: 'siteType',
-      header: copy.reverseProxy.servingMode,
+      header: t('xpanelDomains.reverseProxy.servingMode'),
       sortValue: d => d.siteType,
       mobileRole: 'metric',
       cell: d => (
@@ -336,17 +335,17 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
           tone={d.siteType === 'proxy' ? 'info' : 'neutral'}
           label={
             d.siteType === 'proxy'
-              ? copy.reverseProxy.modeProxy
+              ? t('xpanelDomains.reverseProxy.modeProxy')
               : d.siteType === 'static'
-                ? copy.reverseProxy.modeStatic
-                : copy.reverseProxy.modePhp
+                ? t('xpanelDomains.reverseProxy.modeStatic')
+                : t('xpanelDomains.reverseProxy.modePhp')
           }
         />
       ),
     },
     {
       id: 'upstream',
-      header: copy.reverseProxy.upstreamUrl,
+      header: t('xpanelDomains.reverseProxy.upstreamUrl'),
       sortValue: d => d.upstream ?? '',
       mobileRole: 'secondary',
       cell: d => (
@@ -355,7 +354,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: copy.common.actions,
+      header: t('xpanelDomains.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: (d) => {
@@ -367,43 +366,43 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
             disabled={blocked}
             onClick={() => openModeDrawer(d)}
           >
-            {copy.reverseProxy.configureProxy}
+            {t('xpanelDomains.reverseProxy.configureProxy')}
           </Button>
         )
       },
     },
-  ], [copy, aliasParentIds, openModeDrawer])
+  ], [t, aliasParentIds, openModeDrawer])
 
   const ruleColumns = useMemo<DataTableColumn<ProxyRuleItem>[]>(() => [
     {
       id: 'domain',
-      header: copy.common.domain,
+      header: t('xpanelDomains.common.domain'),
       sortValue: r => r.domain,
       mobileRole: 'primary',
       cell: r => <span className="font-semibold text-text"><Bdi>{r.domain}</Bdi></span>,
     },
     {
       id: 'path',
-      header: copy.reverseProxy.pathPrefix,
+      header: t('xpanelDomains.reverseProxy.pathPrefix'),
       sortValue: r => r.path,
       mobileRole: 'secondary',
       cell: r => <span className="font-mono text-text"><Bdi>{r.path}</Bdi></span>,
     },
     {
       id: 'target',
-      header: copy.reverseProxy.upstreamUrl,
+      header: t('xpanelDomains.reverseProxy.upstreamUrl'),
       sortValue: r => r.target,
       cell: r => <span className="font-mono text-[13px] text-text-2"><Bdi>{r.target}</Bdi></span>,
     },
     {
       id: 'ws',
-      header: copy.reverseProxy.websocketLabel,
+      header: t('xpanelDomains.reverseProxy.websocketLabel'),
       mobileRole: 'metric',
-      cell: r => <StatusBadge tone={r.websocket ? 'ok' : 'neutral'} label={r.websocket ? copy.common.yes : copy.common.no} />,
+      cell: r => <StatusBadge tone={r.websocket ? 'ok' : 'neutral'} label={r.websocket ? t('xpanelDomains.common.yes') : t('xpanelDomains.common.no')} />,
     },
     {
       id: 'actions',
-      header: copy.common.actions,
+      header: t('xpanelDomains.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => (
@@ -426,25 +425,25 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [copy, t, openEditRuleDrawer])
+  ], [t, openEditRuleDrawer])
 
   const projectColumns = useMemo<DataTableColumn<ProxyProjectItem>[]>(() => [
     {
       id: 'name',
-      header: copy.reverseProxy.projectName,
+      header: t('xpanelDomains.reverseProxy.projectName'),
       sortValue: p => p.name,
       mobileRole: 'primary',
       cell: p => <span className="font-semibold text-text">{p.name}</span>,
     },
     {
       id: 'domains',
-      header: copy.reverseProxy.projectDomains,
+      header: t('xpanelDomains.reverseProxy.projectDomains'),
       mobileRole: 'secondary',
       cell: p => <span className="font-mono text-[13px] text-text-2"><Bdi>{p.domains.join(', ')}</Bdi></span>,
     },
     {
       id: 'rules',
-      header: copy.reverseProxy.rulesCount,
+      header: t('xpanelDomains.reverseProxy.rulesCount'),
       numeric: true,
       sortValue: p => p.rules.length,
       mobileRole: 'metric',
@@ -452,7 +451,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: copy.common.actions,
+      header: t('xpanelDomains.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: p => (
@@ -475,12 +474,12 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [copy, locale, t, openEditProjectDrawer])
+  ], [t, locale, openEditProjectDrawer])
 
   const tabItems = useMemo<TabItem[]>(() => [
     {
       value: 'domain-mode',
-      label: copy.reverseProxy.tabDomainMode,
+      label: t('xpanelDomains.reverseProxy.tabDomainMode'),
       content: (
         <DataTable
           rows={domains}
@@ -488,14 +487,14 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
           getRowId={d => d.id}
           getRowLabel={d => d.name}
           searchable
-          searchPlaceholder={copy.domains.searchPlaceholder}
+          searchPlaceholder={t('xpanelDomains.domains.searchPlaceholder')}
           searchMatcher={(d, q) => d.name.toLowerCase().includes(q) || (d.upstream?.toLowerCase().includes(q) ?? false)}
         />
       ),
     },
     {
       value: 'path-rules',
-      label: copy.reverseProxy.tabPathRules,
+      label: t('xpanelDomains.reverseProxy.tabPathRules'),
       content: (
         <DataTable
           rows={rulesView?.rules ?? []}
@@ -503,14 +502,14 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
           getRowId={r => `${r.domain}:${r.path}`}
           getRowLabel={r => `${r.domain}${r.path}`}
           searchable
-          searchPlaceholder={copy.redirects.searchPlaceholder}
+          searchPlaceholder={t('xpanelDomains.redirects.searchPlaceholder')}
           searchMatcher={(r, q) => r.domain.toLowerCase().includes(q) || r.path.toLowerCase().includes(q) || r.target.toLowerCase().includes(q)}
         />
       ),
     },
     {
       value: 'projects',
-      label: copy.reverseProxy.tabProjects,
+      label: t('xpanelDomains.reverseProxy.tabProjects'),
       content: (
         <DataTable
           rows={projectsView?.projects ?? []}
@@ -518,31 +517,31 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
           getRowId={p => p.id}
           getRowLabel={p => p.name}
           searchable
-          searchPlaceholder={copy.domains.searchPlaceholder}
+          searchPlaceholder={t('xpanelDomains.domains.searchPlaceholder')}
           searchMatcher={(p, q) => p.name.toLowerCase().includes(q) || p.domains.some(d => d.includes(q))}
         />
       ),
     },
-  ], [copy, domains, domainColumns, rulesView?.rules, ruleColumns, projectsView?.projects, projectColumns])
+  ], [t, domains, domainColumns, rulesView?.rules, ruleColumns, projectsView?.projects, projectColumns])
 
   const primaryAction = useMemo(() => {
     if (activeTab === 'projects') {
       return {
-        label: copy.reverseProxy.addProject,
+        label: t('xpanelDomains.reverseProxy.addProject'),
         icon: <Plus className="size-4" />,
         onClick: openAddProjectDrawer,
       }
     }
     if (activeTab === 'path-rules') {
       return {
-        label: copy.reverseProxy.addPathRule,
+        label: t('xpanelDomains.reverseProxy.addPathRule'),
         icon: <Plus className="size-4" />,
         disabled: eligibleRuleDomains.length === 0,
         onClick: openAddRuleDrawer,
       }
     }
     return {
-      label: copy.reverseProxy.addPathRule,
+      label: t('xpanelDomains.reverseProxy.addPathRule'),
       icon: <Plus className="size-4" />,
       disabled: eligibleRuleDomains.length === 0,
       onClick: () => {
@@ -550,7 +549,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         openAddRuleDrawer()
       },
     }
-  }, [activeTab, copy.reverseProxy, eligibleRuleDomains.length, openAddProjectDrawer, openAddRuleDrawer])
+  }, [activeTab, t, eligibleRuleDomains.length, openAddProjectDrawer, openAddRuleDrawer])
 
   return (
     <div className="space-y-6">
@@ -588,7 +587,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open && !modeSaving) setModeTarget(null)
         }}
-        title={modeTarget ? modeTarget.name : copy.reverseProxy.configureProxy}
+        title={modeTarget ? modeTarget.name : t('xpanelDomains.reverseProxy.configureProxy')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setModeTarget(null)} disabled={modeSaving}>
@@ -608,16 +607,16 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
       >
         <div className="ds-form">
           {modeError && <ErrorState message={modeError} />}
-          <Field label={copy.reverseProxy.servingMode}>
+          <Field label={t('xpanelDomains.reverseProxy.servingMode')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={modeSiteType}
                 onValueChange={v => setModeSiteType(v as 'proxy' | 'php' | 'static')}
                 options={[
-                  { value: 'proxy', label: copy.reverseProxy.modeProxy },
-                  { value: 'php', label: copy.reverseProxy.modePhp },
-                  { value: 'static', label: copy.reverseProxy.modeStatic },
+                  { value: 'proxy', label: t('xpanelDomains.reverseProxy.modeProxy') },
+                  { value: 'php', label: t('xpanelDomains.reverseProxy.modePhp') },
+                  { value: 'static', label: t('xpanelDomains.reverseProxy.modeStatic') },
                 ]}
               />
             )}
@@ -625,7 +624,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
 
           {modeSiteType === 'proxy' && (
             <>
-              <Field label={copy.reverseProxy.upstreamUrl} required hint={copy.reverseProxy.upstreamHint}>
+              <Field label={t('xpanelDomains.reverseProxy.upstreamUrl')} required hint={t('xpanelDomains.reverseProxy.upstreamHint')}>
                 {({ id, describedBy }) => (
                   <Input
                     id={id}
@@ -637,22 +636,22 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={copy.reverseProxy.hostHeaderLabel}>
+              <Field label={t('xpanelDomains.reverseProxy.hostHeaderLabel')}>
                 {({ id }) => (
                   <Select
                     id={id}
                     value={modeHostHeader}
                     onValueChange={v => setModeHostHeader(v as 'client' | 'upstream')}
                     options={[
-                      { value: 'client', label: copy.reverseProxy.hostClient },
-                      { value: 'upstream', label: copy.reverseProxy.hostUpstream },
+                      { value: 'client', label: t('xpanelDomains.reverseProxy.hostClient') },
+                      { value: 'upstream', label: t('xpanelDomains.reverseProxy.hostUpstream') },
                     ]}
                   />
                 )}
               </Field>
               <Switch
-                label={copy.reverseProxy.websocketLabel}
-                description={copy.reverseProxy.websocketDesc}
+                label={t('xpanelDomains.reverseProxy.websocketLabel')}
+                description={t('xpanelDomains.reverseProxy.websocketDesc')}
                 checked={modeWebsocket}
                 onCheckedChange={setModeWebsocket}
               />
@@ -660,7 +659,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
               <div className="space-y-3 pt-2 border-t border-line">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[14px] leading-[22px] font-medium text-text">
-                    {copy.reverseProxy.customHeadersLabel}
+                    {t('xpanelDomains.reverseProxy.customHeadersLabel')}
                   </span>
                   <Button
                     variant="secondary"
@@ -668,13 +667,13 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
                     disabled={modeHeaders.length >= 8}
                     onClick={() => setModeHeaders(prev => [...prev, { name: '', value: '' }])}
                   >
-                    {copy.reverseProxy.addHeader}
+                    {t('xpanelDomains.reverseProxy.addHeader')}
                   </Button>
                 </div>
                 {modeHeaders.map((hdr, idx) => (
                   <div key={idx} className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
                     <div className="sm:col-span-2">
-                      <Field label={copy.reverseProxy.headerName}>
+                      <Field label={t('xpanelDomains.reverseProxy.headerName')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -687,7 +686,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
                       </Field>
                     </div>
                     <div className="sm:col-span-2">
-                      <Field label={copy.reverseProxy.headerValue}>
+                      <Field label={t('xpanelDomains.reverseProxy.headerValue')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -704,7 +703,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
                         variant="ghost"
                         size="sm"
                         iconOnly
-                        aria-label={copy.common.remove}
+                        aria-label={t('xpanelDomains.common.remove')}
                         onClick={() => setModeHeaders(prev => prev.filter((_, i) => i !== idx))}
                       >
                         <Trash2 className="size-4 text-bad" />
@@ -723,7 +722,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open && !ruleSaving) setRuleDrawerOpen(false)
         }}
-        title={editingRule ? copy.reverseProxy.configureProxy : copy.reverseProxy.addPathRule}
+        title={editingRule ? t('xpanelDomains.reverseProxy.configureProxy') : t('xpanelDomains.reverseProxy.addPathRule')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setRuleDrawerOpen(false)} disabled={ruleSaving}>
@@ -744,7 +743,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         <div className="ds-form">
           {ruleError && <ErrorState message={ruleError} />}
           {!editingRule && (
-            <Field label={copy.common.domain} required>
+            <Field label={t('xpanelDomains.common.domain')} required>
               {({ id }) => (
                 <Select
                   id={id}
@@ -755,7 +754,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
               )}
             </Field>
           )}
-          <Field label={copy.reverseProxy.pathPrefix} required>
+          <Field label={t('xpanelDomains.reverseProxy.pathPrefix')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -767,7 +766,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={copy.reverseProxy.upstreamUrl} required hint={copy.reverseProxy.upstreamHint}>
+          <Field label={t('xpanelDomains.reverseProxy.upstreamUrl')} required hint={t('xpanelDomains.reverseProxy.upstreamHint')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -779,22 +778,22 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={copy.reverseProxy.hostHeaderLabel}>
+          <Field label={t('xpanelDomains.reverseProxy.hostHeaderLabel')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={ruleHostHeader}
                 onValueChange={v => setRuleHostHeader(v as 'client' | 'upstream')}
                 options={[
-                  { value: 'client', label: copy.reverseProxy.hostClient },
-                  { value: 'upstream', label: copy.reverseProxy.hostUpstream },
+                  { value: 'client', label: t('xpanelDomains.reverseProxy.hostClient') },
+                  { value: 'upstream', label: t('xpanelDomains.reverseProxy.hostUpstream') },
                 ]}
               />
             )}
           </Field>
           <Switch
-            label={copy.reverseProxy.websocketLabel}
-            description={copy.reverseProxy.websocketDesc}
+            label={t('xpanelDomains.reverseProxy.websocketLabel')}
+            description={t('xpanelDomains.reverseProxy.websocketDesc')}
             checked={ruleWebsocket}
             onCheckedChange={setRuleWebsocket}
           />
@@ -806,7 +805,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open && !projectSaving) setProjectDrawerOpen(false)
         }}
-        title={editingProject ? copy.reverseProxy.editProject : copy.reverseProxy.addProject}
+        title={editingProject ? t('xpanelDomains.reverseProxy.editProject') : t('xpanelDomains.reverseProxy.addProject')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setProjectDrawerOpen(false)} disabled={projectSaving}>
@@ -826,12 +825,12 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
       >
         <div className="ds-form">
           {projectError && <ErrorState message={projectError} />}
-          <Field label={copy.reverseProxy.projectName} required>
+          <Field label={t('xpanelDomains.reverseProxy.projectName')} required>
             {({ id }) => (
               <Input id={id} value={projectName} onChange={e => setProjectName(e.target.value)} maxLength={64} />
             )}
           </Field>
-          <Field label={copy.reverseProxy.projectDomains} required hint={copy.reverseProxy.projectDomainsHint}>
+          <Field label={t('xpanelDomains.reverseProxy.projectDomains')} required hint={t('xpanelDomains.reverseProxy.projectDomainsHint')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -845,40 +844,40 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
           </Field>
           {!editingProject && (
             <>
-              <Field label={copy.reverseProxy.pathPrefix}>
+              <Field label={t('xpanelDomains.reverseProxy.pathPrefix')}>
                 {({ id }) => (
                   <Input id={id} value={projectPath} onChange={e => setProjectPath(e.target.value)} placeholder="/" technicalLtr />
                 )}
               </Field>
-              <Field label={copy.reverseProxy.upstreamUrl} required>
+              <Field label={t('xpanelDomains.reverseProxy.upstreamUrl')} required>
                 {({ id }) => (
                   <Input id={id} value={projectTarget} onChange={e => setProjectTarget(e.target.value)} placeholder="http://127.0.0.1:3000" technicalLtr />
                 )}
               </Field>
-              <Field label={copy.reverseProxy.hostHeaderLabel}>
+              <Field label={t('xpanelDomains.reverseProxy.hostHeaderLabel')}>
                 {({ id }) => (
                   <Select
                     id={id}
                     value={projectHostHeader}
                     onValueChange={v => setProjectHostHeader(v as 'client' | 'upstream')}
                     options={[
-                      { value: 'client', label: copy.reverseProxy.hostClient },
-                      { value: 'upstream', label: copy.reverseProxy.hostUpstream },
+                      { value: 'client', label: t('xpanelDomains.reverseProxy.hostClient') },
+                      { value: 'upstream', label: t('xpanelDomains.reverseProxy.hostUpstream') },
                     ]}
                   />
                 )}
               </Field>
               <Switch
-                label={copy.reverseProxy.websocketLabel}
+                label={t('xpanelDomains.reverseProxy.websocketLabel')}
                 checked={projectWebsocket}
                 onCheckedChange={setProjectWebsocket}
               />
             </>
           )}
-          <Switch label={copy.reverseProxy.proxyCache} checked={projectCache} onCheckedChange={setProjectCache} />
-          <Switch label={copy.reverseProxy.proxyGzip} checked={projectGzip} onCheckedChange={setProjectGzip} />
-          <Switch label={copy.reverseProxy.projectSsl} checked={projectSsl} onCheckedChange={setProjectSsl} />
-          <Field label={copy.reverseProxy.projectNote}>
+          <Switch label={t('xpanelDomains.reverseProxy.proxyCache')} checked={projectCache} onCheckedChange={setProjectCache} />
+          <Switch label={t('xpanelDomains.reverseProxy.proxyGzip')} checked={projectGzip} onCheckedChange={setProjectGzip} />
+          <Switch label={t('xpanelDomains.reverseProxy.projectSsl')} checked={projectSsl} onCheckedChange={setProjectSsl} />
+          <Field label={t('xpanelDomains.reverseProxy.projectNote')}>
             {({ id }) => (
               <Input id={id} value={projectNote} onChange={e => setProjectNote(e.target.value)} maxLength={256} />
             )}
@@ -892,8 +891,8 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteRuleTarget(null)
         }}
-        title={copy.reverseProxy.deleteRuleTitle}
-        description={copy.reverseProxy.deleteRuleDesc}
+        title={t('xpanelDomains.reverseProxy.deleteRuleTitle')}
+        description={t('xpanelDomains.reverseProxy.deleteRuleDesc')}
         targetLabel={deleteRuleTarget ? `${deleteRuleTarget.domain}${deleteRuleTarget.path}` : ''}
         destructive
         confirmLabel={t('common.delete')}
@@ -906,8 +905,8 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteProjectTarget(null)
         }}
-        title={copy.reverseProxy.deleteProjectTitle}
-        description={copy.reverseProxy.deleteProjectDesc}
+        title={t('xpanelDomains.reverseProxy.deleteProjectTitle')}
+        description={t('xpanelDomains.reverseProxy.deleteProjectDesc')}
         targetLabel={deleteProjectTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}

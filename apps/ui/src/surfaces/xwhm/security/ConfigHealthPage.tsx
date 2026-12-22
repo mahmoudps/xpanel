@@ -15,6 +15,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface ConfigHealthTarget {
   readonly token: string
@@ -46,7 +47,7 @@ interface ConfigurationHealthView {
 }
 
 export function ConfigHealthPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'tests' | 'drift'>('tests')
@@ -70,26 +71,26 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
       await loadData()
       pushToast({
         tone: 'ok',
-        title: text('Configuration file repaired', 'تم إصلاح ملف الإعدادات'),
+        title: t('xwhmSecurity.configHealth.configurationFileRepaired'),
         description: target.path,
       })
     } catch (err) {
       const info = describeApiError(err, locale)
       pushToast({
         tone: info.unknownOutcome ? 'warn' : 'bad',
-        title: text('Could not repair the file', 'تعذر إصلاح الملف'),
+        title: t('xwhmSecurity.configHealth.couldNotRepairFile'),
         description: info.message,
       })
     } finally {
       setRepairingToken(null)
     }
-  }, [health, loadData, locale, pushToast, text])
+  }, [health, loadData, locale, pushToast, t])
 
   const testColumns = useMemo<DataTableColumn<ConfigHealthTest>[]>(
     () => [
       {
         id: 'name',
-        header: text('Configuration check', 'فحص الإعدادات'),
+        header: t('xwhmSecurity.configHealth.configurationCheck'),
         sortValue: (row) => row.name,
         mobileRole: 'primary',
         cell: (row) => (
@@ -100,7 +101,7 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
       },
       {
         id: 'exitCode',
-        header: text('Exit code', 'رمز الخروج'),
+        header: t('xwhmSecurity.configHealth.exitCode'),
         numeric: true,
         sortValue: (row) => row.exitCode ?? -1,
         mobileRole: 'secondary',
@@ -112,29 +113,29 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
       },
       {
         id: 'state',
-        header: text('Result', 'النتيجة'),
+        header: t('xwhmSecurity.common.result'),
         sortValue: (row) => row.state,
         mobileRole: 'metric',
         cell: (row) => {
           const tone: StatusTone = row.state === 'passed' ? 'ok' : row.state === 'failed' ? 'bad' : 'warn'
           const label =
             row.state === 'passed'
-              ? text('Passed', 'ناجح')
+              ? t('xwhmSecurity.configHealth.passed')
               : row.state === 'failed'
-                ? text('Failed', 'فشل')
-                : text('Unavailable', 'غير متاح')
+                ? t('common.failed')
+                : t('common.unavailable')
           return <StatusBadge tone={tone} label={label} />
         },
       },
     ],
-    [text, formatNum],
+    [t, formatNum],
   )
 
   const targetColumns = useMemo<DataTableColumn<ConfigHealthTarget>[]>(
     () => [
       {
         id: 'path',
-        header: text('Managed file path', 'مسار الملف المُدار'),
+        header: t('xwhmSecurity.configHealth.managedFilePath'),
         sortValue: (row) => row.path,
         mobileRole: 'primary',
         cell: (row) => (
@@ -145,22 +146,22 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
       },
       {
         id: 'reason',
-        header: text('Drift reason', 'سبب الاختلاف'),
+        header: t('xwhmSecurity.configHealth.driftReason'),
         sortValue: (row) => row.reason,
         mobileRole: 'secondary',
         cell: (row) => {
           const label =
             row.reason === 'missing'
-              ? text('Missing', 'مفقود')
+              ? t('xwhmSecurity.common.missing')
               : row.reason === 'content_mismatch'
-                ? text('Content mismatch', 'اختلاف المحتوى')
-                : text('Metadata mismatch', 'اختلاف البيانات الوصفية')
+                ? t('xwhmSecurity.configHealth.contentMismatch')
+                : t('xwhmSecurity.configHealth.metadataMismatch')
           return <StatusBadge tone="warn" label={label} />
         },
       },
       {
         id: 'checksum',
-        header: text('Expected digest', 'البصمة المتوقعة'),
+        header: t('xwhmSecurity.configHealth.expectedDigest'),
         mobileRole: 'metric',
         cell: (row) => (
           <span className="font-mono text-[12px] text-muted">
@@ -170,7 +171,7 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -183,28 +184,28 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
               leadingIcon={<Wrench className="size-3.5" aria-hidden="true" />}
               onClick={() => void handleRepair(row)}
             >
-              {text('Repair file', 'إصلاح الملف')}
+              {t('xwhmSecurity.configHealth.repairFile')}
             </Button>
           </div>
         ),
       },
     ],
-    [text, handleRepair, health?.canRepair, repairingToken],
+    [t, handleRepair, health?.canRepair, repairingToken],
   )
 
   const statusPill = useMemo(() => {
     if (!health) return undefined
     if (health.state === 'unavailable') {
-      return <StatusBadge tone="warn" label={text('Host-gated', 'مقيد بالمضيف')} />
+      return <StatusBadge tone="warn" label={t('xwhmSecurity.common.hostgated')} />
     }
     if (health.drift === 'clean' && health.tests.every((t) => t.state === 'passed')) {
-      return <StatusBadge tone="ok" label={text('Clean & verified', 'سليم ومتحقق منه')} />
+      return <StatusBadge tone="ok" label={t('xwhmSecurity.configHealth.cleanVerified')} />
     }
     if (health.drift === 'drift' || health.tests.some((t) => t.state === 'failed')) {
-      return <StatusBadge tone="bad" label={text('Drift detected', 'تم رصد اختلاف')} />
+      return <StatusBadge tone="bad" label={t('xwhmSecurity.configHealth.driftDetected')} />
     }
-    return <StatusBadge tone="info" label={text('Checked', 'تم الفحص')} />
-  }, [health, text])
+    return <StatusBadge tone="info" label={t('xwhmSecurity.configHealth.checked')} />
+  }, [health, t])
 
   return (
     <SecurityPageShell
@@ -214,18 +215,15 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Check again', 'إعادة الفحص'),
+        label: t('xwhmSecurity.common.checkAgain'),
         icon: <RefreshCw className="size-4" aria-hidden="true" />,
         onClick: () => void loadData(),
       }}
     >
       {health && health.state === 'unavailable' ? (
         <HostNoticeCard
-          title={text('Configuration observations unavailable', 'ملاحظات الإعدادات غير متاحة')}
-          message={text(
-            'The host agent could not inspect the active configuration generation or syntax test tools.',
-            'تعذر على وكيل المضيف فحص جيل الإعدادات النشط أو أدوات اختبار الصياغة.',
-          )}
+          title={t('xwhmSecurity.configHealth.configurationObservationsUnavailable')}
+          message={t('xwhmSecurity.configHealth.hostAgentCouldNotInspect')}
           onRefresh={() => void loadData()}
         />
       ) : health ? (
@@ -235,7 +233,7 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'tests',
-              label: text('Syntax tests ({count})', 'اختبارات الصياغة ({count})', {
+              label: t('xwhmSecurity.configHealth.syntaxTestsCount', {
                 count: formatNum(health.tests.length),
               }),
               content: (
@@ -245,7 +243,7 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
                     columns={testColumns}
                     getRowId={(row) => row.name}
                     getRowLabel={(row) => row.name}
-                    searchPlaceholder={text('Search checks...', 'ابحث في الفحوصات...')}
+                    searchPlaceholder={t('xwhmSecurity.common.searchChecks')}
                     searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
                   />
                   <FactGrid
@@ -253,24 +251,24 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
                     items={[
                       {
                         id: 'generation',
-                        label: text('Active generation', 'الجيل النشط'),
+                        label: t('xwhmSecurity.configHealth.activeGeneration'),
                         value: health.generation ? `#${formatNum(health.generation.id)}` : '—',
                         technical: true,
                       },
                       {
                         id: 'desired',
-                        label: text('Desired revision', 'المراجعة المطلوبة'),
+                        label: t('xwhmSecurity.configHealth.desiredRevision'),
                         value: health.desired ? `#${formatNum(health.desired.revision)}` : '—',
                         technical: true,
                       },
                       {
                         id: 'managedFiles',
-                        label: text('Managed files', 'الملفات المُدارة'),
+                        label: t('xwhmSecurity.configHealth.managedFiles'),
                         value: health.managedFiles !== null ? formatNum(health.managedFiles) : '—',
                       },
                       {
                         id: 'observedAt',
-                        label: text('Last observed', 'آخر رصد'),
+                        label: t('xwhmSecurity.common.lastObserved'),
                         value: (
                           <span data-ds-ts="true">
                             <Bdi>{formatTs(health.observedAt)}</Bdi>
@@ -284,7 +282,7 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
             },
             {
               value: 'drift',
-              label: text('Managed file drift ({count})', 'اختلافات الملفات ({count})', {
+              label: t('xwhmSecurity.configHealth.managedFileDriftCount', {
                 count: formatNum(health.targets.length),
               }),
               content: (
@@ -293,13 +291,10 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
                   columns={targetColumns}
                   getRowId={(row) => row.token}
                   getRowLabel={(row) => row.path}
-                  searchPlaceholder={text('Search managed paths...', 'ابحث في المسارات...')}
+                  searchPlaceholder={t('xwhmSecurity.configHealth.searchManagedPaths')}
                   searchMatcher={(row, q) => row.path.toLowerCase().includes(q)}
-                  emptyTitle={text('No configuration drift detected', 'لا يوجد اختلاف في الإعدادات')}
-                  emptyDescription={text(
-                    'All managed web, mail, and DNS configuration files match the active generation.',
-                    'تتطابق جميع ملفات إعدادات الويب والبريد وDNS المُدارة مع الجيل النشط.',
-                  )}
+                  emptyTitle={t('xwhmSecurity.configHealth.noConfigurationDriftDetected')}
+                  emptyDescription={t('xwhmSecurity.configHealth.allManagedWebMailDns')}
                 />
               ),
             },
@@ -307,7 +302,7 @@ export function ConfigHealthPage(props: WorkspacePageProps) {
         />
       ) : error ? (
         <HostNoticeCard
-          title={text('Configuration health unavailable', 'سلامة الإعدادات غير متاحة')}
+          title={t('xwhmSecurity.configHealth.configurationHealthUnavailable')}
           message={describeApiError(error, locale).message}
           tone="bad"
           onRefresh={() => void loadData()}

@@ -1,7 +1,6 @@
 //! WebSocket terminal bridge (`/api/terminal/ws`), single-use `TerminalTickets`,
 //! and `TerminalRegistry` (`apps/api/src/{terminal-bridge,terminal-sessions}.ts`).
 
-use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -387,22 +386,6 @@ pub async fn handle_terminal_ws_upgrade_from_routes(
     };
     let has_query = !query_str.is_empty();
     let uri: axum::http::Uri = TERMINAL_WS_PATH.parse().expect("static URI");
-    handle_terminal_ws_upgrade_inner(ws, state, headers, meta, has_query, &uri).await
-}
-
-pub async fn handle_terminal_ws_upgrade(
-    ws: WebSocketUpgrade,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    request: axum::extract::Request,
-) -> Response {
-    let meta = request
-        .extensions()
-        .get::<RequestMeta>()
-        .cloned()
-        .unwrap_or_default();
-    let has_query = request.uri().query().is_some();
-    let uri = request.uri().clone();
     handle_terminal_ws_upgrade_inner(ws, state, headers, meta, has_query, &uri).await
 }
 

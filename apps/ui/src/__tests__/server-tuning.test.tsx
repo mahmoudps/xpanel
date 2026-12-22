@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { PlanRow } from '../surfaces/xwhm/server/ServerTuningPage.tsx'
+import { loadCatalog, lookupMessage } from '../lib/i18n.tsx'
+import { PlanRow, reasonMessageKey } from '../surfaces/xwhm/server/ServerTuningPage.tsx'
+import planner from '../../../../rust/crates/xpanel-api/src/server_tuning.rs?raw'
 
 function row(state: 'change' | 'keep' | 'unknown' | 'advisory', managed = true) {
   const item = {
@@ -21,6 +23,16 @@ describe('Server tuning review', () => {
     for (const html of [row('unknown'), row('keep'), row('advisory'), row('change', false)]) {
       expect(html).toContain('disabled=""')
       expect(html).not.toContain('checked=""')
+    }
+  })
+
+  it('has a message in both languages for every reason the planner sends', async () => {
+    await loadCatalog('en')
+    await loadCatalog('ar')
+    const keys = [...new Set((planner.match(/"tuning\.reason\.[A-Za-z]+"/g) ?? []).map(quoted => quoted.slice(1, -1)))]
+    expect(keys.length).toBeGreaterThan(10)
+    for (const key of keys) for (const locale of ['en', 'ar'] as const) {
+      expect(lookupMessage(locale, reasonMessageKey(key)), `${locale} ${key}`).not.toBeNull()
     }
   })
 })

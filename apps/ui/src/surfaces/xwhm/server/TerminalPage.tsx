@@ -21,12 +21,13 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatDuration } from '../../../lib/formatters.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import {
-  bi,
   extractErrorInfo,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { SavedCommandList } from './LinuxTools.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface TerminalStatusResponse {
   readonly capability: {
@@ -214,7 +215,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       setPhase('idle')
-      pushToast({ title: bi(locale, 'Terminal authentication failed', 'فشل التحقق للطرفية'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmServer.terminal.terminalAuthenticationFailed'), description: info.message, tone: 'bad' })
     }
   }
 
@@ -223,7 +224,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
     try {
       await apiDelete('/api/server/terminal')
       setPhase('closed')
-      pushToast({ title: bi(locale, 'Terminal session closed', 'تم إغلاق جلسة الطرفية'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.terminal.terminalSessionClosed'), tone: 'ok' })
       await loadStatus()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -244,7 +245,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
             ? [
                 {
                   id: 'close-session',
-                  label: bi(locale, 'Close active session', 'إغلاق الجلسة النشطة'),
+                  label: translate(locale, 'xwhmServer.terminal.closeActiveSession'),
                   icon: <Power className="size-4" />,
                   destructive: true,
                   onSelect: () => {
@@ -274,7 +275,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
             items={[
               {
                 id: 'execution',
-                label: bi(locale, 'PTY host runtime', 'بيئة الطرفية على الخادم'),
+                label: translate(locale, 'xwhmServer.terminal.ptyHostRuntime'),
                 value: execution?.state === 'available' ? t('states.verified') : t('states.unavailable'),
                 badge: {
                   tone: execution?.state === 'available' ? 'ok' : 'warn',
@@ -283,8 +284,8 @@ export default function TerminalPage(props: WorkspacePageProps) {
               },
               {
                 id: 'session',
-                label: bi(locale, 'Session state', 'حالة الجلسة'),
-                value: phase === 'connected' ? bi(locale, 'Connected', 'متصل') : status?.session.open ? bi(locale, 'Open elsewhere', 'مفتوحة') : bi(locale, 'Idle', 'خاملة'),
+                label: translate(locale, 'xwhmServer.terminal.sessionState'),
+                value: phase === 'connected' ? translate(locale, 'xwhmServer.terminal.connected') : status?.session.open ? translate(locale, 'xwhmServer.terminal.openElsewhere') : translate(locale, 'xwhmServer.terminal.idle'),
                 badge: {
                   tone: phase === 'connected' ? 'ok' : status?.session.open ? 'warn' : 'neutral',
                   label: stateLabel(locale, closeReason ?? phase),
@@ -292,12 +293,12 @@ export default function TerminalPage(props: WorkspacePageProps) {
               },
               {
                 id: 'idle-timeout',
-                label: bi(locale, 'Idle timeout', 'مهلة الخمول'),
+                label: translate(locale, 'xwhmServer.terminal.idleTimeout'),
                 value: execution?.state === 'available' ? formatDuration(execution.idleTimeoutSeconds, locale) : '—',
               },
               {
                 id: 'max-duration',
-                label: bi(locale, 'Maximum session', 'الحد الأقصى للجلسة'),
+                label: translate(locale, 'xwhmServer.terminal.maximumSession'),
                 value: execution?.state === 'available' ? formatDuration(execution.absoluteTimeoutSeconds, locale) : '—',
               },
             ]}
@@ -306,8 +307,8 @@ export default function TerminalPage(props: WorkspacePageProps) {
           {phase !== 'connected' && phase !== 'connecting' && (
             <Card>
               <CardHeader
-                title={bi(locale, 'Re-authenticate to open root terminal', 'أعد المصادقة لفتح طرفية الجذر')}
-                subtitle={bi(locale, 'Root shell sessions require your current password and are audited on open and close.', 'تتطلب جلسات الطرفية كلمة المرور الحالية ويتم تسجيلها في سجل التدقيق.')}
+                title={translate(locale, 'xwhmServer.terminal.reauthenticateOpenRootTerminal')}
+                subtitle={translate(locale, 'xwhmServer.terminal.rootShellSessionsRequireCurrent')}
               />
               <CardBody>
                 <form
@@ -353,11 +354,11 @@ export default function TerminalPage(props: WorkspacePageProps) {
                       loading={phase === 'authenticating'}
                       disabled={!password || execution?.state !== 'available' || status?.session.open}
                     >
-                      {bi(locale, 'Open root shell', 'فتح الطرفية')}
+                      {translate(locale, 'xwhmServer.terminal.openRootShell')}
                     </Button>
                     {status?.session.open && (
                       <Button variant="danger" onClick={() => void handleCloseRemoteSession()}>
-                        {bi(locale, 'Close existing session', 'إغلاق الجلسة الحالية')}
+                        {translate(locale, 'xwhmServer.terminal.closeExistingSession')}
                       </Button>
                     )}
                   </div>
@@ -369,7 +370,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
           <Card flush>
             <CardHeader
               className="px-6 pt-5 pb-4"
-              title={bi(locale, 'Interactive console', 'وحدة التحكم التفاعلية')}
+              title={translate(locale, 'xwhmServer.terminal.interactiveConsole')}
               actions={
                 <div className="flex items-center gap-2">
                   <StatusBadge
@@ -378,7 +379,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
                   />
                   {(phase === 'connected' || phase === 'connecting') && (
                     <Button variant="danger" size="sm" onClick={() => void handleCloseRemoteSession()}>
-                      {bi(locale, 'Disconnect', 'قطع الاتصال')}
+                      {translate(locale, 'xwhmServer.terminal.disconnect')}
                     </Button>
                   )}
                 </div>
@@ -390,12 +391,12 @@ export default function TerminalPage(props: WorkspacePageProps) {
                 role="region"
                 dir="ltr"
                 className="w-full min-h-[356px]"
-                aria-label={bi(locale, 'Root terminal viewport', 'نافذة طرفية الخادم')}
+                aria-label={translate(locale, 'xwhmServer.terminal.rootTerminalViewport')}
               />
             </div>
             {closeReason && (
               <div className="px-6 py-3 border-t border-line text-[13px] text-muted">
-                {bi(locale, 'Session ended:', 'انتهت الجلسة:')} {stateLabel(locale, closeReason)}
+                {translate(locale, 'xwhmServer.terminal.sessionEnded')} {stateLabel(locale, closeReason)}
               </div>
             )}
           </Card>

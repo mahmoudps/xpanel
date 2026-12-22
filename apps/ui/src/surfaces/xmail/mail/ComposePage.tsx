@@ -29,8 +29,8 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { useI18n } from '../../../lib/i18n.tsx'
-import { formatMailBytes, formatMailCount, mailText } from './i18n-mail.ts'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
+import { formatMailBytes, formatMailCount } from './i18n-mail.ts'
 import {
   encodeAttachmentFile,
   fetchComposeDraft,
@@ -50,6 +50,7 @@ import type {
   WebmailContextPayload,
   WorkspacePageProps,
 } from './types.ts'
+import './messages.ts'
 
 const EMAIL_RE = /^(?!-)[a-z0-9._+-]{1,64}@[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i
 const MAILBOX_OPTION_VALUE = '__mailbox__'
@@ -258,7 +259,7 @@ function RecipientField({
         />
       </div>
       {id === 'compose-to' && (
-        <p id="compose-address-help" className="text-[13px] leading-(--ds-lh-13) text-text-2">{mailText(locale, 'recipientsHint')}</p>
+        <p id="compose-address-help" className="text-[13px] leading-(--ds-lh-13) text-text-2">{translate(locale, 'xmailMail.recipientsHint')}</p>
       )}
     </div>
   )
@@ -338,7 +339,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
         fetchWebmailContext(locale),
         // Writing goes on from the mailbox's own address without the identities.
         fetchMailIdentities().catch((err: unknown) => {
-          pushToast({ title: mailText(locale, 'identitiesUnread'), description: err instanceof Error ? err.message : undefined, tone: 'warn' })
+          pushToast({ title: translate(locale, 'xmailMail.identitiesUnread'), description: err instanceof Error ? err.message : undefined, tone: 'warn' })
           return { identities: [] }
         }),
         replyMode && replyUid
@@ -442,14 +443,14 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
     setAttachmentNotice(null)
     const list = Array.from(files)
     if (attachments.length + list.length > MAIL_ATTACHMENT_LIMITS.maxFiles) {
-      setAttachmentNotice(mailText(locale, 'attachmentTooMany'))
+      setAttachmentNotice(translate(locale, 'xmailMail.attachmentTooMany'))
       return
     }
     let pendingBytes = attachmentDecodedBytes
     for (const file of list) {
       pendingBytes += file.size
       if (pendingBytes > MAIL_ATTACHMENT_LIMITS.maxDecodedBytes) {
-        setAttachmentNotice(mailText(locale, 'attachmentTooLarge'))
+        setAttachmentNotice(translate(locale, 'xmailMail.attachmentTooLarge'))
         return
       }
     }
@@ -459,12 +460,12 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
       const nextList = [...attachments, ...encoded]
       const totalRequest = requestBytes({ ...payload, attachments: nextList })
       if (totalRequest > MAIL_ATTACHMENT_LIMITS.maxRequestBytes) {
-        setAttachmentNotice(mailText(locale, 'attachmentRequestTooLarge'))
+        setAttachmentNotice(translate(locale, 'xmailMail.attachmentRequestTooLarge'))
         return
       }
       setAttachments(nextList)
     } catch {
-      setAttachmentNotice(mailText(locale, 'attachmentReadError'))
+      setAttachmentNotice(translate(locale, 'xmailMail.attachmentReadError'))
     } finally {
       setReadingFiles(false)
     }
@@ -474,7 +475,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
     if (!selectedIdentity?.textSignature) return
     const sig = `-- \n${selectedIdentity.textSignature}`
     setBodyText((prev) => (prev.trimEnd() ? `${prev.trimEnd()}\n\n${sig}` : sig))
-    pushToast({ title: mailText(locale, 'signatureInserted'), tone: 'info' })
+    pushToast({ title: translate(locale, 'xmailMail.signatureInserted'), tone: 'info' })
   }
 
   const handleSaveDraft = async () => {
@@ -500,11 +501,11 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
       !payload.text.trim() &&
       attachments.length === 0
     ) {
-      setValidationError(mailText(locale, 'validationNoBody'))
+      setValidationError(translate(locale, 'xmailMail.validationNoBody'))
       return
     }
     if (requestBytes(draft) > MAIL_ATTACHMENT_LIMITS.maxRequestBytes) {
-      setValidationError(mailText(locale, 'attachmentRequestTooLarge'))
+      setValidationError(translate(locale, 'xmailMail.attachmentRequestTooLarge'))
       return
     }
 
@@ -514,11 +515,11 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
       const res = await saveMailDraft(draft)
       setSavedDraft(res.draft)
       const msg = res.reviewRequired
-        ? mailText(locale, 'draftSavedPartial')
-        : mailText(locale, 'draftSavedOk')
+        ? translate(locale, 'xmailMail.draftSavedPartial')
+        : translate(locale, 'xmailMail.draftSavedOk')
       setDraftNote(msg)
       pushToast({
-        title: mailText(locale, 'draftSavedStatus'),
+        title: translate(locale, 'xmailMail.draftSavedStatus'),
         description: msg,
         tone: res.reviewRequired ? 'warn' : 'ok',
       })
@@ -537,7 +538,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
     if (busy || loadingInit || initError || sendUncertain) return
     const error = checks.find(check => check.error)?.error
     if (error) {
-      setValidationError(mailText(locale, error))
+      setValidationError(translate(locale, `xmailMail.${error}`))
       const target = error === 'validationNoSubject' ? subjectRef.current
         : error === 'validationNoBody' ? bodyRef.current
           : error === 'attachmentRequestTooLarge' ? null
@@ -553,14 +554,14 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
       const res = await sendMailMessage(payload)
       if (!res?.messageId || typeof res.savedToSent !== 'boolean') {
         setSendUncertain(true)
-        setValidationError(mailText(locale, 'sendUncertainWarning'))
+        setValidationError(translate(locale, 'xmailMail.sendUncertainWarning'))
         return
       }
       pushToast({
-        title: mailText(locale, 'sendAcceptedTitle'),
+        title: translate(locale, 'xmailMail.sendAcceptedTitle'),
         description: res.savedToSent
-          ? mailText(locale, 'sendAcceptedSaved')
-          : mailText(locale, 'sendAcceptedNoSent'),
+          ? translate(locale, 'xmailMail.sendAcceptedSaved')
+          : translate(locale, 'xmailMail.sendAcceptedNoSent'),
         tone: 'ok',
       })
       setToChips([])
@@ -580,7 +581,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
     } catch (err) {
       if (isUncertainApiError(err)) {
         setSendUncertain(true)
-        setValidationError(mailText(locale, 'sendUncertainWarning'))
+        setValidationError(translate(locale, 'xmailMail.sendUncertainWarning'))
       } else {
         setValidationError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
       }
@@ -602,13 +603,13 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
 
   const modeBadgeLabel =
     replyMode === 'reply'
-      ? mailText(locale, 'composeTitleReply')
+      ? translate(locale, 'xmailMail.composeTitleReply')
       : replyMode === 'reply-all'
-        ? mailText(locale, 'composeTitleReplyAll')
+        ? translate(locale, 'xmailMail.composeTitleReplyAll')
         : replyMode === 'forward'
-          ? mailText(locale, 'composeTitleForward')
+          ? translate(locale, 'xmailMail.composeTitleForward')
           : savedDraft
-            ? mailText(locale, 'draftSavedStatus')
+            ? translate(locale, 'xmailMail.draftSavedStatus')
             : undefined
 
   return (
@@ -624,7 +625,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
           ) : undefined
         }
         primaryAction={{
-          label: sending ? mailText(locale, 'sending') : mailText(locale, 'send'),
+          label: sending ? translate(locale, 'xmailMail.sending') : translate(locale, 'xmailMail.send'),
           icon: <Send className="size-4" />,
           disabled: loadingInit || Boolean(initError) || busy || sendUncertain,
           onClick: () => void handleSend(),
@@ -632,14 +633,14 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'save-draft',
-            label: mailText(locale, 'saveDraft'),
+            label: translate(locale, 'xmailMail.saveDraft'),
             icon: <Save className="size-4" />,
             disabled: loadingInit || Boolean(initError) || busy,
             onSelect: () => void handleSaveDraft(),
           },
           {
             id: 'discard',
-            label: mailText(locale, 'discard'),
+            label: translate(locale, 'xmailMail.discard'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
             disabled: busy,
@@ -647,7 +648,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
           },
           {
             id: 'back-inbox',
-            label: mailText(locale, 'backToInbox'),
+            label: translate(locale, 'xmailMail.backToInbox'),
             icon: <RotateCcw className="size-4" />,
             disabled: busy,
             onSelect: leaveEditor,
@@ -674,12 +675,12 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
             <CardHeader
               title={
                 replyMode === 'reply'
-                  ? mailText(locale, 'composeTitleReply')
+                  ? translate(locale, 'xmailMail.composeTitleReply')
                   : replyMode === 'reply-all'
-                    ? mailText(locale, 'composeTitleReplyAll')
+                    ? translate(locale, 'xmailMail.composeTitleReplyAll')
                     : replyMode === 'forward'
-                      ? mailText(locale, 'composeTitleForward')
-                      : mailText(locale, 'composeTitleNew')
+                      ? translate(locale, 'xmailMail.composeTitleForward')
+                      : translate(locale, 'xmailMail.composeTitleNew')
               }
               subtitle={draftNote ?? undefined}
               actions={
@@ -688,7 +689,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                     setShowCcBcc(true)
                     window.requestAnimationFrame(() => document.getElementById('compose-cc')?.focus())
                   }}>
-                    {mailText(locale, 'showCcBcc')}
+                    {translate(locale, 'xmailMail.showCcBcc')}
                   </Button>
                 ) : undefined
               }
@@ -705,13 +706,13 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   <div ref={validationRef} tabIndex={-1} className="scroll-mt-20 rounded-card">
                     <ErrorState
                       unknownOutcome={sendUncertain}
-                      message={validationError ?? mailText(locale, 'sendUncertainWarning')}
+                      message={validationError ?? translate(locale, 'xmailMail.sendUncertainWarning')}
                     />
                   </div>
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-4 items-end">
-                  <Field label={mailText(locale, 'composeFrom')}>
+                  <Field label={translate(locale, 'xmailMail.composeFrom')}>
                     {({ id, describedBy }) => (
                       <Select
                         id={id}
@@ -722,7 +723,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                         options={[
                           {
                             value: MAILBOX_OPTION_VALUE,
-                            label: mailText(locale, 'mailboxAddressOption', {
+                            label: translate(locale, 'xmailMail.mailboxAddressOption', {
                               address: activeMailbox || '—',
                             }),
                           },
@@ -742,23 +743,23 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       disabled={busy}
                       onClick={handleInsertSignature}
                     >
-                      {mailText(locale, 'insertSignature')}
+                      {translate(locale, 'xmailMail.insertSignature')}
                     </Button>
                   )}
                 </div>
 
                 <RecipientField
                   id="compose-to"
-                  label={mailText(locale, 'recipientsTo')}
+                  label={translate(locale, 'xmailMail.recipientsTo')}
                   chips={toChips}
                   inputValue={toInput}
                   onInputChange={setToInput}
                   onAddTokens={(raw) => appendChips(setToChips, raw)}
                   onRemoveChip={(chipId) => setToChips(prev => prev.filter(c => c.id !== chipId))}
                   onRemoveLast={() => setToChips(prev => prev.slice(0, -1))}
-                  placeholder={mailText(locale, 'recipientPlaceholder')}
-                  invalidMark={mailText(locale, 'invalidAddressMark')}
-                  removeLabelFor={(addr) => mailText(locale, 'removeRecipient', { address: addr })}
+                  placeholder={translate(locale, 'xmailMail.recipientPlaceholder')}
+                  invalidMark={translate(locale, 'xmailMail.invalidAddressMark')}
+                  removeLabelFor={(addr) => translate(locale, 'xmailMail.removeRecipient', { address: addr })}
                   disabled={busy}
                 />
 
@@ -766,36 +767,36 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <RecipientField
                       id="compose-cc"
-                      label={mailText(locale, 'recipientsCc')}
+                      label={translate(locale, 'xmailMail.recipientsCc')}
                       chips={ccChips}
                       inputValue={ccInput}
                       onInputChange={setCcInput}
                       onAddTokens={(raw) => appendChips(setCcChips, raw)}
                       onRemoveChip={(chipId) => setCcChips(prev => prev.filter(c => c.id !== chipId))}
                       onRemoveLast={() => setCcChips(prev => prev.slice(0, -1))}
-                      placeholder={mailText(locale, 'recipientPlaceholder')}
-                      invalidMark={mailText(locale, 'invalidAddressMark')}
-                      removeLabelFor={(addr) => mailText(locale, 'removeRecipient', { address: addr })}
+                      placeholder={translate(locale, 'xmailMail.recipientPlaceholder')}
+                      invalidMark={translate(locale, 'xmailMail.invalidAddressMark')}
+                      removeLabelFor={(addr) => translate(locale, 'xmailMail.removeRecipient', { address: addr })}
                       disabled={busy}
                     />
                     <RecipientField
                       id="compose-bcc"
-                      label={mailText(locale, 'recipientsBcc')}
+                      label={translate(locale, 'xmailMail.recipientsBcc')}
                       chips={bccChips}
                       inputValue={bccInput}
                       onInputChange={setBccInput}
                       onAddTokens={(raw) => appendChips(setBccChips, raw)}
                       onRemoveChip={(chipId) => setBccChips(prev => prev.filter(c => c.id !== chipId))}
                       onRemoveLast={() => setBccChips(prev => prev.slice(0, -1))}
-                      placeholder={mailText(locale, 'recipientPlaceholder')}
-                      invalidMark={mailText(locale, 'invalidAddressMark')}
-                      removeLabelFor={(addr) => mailText(locale, 'removeRecipient', { address: addr })}
+                      placeholder={translate(locale, 'xmailMail.recipientPlaceholder')}
+                      invalidMark={translate(locale, 'xmailMail.invalidAddressMark')}
+                      removeLabelFor={(addr) => translate(locale, 'xmailMail.removeRecipient', { address: addr })}
                       disabled={busy}
                     />
                   </div>
                 )}
 
-                <Field label={mailText(locale, 'subjectLabel')} required>
+                <Field label={translate(locale, 'xmailMail.subjectLabel')} required>
                   {({ id, describedBy, invalid }) => (
                     <Input
                       ref={subjectRef}
@@ -806,14 +807,14 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       dir="auto"
                       value={subject}
                       onChange={(e) => setSubject(e.target.value)}
-                      placeholder={mailText(locale, 'subjectPlaceholder')}
+                      placeholder={translate(locale, 'xmailMail.subjectPlaceholder')}
                       disabled={busy}
                       maxLength={200}
                     />
                   )}
                 </Field>
 
-                <Field label={mailText(locale, 'bodyLabel')} required>
+                <Field label={translate(locale, 'xmailMail.bodyLabel')} required>
                   {({ id, describedBy }) => (
                     <textarea
                       ref={bodyRef}
@@ -824,7 +825,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       dir="auto"
                       value={bodyText}
                       onChange={(e) => setBodyText(e.target.value)}
-                      placeholder={mailText(locale, 'bodyPlaceholder')}
+                      placeholder={translate(locale, 'xmailMail.bodyPlaceholder')}
                       disabled={busy}
                       className="ds-input resize-y min-h-44 sm:min-h-60 py-3"
                     />
@@ -844,10 +845,10 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                           aria-describedby="compose-receipt-help"
                           className="size-4 shrink-0 accent-accent"
                         />
-                        {mailText(locale, 'requestReadReceipt')}
+                        {translate(locale, 'xmailMail.requestReadReceipt')}
                       </label>
                       <p id="compose-receipt-help" className="text-[13px] leading-[20px] text-text-2">
-                        {mailText(locale, 'receiptExplanation')}
+                        {translate(locale, 'xmailMail.receiptExplanation')}
                       </p>
                     </div>
                     <Button
@@ -859,7 +860,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       disabled={busy}
                       onClick={() => setShowChecks(previous => !previous)}
                     >
-                      {mailText(locale, 'checkMessage')}
+                      {translate(locale, 'xmailMail.checkMessage')}
                     </Button>
                   </div>
                   {showChecks && (
@@ -868,20 +869,20 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       aria-labelledby="compose-check-message"
                       className="rounded-control border border-line p-4 space-y-3 text-[13px] leading-[20px]"
                     >
-                      <p className="text-text-2">{mailText(locale, 'checkScope')}</p>
+                      <p className="text-text-2">{translate(locale, 'xmailMail.checkScope')}</p>
                       <ul className="grid gap-3 sm:grid-cols-2 list-none p-0">
                         {checks.map(check => (
                           <li key={check.label} className="flex items-start gap-2">
                             {check.error
                               ? <CircleAlert className="mt-0.5 size-4 shrink-0 text-bad" aria-hidden="true" />
                               : <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />}
-                            <span>{mailText(locale, check.error ?? check.label)}</span>
+                            <span>{translate(locale, `xmailMail.${check.error ?? check.label}`)}</span>
                           </li>
                         ))}
                       </ul>
                       {privacy && (
                         <div className="flex flex-wrap items-center gap-3 border-t border-line pt-3">
-                          <p className="min-w-0 flex-1 basis-64">{mailText(locale, privacy)}</p>
+                          <p className="min-w-0 flex-1 basis-64">{translate(locale, `xmailMail.${privacy}`)}</p>
                           <Button
                             id="compose-review-recipients"
                             type="button"
@@ -891,7 +892,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                               window.requestAnimationFrame(() => document.getElementById('compose-bcc')?.focus())
                             }}
                           >
-                            {mailText(locale, 'reviewBcc')}
+                            {translate(locale, 'xmailMail.reviewBcc')}
                           </Button>
                         </div>
                       )}
@@ -901,7 +902,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
 
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
-                    <span>{mailText(locale, 'sizeLimitLabel')}</span>
+                    <span>{translate(locale, 'xmailMail.sizeLimitLabel')}</span>
                     <Bdi>
                       {`${formatMailBytes(estimatedPayloadBytes, locale)} / ${formatMailBytes(effectiveRequestLimit, locale)}`}
                     </Bdi>
@@ -909,7 +910,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   <progress
                     value={payloadPct}
                     max={100}
-                    aria-label={mailText(locale, 'sizeLimitLabel')}
+                    aria-label={translate(locale, 'xmailMail.sizeLimitLabel')}
                     className="w-full h-1.5 rounded-pill overflow-hidden accent-accent"
                   />
                 </div>
@@ -923,7 +924,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                     disabled={busy}
                     onClick={leaveEditor}
                   >
-                    {mailText(locale, 'discard')}
+                    {translate(locale, 'xmailMail.discard')}
                   </Button>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
@@ -934,7 +935,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       leadingIcon={<Save className="size-4" />}
                       onClick={() => void handleSaveDraft()}
                     >
-                      {savingDraft ? mailText(locale, 'savingDraft') : mailText(locale, 'saveDraft')}
+                      {savingDraft ? translate(locale, 'xmailMail.savingDraft') : translate(locale, 'xmailMail.saveDraft')}
                     </Button>
                     <Button
                       type="submit"
@@ -944,7 +945,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       disabled={busy || sendUncertain}
                       leadingIcon={<Send className="size-4" />}
                     >
-                      {sending ? mailText(locale, 'sending') : mailText(locale, 'send')}
+                      {sending ? translate(locale, 'xmailMail.sending') : translate(locale, 'xmailMail.send')}
                     </Button>
                   </div>
                 </div>
@@ -956,8 +957,8 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
           <div className="lg:col-span-4 min-w-0 space-y-6">
             <Card>
               <CardHeader
-                title={mailText(locale, 'composeAttachments')}
-                subtitle={mailText(locale, 'attachmentsLimitHelp', {
+                title={translate(locale, 'xmailMail.composeAttachments')}
+                subtitle={translate(locale, 'xmailMail.attachmentsLimitHelp', {
                   maxFiles: formatMailCount(MAIL_ATTACHMENT_LIMITS.maxFiles, locale),
                   maxBytes: formatMailBytes(MAIL_ATTACHMENT_LIMITS.maxDecodedBytes, locale),
                   maxRequest: formatMailBytes(effectiveRequestLimit, locale),
@@ -972,14 +973,14 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   disabled={busy || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  {mailText(locale, 'attachFiles')}
+                  {translate(locale, 'xmailMail.attachFiles')}
                 </Button>
                 <input
                   ref={fileInputRef}
                   type="file"
                   multiple
                   hidden
-                  aria-label={mailText(locale, 'attachFiles')}
+                  aria-label={translate(locale, 'xmailMail.attachFiles')}
                   onChange={(e) => {
                     void handleFilesSelected(e.target.files)
                     e.target.value = ''
@@ -1008,7 +1009,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                           size="sm"
                           iconOnly
                           disabled={busy}
-                          aria-label={mailText(locale, 'removeAttachment', { filename: file.filename })}
+                          aria-label={translate(locale, 'xmailMail.removeAttachment', { filename: file.filename })}
                           onClick={() => {
                             setAttachments(prev => prev.filter((_, i) => i !== idx))
                           }}
@@ -1022,37 +1023,37 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
               </CardBody>
             </Card>
 
-            <aside aria-label={mailText(locale, 'composeIdentityCard')} className="min-w-0 grid sm:grid-cols-2 lg:grid-cols-1 gap-6 items-start">
+            <aside aria-label={translate(locale, 'xmailMail.composeIdentityCard')} className="min-w-0 grid sm:grid-cols-2 lg:grid-cols-1 gap-6 items-start">
               <Card>
-                <CardHeader title={mailText(locale, 'composeIdentityCard')} />
+                <CardHeader title={translate(locale, 'xmailMail.composeIdentityCard')} />
                 <CardBody>
                   <dl className="space-y-3 text-[13px] leading-[20px]">
                     <div className="space-y-1">
-                      <dt className="text-muted">{mailText(locale, 'composeFrom')}</dt>
+                      <dt className="text-muted">{translate(locale, 'xmailMail.composeFrom')}</dt>
                       <dd className="font-mono text-text break-all">
                         <Bdi>{selectedIdentity?.email || activeMailbox || '—'}</Bdi>
                       </dd>
                     </div>
                     <div className="space-y-1">
-                      <dt className="text-muted">{mailText(locale, 'reply')}</dt>
+                      <dt className="text-muted">{translate(locale, 'xmailMail.reply')}</dt>
                       <dd className="font-mono text-text-2 break-all">
                         <Bdi>{selectedIdentity?.replyTo || activeMailbox || '—'}</Bdi>
                       </dd>
                     </div>
                     <div className="space-y-1">
-                      <dt className="text-muted">{mailText(locale, 'dkimLabel')}</dt>
+                      <dt className="text-muted">{translate(locale, 'xmailMail.dkimLabel')}</dt>
                       <dd className="text-text-2 break-words">
-                        {contextData?.identityDkim == null ? t('common.unavailable') : mailText(locale, contextData.identityDkim ? 'dkimSigned' : 'dkimUnsigned')}
+                        {contextData?.identityDkim == null ? t('common.unavailable') : translate(locale, contextData.identityDkim ? 'xmailMail.dkimSigned' : 'xmailMail.dkimUnsigned')}
                       </dd>
                     </div>
                     <div className="space-y-1">
-                      <dt className="text-muted">{mailText(locale, 'spfDmarcLabel')}</dt>
+                      <dt className="text-muted">{translate(locale, 'xmailMail.spfDmarcLabel')}</dt>
                       <dd className="text-text-2 break-words">
-                        {contextData?.identitySpf == null ? t('common.unavailable') : mailText(locale, contextData.identitySpf ? 'dnsPublished' : 'dnsMissing')}
+                        {contextData?.identitySpf == null ? t('common.unavailable') : translate(locale, contextData.identitySpf ? 'xmailMail.dnsPublished' : 'xmailMail.dnsMissing')}
                       </dd>
                     </div>
                     <div className="space-y-1">
-                      <dt className="text-muted">{mailText(locale, 'sizeLimitLabel')}</dt>
+                      <dt className="text-muted">{translate(locale, 'xmailMail.sizeLimitLabel')}</dt>
                       <dd className="text-text-2 tabular-nums">
                         {contextData?.identitySizeBytes == null ? t('common.unavailable') : <Bdi>{formatMailBytes(contextData.identitySizeBytes, locale)}</Bdi>}
                       </dd>
@@ -1064,7 +1065,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       size="sm"
                       onClick={() => void navigate('/mail/settings/identities')}
                     >
-                      {mailText(locale, 'manageIdentities')}
+                      {translate(locale, 'xmailMail.manageIdentities')}
                     </Button>
                   </div>
                 </CardBody>
@@ -1072,15 +1073,15 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
 
               <Card>
                 <CardHeader
-                  title={mailText(locale, 'sieveRulesLabel')}
+                  title={translate(locale, 'xmailMail.sieveRulesLabel')}
                   actions={
                     <StatusBadge
                       tone={contextData?.vacationEnabled ? 'warn' : 'neutral'}
                       label={
                         contextData?.vacationEnabled === true
-                          ? `${mailText(locale, 'autoresponderLabel')}: ${t('common.enabled')}`
+                          ? `${translate(locale, 'xmailMail.autoresponderLabel')}: ${t('common.enabled')}`
                           : contextData?.vacationEnabled === false
-                            ? `${mailText(locale, 'autoresponderLabel')}: ${t('common.disabled')}`
+                            ? `${translate(locale, 'xmailMail.autoresponderLabel')}: ${t('common.disabled')}`
                             : t('common.unavailable')
                       }
                     />
@@ -1119,7 +1120,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       size="sm"
                       onClick={() => void navigate('/mail/settings/filters')}
                     >
-                      {mailText(locale, 'manageFilters')}
+                      {translate(locale, 'xmailMail.manageFilters')}
                     </Button>
                   </div>
                 </CardBody>
@@ -1130,13 +1131,13 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
       )}
 
       <ConfirmDialog
-        targetLabel={subject.trim() || mailText(locale, 'noSubject')}
+        targetLabel={subject.trim() || translate(locale, 'xmailMail.noSubject')}
         reversible={false}
         open={discardOpen}
         onOpenChange={setDiscardOpen}
-        title={mailText(locale, 'discardTitle')}
-        description={mailText(locale, 'discardBody')}
-        confirmLabel={mailText(locale, 'discard')}
+        title={translate(locale, 'xmailMail.discardTitle')}
+        description={translate(locale, 'xmailMail.discardBody')}
+        confirmLabel={translate(locale, 'xmailMail.discard')}
         destructive
         onConfirm={() => {
           void navigate('/mail/inbox')

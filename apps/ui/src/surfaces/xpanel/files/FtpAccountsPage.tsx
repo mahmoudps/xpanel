@@ -23,7 +23,6 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   CopyValueButton,
   FactRow,
   FilesCardLoading,
@@ -36,6 +35,8 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { FolderPathField } from './FolderPathField.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface ServiceUserRow {
   readonly id: string
@@ -222,7 +223,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
   const reportProblem = anonymousData?.reportError
     ? formatApiError(anonymousData.reportError, locale).message
     : report?.state === 'unavailable'
-      ? bi(locale, 'The FTP server’s journal could not be read, so this month’s transfers are unknown.', 'تعذرت قراءة سجل خادم FTP، لذلك تحويلات هذا الشهر غير معروفة.')
+      ? translate(locale, 'xpanelFiles.ftpAccounts.ftpServersJournalCouldNot')
       : null
   const savedAnonymous = useMemo(() => (anonView ? anonymousFormValues(anonView) : null), [anonView])
   const anonForm = useLiveForm(savedAnonymous, { enabled: false, uploads: false, welcome: '', revision: '' })
@@ -263,18 +264,18 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
     setFormError(null)
     const cleanDir = ftpDir.trim()
     if (!DIR_RE.test(cleanDir)) {
-      setFormError(bi(locale, 'Enter a valid account-relative directory without leading slashes or spaces.', 'أدخل مسار مجلد نسبي صالح بدون شرطة مائلة في البداية أو مسافات.'))
+      setFormError(translate(locale, 'xpanelFiles.common.enterValidAccountrelativeDirectoryWithout'))
       return
     }
     const parsedQuota: LimitValue = unlimitedQuota ? 'unlimited' : Number.parseInt(quotaMb.trim(), 10)
     if (!unlimitedQuota && (!Number.isSafeInteger(parsedQuota) || (parsedQuota as number) < 1)) {
-      setFormError(bi(locale, 'Quota must be at least 1 MiB or unlimited.', 'يجب أن تكون الحصة 1 MiB على الأقل أو غير محدودة.'))
+      setFormError(translate(locale, 'xpanelFiles.ftpAccounts.quotaMustLeast1Mib'))
       return
     }
 
     if (editingUser) {
       if (password && password.length < 8) {
-        setFormError(bi(locale, 'Password must be at least 8 characters.', 'كلمة المرور يجب أن تكون 8 أحرف على الأقل.'))
+        setFormError(translate(locale, 'xpanelFiles.common.passwordMustLeast8Characters'))
         return
       }
       setFormBusy(true)
@@ -286,7 +287,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         })
         setFormOpen(false)
         await loadAccounts()
-        pushToast({ title: bi(locale, 'FTP account updated', 'تم تحديث حساب FTP'), description: editingUser.login, tone: 'ok' })
+        pushToast({ title: translate(locale, 'xpanelFiles.ftpAccounts.ftpAccountUpdated'), description: editingUser.login, tone: 'ok' })
       } catch (err) {
         setFormError(formatApiError(err, locale).message)
       } finally {
@@ -297,15 +298,15 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
 
     const cleanLocal = localPart.trim().toLowerCase()
     if (!LOCAL_PART_RE.test(cleanLocal)) {
-      setFormError(bi(locale, 'Enter a valid FTP username.', 'أدخل اسم مستخدم FTP صالحاً.'))
+      setFormError(translate(locale, 'xpanelFiles.ftpAccounts.enterValidFtpUsername'))
       return
     }
     if (!domainName) {
-      setFormError(bi(locale, 'Select a domain.', 'اختر نطاقاً.'))
+      setFormError(translate(locale, 'xpanelFiles.common.selectDomain'))
       return
     }
     if (password.length < 8) {
-      setFormError(bi(locale, 'Password must be at least 8 characters.', 'كلمة المرور يجب أن تكون 8 أحرف على الأقل.'))
+      setFormError(translate(locale, 'xpanelFiles.common.passwordMustLeast8Characters'))
       return
     }
 
@@ -321,7 +322,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
       })
       setFormOpen(false)
       await loadAccounts()
-      pushToast({ title: bi(locale, 'FTP account created', 'تم إنشاء حساب FTP'), description: login, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelFiles.ftpAccounts.ftpAccountCreated'), description: login, tone: 'ok' })
     } catch (err) {
       setFormError(formatApiError(err, locale).message)
     } finally {
@@ -345,7 +346,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
     }
     await loadAccounts()
     pushToast({
-      title: bi(locale, 'FTP account removed', 'تمت إزالة حساب FTP'),
+      title: translate(locale, 'xpanelFiles.ftpAccounts.ftpAccountRemoved'),
       description: deleteTarget.login,
       tone: 'ok',
     })
@@ -358,8 +359,8 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
     })
     await loadSessions()
     pushToast({
-      title: bi(locale, 'FTP session disconnected', 'تم قطع جلسة FTP'),
-      description: bi(locale, `${formatNumber(res.disconnected, locale)} session(s) closed`, `تم إنهاء ${formatNumber(res.disconnected, locale)} جلسة`),
+      title: translate(locale, 'xpanelFiles.ftpAccounts.ftpSessionDisconnected'),
+      description: translate(locale, 'xpanelFiles.ftpAccounts.disconnectedSessionSClosed', { disconnected: formatNumber(res.disconnected, locale) }),
       tone: 'ok',
     })
   }
@@ -378,7 +379,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
       anonForm.markSaved()
       anonForm.setValues(anonymousFormValues(updated))
       await reloadAnonymousAndReport()
-      pushToast({ title: bi(locale, 'Anonymous FTP updated', 'تم تحديث FTP المجهول'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelFiles.ftpAccounts.anonymousFtpUpdated'), tone: 'ok' })
     } catch (err) {
       setAnonError(formatApiError(err, locale).message)
     } finally {
@@ -389,7 +390,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
   const accountColumns = useMemo<DataTableColumn<ServiceUserRow>[]>(() => [
     {
       id: 'login',
-      header: bi(locale, 'FTP login', 'حساب FTP'),
+      header: translate(locale, 'xpanelFiles.ftpAccounts.ftpLogin'),
       sortValue: row => row.login,
       mobileRole: 'primary',
       cell: row => (
@@ -398,22 +399,22 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
             {row.login}
           </Bdi>
           <div className="flex flex-wrap gap-1">
-            {row.services.email && <StatusBadge tone="neutral" label={bi(locale, 'Email', 'بريد')} />}
-            {row.services.webdisk && <StatusBadge tone="neutral" label={bi(locale, 'Web Disk', 'قرص الويب (Web Disk)')} />}
+            {row.services.email && <StatusBadge tone="neutral" label={translate(locale, 'xpanelFiles.ftpAccounts.email')} />}
+            {row.services.webdisk && <StatusBadge tone="neutral" label={translate(locale, 'xpanelFiles.ftpAccounts.webDisk')} />}
           </div>
         </div>
       ),
     },
     {
       id: 'ftpDir',
-      header: bi(locale, 'Home directory', 'المجلد الرئيسي'),
+      header: translate(locale, 'xpanelFiles.common.homeDirectory'),
       sortValue: row => row.ftpDir,
       mobileRole: 'secondary',
       cell: row => <Bdi className="font-mono text-[13px] leading-[20px] text-text-2">{row.ftpDir || '/'}</Bdi>,
     },
     {
       id: 'quota',
-      header: bi(locale, 'Quota', 'الحصة'),
+      header: translate(locale, 'xpanelFiles.ftpAccounts.quota'),
       sortValue: row => (row.mailboxQuotaMb === 'unlimited' ? Number.MAX_SAFE_INTEGER : row.mailboxQuotaMb),
       align: 'end',
       numeric: true,
@@ -421,9 +422,9 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
       cell: row => (
         <span className="text-[13px] leading-[20px] text-text-2 tabular-nums">
           {!row.services.email
-            ? bi(locale, 'Account quota', 'حصة الحساب')
+            ? translate(locale, 'xpanelFiles.ftpAccounts.accountQuota')
             : row.mailboxQuotaMb === 'unlimited'
-              ? bi(locale, 'Unlimited', 'غير محدود')
+              ? translate(locale, 'xpanelFiles.ftpAccounts.unlimited')
               : <Bdi>{formatBytes(row.mailboxQuotaMb * 1024 * 1024, locale)}</Bdi>}
         </span>
       ),
@@ -436,12 +437,12 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
       cell: row => (
         <div className="inline-flex items-center justify-end gap-2">
           <Button variant="secondary" size="sm" onClick={() => setConfigUser(row)}>
-            {bi(locale, 'Configure FTP', 'إعداد العميل')}
+            {translate(locale, 'xpanelFiles.ftpAccounts.configureFtp')}
           </Button>
           <Button
             variant="ghost"
             size="sm"
-            aria-label={bi(locale, `Edit ${row.login}`, `تعديل ${row.login}`)}
+            aria-label={translate(locale, 'xpanelFiles.common.editLogin', { login: row.login })}
             onClick={() => openEditDrawer(row)}
           >
             <Pencil className="size-3.5" />
@@ -450,7 +451,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
             variant="ghost"
             size="sm"
             className="text-bad hover:bg-bad-soft"
-            aria-label={bi(locale, `Delete ${row.login}`, `حذف ${row.login}`)}
+            aria-label={translate(locale, 'xpanelFiles.ftpAccounts.deleteLogin', { login: row.login })}
             onClick={() => setDeleteTarget(row)}
           >
             <Trash2 className="size-3.5" />
@@ -463,14 +464,14 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
   const sessionColumns = useMemo<DataTableColumn<FtpSessionRow>[]>(() => [
     {
       id: 'login',
-      header: bi(locale, 'Login', 'الحساب'),
+      header: translate(locale, 'xpanelFiles.ftpAccounts.login'),
       sortValue: row => row.login,
       mobileRole: 'primary',
       cell: row => <Bdi className="font-mono text-[13px] leading-[20px] font-semibold text-text">{row.login}</Bdi>,
     },
     {
       id: 'client',
-      header: bi(locale, 'Client IP', 'عنوان العميل'),
+      header: translate(locale, 'xpanelFiles.ftpAccounts.clientIp'),
       sortValue: row => row.client,
       mobileRole: 'secondary',
       cell: row => <Bdi className="font-mono text-[13px] leading-[20px] text-text-2">{row.client}</Bdi>,
@@ -483,17 +484,17 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         <StatusBadge
           tone={row.state === 'upload' || row.state === 'download' ? 'info' : row.state === 'active' ? 'ok' : 'neutral'}
           label={
-            row.state === 'download' ? bi(locale, 'Downloading', 'تنزيل')
-              : row.state === 'upload' ? bi(locale, 'Uploading', 'رفع')
+            row.state === 'download' ? translate(locale, 'xpanelFiles.ftpAccounts.downloading')
+              : row.state === 'upload' ? translate(locale, 'xpanelFiles.ftpAccounts.uploading')
                 : row.state === 'active' ? t('common.active')
-                  : bi(locale, 'Idle', 'خامل')
+                  : translate(locale, 'xpanelFiles.ftpAccounts.idle')
           }
         />
       ),
     },
     {
       id: 'duration',
-      header: bi(locale, 'Connected', 'المدة'),
+      header: translate(locale, 'xpanelFiles.ftpAccounts.connected'),
       sortValue: row => row.seconds,
       align: 'end',
       numeric: true,
@@ -521,7 +522,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           leadingIcon={<Unplug className="size-3.5" />}
           onClick={() => setDisconnectTarget(row.pid)}
         >
-          {bi(locale, 'Disconnect', 'قطع الاتصال')}
+          {translate(locale, 'xpanelFiles.ftpAccounts.disconnect')}
         </Button>
       ),
     },
@@ -534,7 +535,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Create FTP account', 'إنشاء حساب FTP'),
+          label: translate(locale, 'xpanelFiles.ftpAccounts.createFtpAccount'),
           icon: <Plus className="size-4" />,
           disabled: domains.length === 0,
           onClick: openCreateDrawer,
@@ -559,7 +560,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'accounts',
-            label: bi(locale, 'FTP accounts', 'حسابات FTP'),
+            label: translate(locale, 'xpanelFiles.ftpAccounts.ftpAccounts'),
             content: loadingAccounts ? (
               <FilesTableLoading rows={5} columns={4} />
             ) : accountsError ? (
@@ -571,18 +572,14 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                 getRowId={row => row.id}
                 getRowLabel={row => row.login}
                 searchable
-                searchPlaceholder={bi(locale, 'Search FTP accounts...', 'بحث في حسابات FTP...')}
+                searchPlaceholder={translate(locale, 'xpanelFiles.ftpAccounts.searchFtpAccounts')}
                 searchMatcher={(row, q) => row.login.toLowerCase().includes(q) || row.ftpDir.toLowerCase().includes(q)}
                 pageSize={25}
-                emptyTitle={bi(locale, 'No FTP accounts yet', 'لا توجد حسابات FTP بعد')}
-                emptyDescription={bi(
-                  locale,
-                  'Create an FTP account scoped to a directory inside your hosting home.',
-                  'أنشئ حساب FTP مخصصاً لمجلد محدد داخل استضافتك.',
-                )}
+                emptyTitle={translate(locale, 'xpanelFiles.ftpAccounts.noFtpAccountsYet')}
+                emptyDescription={translate(locale, 'xpanelFiles.ftpAccounts.createFtpAccountScopedDirectory')}
                 emptyAction={
                   <Button variant="primary" size="sm" onClick={openCreateDrawer} disabled={domains.length === 0}>
-                    {bi(locale, 'Create FTP account', 'إنشاء حساب FTP')}
+                    {translate(locale, 'xpanelFiles.ftpAccounts.createFtpAccount')}
                   </Button>
                 }
               />
@@ -590,7 +587,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           },
           {
             value: 'sessions',
-            label: bi(locale, 'Active FTP sessions', 'جلسات FTP النشطة'),
+            label: translate(locale, 'xpanelFiles.ftpAccounts.activeFtpSessions'),
             content: loadingSessions && !sessionsView ? (
               <FilesTableLoading rows={4} columns={6} />
             ) : sessionsError ? (
@@ -602,18 +599,18 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                 getRowId={row => String(row.pid)}
                 getRowLabel={row => `${row.login} (${row.client})`}
                 searchable
-                searchPlaceholder={bi(locale, 'Filter active sessions...', 'تصفية الجلسات النشطة...')}
+                searchPlaceholder={translate(locale, 'xpanelFiles.ftpAccounts.filterActiveSessions')}
                 searchMatcher={(row, q) => row.login.toLowerCase().includes(q) || row.client.toLowerCase().includes(q)}
                 pageSize={25}
                 emptyTitle={
                   sessionsView?.state === 'unavailable'
-                    ? bi(locale, 'FTP session monitor unavailable', 'مراقب جلسات FTP غير متاح')
-                    : bi(locale, 'No open FTP sessions', 'لا توجد جلسات FTP مفتوحة')
+                    ? translate(locale, 'xpanelFiles.ftpAccounts.ftpSessionMonitorUnavailable')
+                    : translate(locale, 'xpanelFiles.ftpAccounts.noOpenFtpSessions')
                 }
                 emptyDescription={
                   sessionsView?.state === 'unavailable'
-                    ? bi(locale, 'The host FTP daemon did not report live session state.', 'لم يُبلغ خادم FTP بحالة الجلسات الحية.')
-                    : bi(locale, 'Active pure-ftpd connections for this account appear here.', 'تظهر اتصالات pure-ftpd النشطة لهذا الحساب هنا.')
+                    ? translate(locale, 'xpanelFiles.ftpAccounts.hostFtpDaemonDidNot')
+                    : translate(locale, 'xpanelFiles.ftpAccounts.activePureftpdConnectionsAccountAppear')
                 }
                 toolbarExtra={
                   <div className="flex flex-wrap items-center gap-2">
@@ -631,7 +628,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                       disabled={!sessionsView || sessionsView.sessions.length === 0}
                       onClick={() => setDisconnectTarget('all')}
                     >
-                      {bi(locale, 'Disconnect all', 'قطع جميع الجلسات')}
+                      {translate(locale, 'xpanelFiles.ftpAccounts.disconnectAll')}
                     </Button>
                   </div>
                 }
@@ -641,19 +638,19 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           {
             value: 'anonymous',
             label: canUseAnonymous && canReadReports
-              ? bi(locale, 'Anonymous FTP & report', 'FTP المجهول والتقرير')
-              : canUseAnonymous ? bi(locale, 'Anonymous FTP', 'دخول FTP المجهول') : bi(locale, 'FTP report', 'تقرير FTP'),
+              ? translate(locale, 'xpanelFiles.ftpAccounts.anonymousFtpReport')
+              : canUseAnonymous ? translate(locale, 'xpanelFiles.ftpAccounts.anonymousFtp') : translate(locale, 'xpanelFiles.ftpAccounts.ftpReport'),
             content: loadingReport && !anonView && !report ? (
               <FilesCardLoading lines={5} />
             ) : (
               <div className="space-y-6">
                 {canUseAnonymous && <Card>
                   <CardHeader
-                    title={bi(locale, 'Anonymous FTP', 'دخول FTP المجهول')}
-                    subtitle={bi(locale, 'Public read/incoming access under public_ftp when enabled by server policy.', 'وصول عام لمجلد public_ftp عند تفعيله في سياسة الخادم.')}
+                    title={translate(locale, 'xpanelFiles.ftpAccounts.anonymousFtp')}
+                    subtitle={translate(locale, 'xpanelFiles.ftpAccounts.publicReadIncomingAccessUnder')}
                     actions={
                       anonView && (!anonView.server.enabled || !anonView.server.anonymous) ? (
-                        <StatusBadge tone="warn" label={bi(locale, 'Disabled by server policy', 'معطل بسياسة الخادم')} />
+                        <StatusBadge tone="warn" label={translate(locale, 'xpanelFiles.ftpAccounts.disabledServerPolicy')} />
                       ) : undefined
                     }
                   />
@@ -665,15 +662,15 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                           checked={anonEnabled}
                           onCheckedChange={setAnonEnabled}
                           disabled={!anonView.server.enabled || !anonView.server.anonymous || anonBusy}
-                          label={bi(locale, 'Allow anonymous downloads from public_ftp', 'السماح بالتنزيل المجهول من public_ftp')}
+                          label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousDownloadsPublicFtp')}
                         />
                         <Switch
                           checked={anonUploads}
                           onCheckedChange={setAnonUploads}
                           disabled={!anonView.server.enabled || !anonView.server.anonymous || !anonEnabled || !anonView.server.anonymousUploads || anonBusy}
-                          label={bi(locale, 'Allow anonymous uploads to public_ftp/incoming', 'السماح بالرفع المجهول إلى public_ftp/incoming')}
+                          label={translate(locale, 'xpanelFiles.ftpAccounts.allowAnonymousUploadsPublicFtp')}
                         />
-                        <Field label={bi(locale, 'Welcome banner message', 'رسالة الترحيب')}>
+                        <Field label={translate(locale, 'xpanelFiles.ftpAccounts.welcomeBannerMessage')}>
                           {({ id }) => (
                             <textarea
                               id={id}
@@ -688,7 +685,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                         </Field>
                         {anonView.logins.length > 0 && (
                           <div className="text-[13px] leading-[20px] text-text-2">
-                            {bi(locale, 'Anonymous logins:', 'بيانات الدخول المجهول:')}{' '}
+                            {translate(locale, 'xpanelFiles.ftpAccounts.anonymousLogins')}{' '}
                             <Bdi className="font-mono">{anonView.logins.join(', ')}</Bdi>
                           </div>
                         )}
@@ -708,7 +705,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                       <FilesLoadError error={anonReadProblem} onRetry={reloadAnonymousAndReport} />
                     ) : (
                       <p className="text-[13px] text-muted">
-                        {bi(locale, 'Anonymous FTP configuration is unavailable for this account.', 'إعدادات FTP المجهول غير متاحة لهذا الحساب.')}
+                        {translate(locale, 'xpanelFiles.ftpAccounts.anonymousFtpConfigurationUnavailableAccount')}
                       </p>
                     )}
                   </CardBody>
@@ -717,10 +714,10 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                 {canReadReports && <div className="space-y-4">
                   <div className="flex flex-wrap items-end justify-between gap-4">
                     <h2 className="text-[20px] leading-[26px] font-semibold text-text">
-                      {bi(locale, 'Monthly FTP transfer summary', 'ملخص نقل FTP الشهري')}
+                      {translate(locale, 'xpanelFiles.ftpAccounts.monthlyFtpTransferSummary')}
                     </h2>
                     <div className="flex items-end gap-2">
-                      <Field label={bi(locale, 'Month (YYYY-MM)', 'الشهر (YYYY-MM)')}>
+                      <Field label={translate(locale, 'xpanelFiles.ftpAccounts.monthYyyymm')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -747,26 +744,26 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                         items={[
                           {
                             id: 'transfers',
-                            label: bi(locale, 'Total transfers', 'إجمالي التحويلات'),
+                            label: translate(locale, 'xpanelFiles.ftpAccounts.totalTransfers'),
                             value: formatNumber(report.totals.transfers, locale),
                           },
                           {
                             id: 'downloads',
-                            label: bi(locale, 'Downloads', 'التنزيلات'),
+                            label: translate(locale, 'xpanelFiles.ftpAccounts.downloads'),
                             value: formatNumber(report.totals.downloads, locale),
                           },
                           {
                             id: 'uploads',
-                            label: bi(locale, 'Uploads', 'الرفوعات'),
+                            label: translate(locale, 'xpanelFiles.ftpAccounts.uploads'),
                             value: formatNumber(report.totals.uploads, locale),
                           },
                           {
                             id: 'bytes',
-                            label: bi(locale, 'Volume', 'الحجم المنقول'),
+                            label: translate(locale, 'xpanelFiles.ftpAccounts.volume'),
                             value: formatBytes(report.totals.bytes, locale),
                             badge: {
                               tone: report.state === 'read' ? 'ok' : 'warn',
-                              label: report.state === 'read' ? t('states.verified') : bi(locale, 'Only what the journal still holds', 'ما بقي في السجل فقط'),
+                              label: report.state === 'read' ? t('states.verified') : translate(locale, 'xpanelFiles.ftpAccounts.onlyWhatJournalStillHolds'),
                             },
                           },
                         ]}
@@ -777,14 +774,14 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                         columns={[
                           {
                             id: 'user',
-                            header: bi(locale, 'FTP user', 'مستخدم FTP'),
+                            header: translate(locale, 'xpanelFiles.ftpAccounts.ftpUser'),
                             sortValue: row => row.user,
                             mobileRole: 'primary',
                             cell: row => <Bdi className="font-mono text-[13px] font-medium">{row.user}</Bdi>,
                           },
                           {
                             id: 'downloads',
-                            header: bi(locale, 'Downloads', 'تنزيلات'),
+                            header: translate(locale, 'xpanelFiles.ftpAccounts.downloadsHeader'),
                             sortValue: row => row.downloads,
                             align: 'end',
                             numeric: true,
@@ -792,7 +789,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                           },
                           {
                             id: 'uploads',
-                            header: bi(locale, 'Uploads', 'رفوعات'),
+                            header: translate(locale, 'xpanelFiles.ftpAccounts.uploadsHeader'),
                             sortValue: row => row.uploads,
                             align: 'end',
                             numeric: true,
@@ -800,7 +797,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                           },
                           {
                             id: 'bytes',
-                            header: bi(locale, 'Bytes', 'الحجم'),
+                            header: translate(locale, 'xpanelFiles.ftpAccounts.bytes'),
                             sortValue: row => row.bytes,
                             align: 'end',
                             numeric: true,
@@ -812,8 +809,8 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                         getRowLabel={row => row.user}
                         searchable={false}
                         pageSize={25}
-                        emptyTitle={bi(locale, 'No FTP transfers recorded', 'لا توجد تحويلات FTP مسجلة')}
-                        emptyDescription={bi(locale, 'No upload or download events matched this month.', 'لا توجد عمليات رفع أو تنزيل لهذا الشهر.')}
+                        emptyTitle={translate(locale, 'xpanelFiles.ftpAccounts.noFtpTransfersRecorded')}
+                        emptyDescription={translate(locale, 'xpanelFiles.ftpAccounts.noUploadDownloadEventsMatched')}
                       />
                     </>
                   )}
@@ -833,10 +830,10 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         }}
         title={
           editingUser
-            ? bi(locale, `Edit ${editingUser.login}`, `تعديل ${editingUser.login}`)
-            : bi(locale, 'Create FTP account', 'إنشاء حساب FTP')
+            ? translate(locale, 'xpanelFiles.common.editLogin', { login: editingUser.login })
+            : translate(locale, 'xpanelFiles.ftpAccounts.createFtpAccount')
         }
-        description={bi(locale, 'FTP accounts access files over FTP/FTPS inside the specified directory.', 'تصل حسابات FTP إلى الملفات عبر FTP/FTPS داخل المجلد المحدد.')}
+        description={translate(locale, 'xpanelFiles.ftpAccounts.ftpAccountsAccessFilesOver')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setFormOpen(false)} disabled={formBusy}>
@@ -851,7 +848,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         <div className="ds-form">
           {!editingUser && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Username', 'اسم المستخدم')} required>
+              <Field label={translate(locale, 'xpanelFiles.common.username')} required>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -862,7 +859,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={bi(locale, 'Domain', 'النطاق')} required>
+              <Field label={translate(locale, 'xpanelFiles.common.domain')} required>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -878,14 +875,14 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           <Field
             label={
               editingUser
-                ? bi(locale, 'New password (optional)', 'كلمة مرور جديدة (اختياري)')
-                : bi(locale, 'Password', 'كلمة المرور')
+                ? translate(locale, 'xpanelFiles.common.newPasswordOptional')
+                : translate(locale, 'xpanelFiles.common.password')
             }
             required={!editingUser}
             hint={
               editingUser
-                ? bi(locale, 'Leave empty to keep the existing password.', 'اتركه فارغاً للإبقاء على كلمة المرور الحالية.')
-                : bi(locale, 'Minimum 8 characters.', '8 أحرف على الأقل.')
+                ? translate(locale, 'xpanelFiles.ftpAccounts.leaveEmptyKeepExistingPassword')
+                : translate(locale, 'xpanelFiles.common.minimum8Characters')
             }
           >
             {({ id, describedBy }) => (
@@ -902,9 +899,9 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           </Field>
 
           <FolderPathField
-            label={bi(locale, 'Home directory', 'المجلد الرئيسي')}
+            label={translate(locale, 'xpanelFiles.common.homeDirectory')}
             required
-            hint={bi(locale, 'Relative to account home.', 'مسار نسبي داخل مجلد الحساب.')}
+            hint={translate(locale, 'xpanelFiles.common.relativeAccountHome')}
             value={ftpDir}
             onChange={setFtpDir}
           />
@@ -914,10 +911,10 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
               <Switch
                 checked={unlimitedQuota}
                 onCheckedChange={setUnlimitedQuota}
-                label={bi(locale, 'Unlimited service quota', 'حصة غير محدودة')}
+                label={translate(locale, 'xpanelFiles.ftpAccounts.unlimitedServiceQuota')}
               />
               {!unlimitedQuota && (
-                <Field label={bi(locale, 'Quota (MiB)', 'الحصة (MiB)')}>
+                <Field label={translate(locale, 'xpanelFiles.ftpAccounts.quotaMib')}>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -944,7 +941,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           if (!open) setConfigUser(null)
         }}
         title={configUser ? configUser.login : ''}
-        description={bi(locale, 'Manual FTP/FTPS client settings for FileZilla, Cyberduck, or WinSCP.', 'إعدادات عميل FTP/FTPS اليدوية.')}
+        description={translate(locale, 'xpanelFiles.ftpAccounts.manualFtpFtpsClientSettings')}
         footer={
           <Button variant="primary" onClick={() => setConfigUser(null)}>
             {t('common.close')}
@@ -954,7 +951,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         {configUser && (
           <div className="space-y-2">
             <FactRow
-              label={bi(locale, 'FTP server host', 'مضيف FTP')}
+              label={translate(locale, 'xpanelFiles.ftpAccounts.ftpServerHost')}
               value={<Bdi className="font-mono">{primaryDomain || configUser.login.split('@')[1] || window.location.hostname}</Bdi>}
               actions={
                 <CopyValueButton
@@ -964,21 +961,21 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
               }
             />
             <FactRow
-              label={bi(locale, 'FTP username', 'اسم المستخدم')}
+              label={translate(locale, 'xpanelFiles.ftpAccounts.ftpUsername')}
               value={<Bdi className="font-mono">{configUser.login}</Bdi>}
               actions={<CopyValueButton value={configUser.login} locale={locale} />}
             />
             <FactRow
-              label={bi(locale, 'Port & encryption', 'المنفذ والتشفير')}
+              label={translate(locale, 'xpanelFiles.ftpAccounts.portEncryption')}
               value={
                 <span className="inline-flex items-center gap-2">
-                  <StatusBadge tone="ok" label={bi(locale, 'Explicit FTP over TLS', 'FTP صريح عبر TLS')} icon={<ShieldCheck className="size-3.5" />} />
+                  <StatusBadge tone="ok" label={translate(locale, 'xpanelFiles.ftpAccounts.explicitFtpOverTls')} icon={<ShieldCheck className="size-3.5" />} />
                   <Bdi className="font-mono">21</Bdi>
                 </span>
               }
             />
             <FactRow
-              label={bi(locale, 'Root directory', 'المجلد الجذري')}
+              label={translate(locale, 'xpanelFiles.ftpAccounts.rootDirectory')}
               value={<Bdi className="font-mono">{configUser.ftpDir || '/'}</Bdi>}
             />
           </div>
@@ -991,19 +988,11 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={bi(locale, 'Remove FTP account?', 'إزالة حساب FTP؟')}
+        title={translate(locale, 'xpanelFiles.ftpAccounts.removeFtpAccount')}
         description={
           deleteTarget && (deleteTarget.services.email || deleteTarget.services.webdisk)
-            ? bi(
-                locale,
-                'This login can no longer use FTP. Its email and Web Disk keep working and the files stay in place.',
-                'لن يتمكن هذا الحساب من استخدام FTP، ويستمر بريده وWeb Disk وتبقى الملفات في مكانها.',
-              )
-            : bi(
-                locale,
-                'The FTP account is deleted and its login stops working. The files stay in place.',
-                'يُحذف حساب FTP ويتوقف الدخول به، وتبقى الملفات في مكانها.',
-              )
+            ? translate(locale, 'xpanelFiles.ftpAccounts.loginNoLongerUseFtp')
+            : translate(locale, 'xpanelFiles.ftpAccounts.ftpAccountDeletedLoginStops')
         }
         targetLabel={deleteTarget?.login ?? ''}
         confirmLabel={t('common.delete')}
@@ -1018,13 +1007,13 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDisconnectTarget(null)
         }}
-        title={bi(locale, 'Disconnect FTP session?', 'قطع جلسة FTP؟')}
+        title={translate(locale, 'xpanelFiles.ftpAccounts.disconnectFtpSession')}
         description={
           disconnectTarget === 'all'
-            ? bi(locale, 'Every open FTP session of this account ends and running transfers stop. Users can connect again.', 'تنتهي جميع جلسات FTP المفتوحة لهذا الحساب ويتوقف النقل الجاري. يمكن للمستخدمين الاتصال من جديد.')
-            : bi(locale, `FTP session PID ${disconnectTarget} ends and its running transfers stop. The user can connect again.`, `تنتهي جلسة FTP رقم ${disconnectTarget} ويتوقف نقلها الجاري. يمكن للمستخدم الاتصال من جديد.`)
+            ? translate(locale, 'xpanelFiles.ftpAccounts.everyOpenFtpSessionAccount')
+            : translate(locale, 'xpanelFiles.ftpAccounts.ftpSessionPidDisconnecttargetEnds', { disconnectTarget: disconnectTarget ?? '' })
         }
-        confirmLabel={bi(locale, 'Disconnect', 'قطع الاتصال')}
+        confirmLabel={translate(locale, 'xpanelFiles.ftpAccounts.disconnect')}
         destructive
         onConfirm={handleConfirmDisconnect}
       />

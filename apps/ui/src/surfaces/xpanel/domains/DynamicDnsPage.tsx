@@ -23,16 +23,15 @@ import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { useDomainCopy } from './labels.ts'
 import { CopyTextButton, parseApiError, useDomainHeader } from './shared.tsx'
 import type { DynamicDnsEntry, DynamicDnsResponse, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 const DDNS_HOST_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
 
 export function DynamicDnsPage(props: WorkspacePageProps) {
   const { page } = props
-  const { t } = useI18n()
-  const { locale, copy } = useDomainCopy()
+  const { locale, t } = useI18n()
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
@@ -79,7 +78,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
     if (!view) return
     const host = hostname.trim().toLowerCase()
     if (!DDNS_HOST_RE.test(host) || !zone || (host !== zone && !host.endsWith(`.${zone}`))) {
-      setFormError(copy.dynamicDns.invalidHostname)
+      setFormError(t('xpanelDomains.dynamicDns.invalidHostname'))
       return
     }
     setCreating(true)
@@ -97,9 +96,9 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
       if (res.issued) {
         setPreviewInfo({ id: res.issued.id, hostname: host, secret: res.issued.secret })
       }
-      pushToast({ title: copy.common.created, description: host, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.created'), description: host, tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setFormError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -116,7 +115,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
     if (res.issued) {
       setPreviewInfo({ id: res.issued.id, hostname: rotateTarget.hostname, secret: res.issued.secret })
     }
-    pushToast({ title: copy.common.saved, description: rotateTarget.hostname, tone: 'ok' })
+    pushToast({ title: t('xpanelDomains.common.saved'), description: rotateTarget.hostname, tone: 'ok' })
   }
 
   const handleDelete = async () => {
@@ -125,13 +124,13 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
       expectedRevision: view.revision,
     })
     await loadView()
-    pushToast({ title: copy.common.deleted, description: deleteTarget.hostname, tone: 'ok' })
+    pushToast({ title: t('xpanelDomains.common.deleted'), description: deleteTarget.hostname, tone: 'ok' })
   }
 
   const columns = useMemo<DataTableColumn<DynamicDnsEntry>[]>(() => [
     {
       id: 'hostname',
-      header: copy.dynamicDns.hostname,
+      header: t('xpanelDomains.dynamicDns.hostname'),
       sortValue: r => r.hostname,
       mobileRole: 'primary',
       cell: r => (
@@ -149,25 +148,25 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
     },
     {
       id: 'type',
-      header: copy.dynamicDns.recordType,
+      header: t('xpanelDomains.dynamicDns.recordType'),
       sortValue: r => r.type,
       mobileRole: 'secondary',
       cell: r => <StatusBadge tone="info" label={r.type} />,
     },
     {
       id: 'state',
-      header: copy.common.status,
+      header: t('xpanelDomains.common.status'),
       sortValue: r => (r.pending ? 0 : 1),
       mobileRole: 'metric',
       cell: r => (
         r.pending
-          ? <StatusBadge tone="warn" label={copy.dynamicDns.pendingPublish} />
-          : <StatusBadge tone="ok" label={copy.dynamicDns.activeState} />
+          ? <StatusBadge tone="warn" label={t('xpanelDomains.dynamicDns.pendingPublish')} />
+          : <StatusBadge tone="ok" label={t('xpanelDomains.dynamicDns.activeState')} />
       ),
     },
     {
       id: 'lastChangedAt',
-      header: copy.dynamicDns.lastChanged,
+      header: t('xpanelDomains.dynamicDns.lastChanged'),
       sortValue: r => r.lastChangedAt ?? r.updatedAt,
       cell: r => (
         <span className="text-[13px] leading-[20px] text-text-2" data-ds-ts={r.lastChangedAt ? 'true' : undefined}>
@@ -177,7 +176,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: copy.common.actions,
+      header: t('xpanelDomains.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => (
@@ -185,13 +184,13 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
           items={[
             {
               id: 'preview-url',
-              label: copy.dynamicDns.updateUrl,
+              label: t('xpanelDomains.dynamicDns.updateUrl'),
               icon: <Link2 className="size-4" />,
               onSelect: () => setPreviewInfo({ id: r.id, hostname: r.hostname }),
             },
             {
               id: 'rotate',
-              label: copy.dynamicDns.rotateSecret,
+              label: t('xpanelDomains.dynamicDns.rotateSecret'),
               icon: <RotateCw className="size-4" />,
               onSelect: () => setRotateTarget(r),
             },
@@ -206,7 +205,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [copy, locale, t])
+  ], [t, locale])
 
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const previewUpdateUrl = previewInfo
@@ -227,7 +226,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} detail={countBadge} />}
         primaryAction={{
-          label: copy.dynamicDns.createHostname,
+          label: t('xpanelDomains.dynamicDns.createHostname'),
           icon: <Plus className="size-4" />,
           disabled: !view || view.zones.length === 0 || view.entries.length >= view.limit,
           onClick: openCreateDrawer,
@@ -258,14 +257,14 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
           getRowId={r => r.id}
           getRowLabel={r => r.hostname}
           searchable
-          searchPlaceholder={copy.dynamicDns.searchPlaceholder}
+          searchPlaceholder={t('xpanelDomains.dynamicDns.searchPlaceholder')}
           searchMatcher={(r, q) => r.hostname.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)}
           emptyTitle={t('states.emptyDefaultTitle')}
           emptyDescription={t('states.emptyDefaultBody')}
           emptyAction={
             view && view.zones.length > 0 ? (
               <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={openCreateDrawer}>
-                {copy.dynamicDns.createHostname}
+                {t('xpanelDomains.dynamicDns.createHostname')}
               </Button>
             ) : undefined
           }
@@ -277,7 +276,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open && !creating) setCreateOpen(false)
         }}
-        title={copy.dynamicDns.createHostname}
+        title={t('xpanelDomains.dynamicDns.createHostname')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={creating}>
@@ -297,7 +296,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
       >
         <div className="ds-form">
           {formError && <ErrorState message={formError} />}
-          <Field label={copy.dynamicDns.zone} required>
+          <Field label={t('xpanelDomains.dynamicDns.zone')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -307,7 +306,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={copy.dynamicDns.hostname} required>
+          <Field label={t('xpanelDomains.dynamicDns.hostname')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -318,7 +317,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={copy.dynamicDns.recordType} required>
+          <Field label={t('xpanelDomains.dynamicDns.recordType')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -331,7 +330,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={copy.dynamicDns.description}>
+          <Field label={t('xpanelDomains.dynamicDns.description')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -349,8 +348,8 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setPreviewInfo(null)
         }}
-        title={previewInfo?.secret ? copy.dynamicDns.issuedTitle : copy.dynamicDns.updateUrl}
-        description={previewInfo?.secret ? copy.dynamicDns.issuedWarning : copy.dynamicDns.endpointNote}
+        title={previewInfo?.secret ? t('xpanelDomains.dynamicDns.issuedTitle') : t('xpanelDomains.dynamicDns.updateUrl')}
+        description={previewInfo?.secret ? t('xpanelDomains.dynamicDns.issuedWarning') : t('xpanelDomains.dynamicDns.endpointNote')}
         footer={
           <Button variant="primary" onClick={() => setPreviewInfo(null)}>
             {t('common.close')}
@@ -361,7 +360,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
           <div className="space-y-4">
             <div className="rounded-control border border-line bg-subtle p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] leading-[18px] text-muted">{copy.dynamicDns.credentialId}</span>
+                <span className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.dynamicDns.credentialId')}</span>
                 <CopyTextButton value={previewInfo.id} />
               </div>
               <div className="font-mono text-[13px] text-text break-all">
@@ -374,7 +373,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] leading-[18px] font-semibold text-warn flex items-center gap-1.5">
                     <KeyRound className="size-3.5" aria-hidden="true" />
-                    {copy.dynamicDns.credentialSecret}
+                    {t('xpanelDomains.dynamicDns.credentialSecret')}
                   </span>
                   <CopyTextButton value={previewInfo.secret} />
                 </div>
@@ -386,7 +385,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
 
             <div className="rounded-control border border-line bg-subtle p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] leading-[18px] text-muted">{copy.dynamicDns.updateUrlLabel}</span>
+                <span className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.dynamicDns.updateUrlLabel')}</span>
                 <CopyTextButton value={previewUpdateUrl} />
               </div>
               <div className="font-mono text-[13px] text-text break-all">
@@ -396,7 +395,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
 
             <div className="rounded-control border border-line bg-subtle p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] leading-[18px] text-muted">{copy.dynamicDns.curlExampleLabel}</span>
+                <span className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.dynamicDns.curlExampleLabel')}</span>
                 <CopyTextButton value={previewCurl} />
               </div>
               <div className="font-mono text-[12px] text-text-2 break-all">
@@ -413,10 +412,10 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setRotateTarget(null)
         }}
-        title={copy.dynamicDns.rotateTitle}
-        description={copy.dynamicDns.rotateDesc}
+        title={t('xpanelDomains.dynamicDns.rotateTitle')}
+        description={t('xpanelDomains.dynamicDns.rotateDesc')}
         targetLabel={rotateTarget?.hostname ?? ''}
-        confirmLabel={copy.dynamicDns.rotateSecret}
+        confirmLabel={t('xpanelDomains.dynamicDns.rotateSecret')}
         onConfirm={handleRotate}
       />
 
@@ -426,8 +425,8 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={copy.dynamicDns.deleteTitle}
-        description={copy.dynamicDns.deleteDesc}
+        title={t('xpanelDomains.dynamicDns.deleteTitle')}
+        description={t('xpanelDomains.dynamicDns.deleteDesc')}
         targetLabel={deleteTarget?.hostname ?? ''}
         destructive
         confirmLabel={t('common.delete')}

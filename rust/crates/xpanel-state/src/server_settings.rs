@@ -147,10 +147,6 @@ impl ServerSettingsStore {
         self.read_if_exists("quota-state.json")
     }
 
-    pub fn save_quota_state(&self, state: &FilesystemQuotaState) -> Result<()> {
-        self.write_json("quota-state.json", state)
-    }
-
     // -----------------------------------------------------------------------
     // DNS Templates
     // -----------------------------------------------------------------------
@@ -167,11 +163,6 @@ impl ServerSettingsStore {
     pub fn save_dns_template(&self, template: &DnsTemplate) -> Result<()> {
         let seg = safe_segment(&template.name)?;
         self.write_json(&format!("dns/templates/{seg}.json"), template)
-    }
-
-    pub fn delete_dns_template(&self, name: &str) -> Result<()> {
-        let seg = safe_segment(name)?;
-        self.remove(&format!("dns/templates/{seg}.json"))
     }
 
     // -----------------------------------------------------------------------

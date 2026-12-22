@@ -17,10 +17,10 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { extractErrorInfo } from '../server/shared.tsx'
-import { pick } from './i18n.ts'
+import './messages.ts'
 
 interface RawLogs {
   readonly server: string
@@ -54,29 +54,29 @@ export function RawLogFiles() {
       searchable
       toolbarExtra={
         <Select
-          ariaLabel={pick(locale, 'Web server', 'خادم الويب')}
+          ariaLabel={translate(locale, 'xwhmMonitoring.serverLogFiles.webServer')}
           value={server}
           onValueChange={setServer}
           options={[{ value: 'nginx', label: 'nginx' }, { value: 'apache', label: 'Apache' }]}
         />
       }
       emptyTitle={data.state === 'read'
-        ? pick(locale, 'No log files', 'لا توجد ملفات سجلات')
-        : pick(locale, 'This web server has no log folder here', 'ليس لخادم الويب هذا مجلد سجلات هنا')}
+        ? translate(locale, 'xwhmMonitoring.serverLogFiles.noLogFiles')
+        : translate(locale, 'xwhmMonitoring.serverLogFiles.webServerHasNoLog')}
       columns={[
-        { id: 'name', header: pick(locale, 'File', 'الملف'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono text-text">{row.name}</Bdi> },
-        { id: 'size', header: pick(locale, 'Size', 'الحجم'), numeric: true, mobileRole: 'metric', sortValue: (row) => row.sizeBytes, cell: (row) => formatBytes(row.sizeBytes, locale) },
-        { id: 'mtime', header: pick(locale, 'Last written', 'آخر كتابة'), mobileRole: 'secondary', sortValue: (row) => row.mtime ?? '', cell: (row) => <Bdi>{row.mtime ? formatDateTime(row.mtime, locale) : '—'}</Bdi> },
+        { id: 'name', header: translate(locale, 'xwhmMonitoring.serverLogFiles.file'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <Bdi className="font-mono text-text">{row.name}</Bdi> },
+        { id: 'size', header: translate(locale, 'xwhmMonitoring.common.size'), numeric: true, mobileRole: 'metric', sortValue: (row) => row.sizeBytes, cell: (row) => formatBytes(row.sizeBytes, locale) },
+        { id: 'mtime', header: translate(locale, 'xwhmMonitoring.serverLogFiles.lastWritten'), mobileRole: 'secondary', sortValue: (row) => row.mtime ?? '', cell: (row) => <Bdi>{row.mtime ? formatDateTime(row.mtime, locale) : '—'}</Bdi> },
         {
           id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
           cell: (row) => row.downloadable
             ? (
                 <a className="ds-btn ds-btn-secondary ds-btn-sm" href={`${path}/${encodeURIComponent(row.name)}`} download={row.name}>
                   <Download className="size-4 me-1.5" />
-                  {pick(locale, 'Download', 'تنزيل')}
+                  {translate(locale, 'xwhmMonitoring.serverLogFiles.download')}
                 </a>
               )
-            : <span className="text-[12px] text-muted">{row.sizeBytes === 0 ? pick(locale, 'Empty', 'فارغ') : pick(locale, 'Too large to download', 'أكبر من حد التنزيل')}</span>,
+            : <span className="text-[12px] text-muted">{row.sizeBytes === 0 ? translate(locale, 'xwhmMonitoring.serverLogFiles.empty') : translate(locale, 'xwhmMonitoring.serverLogFiles.tooLargeDownload')}</span>,
         },
       ]}
     />
@@ -128,15 +128,15 @@ export function LogRetention() {
       toolbarExtra={rotation.state === 'read'
         ? (
             <div className="flex flex-wrap items-center gap-2 text-[13px] text-text-2">
-              <span>{pick(locale, 'Last rotation', 'آخر تدوير')} <Bdi>{rotation.lastRun ? formatDateTime(rotation.lastRun, locale) : '—'}</Bdi></span>
-              {rotation.failures.length > 0 && <StatusBadge tone="bad" label={`${pick(locale, 'Failed', 'فشل')}: ${formatNumber(rotation.failures.length, locale)}`} />}
+              <span>{translate(locale, 'xwhmMonitoring.serverLogFiles.lastRotation')} <Bdi>{rotation.lastRun ? formatDateTime(rotation.lastRun, locale) : '—'}</Bdi></span>
+              {rotation.failures.length > 0 && <StatusBadge tone="bad" label={`${translate(locale, 'common.failed')}: ${formatNumber(rotation.failures.length, locale)}`} />}
             </div>
           )
-        : <StatusBadge tone="warn" label={pick(locale, 'The rotation state could not be read', 'تعذّرت قراءة حالة التدوير')} />}
-      emptyTitle={pick(locale, 'No accounts', 'لا توجد حسابات')}
+        : <StatusBadge tone="warn" label={translate(locale, 'xwhmMonitoring.serverLogFiles.rotationStateCouldNotRead')} />}
+      emptyTitle={translate(locale, 'xwhmMonitoring.serverLogFiles.noAccounts')}
       columns={[
         {
-          id: 'account', header: pick(locale, 'Account', 'الحساب'), mobileRole: 'primary', sortValue: (row) => row.username,
+          id: 'account', header: translate(locale, 'xwhmMonitoring.common.account'), mobileRole: 'primary', sortValue: (row) => row.username,
           cell: (row) => (
             <div>
               <Bdi className="font-medium text-text">{row.username}</Bdi>
@@ -145,18 +145,18 @@ export function LogRetention() {
           ),
         },
         {
-          id: 'days', header: pick(locale, 'Kept for', 'تُحفظ لمدة'), mobileRole: 'metric', sortValue: (row) => row.settings.retentionDays ?? 0,
+          id: 'days', header: translate(locale, 'xwhmMonitoring.serverLogFiles.kept'), mobileRole: 'metric', sortValue: (row) => row.settings.retentionDays ?? 0,
           cell: (row) => row.settings.retentionDays === null
-            ? pick(locale, 'Until removed', 'حتى تُحذف')
-            : pick(locale, `${row.settings.retentionDays} days`, `${row.settings.retentionDays} يومًا`),
+            ? translate(locale, 'xwhmMonitoring.serverLogFiles.untilRemoved')
+            : translate(locale, 'xwhmMonitoring.serverLogFiles.retentiondaysDays', { retentionDays: row.settings.retentionDays }),
         },
         {
-          id: 'archives', header: pick(locale, 'Monthly archives', 'الأرشيف الشهري'),
+          id: 'archives', header: translate(locale, 'xwhmMonitoring.serverLogFiles.monthlyArchives'),
           cell: (row) => row.settings.archive ? t('common.enabled') : t('common.disabled'),
         },
         {
-          id: 'source', header: pick(locale, 'Set by', 'مصدر الإعداد'), mobileRole: 'secondary',
-          cell: (row) => row.source === 'account' ? pick(locale, 'The account', 'الحساب') : pick(locale, 'Server default', 'افتراضي الخادم'),
+          id: 'source', header: translate(locale, 'xwhmMonitoring.serverLogFiles.set'), mobileRole: 'secondary',
+          cell: (row) => row.source === 'account' ? translate(locale, 'xwhmMonitoring.serverLogFiles.account') : translate(locale, 'xwhmMonitoring.serverLogFiles.serverDefault'),
         },
       ]}
     />
@@ -170,12 +170,12 @@ interface CleanupCategory {
   readonly largest: readonly { readonly path: string; readonly bytes: number }[]
 }
 
-const CATEGORIES: Readonly<Record<string, readonly [string, string]>> = {
-  web: ['Rotated web server logs', 'سجلات خادم الويب المدوَّرة'],
-  mail: ['Rotated mail logs', 'سجلات البريد المدوَّرة'],
-  system: ['Rotated system logs', 'سجلات النظام المدوَّرة'],
-  site: ['Current site error logs', 'سجلات أخطاء المواقع الحالية'],
-  journal: ['System journal above 64 MB', 'سجل النظام فوق 64 م.ب'],
+const CATEGORIES: Readonly<Record<string, string>> = {
+  web: 'xwhmMonitoring.serverLogFiles.categories.web',
+  mail: 'xwhmMonitoring.serverLogFiles.categories.mail',
+  system: 'xwhmMonitoring.serverLogFiles.categories.system',
+  site: 'xwhmMonitoring.serverLogFiles.categories.site',
+  journal: 'xwhmMonitoring.serverLogFiles.categories.journal',
 }
 
 /** Frees the space that server logs take, by category. */
@@ -191,17 +191,17 @@ export function LogCleanup() {
   if (error) return <ErrorState message={extractErrorInfo(error, locale).message} onRetry={() => void reload()} />
   if (!data) return <Skeleton heightClass="h-60" />
   const label = (id: string) => {
-    const names = CATEGORIES[id]
-    return names ? pick(locale, names[0], names[1]) : id
+    const key = CATEGORIES[id]
+    return key ? translate(locale, key) : id
   }
   const clean = async () => {
     const answer = await apiPost<{ freedBytes: number; failed: number }>('/api/server/host-tools/log-cleanup', { categories: chosen })
     setChosen([])
     pushToast({
       tone: answer.failed > 0 ? 'warn' : 'ok',
-      title: pick(locale, `Freed ${formatBytes(answer.freedBytes, locale)}`, `حُرّرت ${formatBytes(answer.freedBytes, locale)}`),
+      title: translate(locale, 'xwhmMonitoring.serverLogFiles.freedFreedbytes', { freedBytes: formatBytes(answer.freedBytes, locale) }),
       description: answer.failed > 0
-        ? pick(locale, `Not cleaned: ${formatNumber(answer.failed, locale)}`, `لم يُنظَّف: ${formatNumber(answer.failed, locale)}`)
+        ? translate(locale, 'xwhmMonitoring.serverLogFiles.notCleanedFailed', { failed: formatNumber(answer.failed, locale) })
         : undefined,
     })
     await reload()
@@ -209,12 +209,12 @@ export function LogCleanup() {
   return (
     <Card>
       <CardHeader
-        title={pick(locale, 'Free the space of old server logs', 'تحرير مساحة سجلات الخادم القديمة')}
-        subtitle={pick(locale, 'Rotated files are removed. Site error logs are emptied, and the web server keeps writing to them.', 'تُزال الملفات المدوَّرة. وتُفرَّغ سجلات أخطاء المواقع ويستمر خادم الويب في الكتابة إليها.')}
+        title={translate(locale, 'xwhmMonitoring.serverLogFiles.freeSpaceOldServerLogs')}
+        subtitle={translate(locale, 'xwhmMonitoring.serverLogFiles.rotatedFilesRemovedSiteError')}
       />
       <CardBody>
         <fieldset className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <legend className="sr-only">{pick(locale, 'Log categories', 'فئات السجلات')}</legend>
+          <legend className="sr-only">{translate(locale, 'xwhmMonitoring.serverLogFiles.logCategories')}</legend>
           {data.categories.map(row => (
             <label key={row.id} className="flex items-start gap-2 min-h-[44px] cursor-pointer">
               <input
@@ -230,8 +230,8 @@ export function LogCleanup() {
               <span className="grid gap-1 min-w-0">
                 <span className="text-text">{label(row.id)}</span>
                 <span className="text-[13px] text-text-2 tabular-nums">
-                  {row.bytes === null ? pick(locale, 'Size not known', 'الحجم غير معروف') : formatBytes(row.bytes, locale)}
-                  {row.files !== null && ` · ${pick(locale, `${row.files} files`, `${row.files} ملفات`)}`}
+                  {row.bytes === null ? translate(locale, 'xwhmMonitoring.serverLogFiles.sizeNotKnown') : formatBytes(row.bytes, locale)}
+                  {row.files !== null && ` · ${translate(locale, 'xwhmMonitoring.serverLogFiles.filesFiles', { files: row.files })}`}
                 </span>
               </span>
             </label>
@@ -240,17 +240,17 @@ export function LogCleanup() {
       </CardBody>
       <CardFooter>
         <Button variant="danger" disabled={chosen.length === 0} onClick={() => setConfirming(true)}>
-          {pick(locale, 'Clean the chosen logs', 'تنظيف السجلات المختارة')}
+          {translate(locale, 'xwhmMonitoring.serverLogFiles.cleanChosenLogs')}
         </Button>
       </CardFooter>
       <ConfirmDialog
         reversible={false}
         open={confirming}
         onOpenChange={setConfirming}
-        title={pick(locale, 'Clean these logs?', 'تنظيف هذه السجلات؟')}
-        description={pick(locale, 'What they hold is lost and cannot be brought back. Download a file first when you still need it.', 'يُفقد محتواها ولا يمكن استرجاعه. نزّل الملف أولًا إن كنت لا تزال تحتاجه.')}
-        targetLabel={chosen.map(label).join(pick(locale, ', ', '، '))}
-        confirmLabel={pick(locale, 'Clean', 'تنظيف')}
+        title={translate(locale, 'xwhmMonitoring.serverLogFiles.cleanLogs')}
+        description={translate(locale, 'xwhmMonitoring.serverLogFiles.whatTheyHoldLostCannot')}
+        targetLabel={chosen.map(label).join(translate(locale, 'common.listSeparator'))}
+        confirmLabel={translate(locale, 'xwhmMonitoring.serverLogFiles.clean')}
         destructive
         onConfirm={clean}
       />

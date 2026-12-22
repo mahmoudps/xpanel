@@ -18,12 +18,13 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { JobProgress } from '../../../components/ProgressMeter.tsx'
 import { useJobRun } from '../../../lib/jobs.ts'
 import { RecordList, type RecordsView } from './RecordList.tsx'
-import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
+import { extractErrorInfo, formatCount } from './shared.tsx'
+import './messages.ts'
 
 const MB = 1024 * 1024
 
@@ -43,9 +44,9 @@ export function TimeZoneCard() {
     try {
       await apiPut('/api/server/host-tools/timezone', form.values)
       form.markSaved()
-      pushToast({ tone: 'ok', title: bi(locale, 'Time zone changed', 'تغيّرت المنطقة الزمنية') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.linuxTools.timeZoneChanged') })
     } catch (err) {
-      pushToast({ tone: 'bad', title: bi(locale, 'The time zone was not changed', 'لم تتغيّر المنطقة الزمنية'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmServer.linuxTools.timeZoneNotChanged'), description: extractErrorInfo(err, locale).message })
     } finally {
       setSaving(false)
     }
@@ -54,12 +55,12 @@ export function TimeZoneCard() {
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'Time zone', 'المنطقة الزمنية')}
-        subtitle={bi(locale, 'Logs and programs on the server use it. The panel keeps showing UTC.', 'تستخدمها السجلات والبرامج على الخادم، وتبقى اللوحة تعرض UTC.')}
+        title={translate(locale, 'xwhmServer.linuxTools.timeZone')}
+        subtitle={translate(locale, 'xwhmServer.linuxTools.logsProgramsServerUsePanel')}
       />
       <CardBody className="ds-form">
         <LiveFormNotice form={form} />
-        <Field label={bi(locale, 'Server time zone', 'المنطقة الزمنية للخادم')}>
+        <Field label={translate(locale, 'xwhmServer.linuxTools.serverTimeZone')}>
           {({ id }) => (
             <Combobox
               id={id}
@@ -105,7 +106,7 @@ export function SwapCard() {
       form.markSaved()
       void run.follow(Promise.resolve(answer)).catch(() => {}).finally(() => void reload())
     } catch (err) {
-      pushToast({ tone: 'bad', title: bi(locale, 'The swap file was not changed', 'لم يتغيّر ملف التبديل'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmServer.linuxTools.swapFileNotChanged'), description: extractErrorInfo(err, locale).message })
     } finally {
       setSaving(false)
     }
@@ -114,8 +115,8 @@ export function SwapCard() {
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'Swap file', 'ملف التبديل')}
-        subtitle={bi(locale, 'Disk space the server uses when its memory is full.', 'مساحة قرص يستخدمها الخادم عند امتلاء الذاكرة.')}
+        title={translate(locale, 'xwhmServer.linuxTools.swapFile')}
+        subtitle={translate(locale, 'xwhmServer.linuxTools.diskSpaceServerUsesWhen')}
       />
       <CardBody className="space-y-4">
         <LiveFormNotice form={form} />
@@ -125,20 +126,16 @@ export function SwapCard() {
               <li key={area.path} className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex flex-wrap items-center gap-2">
                   <Bdi className="font-mono">{area.path}</Bdi>
-                  {!area.managed && <StatusBadge tone="neutral" label={bi(locale, 'Not made by the panel', 'لم تنشئها اللوحة')} />}
+                  {!area.managed && <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.linuxTools.notMadePanel')} />}
                 </span>
                 <span className="tabular-nums">{formatBytes(area.usedMb * MB, locale)} / {formatBytes(area.sizeMb * MB, locale)}</span>
               </li>
             ))}
           </ul>
-        ) : <p className="text-[14px] text-text-2">{bi(locale, 'The server uses no swap.', 'لا يستخدم الخادم أي مساحة تبديل.')}</p>}
+        ) : <p className="text-[14px] text-text-2">{translate(locale, 'xwhmServer.linuxTools.serverUsesNoSwap')}</p>}
         <Field
-          label={bi(locale, 'Size of the swap file (MB)', 'حجم ملف التبديل (م.ب)')}
-          hint={bi(
-            locale,
-            `0 removes it; otherwise ${data.minMb} to ${data.maxMb}. Free on the disk: ${data.freeMb === null ? '—' : formatBytes(data.freeMb * MB, locale)}.`,
-            `القيمة 0 تزيله، وإلا فمن ${data.minMb} إلى ${data.maxMb}. المتاح على القرص: ${data.freeMb === null ? '—' : formatBytes(data.freeMb * MB, locale)}.`,
-          )}
+          label={translate(locale, 'xwhmServer.linuxTools.sizeSwapFileMb')}
+          hint={translate(locale, 'xwhmServer.linuxTools.0RemovesOtherwiseMinmbMaxmb', { minMb: data.minMb, maxMb: data.maxMb, freeMb: data.freeMb === null ? '—' : formatBytes(data.freeMb * MB, locale) })}
         >
           {({ id, describedBy }) => (
             <Input id={id} aria-describedby={describedBy} type="number" min={0} max={data.maxMb} technicalLtr value={form.values.size} onChange={(event) => form.set('size', event.target.value)} />
@@ -173,14 +170,14 @@ export function HostsFileList() {
       endpoint="/api/server/host-tools/hosts-file"
       nameOf={(row) => row.domain}
       fields={() => [
-        { id: 'domain', kind: 'technical', initial: '', required: true, label: bi(locale, 'Domain', 'النطاق') },
-        { id: 'ip', kind: 'technical', initial: '', required: true, label: bi(locale, 'Address (IPv4 or IPv6)', 'العنوان (IPv4 أو IPv6)') },
-        { id: 'enabled', kind: 'switch', initial: true, label: bi(locale, 'In use', 'مستخدم') },
-        { id: 'remark', kind: 'text', initial: '', label: bi(locale, 'Remark', 'ملاحظة') },
+        { id: 'domain', kind: 'technical', initial: '', required: true, label: translate(locale, 'xwhmServer.common.domain') },
+        { id: 'ip', kind: 'technical', initial: '', required: true, label: translate(locale, 'xwhmServer.linuxTools.addressIpv4Ipv6') },
+        { id: 'enabled', kind: 'switch', initial: true, label: translate(locale, 'xwhmServer.linuxTools.use') },
+        { id: 'remark', kind: 'text', initial: '', label: translate(locale, 'xwhmServer.common.remark') },
       ]}
       columns={() => [
         {
-          id: 'domain', header: bi(locale, 'Domain', 'النطاق'), mobileRole: 'primary', sortValue: (row) => row.domain,
+          id: 'domain', header: translate(locale, 'xwhmServer.common.domain'), mobileRole: 'primary', sortValue: (row) => row.domain,
           cell: (row) => (
             <div>
               <Bdi className="font-medium text-text">{row.domain}</Bdi>
@@ -188,19 +185,19 @@ export function HostsFileList() {
             </div>
           ),
         },
-        { id: 'ip', header: bi(locale, 'Address', 'العنوان'), mobileRole: 'secondary', sortValue: (row) => row.ip, cell: (row) => <Bdi className="font-mono">{row.ip}</Bdi> },
+        { id: 'ip', header: translate(locale, 'xwhmServer.common.address'), mobileRole: 'secondary', sortValue: (row) => row.ip, cell: (row) => <Bdi className="font-mono">{row.ip}</Bdi> },
         {
-          id: 'state', header: bi(locale, 'Status', 'الحالة'), mobileRole: 'metric',
-          cell: (row) => <StatusBadge tone={row.enabled ? 'ok' : 'neutral'} label={row.enabled ? bi(locale, 'In use', 'مستخدم') : bi(locale, 'Paused', 'متوقف')} />,
+          id: 'state', header: translate(locale, 'common.status'), mobileRole: 'metric',
+          cell: (row) => <StatusBadge tone={row.enabled ? 'ok' : 'neutral'} label={row.enabled ? translate(locale, 'xwhmServer.linuxTools.use') : translate(locale, 'xwhmServer.common.paused')} />,
         },
       ]}
       toolbar={(view) => view.application === 'drift'
-        ? <StatusBadge tone="warn" label={bi(locale, 'The file was changed outside the panel', 'تغيّر الملف من خارج اللوحة')} />
+        ? <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.linuxTools.fileChangedOutsidePanel')} />
         : null}
-      addLabel={bi(locale, 'Add name', 'إضافة اسم')}
-      emptyTitle={bi(locale, 'No names in the hosts file', 'لا توجد أسماء في ملف hosts')}
-      emptyDescription={bi(locale, 'This server answers these names with your address before it asks DNS. Lines written by hand stay as they are.', 'يجيب هذا الخادم عن هذه الأسماء بعنوانك قبل أن يسأل DNS. وتبقى الأسطر المكتوبة يدويًا كما هي.')}
-      removeDescription={bi(locale, 'The server asks DNS for this name again. You can add the entry again.', 'يعود الخادم إلى سؤال DNS عن هذا الاسم. يمكنك إضافة المدخل من جديد.')}
+      addLabel={translate(locale, 'xwhmServer.linuxTools.addName')}
+      emptyTitle={translate(locale, 'xwhmServer.linuxTools.noNamesHostsFile')}
+      emptyDescription={translate(locale, 'xwhmServer.linuxTools.serverAnswersNamesAddressBefore')}
+      removeDescription={translate(locale, 'xwhmServer.linuxTools.serverAsksDnsNameAgain')}
     />
   )
 }
@@ -226,33 +223,33 @@ export function RamDiskList() {
       nameOf={(row) => row.name}
       fixed
       fields={(view) => [
-        { id: 'name', kind: 'technical', initial: '', required: true, label: bi(locale, 'Name', 'الاسم'), hint: bi(locale, 'Lowercase letters and digits.', 'أحرف لاتينية صغيرة وأرقام.') },
+        { id: 'name', kind: 'technical', initial: '', required: true, label: translate(locale, 'xwhmServer.common.name'), hint: translate(locale, 'xwhmServer.linuxTools.lowercaseLettersDigits') },
         {
-          id: 'sizeMb', kind: 'number', initial: 64, min: 16, label: bi(locale, 'Size (MB)', 'الحجم (م.ب)'),
-          hint: bi(locale, `All RAM disks together use at most half of the memory (${formatCount(view.memoryMb, locale)} MB).`, `تستخدم أقراص الذاكرة معًا نصف الذاكرة على الأكثر (${formatCount(view.memoryMb, locale)} م.ب).`),
+          id: 'sizeMb', kind: 'number', initial: 64, min: 16, label: translate(locale, 'xwhmServer.linuxTools.sizeMb'),
+          hint: translate(locale, 'xwhmServer.linuxTools.allRamDisksTogetherUse', { memoryMb: formatCount(view.memoryMb, locale) }),
         },
       ]}
       columns={() => [
-        { id: 'path', header: bi(locale, 'Folder', 'المجلد'), mobileRole: 'primary', sortValue: (row) => row.path, cell: (row) => <Bdi className="font-mono">{row.path}</Bdi> },
-        { id: 'size', header: bi(locale, 'Size', 'الحجم'), numeric: true, mobileRole: 'secondary', cell: (row) => formatBytes(row.sizeMb * MB, locale) },
-        { id: 'used', header: bi(locale, 'Used', 'المستخدم'), numeric: true, cell: (row) => row.usedBytes === null ? '—' : formatBytes(row.usedBytes, locale) },
+        { id: 'path', header: translate(locale, 'xwhmServer.linuxTools.folder'), mobileRole: 'primary', sortValue: (row) => row.path, cell: (row) => <Bdi className="font-mono">{row.path}</Bdi> },
+        { id: 'size', header: translate(locale, 'xwhmServer.common.size'), numeric: true, mobileRole: 'secondary', cell: (row) => formatBytes(row.sizeMb * MB, locale) },
+        { id: 'used', header: translate(locale, 'xwhmServer.linuxTools.used'), numeric: true, cell: (row) => row.usedBytes === null ? '—' : formatBytes(row.usedBytes, locale) },
         {
-          id: 'state', header: bi(locale, 'Status', 'الحالة'), mobileRole: 'metric',
-          cell: (row) => <StatusBadge tone={row.mounted ? 'ok' : 'warn'} label={row.mounted ? bi(locale, 'Mounted', 'موصول') : bi(locale, 'Not mounted', 'غير موصول')} />,
+          id: 'state', header: translate(locale, 'common.status'), mobileRole: 'metric',
+          cell: (row) => <StatusBadge tone={row.mounted ? 'ok' : 'warn'} label={row.mounted ? translate(locale, 'xwhmServer.linuxTools.mounted') : translate(locale, 'xwhmServer.linuxTools.notMounted')} />,
         },
       ]}
       actions={[{
         id: 'mount',
         path: '',
-        label: bi(locale, 'Mount', 'وصل'),
+        label: translate(locale, 'xwhmServer.linuxTools.mount'),
         icon: <HardDrive className="size-4" />,
-        done: bi(locale, 'Mounted', 'وُصل'),
+        done: translate(locale, 'xwhmServer.linuxTools.mountedDone'),
         disabled: (row) => row.mounted,
       }]}
-      addLabel={bi(locale, 'Add RAM disk', 'إضافة قرص ذاكرة')}
-      emptyTitle={bi(locale, 'No RAM disks', 'لا توجد أقراص ذاكرة')}
-      emptyDescription={bi(locale, 'A RAM disk is a fast folder in memory. Its files are lost when the server restarts.', 'قرص الذاكرة مجلد سريع في الذاكرة، وتُفقد ملفاته عند إعادة تشغيل الخادم.')}
-      removeDescription={bi(locale, 'All files on this RAM disk are lost.', 'تُفقد كل الملفات على قرص الذاكرة هذا.')}
+      addLabel={translate(locale, 'xwhmServer.linuxTools.addRamDisk')}
+      emptyTitle={translate(locale, 'xwhmServer.linuxTools.noRamDisks')}
+      emptyDescription={translate(locale, 'xwhmServer.linuxTools.ramDiskFastFolderMemory')}
+      removeDescription={translate(locale, 'xwhmServer.linuxTools.allFilesRamDiskLost')}
     />
   )
 }
@@ -278,25 +275,25 @@ export function SavedCommandList({ onInsert }: { readonly onInsert?: (command: s
       endpoint="/api/server/host-tools/saved-commands"
       nameOf={(row) => row.name}
       fields={() => [
-        { id: 'name', kind: 'text', initial: '', required: true, label: bi(locale, 'Name', 'الاسم') },
-        { id: 'content', kind: 'lines', initial: '', required: true, label: bi(locale, 'Command', 'الأمر') },
+        { id: 'name', kind: 'text', initial: '', required: true, label: translate(locale, 'xwhmServer.common.name') },
+        { id: 'content', kind: 'lines', initial: '', required: true, label: translate(locale, 'xwhmServer.common.command') },
       ]}
       columns={() => [
-        { id: 'name', header: bi(locale, 'Name', 'الاسم'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <span className="font-medium text-text">{row.name}</span> },
-        { id: 'content', header: bi(locale, 'Command', 'الأمر'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono text-[12px] wrap-anywhere">{row.content}</Bdi> },
+        { id: 'name', header: translate(locale, 'xwhmServer.common.name'), mobileRole: 'primary', sortValue: (row) => row.name, cell: (row) => <span className="font-medium text-text">{row.name}</span> },
+        { id: 'content', header: translate(locale, 'xwhmServer.common.command'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono text-[12px] wrap-anywhere">{row.content}</Bdi> },
         {
-          id: 'insert', header: bi(locale, 'Terminal', 'الطرفية'),
+          id: 'insert', header: translate(locale, 'xwhmServer.linuxTools.terminal'),
           cell: (row) => (
             <Button size="sm" disabled={!onInsert} leadingIcon={<CornerDownLeft className="size-4" />} onClick={() => onInsert?.(row.content)}>
-              {bi(locale, 'Insert', 'إدراج')}
+              {translate(locale, 'xwhmServer.linuxTools.insert')}
             </Button>
           ),
         },
       ]}
-      addLabel={bi(locale, 'Save a command', 'حفظ أمر')}
-      emptyTitle={bi(locale, 'No saved commands', 'لا توجد أوامر محفوظة')}
-      emptyDescription={bi(locale, 'Keep the commands you use often, then insert them into the open terminal.', 'احفظ الأوامر التي تستخدمها كثيرًا، ثم أدرجها في الطرفية المفتوحة.')}
-      removeDescription={bi(locale, 'Only the saved text is removed.', 'يُزال النص المحفوظ فقط.')}
+      addLabel={translate(locale, 'xwhmServer.linuxTools.saveCommand')}
+      emptyTitle={translate(locale, 'xwhmServer.linuxTools.noSavedCommands')}
+      emptyDescription={translate(locale, 'xwhmServer.linuxTools.keepCommandsUseOftenInsert')}
+      removeDescription={translate(locale, 'xwhmServer.linuxTools.onlySavedTextRemovedCannot')}
     />
   )
 }

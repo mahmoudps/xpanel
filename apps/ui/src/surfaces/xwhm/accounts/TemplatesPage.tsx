@@ -23,14 +23,14 @@ import {
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 interface AccountTemplateRecord {
   readonly id: string
@@ -182,14 +182,14 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       setTplDialogOpen(false)
       await load()
       pushToast({
-        title: bi(locale, 'Account template saved', 'تم حفظ قالب الحساب'),
+        title: translate(locale, 'xwhmAccounts.templates.accountTemplateSaved'),
         description: tplName.trim(),
         tone: 'ok',
       })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Save failed', 'تعذر الحفظ'),
+        title: translate(locale, 'xwhmAccounts.common.saveFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -210,13 +210,13 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       webForm.markSaved()
       await load()
       pushToast({
-        title: bi(locale, 'Web template published', 'تم نشر قالب الويب'),
+        title: translate(locale, 'xwhmAccounts.templates.webTemplatePublished'),
         tone: 'ok',
       })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Save failed', 'تعذر الحفظ'),
+        title: translate(locale, 'xwhmAccounts.common.saveFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -236,13 +236,13 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       webForm.markSaved()
       await load()
       pushToast({
-        title: bi(locale, 'Restored shipped page', 'تمت استعادة الصفحة الافتراضية'),
+        title: translate(locale, 'xwhmAccounts.templates.restoredShippedPage'),
         tone: 'ok',
       })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Restore failed', 'تعذرت الاستعادة'),
+        title: translate(locale, 'xwhmAccounts.templates.restoreFailed'),
         description: info.message,
         tone: 'bad',
       })
@@ -267,14 +267,14 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       await load()
       setSkelContent('')
       pushToast({
-        title: bi(locale, 'Skeleton file saved', 'تم حفظ ملف القالب الأولي'),
+        title: translate(locale, 'xwhmAccounts.templates.skeletonFileSaved'),
         description: skelPath.trim(),
         tone: 'ok',
       })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Save failed', 'تعذر الحفظ'),
+        title: translate(locale, 'xwhmAccounts.common.saveFailed'),
         description: info.message,
         tone: 'bad',
       })
@@ -286,14 +286,14 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   const templateColumns = useMemo<DataTableColumn<AccountTemplateRecord>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Template', 'القالب'),
+      header: translate(locale, 'xwhmAccounts.templates.template'),
       sortValue: r => r.name,
       mobileRole: 'primary',
       cell: r => <span className="font-semibold text-text">{r.name}</span>,
     },
     {
       id: 'plans',
-      header: bi(locale, 'Assigned plans', 'الخطط المرتبطة'),
+      header: translate(locale, 'xwhmAccounts.templates.assignedPlans'),
       mobileRole: 'secondary',
       cell: r => {
         const names = r.planIds
@@ -304,7 +304,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
     },
     {
       id: 'updated',
-      header: bi(locale, 'Updated', 'آخر تحديث'),
+      header: translate(locale, 'xwhmAccounts.common.updated'),
       sortValue: r => r.updatedAt,
       mobileRole: 'metric',
       cell: r => (
@@ -334,14 +334,14 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   const skeletonColumns = useMemo<DataTableColumn<SkeletonFileEntry>[]>(() => [
     {
       id: 'path',
-      header: bi(locale, 'File path', 'مسار الملف'),
+      header: translate(locale, 'xwhmAccounts.templates.filePath'),
       sortValue: r => r.path,
       mobileRole: 'primary',
       cell: r => <span className="font-mono text-[13px]"><Bdi>{r.path}</Bdi></span>,
     },
     {
       id: 'bytes',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xwhmAccounts.templates.size'),
       sortValue: r => r.bytes,
       numeric: true,
       mobileRole: 'metric',
@@ -372,17 +372,17 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         primaryAction={
           activeTab === 'account-templates' && isRoot
             ? {
-                label: bi(locale, 'Create template', 'إنشاء قالب'),
+                label: translate(locale, 'xwhmAccounts.templates.createTemplate'),
                 icon: <Plus className="size-4" />,
                 onClick: openCreateTemplate,
               }
             : activeTab === 'web-templates'
               ? {
-                  label: bi(locale, 'Save template', 'حفظ القالب'),
+                  label: translate(locale, 'xwhmAccounts.templates.saveTemplate'),
                   onClick: () => { void handleSaveWebPage('default') },
                 }
               : {
-                  label: bi(locale, 'Save file', 'حفظ الملف'),
+                  label: translate(locale, 'xwhmAccounts.templates.saveFile'),
                   onClick: () => { void handleSaveSkeleton() },
                 }
         }
@@ -402,7 +402,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
             ...(isRoot
               ? [{
                   value: 'account-templates',
-                  label: bi(locale, 'Account provisioning templates', 'قوالب إنشاء الحسابات'),
+                  label: translate(locale, 'xwhmAccounts.templates.accountProvisioningTemplates'),
                   content: (
                     <DataTable
                       rows={acctTemplates?.templates ?? []}
@@ -410,11 +410,11 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                       getRowId={r => r.id}
                       getRowLabel={r => r.name}
                       searchable
-                      emptyTitle={bi(locale, 'No account templates yet', 'لا توجد قوالب حسابات بعد')}
-                      emptyDescription={bi(locale, 'Define DNS zone records and default pages applied to new accounts by plan.', 'حدّد سجلات DNS والصفحات الافتراضية المطبقة على الحسابات الجديدة حسب الخطة.')}
+                      emptyTitle={translate(locale, 'xwhmAccounts.templates.noAccountTemplatesYet')}
+                      emptyDescription={translate(locale, 'xwhmAccounts.templates.defineDnsZoneRecordsDefault')}
                       emptyAction={
                         <Button variant="primary" size="sm" onClick={openCreateTemplate}>
-                          {bi(locale, 'Create template', 'إنشاء قالب')}
+                          {translate(locale, 'xwhmAccounts.templates.createTemplate')}
                         </Button>
                       }
                     />
@@ -423,7 +423,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
               : []),
             {
               value: 'web-templates',
-              label: bi(locale, 'Web page templates', 'قوالب صفحات الويب'),
+              label: translate(locale, 'xwhmAccounts.templates.webPageTemplates'),
               content: (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   {(['default', 'suspended'] as const).map((kind) => {
@@ -433,13 +433,13 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                     return (
                       <Card key={kind}>
                         <CardHeader
-                          title={kind === 'default' ? bi(locale, 'Default website page', 'صفحة الموقع الافتراضية') : bi(locale, 'Suspended account page', 'صفحة الحساب المعلّق')}
-                          subtitle={entry?.state === 'custom' ? bi(locale, 'Custom page active', 'الصفحة المخصصة مفعّلة') : bi(locale, 'Shipped default active', 'الصفحة الافتراضية الافتراضية مفعّلة')}
+                          title={kind === 'default' ? translate(locale, 'xwhmAccounts.templates.defaultWebsitePage') : translate(locale, 'xwhmAccounts.templates.suspendedAccountPage')}
+                          subtitle={entry?.state === 'custom' ? translate(locale, 'xwhmAccounts.templates.customPageActive') : translate(locale, 'xwhmAccounts.templates.shippedDefaultActive')}
                         />
                         <CardBody className="space-y-4">
                           <Field
-                            label={bi(locale, 'HTML source', 'كود HTML')}
-                            hint={bi(locale, 'Placeholder supported: %contact%', 'المتغير المدعوم: ‎%contact%')}
+                            label={translate(locale, 'xwhmAccounts.templates.htmlSource')}
+                            hint={translate(locale, 'xwhmAccounts.templates.placeholderSupportedContact')}
                           >
                             {({ id, describedBy }) => (
                               <textarea
@@ -462,7 +462,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                               disabled={savingWeb !== null || entry?.state !== 'custom'}
                               onClick={() => void handleRevertWebPage(kind)}
                             >
-                              {bi(locale, 'Restore shipped', 'استعادة الافتراضي')}
+                              {translate(locale, 'xwhmAccounts.templates.restoreShipped')}
                             </Button>
                             <Button
                               variant="primary"
@@ -482,16 +482,16 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
             },
             {
               value: 'skeleton',
-              label: bi(locale, 'Skeleton directory', 'مجلد القالب الأولي (Skeleton)'),
+              label: translate(locale, 'xwhmAccounts.templates.skeletonDirectory'),
               content: (
                 <div className="space-y-6">
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Add or update skeleton file', 'إضافة أو تحديث ملف القالب الأولي')}
-                      subtitle={bi(locale, 'Copied into public_html or public_ftp when a new account is created.', 'يُنسخ إلى ‎public_html أو ‎public_ftp عند إنشاء حساب جديد.')}
+                      title={translate(locale, 'xwhmAccounts.templates.addUpdateSkeletonFile')}
+                      subtitle={translate(locale, 'xwhmAccounts.templates.copiedPublicHtmlPublicFtp')}
                     />
                     <CardBody className="ds-form">
-                      <Field label={bi(locale, 'Relative path', 'المسار النسبي')} required>
+                      <Field label={translate(locale, 'xwhmAccounts.templates.relativePath')} required>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -502,7 +502,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'File content', 'محتوى الملف')} required>
+                      <Field label={translate(locale, 'xwhmAccounts.templates.fileContent')} required>
                         {({ id }) => (
                           <textarea
                             id={id}
@@ -517,7 +517,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                       </Field>
                       <div className="flex justify-end">
                         <Button variant="primary" size="sm" loading={savingSkel} onClick={() => void handleSaveSkeleton()}>
-                          {bi(locale, 'Save file', 'حفظ الملف')}
+                          {translate(locale, 'xwhmAccounts.templates.saveFile')}
                         </Button>
                       </div>
                     </CardBody>
@@ -529,8 +529,8 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
                     getRowId={r => r.path}
                     getRowLabel={r => r.path}
                     searchable={false}
-                    emptyTitle={bi(locale, 'No skeleton files yet', 'لا توجد ملفات في القالب الأولي بعد')}
-                    emptyDescription={bi(locale, 'Files added above will be copied into newly provisioned accounts.', 'ستُنسخ الملفات المضافة أعلاه إلى الحسابات الجديدة.')}
+                    emptyTitle={translate(locale, 'xwhmAccounts.templates.noSkeletonFilesYet')}
+                    emptyDescription={translate(locale, 'xwhmAccounts.templates.filesAddedAboveCopiedNewly')}
                   />
                 </div>
               ),
@@ -542,7 +542,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       <Dialog
         open={tplDialogOpen}
         onOpenChange={(open) => { if (!open && !savingTpl) setTplDialogOpen(false) }}
-        title={editingTplId ? bi(locale, 'Edit account template', 'تعديل قالب الحساب') : bi(locale, 'Create account template', 'إنشاء قالب حساب')}
+        title={editingTplId ? translate(locale, 'xwhmAccounts.templates.editAccountTemplate') : translate(locale, 'xwhmAccounts.templates.createAccountTemplate')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setTplDialogOpen(false)} disabled={savingTpl}>
@@ -555,12 +555,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Template name', 'اسم القالب')} required>
+          <Field label={translate(locale, 'xwhmAccounts.templates.templateName')} required>
             {({ id }) => <Input id={id} value={tplName} onChange={e => setTplName(e.target.value)} maxLength={64} />}
           </Field>
           <Field
-            label={bi(locale, 'DNS zone records', 'سجلات منطقة DNS')}
-            hint={bi(locale, 'Placeholders: %domain%, %ipv4%, %ipv6%, %mailhost%', 'المتغيرات: ‎%domain%, %ipv4%, %ipv6%, %mailhost%')}
+            label={translate(locale, 'xwhmAccounts.templates.dnsZoneRecords')}
+            hint={translate(locale, 'xwhmAccounts.templates.placeholdersDomainIpv4Ipv6Mailhost')}
           >
             {({ id, describedBy }) => (
               <textarea
@@ -576,23 +576,23 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Default page title', 'عنوان الصفحة الافتراضية')} required>
+            <Field label={translate(locale, 'xwhmAccounts.templates.defaultPageTitle')} required>
               {({ id }) => <Input id={id} value={tplDefaultTitle} onChange={e => setTplDefaultTitle(e.target.value)} />}
             </Field>
-            <Field label={bi(locale, 'Suspended page title', 'عنوان صفحة التعليق')} required>
+            <Field label={translate(locale, 'xwhmAccounts.templates.suspendedPageTitle')} required>
               {({ id }) => <Input id={id} value={tplSuspendedTitle} onChange={e => setTplSuspendedTitle(e.target.value)} />}
             </Field>
           </div>
-          <Field label={bi(locale, 'Default page text', 'نص الصفحة الافتراضية')} required>
+          <Field label={translate(locale, 'xwhmAccounts.templates.defaultPageText')} required>
             {({ id }) => <textarea id={id} rows={2} value={tplDefaultBody} onChange={e => setTplDefaultBody(e.target.value)} className="ds-input" />}
           </Field>
-          <Field label={bi(locale, 'Suspended page text', 'نص صفحة التعليق')} required>
+          <Field label={translate(locale, 'xwhmAccounts.templates.suspendedPageText')} required>
             {({ id }) => <textarea id={id} rows={2} value={tplSuspendedBody} onChange={e => setTplSuspendedBody(e.target.value)} className="ds-input" />}
           </Field>
           {(acctTemplates?.plans.length ?? 0) > 0 && (
             <fieldset className="border border-line rounded-control p-3 space-y-2">
               <legend className="px-1 text-[13px] font-semibold text-text">
-                {bi(locale, 'Assigned plans', 'الخطط المرتبطة')} ({formatNumber(tplPlanIds.length, locale)})
+                {translate(locale, 'xwhmAccounts.templates.assignedPlans')} ({formatNumber(tplPlanIds.length, locale)})
               </legend>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {acctTemplates?.plans.map((p) => {
@@ -621,8 +621,8 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         reversible={false}
         open={deleteTplTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTplTarget(null) }}
-        title={bi(locale, 'Delete template', 'حذف القالب')}
-        description={bi(locale, 'The template is deleted. Existing accounts keep their DNS records.', 'يُحذف القالب. تحتفظ الحسابات الحالية بسجلات DNS الخاصة بها.')}
+        title={translate(locale, 'xwhmAccounts.templates.deleteTemplate')}
+        description={translate(locale, 'xwhmAccounts.templates.templateDeletedCannotUndoneExisting')}
         targetLabel={deleteTplTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
@@ -632,7 +632,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
             expectedRevision: acctTemplates.revision,
           })
           await load()
-          pushToast({ title: bi(locale, 'Template deleted', 'تم حذف القالب'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmAccounts.templates.templateDeleted'), tone: 'ok' })
         }}
       />
 
@@ -640,8 +640,8 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         reversible={false}
         open={deleteSkelTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteSkelTarget(null) }}
-        title={bi(locale, 'Remove skeleton file', 'إزالة ملف القالب الأولي')}
-        description={bi(locale, 'New accounts no longer get this file. Existing accounts keep their copy.', 'لن تحصل الحسابات الجديدة على هذا الملف، وتحتفظ الحسابات الحالية بنسختها.')}
+        title={translate(locale, 'xwhmAccounts.templates.removeSkeletonFile')}
+        description={translate(locale, 'xwhmAccounts.templates.newAccountsNoLongerGet')}
         targetLabel={deleteSkelTarget?.path ?? ''}
         destructive
         confirmLabel={t('common.delete')}
@@ -652,7 +652,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
             expectedRevision: skeleton.revision,
           })
           await load()
-          pushToast({ title: bi(locale, 'File removed', 'تمت إزالة الملف'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmAccounts.templates.fileRemoved'), tone: 'ok' })
         }}
       />
     </div>

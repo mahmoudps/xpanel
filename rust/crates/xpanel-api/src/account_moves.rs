@@ -234,26 +234,19 @@ pub(crate) struct ConvertInput {
     username: String,
     plan_id: String,
     expected_revision: Option<String>,
-    confirm: Option<String>,
 }
 
 pub(crate) fn parse_input(body: &Map<String, Value>, apply: bool) -> Result<ConvertInput> {
     let mut keys: Vec<&str> = body.keys().map(String::as_str).collect();
     keys.sort_unstable();
     let expected: &[&str] = if apply {
-        &[
-            "confirm",
-            "domainId",
-            "expectedRevision",
-            "planId",
-            "username",
-        ]
+        &["domainId", "expectedRevision", "planId", "username"]
     } else {
         &["domainId", "planId", "username"]
     };
     if keys != expected {
         return Err(invalid(if apply {
-            "exactly domainId, username, planId, expectedRevision and confirm are required"
+            "exactly domainId, username, planId and expectedRevision are required"
         } else {
             "exactly domainId, username and planId are required"
         }));
@@ -273,29 +266,24 @@ pub(crate) fn parse_input(body: &Map<String, Value>, apply: bool) -> Result<Conv
             "the new account username must be lower-case letters and digits",
         ));
     }
-    let (expected_revision, confirm) = if apply {
+    let expected_revision = if apply {
         let rev = text("expectedRevision");
-        let confirm = body["confirm"].as_str().filter(|c| c.len() <= 300);
         if rev.len() != 64
             || !rev
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            || confirm.is_none()
         {
-            return Err(invalid(
-                "the reviewed revision and confirmation are required",
-            ));
+            return Err(invalid("the reviewed revision is required"));
         }
-        (Some(rev), confirm.map(str::to_owned))
+        Some(rev)
     } else {
-        (None, None)
+        None
     };
     Ok(ConvertInput {
         domain_id,
         username,
         plan_id,
         expected_revision,
-        confirm,
     })
 }
 
@@ -598,12 +586,6 @@ pub(crate) async fn apply(
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    if input.confirm.as_deref() != Some(&format!("convert {domain}")) {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            format!("this request does not carry the confirmation convert {domain}"),
-        ));
-    }
     if input.expected_revision.as_deref() != Some(review.revision.as_str()) {
         return Err(ApiError::unchanged(
             ErrorCode::Conflict,
@@ -889,7 +871,8 @@ mod tests {
             .is_err()
         );
         let rev = "a".repeat(64);
-        assert!(parse_input(&body(json!({ "domainId": id, "planId": id, "username": "shop", "expectedRevision": rev, "confirm": "convert a.test" })), true).is_ok());
-        assert!(parse_input(&body(json!({ "domainId": id, "planId": id, "username": "shop", "expectedRevision": "A".repeat(64), "confirm": "x" })), true).is_err());
+        assert!(parse_input(&body(json!({ "domainId": id, "planId": id, "username": "shop", "expectedRevision": rev })), true).is_ok());
+        assert!(parse_input(&body(json!({ "domainId": id, "planId": id, "username": "shop", "expectedRevision": rev, "confirm": "convert a.test" })), true).is_err());
+        assert!(parse_input(&body(json!({ "domainId": id, "planId": id, "username": "shop", "expectedRevision": "A".repeat(64) })), true).is_err());
     }
 }

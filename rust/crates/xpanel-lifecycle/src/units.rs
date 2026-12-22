@@ -313,31 +313,6 @@ pub fn render_coordinator_units(program_root: &str) -> Result<Vec<UnitImage>> {
     ])
 }
 
-/// Render a single managed or coordinator unit by exact unit filename.
-pub fn render_single_unit(
-    name: &str,
-    program_root: &str,
-    lifecycle_participants: bool,
-) -> Result<UnitImage> {
-    let root = validate_program_root(program_root)?;
-    let content = match name {
-        "xpanel.slice" => render_slice(),
-        "xpanel-agent.service" => render_agent_service(root, lifecycle_participants),
-        "xpanel-api.service" => render_api_service(root, lifecycle_participants),
-        "xpanel-management-tls.service" => render_management_tls_service(root),
-        "xpanel-management-tls.timer" => render_management_tls_timer(),
-        "xpanel-lifecycle.service" => render_lifecycle_service(root),
-        "xpanel-lifecycle.socket" => render_lifecycle_socket(),
-        _ => {
-            return Err(LifecycleError::usage(
-                "UNIT_NAME_INVALID",
-                format!("unknown managed systemd unit '{name}'"),
-            ));
-        }
-    };
-    Ok(unit_image(name, content))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

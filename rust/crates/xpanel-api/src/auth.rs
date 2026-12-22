@@ -15,7 +15,6 @@ use rand::RngExt;
 use serde_json::{Map, Value, json};
 use tokio::sync::{RwLock, Semaphore};
 use totp_rs::{Algorithm as TotpAlgorithm, Builder as TotpBuilder};
-use uuid::Uuid;
 use xpanel_core::{AccountStatus, AuditOutcome, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
@@ -47,8 +46,8 @@ use crate::handoff::{issue_xmail_handoff, issue_xpanel_handoff};
 use crate::routes::{ApiError, CallerContext, json_response, json_status};
 use crate::session::{
     cidr_contains, clear_session_cookie, extract_session_token_from_headers_with_secure,
-    format_ms_iso, format_session_cookie, now_ms, parse_iso_ms, seal_mailbox_password,
-    seal_secret_blob, session_token_hash, sha256_hex, unseal_secret_blob,
+    format_ms_iso, format_session_cookie, now_ms, seal_mailbox_password, seal_secret_blob,
+    session_token_hash, sha256_hex, unseal_secret_blob,
 };
 use crate::{AppState, AuthContextResponse, external_sign_in};
 use xpanel_os::service_password;
@@ -2910,12 +2909,6 @@ async fn handle_preferences_put(
     let val = Value::Object(obj.clone());
     state.write_state_json(&key, &val).await?;
     Ok(json_response(val))
-}
-
-// Keep unused imports silent if optional helpers aren't hit on some build paths.
-#[allow(dead_code)]
-fn _keep_uuid_and_parse_iso(_u: Uuid, _s: &str) -> Option<i64> {
-    parse_iso_ms(_s)
 }
 
 #[cfg(test)]

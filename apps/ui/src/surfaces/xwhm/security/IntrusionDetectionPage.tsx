@@ -24,6 +24,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface SshAutobanEntry {
   readonly address: string
@@ -66,7 +67,7 @@ interface IntrusionRead {
 }
 
 export function IntrusionDetectionPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'banned' | 'jails' | 'policy'>('banned')
@@ -95,8 +96,8 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
     intrusion.jails.every(j => j.state === 'read' && !j.truncated)
   )))
   const fail2banState = absent
-    ? text('Fail2ban not installed', 'لم يُثبّت Fail2ban')
-    : text('Fail2ban status unavailable', 'تعذّر التحقق من حالة Fail2ban')
+    ? t('xwhmSecurity.intrusionDetection.fail2banNotInstalled')
+    : t('xwhmSecurity.intrusionDetection.fail2banStatusUnavailable')
 
   // Policy form
   const savedPolicy = useMemo(
@@ -149,14 +150,14 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
       const rec = describeReconcile(res.reconcile ?? 'requested', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
-        title: text('SSH auto-ban policy saved', 'تم حفظ سياسة الحظر التلقائي لـ SSH'),
+        title: t('xwhmSecurity.intrusionDetection.sshAutobanPolicySaved'),
         description: rec.label,
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save failed', 'فشل الحفظ'),
+        title: t('xwhmSecurity.common.saveFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -171,21 +172,21 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
         const result = await apiPost<{ ok: boolean }>('/api/server/sec/ssh-autoban/unban', { address, jail })
         pushToast({
           tone: result.ok ? 'ok' : 'warn',
-          title: result.ok ? text('Address unbanned', 'تم رفع الحظر عن العنوان') : text('Unban not confirmed', 'تعذّر تأكيد رفع الحظر'),
+          title: result.ok ? t('xwhmSecurity.intrusionDetection.addressUnbanned') : t('xwhmSecurity.intrusionDetection.unbanNotConfirmed'),
           description: address,
         })
         await loadData()
       } catch (err) {
         pushToast({
           tone: 'bad',
-          title: text('Unban failed', 'فشل رفع الحظر'),
+          title: t('xwhmSecurity.intrusionDetection.unbanFailed'),
           description: describeApiError(err, locale).message,
         })
       } finally {
         setSaving(false)
       }
     },
-    [locale, text, pushToast, loadData],
+    [locale, t, pushToast, loadData],
   )
 
   const bannedRows = useMemo<SshAutobanEntry[]>(() => {
@@ -221,7 +222,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
     () => [
       {
         id: 'address',
-        header: text('Blocked IP address', 'عنوان IP المحظور'),
+        header: t('xwhmSecurity.common.blockedIpAddress'),
         sortValue: (row) => row.address,
         mobileRole: 'primary',
         cell: (row) => (
@@ -232,14 +233,14 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
       },
       {
         id: 'jail',
-        header: text('Jail / source', 'السجن / المصدر'),
+        header: t('xwhmSecurity.intrusionDetection.jailSource'),
         sortValue: (row) => row.jail,
         mobileRole: 'secondary',
         cell: (row) => <StatusBadge tone="info" label={row.jail} />,
       },
       {
         id: 'until',
-        header: text('Expires', 'ينتهي في'),
+        header: t('xwhmSecurity.intrusionDetection.expires'),
         sortValue: (row) => row.until ?? '',
         mobileRole: 'metric',
         cell: (row) =>
@@ -253,7 +254,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -265,20 +266,20 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
               leadingIcon={<ShieldOff className="size-3.5" aria-hidden="true" />}
               onClick={() => void handleUnban(row.address, row.jail)}
             >
-              {text('Unban', 'إلغاء الحظر')}
+              {t('xwhmSecurity.common.unban')}
             </Button>
           </div>
         ),
       },
     ],
-    [text, formatTs, saving, stale, handleUnban],
+    [t, formatTs, saving, stale, handleUnban],
   )
 
   const jailColumns = useMemo<DataTableColumn<Fail2banJailView>[]>(
     () => [
       {
         id: 'name',
-        header: text('Fail2ban jail', 'سجن Fail2ban'),
+        header: t('xwhmSecurity.intrusionDetection.fail2banJail'),
         sortValue: (row) => row.name,
         mobileRole: 'primary',
         cell: (row) => (
@@ -289,7 +290,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
       },
       {
         id: 'failed',
-        header: text('Failures (current / total)', 'المحاولات الفاشلة (حالي / إجمالي)'),
+        header: t('xwhmSecurity.intrusionDetection.failuresCurrentTotal'),
         numeric: true,
         sortValue: (row) => row.currentlyFailed ?? 0,
         mobileRole: 'secondary',
@@ -303,7 +304,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
       },
       {
         id: 'banned',
-        header: text('Banned (current / total)', 'المحظورون (حالي / إجمالي)'),
+        header: t('xwhmSecurity.intrusionDetection.bannedCurrentTotal'),
         numeric: true,
         sortValue: (row) => row.currentlyBanned ?? 0,
         mobileRole: 'metric',
@@ -317,15 +318,15 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
       },
       {
         id: 'state',
-        header: text('Status', 'الحالة'),
+        header: t('common.status'),
         sortValue: (row) => row.state,
         cell: (row) => {
           const tone: StatusTone = row.state === 'read' ? 'ok' : 'warn'
-          return <StatusBadge tone={tone} label={row.state === 'read' ? text('Active', 'نشط') : text('Unavailable', 'غير متاح')} />
+          return <StatusBadge tone={tone} label={row.state === 'read' ? t('common.active') : t('common.unavailable')} />
         },
       },
     ],
-    [text, formatNum],
+    [t, formatNum],
   )
 
   return (
@@ -337,24 +338,24 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
             tone={autoban.policy.enabled ? 'ok' : 'warn'}
             label={
               autoban.policy.enabled
-                ? text('SSH auto-ban enabled', 'الحظر التلقائي لاتصالات SSH مفعّل')
-                : text('SSH auto-ban disabled', 'الحظر التلقائي لاتصالات SSH معطّل')
+                ? t('xwhmSecurity.intrusionDetection.sshAutobanEnabled')
+                : t('xwhmSecurity.intrusionDetection.sshAutobanDisabled')
             }
           />
-        ) : <StatusBadge tone="neutral" label={loading ? text('Checking SSH policy', 'جارٍ التحقق من سياسة SSH') : text('SSH policy unavailable', 'تعذّر التحقق من سياسة SSH')} />
+        ) : <StatusBadge tone="neutral" label={loading ? t('xwhmSecurity.intrusionDetection.checkingSshPolicy') : t('xwhmSecurity.intrusionDetection.sshPolicyUnavailable')} />
       }
       loading={loading}
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Check an address', 'فحص عنوان IP'),
+        label: t('xwhmSecurity.intrusionDetection.checkAddress'),
         icon: <Search className="size-4" aria-hidden="true" />,
         onClick: () => setLookupOpen(true),
       }}
       secondaryActions={[
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => void loadData(),
         },
@@ -366,30 +367,30 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'banned',
-            label: complete ? text('Banned addresses ({count})', 'العناوين المحظورة ({count})', {
+            label: complete ? t('xwhmSecurity.intrusionDetection.bannedAddressesCount', {
               count: formatNum(bannedRows.length),
-            }) : text('Banned addresses', 'العناوين المحظورة'),
+            }) : t('xwhmSecurity.intrusionDetection.bannedAddresses'),
             content: (
               <DataTable
                 rows={bannedRows}
                 columns={bannedColumns}
                 getRowId={(row) => `${row.jail}-${row.address}`}
                 getRowLabel={(row) => row.address}
-                searchPlaceholder={text('Search banned IPs or jails...', 'ابحث بالعناوين أو السجون...')}
+                searchPlaceholder={t('xwhmSecurity.intrusionDetection.searchBannedIpsJails')}
                 searchMatcher={(row, q) =>
                   row.address.toLowerCase().includes(q) || row.jail.toLowerCase().includes(q)
                 }
-                emptyTitle={complete ? text('No addresses currently banned', 'لا توجد عناوين محظورة حاليًا') : text('Ban list incomplete', 'قائمة الحظر غير مكتملة')}
+                emptyTitle={complete ? t('xwhmSecurity.intrusionDetection.noAddressesCurrentlyBanned') : t('xwhmSecurity.intrusionDetection.banListIncomplete')}
                 emptyDescription={complete
-                  ? text('This list shows addresses blocked by the available services.', 'تعرض هذه القائمة العناوين التي حظرتها الخدمات المتاحة.')
-                  : text('Refresh to check the available sources again.', 'حدّث الصفحة للتحقق من مصادر الحظر المتاحة.')}
+                  ? t('xwhmSecurity.intrusionDetection.listShowsAddressesBlockedAvailable')
+                  : t('xwhmSecurity.intrusionDetection.refreshCheckAvailableSourcesAgain')}
               />
             ),
           },
           {
             value: 'jails',
             label: intrusion?.state === 'read'
-              ? text('Fail2ban jails ({count})', 'قواعد حظر Fail2ban ({count})', {
+              ? t('xwhmSecurity.intrusionDetection.fail2banJailsCount', {
                   count: formatNum(intrusion.jails.length),
                 })
               : fail2banState,
@@ -400,30 +401,27 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                   columns={jailColumns}
                   getRowId={(row) => row.name}
                   getRowLabel={(row) => row.name}
-                  searchPlaceholder={text('Search jails...', 'ابحث في السجون...')}
+                  searchPlaceholder={t('xwhmSecurity.intrusionDetection.searchJails')}
                   searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
                 />
               ) : (
                 <HostNoticeCard
                   title={fail2banState}
                   message={absent
-                    ? text('The panel manages SSH auto-ban separately.', 'تدير اللوحة الحظر التلقائي لاتصالات SSH بشكل مستقل.')
-                    : text('Refresh to check the service and its jails again.', 'حدّث الصفحة للتحقق من الخدمة وقواعد الحظر.')}
+                    ? t('xwhmSecurity.intrusionDetection.panelManagesSshAutobanSeparately')
+                    : t('xwhmSecurity.intrusionDetection.refreshCheckServiceJailsAgain')}
                   onRefresh={() => void loadData()}
                 />
               ),
           },
           {
             value: 'policy',
-            label: text('SSH auto-ban policy', 'سياسة الحظر التلقائي لـ SSH'),
+            label: t('xwhmSecurity.intrusionDetection.sshAutobanPolicy'),
             content: (
               <Card>
                 <CardHeader
-                  title={text('SSH brute-force auto-ban', 'الحظر التلقائي لمحاولات SSH الفاشلة')}
-                  subtitle={text(
-                    'Automatically block addresses exceeding failed SSH authentication thresholds.',
-                    'حظر العناوين التي تتجاوز حد محاولات الدخول الفاشلة عبر SSH تلقائيًا.',
-                  )}
+                  title={t('xwhmSecurity.intrusionDetection.sshBruteforceAutoban')}
+                  subtitle={t('xwhmSecurity.intrusionDetection.automaticallyBlockAddressesExceedingFailed')}
                 />
                 <CardBody>
                   <div className="ds-form max-w-xl">
@@ -431,10 +429,10 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                     <Switch
                       checked={enabled}
                       onCheckedChange={setEnabled}
-                      label={text('Enable SSH auto-ban', 'تفعيل الحظر التلقائي لـ SSH')}
+                      label={t('xwhmSecurity.intrusionDetection.enableSshAutoban')}
                     />
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <Field label={text('Failure threshold', 'حد المحاولات الفاشلة')}>
+                      <Field label={t('xwhmSecurity.intrusionDetection.failureThreshold')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -447,7 +445,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={text('Detection window (min)', 'نافذة الرصد (دقيقة)')}>
+                      <Field label={t('xwhmSecurity.intrusionDetection.detectionWindowMin')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -460,7 +458,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={text('Ban duration (min)', 'مدة الحظر (دقيقة)')}>
+                      <Field label={t('xwhmSecurity.intrusionDetection.banDurationMin')}>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -483,7 +481,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                     loading={saving}
                     onClick={() => void handleSavePolicy()}
                   >
-                    {text('Save policy', 'حفظ السياسة')}
+                    {t('xwhmSecurity.common.savePolicy')}
                   </Button>
                 </CardFooter>
               </Card>
@@ -495,15 +493,12 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
       <Dialog
         open={lookupOpen}
         onOpenChange={setLookupOpen}
-        title={text('Check an IP address', 'فحص عنوان IP')}
-        description={text(
-          'Check the address against the available ban lists.',
-          'تحقّق من العنوان في قوائم الحظر المتاحة.',
-        )}
+        title={t('xwhmSecurity.intrusionDetection.checkIpAddress')}
+        description={t('xwhmSecurity.intrusionDetection.checkAddressAgainstAvailableBan')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setLookupOpen(false)}>
-              {text('Close', 'إغلاق')}
+              {t('common.close')}
             </Button>
             {lookupIp.trim() && canUnbanSshd && (
               <Button
@@ -511,14 +506,14 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                 loading={saving}
                 onClick={() => void handleUnban(lookupIp.trim(), 'sshd')}
               >
-                {text('Unban address', 'إلغاء حظر العنوان')}
+                {t('xwhmSecurity.intrusionDetection.unbanAddress')}
               </Button>
             )}
           </>
         }
       >
         <div className="ds-form">
-          <Field label={text('IPv4 or IPv6 address', 'عنوان IPv4 أو IPv6')}>
+          <Field label={t('xwhmSecurity.intrusionDetection.ipv4Ipv6Address')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -535,7 +530,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
               {lookupMatches.length > 0 ? (
                 <div className="space-y-1">
                   <div className="font-semibold text-bad">
-                    {text('Blocked in {count} active entries:', 'محظور في {count} سجل نشط:', {
+                    {t('xwhmSecurity.intrusionDetection.blockedCountActiveEntries', {
                       count: formatNum(lookupMatches.length),
                     })}
                   </div>
@@ -548,8 +543,8 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
               ) : (
                 <span className={complete ? 'text-ok' : 'text-warn'}>
                   {complete
-                    ? text('This address is absent from the current ban lists.', 'هذا العنوان غير مدرج في قوائم الحظر الحالية.')
-                    : text('The available lists show no match. Some sources could not be checked.', 'لم يظهر العنوان في القوائم المتاحة. تعذّر التحقق من بعض المصادر.')}
+                    ? t('xwhmSecurity.intrusionDetection.addressAbsentCurrentBanLists')
+                    : t('xwhmSecurity.intrusionDetection.availableListsShowNoMatch')}
                 </span>
               )}
             </div>

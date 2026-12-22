@@ -7,21 +7,66 @@ export const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
 
 type MessageTree = Record<string, unknown>
 
-type Catalogs = Partial<Record<LocaleCode, MessageTree>>
+/** Values a message's `{name}` placeholders take. */
+export type MessageValues = Readonly<Record<string, string | number>>
 
-// Each locale's catalog is a chunk of its own: a page loads only the locale it shows.
+// The shell's catalog: its messages ship with the first screen.
 const CATALOG_LOADERS: Record<LocaleCode, () => Promise<{ readonly default: unknown }>> = {
   en: () => import('./locales/en.json'),
   ar: () => import('./locales/ar.json'),
 }
 
-const catalogs: Catalogs = {}
+// A namespace's catalogs, one lazy chunk per locale: `locales/<namespace>/<locale>.json` holds the
+// keys under `<namespace>.`. A route chunk loads its namespace, so a page brings only its own text.
+// No type argument on the call: Vitest keeps a module out of its disk cache only when its text holds
+// `import.meta.glob(`, and a cached copy would miss a namespace added later.
+const NAMESPACE_LOADERS = import.meta.glob('./locales/*/*.json') as Record<string, () => Promise<{ readonly default: unknown }>>
 
-/** Loads a locale's catalog once. The interface shows a locale only after its catalog is here. */
+// Each locale's messages: the shell catalog with every loaded namespace beside its keys.
+const catalogs: Partial<Record<LocaleCode, MessageTree>> = {}
+// The parts loaded or loading, by `<locale>/<namespace>` (the shell catalog's namespace is '').
+const parts = new Map<string, Promise<void>>()
+const readyParts = new Set<string>()
+// The locales a page shows, or showed, and the namespaces its modules asked for.
+const shownLocales = new Set<LocaleCode>()
+const shownNamespaces = new Set<string>()
+
+function loadPart(locale: LocaleCode, namespace: string): Promise<void> {
+  const id = `${locale}/${namespace}`
+  let pending = parts.get(id)
+  if (!pending) {
+    const loader = namespace === '' ? CATALOG_LOADERS[locale] : NAMESPACE_LOADERS[`./locales/${namespace}/${locale}.json`]
+    if (!loader) return Promise.reject(new Error(`No ${locale} catalog for the ${namespace} namespace`))
+    pending = loader().then(loaded => {
+      const tree = loaded.default as MessageTree
+      catalogs[locale] = namespace === '' ? { ...tree, ...catalogs[locale] } : { ...catalogs[locale], [namespace]: tree }
+      readyParts.add(id)
+    }, (error: unknown) => {
+      parts.delete(id)
+      throw error
+    })
+    parts.set(id, pending)
+  }
+  return pending
+}
+
+/** Loads a locale's catalog once: the shell's messages and every namespace asked for so far. */
 export async function loadCatalog(locale: LocaleCode): Promise<void> {
-  if (catalogs[locale]) return
-  const loaded = await CATALOG_LOADERS[locale]()
-  catalogs[locale] = loaded.default as MessageTree
+  shownLocales.add(locale)
+  await Promise.all([loadPart(locale, ''), ...[...shownNamespaces].map(namespace => loadPart(locale, namespace))])
+}
+
+/**
+ * Loads a namespace in every locale shown so far. A module that shows the namespace's messages awaits
+ * this at its top level, so its chunk evaluates only once its text is here.
+ */
+export async function loadNamespace(namespace: string): Promise<void> {
+  shownNamespaces.add(namespace)
+  await Promise.all([...shownLocales].map(locale => loadPart(locale, namespace)))
+}
+
+function catalogReady(locale: LocaleCode): boolean {
+  return readyParts.has(`${locale}/`) && [...shownNamespaces].every(namespace => readyParts.has(`${locale}/${namespace}`))
 }
 
 export const DEFAULT_OFFERED_LOCALES: readonly OfferedLocale[] = [
@@ -99,13 +144,28 @@ export function pageLabel(locale: LocaleCode, surface: Surface, pageId: string):
   return lookupPath(catalogs[locale], `nav.pages.${surface}.${pageId}`)
 }
 
-function interpolate(template: string, vars?: Record<string, string | number>): string {
+function interpolate(template: string, vars?: MessageValues): string {
   if (!vars) return toAsciiDigits(template)
   const replaced = template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, name: string) => {
     const val = vars[name]
     return val === undefined ? `{${name}}` : String(val)
   })
   return toAsciiDigits(replaced)
+}
+
+function messageIn(tree: MessageTree | undefined, key: string, vars?: MessageValues): string | null {
+  const template = lookupPath(tree, key)
+  return template === null ? null : interpolate(template, vars)
+}
+
+/** A key's message in a locale with its placeholders filled, or null when no loaded catalog holds it. */
+export function lookupMessage(locale: LocaleCode, key: string, vars?: MessageValues): string | null {
+  return messageIn(catalogs[locale], key, vars)
+}
+
+/** A key's message in a locale with its placeholders filled; the key itself when no catalog holds it. */
+export function translate(locale: LocaleCode, key: string, vars?: MessageValues): string {
+  return lookupMessage(locale, key, vars) ?? key
 }
 
 export interface I18nContextValue {
@@ -116,7 +176,7 @@ export interface I18nContextValue {
   readonly setOfferedLocales: (locales: readonly OfferedLocale[]) => void
   /** Loads another locale's catalog, for a search that also matches that locale's names. */
   readonly ensureCatalog: (locale: LocaleCode) => void
-  readonly t: (key: string, vars?: Record<string, string | number>) => string
+  readonly t: (key: string, vars?: MessageValues) => string
   readonly tSection: (surface: Surface, sectionId: string, fallback: string) => string
   readonly tPage: (surface: Surface, pageId: string, fallback: string) => string
 }
@@ -125,8 +185,9 @@ const I18nContext = createContext<I18nContextValue | null>(null)
 
 export function I18nProvider({ children }: { readonly children: ReactNode }) {
   const [locale, setLocaleState] = useState<LocaleCode>(() => resolveInitialLocale())
-  // The catalogs loaded so far; a new one gives every label a fresh lookup.
-  const [loaded, setLoaded] = useState<Catalogs>(() => ({ ...catalogs }))
+  // Labels read the catalogs as they stand: a page's namespace arrives with its chunk, after this
+  // provider rendered. A new locale's catalog bumps this, so every label looks its key up again.
+  const [catalogVersion, setCatalogVersion] = useState(0)
   const requested = useRef(locale)
   // Set while rendering, before any child's effect sends its first request.
   setReaderLocale(locale)
@@ -148,7 +209,7 @@ export function I18nProvider({ children }: { readonly children: ReactNode }) {
     requested.current = next
     const show = () => {
       if (requested.current !== next) return
-      setLoaded({ ...catalogs })
+      setCatalogVersion(version => version + 1)
       setLocaleState(next)
       if (persistStorage && typeof window !== 'undefined') {
         try {
@@ -158,27 +219,27 @@ export function I18nProvider({ children }: { readonly children: ReactNode }) {
         }
       }
     }
-    if (catalogs[next]) show()
+    if (catalogReady(next)) show()
     else loadCatalog(next).then(show, () => undefined)
   }, [])
 
   const ensureCatalog = useCallback((wanted: LocaleCode) => {
-    if (catalogs[wanted]) return
-    loadCatalog(wanted).then(() => setLoaded({ ...catalogs }), () => undefined)
+    if (readyParts.has(`${wanted}/`)) return
+    loadPart(wanted, '').then(() => setCatalogVersion(version => version + 1), () => undefined)
   }, [])
 
-  const t = useCallback((key: string, vars?: Record<string, string | number>): string => {
-    const localized = lookupPath(loaded[locale], key)
-    return localized === null ? key : interpolate(localized, vars)
-  }, [loaded, locale])
+  // catalogVersion is a dependency only so that the functions change when a catalog arrives.
+  const t = useCallback((key: string, vars?: MessageValues): string => {
+    return messageIn(catalogs[locale], key, vars) ?? key
+  }, [catalogVersion, locale])
 
   const tSection = useCallback((surface: Surface, sectionId: string, fallback: string): string => {
-    return lookupPath(loaded[locale], `nav.sections.${surface}.${sectionId}`) ?? fallback
-  }, [loaded, locale])
+    return lookupPath(catalogs[locale], `nav.sections.${surface}.${sectionId}`) ?? fallback
+  }, [catalogVersion, locale])
 
   const tPage = useCallback((surface: Surface, pageId: string, fallback: string): string => {
-    return lookupPath(loaded[locale], `nav.pages.${surface}.${pageId}`) ?? fallback
-  }, [loaded, locale])
+    return lookupPath(catalogs[locale], `nav.pages.${surface}.${pageId}`) ?? fallback
+  }, [catalogVersion, locale])
 
   const value = useMemo<I18nContextValue>(() => ({
     locale,

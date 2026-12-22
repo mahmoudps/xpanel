@@ -18,8 +18,10 @@ import { apiPatch } from '../../../lib/api-client.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import { useLiveForm } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { bi, extractErrorInfo, formatCount } from './shared.tsx'
+import { extractErrorInfo, formatCount } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export interface TransferAccountProgress {
   readonly targetUsername: string
@@ -171,21 +173,21 @@ export const TRANSFER_SETUP_STATES = ['created', 'connected', 'inventoried', 'se
 
 function choiceLabel(locale: LocaleCode, choice: string): string {
   switch (choice) {
-    case 'rename': return bi(locale, 'Rename', 'إعادة التسمية')
-    case 'skip': return bi(locale, 'Skip', 'تخطٍّ')
-    case 'new-uid': return bi(locale, 'Allocate a new UID', 'تخصيص معرّف UID جديد')
-    case 'drop-domain': return bi(locale, 'Leave this domain behind', 'عدم نقل هذا النطاق')
-    case 'map-plan': return bi(locale, 'Use an existing plan', 'استخدام خطة موجودة')
+    case 'rename': return translate(locale, 'xwhmServer.transferSessionWizard.rename')
+    case 'skip': return translate(locale, 'xwhmServer.transferSessionWizard.skip')
+    case 'new-uid': return translate(locale, 'xwhmServer.transferSessionWizard.allocateNewUid')
+    case 'drop-domain': return translate(locale, 'xwhmServer.transferSessionWizard.leaveDomainBehind')
+    case 'map-plan': return translate(locale, 'xwhmServer.transferSessionWizard.useExistingPlan')
     default: return choice
   }
 }
 
 function conflictKindLabel(locale: LocaleCode, kind: string): string {
   switch (kind) {
-    case 'username': return bi(locale, 'Account name', 'اسم الحساب')
+    case 'username': return translate(locale, 'xwhmServer.transferSessionWizard.accountName')
     case 'uid': return 'UID'
-    case 'domain': return bi(locale, 'Domain', 'النطاق')
-    case 'plan': return bi(locale, 'Plan', 'الخطة')
+    case 'domain': return translate(locale, 'xwhmServer.common.domain')
+    case 'plan': return translate(locale, 'xwhmServer.transferSessionWizard.plan')
     default: return kind
   }
 }
@@ -233,7 +235,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       setStepError(info.message)
-      pushToast({ title: bi(locale, 'The step was not saved', 'لم تُحفظ الخطوة'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: translate(locale, 'xwhmServer.transferSessionWizard.stepNotSaved'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
       return false
     } finally {
       setBusy(false)
@@ -259,7 +261,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
   const resolveMany = (items: readonly (readonly [string, { action: string; to: string }])[]) =>
     act(
       { action: 'resolve-many', resolutions: items.map(([conflictId, d]) => ({ conflictId, resolution: resolutionOf(d) })) },
-      bi(locale, 'Resolutions saved', 'تم حفظ الحلول'),
+      translate(locale, 'xwhmServer.transferSessionWizard.resolutionsSaved'),
     ).then(ok => {
       if (!ok) return
       setDrafts({})
@@ -282,21 +284,21 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
   const accountColumns: DataTableColumn<SourceAccount>[] = [
     {
       id: 'pick',
-      header: bi(locale, 'Transfer', 'نقل'),
+      header: translate(locale, 'xwhmServer.transferSessionWizard.transfer'),
       cell: row => (
         <input
           type="checkbox"
           className="size-4 accent-accent"
           checked={selection.values.accounts.includes(row.username)}
           onChange={() => toggle('accounts', row.username)}
-          aria-label={bi(locale, `Transfer ${row.username}`, `نقل ${row.username}`)}
+          aria-label={translate(locale, 'xwhmServer.transferSessionWizard.transferUsername', { username: row.username })}
         />
       ),
       mobileRole: 'actions',
     },
     {
       id: 'username',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmServer.common.account'),
       cell: row => (
         <div>
           <div className="font-mono font-medium"><Bdi>{row.username}</Bdi></div>
@@ -307,13 +309,13 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     },
     {
       id: 'plan',
-      header: bi(locale, 'Plan', 'الخطة'),
+      header: translate(locale, 'xwhmServer.transferSessionWizard.plan'),
       cell: row => <Bdi className="font-mono">{row.plan}</Bdi>,
       mobileRole: 'secondary',
     },
     {
       id: 'contents',
-      header: bi(locale, 'Domains / databases / mailboxes', 'النطاقات / قواعد البيانات / صناديق البريد'),
+      header: translate(locale, 'xwhmServer.transferSessionWizard.domainsDatabasesMailboxes'),
       cell: row => (
         <span className="tabular-nums text-text-2">
           {formatCount(row.domains.length, locale)} / {formatCount(row.databases.length, locale)} / {formatCount(row.mailboxes, locale)}
@@ -322,7 +324,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     },
     {
       id: 'disk',
-      header: bi(locale, 'Disk', 'المساحة'),
+      header: translate(locale, 'xwhmServer.common.disk'),
       align: 'end',
       cell: row => <span className="tabular-nums"><Bdi>{formatBytes(row.diskBytes, locale)}</Bdi></span>,
       mobileRole: 'metric',
@@ -332,7 +334,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
   const reviewColumns: DataTableColumn<ReviewAccount>[] = [
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmServer.common.account'),
       cell: row => (
         <div>
           <div className="font-mono font-medium"><Bdi>{row.source}</Bdi></div>
@@ -345,29 +347,29 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     },
     {
       id: 'plan',
-      header: bi(locale, 'Plan here', 'الخطة هنا'),
+      header: translate(locale, 'xwhmServer.transferSessionWizard.planHere'),
       cell: row => <div className="grid gap-2">
         <Bdi className="font-mono">{row.plan}</Bdi>
         {row.dedicatedIpv4 && <span className="text-sm text-muted">
-          {bi(locale, 'Dedicated address', 'عنوان مخصّص')} <Bdi>IPv4</Bdi>
+          {translate(locale, 'xwhmServer.transferSessionWizard.dedicatedAddress')} <Bdi>IPv4</Bdi>
         </span>}
       </div>,
       mobileRole: 'secondary',
     },
     {
       id: 'domains',
-      header: bi(locale, 'Domains', 'النطاقات'),
+      header: translate(locale, 'xwhmServer.common.domains'),
       cell: row => (
         <div className="space-y-1">
           <span className="tabular-nums">{formatCount(row.domains.length, locale)}</span>
           {row.droppedDomains.length > 0 && (
             <p className="text-[12px] text-warn">
-              {bi(locale, 'Left behind:', 'لن يُنقل:')} <Bdi className="font-mono">{row.droppedDomains.join(', ')}</Bdi>
+              {translate(locale, 'xwhmServer.transferSessionWizard.leftBehind')} <Bdi className="font-mono">{row.droppedDomains.join(', ')}</Bdi>
             </p>
           )}
           {row.phpFallback.length > 0 && (
             <p className="text-[12px] text-muted">
-              {bi(locale, 'Nearest installed PHP replaces', 'يحلّ أقرب إصدار PHP مثبّت محل')} <Bdi className="font-mono">{row.phpFallback.join(', ')}</Bdi>
+              {translate(locale, 'xwhmServer.transferSessionWizard.nearestInstalledPhpReplaces')} <Bdi className="font-mono">{row.phpFallback.join(', ')}</Bdi>
             </p>
           )}
         </div>
@@ -375,7 +377,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     },
     {
       id: 'contents',
-      header: bi(locale, 'Databases / mailboxes', 'قواعد البيانات / صناديق البريد'),
+      header: translate(locale, 'xwhmServer.transferSessionWizard.databasesMailboxes'),
       cell: row => (
         <span className="tabular-nums text-text-2">
           {formatCount(row.databases.length, locale)} / {formatCount(row.mailboxes, locale)}
@@ -384,7 +386,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     },
     {
       id: 'disk',
-      header: bi(locale, 'Disk', 'المساحة'),
+      header: translate(locale, 'xwhmServer.common.disk'),
       align: 'end',
       cell: row => <span className="tabular-nums"><Bdi>{formatBytes(row.diskBytes, locale)}</Bdi></span>,
       mobileRole: 'metric',
@@ -396,24 +398,24 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
   const steps: WizardStep[] = [
     {
       id: 'discover',
-      title: bi(locale, 'Discover', 'الاكتشاف'),
-      description: bi(locale, 'Read the source server and its accounts with the stored credential.', 'قراءة الخادم المصدر وحساباته بالاعتماد المحفوظ.'),
+      title: translate(locale, 'xwhmServer.transferSessionWizard.discover'),
+      description: translate(locale, 'xwhmServer.transferSessionWizard.readSourceServerAccountsStored'),
       validate: () => session.inventory !== null,
       content: (
         <div className="space-y-4">
           <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="space-y-2">
-              <dt className="text-[12px] text-muted">{bi(locale, 'Source', 'المصدر')}</dt>
+              <dt className="text-[12px] text-muted">{translate(locale, 'xwhmServer.transferSessionWizard.source')}</dt>
               <dd className="font-mono text-sm"><Bdi>{summary.source}</Bdi></dd>
             </div>
             <div className="space-y-2">
-              <dt className="text-[12px] text-muted">{bi(locale, 'Host and version', 'المضيف والإصدار')}</dt>
+              <dt className="text-[12px] text-muted">{translate(locale, 'xwhmServer.transferSessionWizard.hostVersion')}</dt>
               <dd className="font-mono text-sm">
                 {session.source ? <Bdi>{`${session.source.hostname} ${session.source.version}`}</Bdi> : '—'}
               </dd>
             </div>
             <div className="space-y-2">
-              <dt className="text-[12px] text-muted">{bi(locale, 'Accounts and plans found', 'الحسابات والخطط المكتشفة')}</dt>
+              <dt className="text-[12px] text-muted">{translate(locale, 'xwhmServer.transferSessionWizard.accountsPlansFound')}</dt>
               <dd className="tabular-nums text-sm">
                 {session.inventory ? `${formatCount(accounts.length, locale)} / ${formatCount(sourcePlans.length, locale)}` : '—'}
               </dd>
@@ -422,15 +424,15 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
           {session.state === 'created' && (
             <div className="space-y-2">
               <p className="text-sm text-text-2">
-                {bi(locale, 'The source has not been read yet, or the last attempt failed.', 'لم يُقرأ المصدر بعد، أو فشلت المحاولة الأخيرة.')}
+                {translate(locale, 'xwhmServer.transferSessionWizard.sourceHasNotBeenRead')}
               </p>
               <Button
                 variant="primary"
                 loading={busy}
                 disabled={busy || !canDiscover}
-                onClick={() => void act({ action: 'discover' }, bi(locale, 'Source discovered', 'تم اكتشاف المصدر'))}
+                onClick={() => void act({ action: 'discover' }, translate(locale, 'xwhmServer.transferSessionWizard.sourceDiscovered'))}
               >
-                {bi(locale, 'Discover source', 'اكتشاف المصدر')}
+                {translate(locale, 'xwhmServer.transferSessionWizard.discoverSource')}
               </Button>
             </div>
           )}
@@ -440,8 +442,8 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     },
     {
       id: 'select',
-      title: bi(locale, 'Select', 'التحديد'),
-      description: bi(locale, 'Choose the accounts and plans to bring to this server, then save the selection.', 'اختر الحسابات والخطط التي تُنقل إلى هذا الخادم ثم احفظ التحديد.'),
+      title: translate(locale, 'xwhmServer.transferSessionWizard.select'),
+      description: translate(locale, 'xwhmServer.transferSessionWizard.chooseAccountsPlansBringServer'),
       validate: () => selected && !selection.dirty,
       content: (
         <div className="space-y-6">
@@ -456,7 +458,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
                 plans: [...new Set([...current.plans, ...sourcePlans])].sort(),
               }))}
             >
-              {bi(locale, 'Select the whole server', 'تحديد الخادم كاملاً')}
+              {translate(locale, 'xwhmServer.transferSessionWizard.selectWholeServer')}
             </Button>
             <Button
               variant="ghost"
@@ -464,7 +466,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
               disabled={busy || (selection.values.accounts.length === 0 && selection.values.plans.length === 0)}
               onClick={() => selection.setValues({ accounts: [], plans: [] })}
             >
-              {bi(locale, 'Clear the selection', 'مسح التحديد')}
+              {translate(locale, 'xwhmServer.transferSessionWizard.clearSelection')}
             </Button>
           </div>
           <DataTable
@@ -472,11 +474,11 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
             columns={accountColumns}
             getRowId={r => r.username}
             getRowLabel={r => r.username}
-            emptyTitle={bi(locale, 'The source has no accounts', 'لا توجد حسابات على المصدر')}
+            emptyTitle={translate(locale, 'xwhmServer.transferSessionWizard.sourceHasNoAccounts')}
           />
           {sourcePlans.length > 0 && (
             <fieldset className="space-y-2">
-              <legend className="text-[13px] font-semibold text-text">{bi(locale, 'Plans', 'الخطط')}</legend>
+              <legend className="text-[13px] font-semibold text-text">{translate(locale, 'xwhmServer.transferSessionWizard.plans')}</legend>
               <div className="flex flex-wrap gap-2">
                 {sourcePlans.map(name => {
                   const checked = selection.values.plans.includes(name)
@@ -502,13 +504,13 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
               disabled={busy || session.inventory === null || (selection.values.accounts.length === 0 && selection.values.plans.length === 0)}
               onClick={() => void act(
                 { action: 'select', accounts: selection.values.accounts, plans: selection.values.plans },
-                bi(locale, 'Selection saved', 'تم حفظ التحديد'),
+                translate(locale, 'xwhmServer.transferSessionWizard.selectionSaved'),
               )}
             >
-              {bi(locale, 'Save selection', 'حفظ التحديد')}
+              {translate(locale, 'xwhmServer.transferSessionWizard.saveSelection')}
             </Button>
             <span className="text-sm text-muted tabular-nums">
-              {bi(locale, 'Selected', 'المحدد')}: {formatCount(selection.values.accounts.length, locale)} / {formatCount(selection.values.plans.length, locale)}
+              {translate(locale, 'xwhmServer.transferSessionWizard.selected')}: {formatCount(selection.values.accounts.length, locale)} / {formatCount(selection.values.plans.length, locale)}
             </span>
           </div>
           {errorLine}
@@ -517,43 +519,43 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     },
     {
       id: 'resolve',
-      title: bi(locale, 'Resolve', 'حلّ التعارضات'),
-      description: bi(locale, 'Choose what happens to each name, domain or plan that clashes with this server.', 'اختر ما يحدث لكل اسم أو نطاق أو خطة تتعارض مع هذا الخادم.'),
+      title: translate(locale, 'xwhmServer.transferSessionWizard.resolve'),
+      description: translate(locale, 'xwhmServer.transferSessionWizard.chooseWhatHappensEachName'),
       validate: () => selected && summary.unresolvedConflictCount === 0,
       content: (
         <div className="space-y-4">
           {session.conflicts.length === 0 ? (
             <EmptyState
-              title={bi(locale, 'No conflicts', 'لا توجد تعارضات')}
-              description={bi(locale, 'Nothing in the selection clashes with this server.', 'لا شيء في التحديد يتعارض مع هذا الخادم.')}
+              title={translate(locale, 'xwhmServer.transferSessionWizard.noConflicts')}
+              description={translate(locale, 'xwhmServer.transferSessionWizard.nothingSelectionClashesServer')}
             />
           ) : (
             <>
             {openConflicts.length > 1 && bulkChoices.length > 0 && (
               <div className="rounded-control border border-line bg-subtle p-4 space-y-4">
                 <p className="text-sm font-medium text-text">
-                  {bi(locale, `Answer the open conflicts together (${openConflicts.length})`, `حلّ التعارضات المفتوحة معاً (${formatCount(openConflicts.length, locale)})`)}
+                  {translate(locale, 'xwhmServer.transferSessionWizard.answerOpenConflictsTogetherOpenconflictscount', { openConflictsCount: formatCount(openConflicts.length, locale) })}
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-                  <Field label={bi(locale, 'For every conflict that allows it', 'لكل تعارض يقبله')}>
+                  <Field label={translate(locale, 'xwhmServer.transferSessionWizard.everyConflictAllows')}>
                     {({ id }) => (
                       <Select
                         id={id}
                         value={bulk.action}
                         onValueChange={action => setBulk({ action, to: '' })}
-                        placeholder={bi(locale, 'Choose', 'اختر')}
+                        placeholder={translate(locale, 'xwhmServer.transferSessionWizard.choose')}
                         options={bulkChoices.map(c => ({ value: c, label: choiceLabel(locale, c) }))}
                       />
                     )}
                   </Field>
                   {bulk.action === 'map-plan' && (
-                    <Field label={bi(locale, 'Plan here', 'الخطة هنا')}>
+                    <Field label={translate(locale, 'xwhmServer.transferSessionWizard.planHere')}>
                       {({ id }) => (
                         <Select
                           id={id}
                           value={bulk.to}
                           onValueChange={to => setBulk({ ...bulk, to })}
-                          placeholder={bi(locale, 'Choose', 'اختر')}
+                          placeholder={translate(locale, 'xwhmServer.transferSessionWizard.choose')}
                           options={planTargets.map(p => ({ value: p, label: p }))}
                         />
                       )}
@@ -566,7 +568,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
                       disabled={busy || bulkTargets.length === 0 || (bulk.action === 'map-plan' && !bulk.to)}
                       onClick={() => void resolveMany(bulkTargets.map(c => [c.id, bulk] as const))}
                     >
-                      {bi(locale, `Apply to ${bulkTargets.length}`, `تطبيق على ${formatCount(bulkTargets.length, locale)}`)}
+                      {translate(locale, 'xwhmServer.transferSessionWizard.applyBulktargetscount', { bulkTargetsCount: formatCount(bulkTargets.length, locale) })}
                     </Button>
                   </div>
                 </div>
@@ -574,7 +576,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
             )}
             {editedDrafts.length > 1 && (
               <Button variant="primary" loading={busy} disabled={busy} onClick={() => void resolveMany(editedDrafts)}>
-                {bi(locale, `Save the ${editedDrafts.length} edited answers`, `حفظ الإجابات المعدّلة (${formatCount(editedDrafts.length, locale)})`)}
+                {translate(locale, 'xwhmServer.transferSessionWizard.saveEditeddraftscountEditedAnswers', { editedDraftsCount: formatCount(editedDrafts.length, locale) })}
               </Button>
             )}
             <ul className="space-y-4 p-0 list-none">
@@ -587,36 +589,36 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
                 return (
                   <li key={conflict.id} className="rounded-control border border-line p-4 space-y-4">
                     <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge tone={saved ? 'ok' : 'warn'} label={saved ? choiceLabel(locale, saved.action) : bi(locale, 'Open', 'مفتوح')} />
+                      <StatusBadge tone={saved ? 'ok' : 'warn'} label={saved ? choiceLabel(locale, saved.action) : translate(locale, 'xwhmServer.transferSessionWizard.open')} />
                       <span className="font-mono text-sm font-medium"><Bdi>{conflict.subject}</Bdi></span>
                       {conflict.value !== conflict.subject && <span className="font-mono text-sm text-text-2"><Bdi>{conflict.value}</Bdi></span>}
                       <span className="text-sm text-muted">{conflictKindLabel(locale, conflict.kind)}: {conflict.detail}</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-                      <Field label={bi(locale, 'Resolution', 'الحل')}>
+                      <Field label={translate(locale, 'xwhmServer.transferSessionWizard.resolution')}>
                         {({ id }) => (
                           <Select
                             id={id}
                             value={draft.action}
                             onValueChange={action => setDraft({ action, to: action === saved?.action ? saved.to ?? '' : '' })}
-                            placeholder={bi(locale, 'Choose', 'اختر')}
+                            placeholder={translate(locale, 'xwhmServer.transferSessionWizard.choose')}
                             options={conflict.choices.map(c => ({ value: c, label: choiceLabel(locale, c) }))}
                           />
                         )}
                       </Field>
                       {draft.action === 'rename' && (
-                        <Field label={bi(locale, 'New name', 'الاسم الجديد')}>
+                        <Field label={translate(locale, 'xwhmServer.transferSessionWizard.newName')}>
                           {({ id }) => <Input id={id} technicalLtr value={draft.to} onChange={e => setDraft({ ...draft, to: e.target.value.trim() })} />}
                         </Field>
                       )}
                       {draft.action === 'map-plan' && (
-                        <Field label={bi(locale, 'Plan here', 'الخطة هنا')}>
+                        <Field label={translate(locale, 'xwhmServer.transferSessionWizard.planHere')}>
                           {({ id }) => (
                             <Select
                               id={id}
                               value={draft.to}
                               onValueChange={to => setDraft({ ...draft, to })}
-                              placeholder={bi(locale, 'Choose', 'اختر')}
+                              placeholder={translate(locale, 'xwhmServer.transferSessionWizard.choose')}
                               options={planTargets.map(p => ({ value: p, label: p }))}
                             />
                           )}
@@ -633,7 +635,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
                               conflictId: conflict.id,
                               resolution: needsTarget ? { action: draft.action, to: draft.to } : { action: draft.action },
                             },
-                            bi(locale, 'Resolution saved', 'تم حفظ الحل'),
+                            translate(locale, 'xwhmServer.transferSessionWizard.resolutionSaved'),
                           ).then(ok => {
                             if (!ok) return
                             setDrafts(current => {
@@ -643,7 +645,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
                             })
                           })}
                         >
-                          {bi(locale, 'Apply', 'تطبيق')}
+                          {translate(locale, 'common.apply')}
                         </Button>
                       </div>
                     </div>
@@ -659,23 +661,23 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     },
     {
       id: 'review',
-      title: bi(locale, 'Review', 'المراجعة'),
-      description: bi(locale, 'Check what the run creates here. Running starts the copy in the background.', 'تحقق مما سيُنشئه التشغيل هنا. يبدأ النسخ في الخلفية عند التشغيل.'),
+      title: translate(locale, 'xwhmServer.transferSessionWizard.review'),
+      description: translate(locale, 'xwhmServer.transferSessionWizard.checkWhatRunCreatesHere'),
       validate: () => session.state === 'reviewed' && entry.digest !== null && canRun && (preflight?.blocking.length ?? 0) === 0,
       content: (
         <div className="space-y-4">
           {session.state === 'selected' && (
             <div className="space-y-2">
               <p className="text-sm text-text-2">
-                {bi(locale, 'Build the review to check names and plans against this server.', 'أنشئ المراجعة للتحقق من الأسماء والخطط مقابل هذا الخادم.')}
+                {translate(locale, 'xwhmServer.transferSessionWizard.buildReviewCheckNamesPlans')}
               </p>
               <Button
                 variant="primary"
                 loading={busy}
                 disabled={busy}
-                onClick={() => void act({ action: 'review' }, bi(locale, 'Review ready', 'المراجعة جاهزة'))}
+                onClick={() => void act({ action: 'review' }, translate(locale, 'xwhmServer.transferSessionWizard.reviewReady'))}
               >
-                {bi(locale, 'Build review', 'إنشاء المراجعة')}
+                {translate(locale, 'xwhmServer.transferSessionWizard.buildReview')}
               </Button>
             </div>
           )}
@@ -686,7 +688,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
               getRowId={r => r.source}
               getRowLabel={r => r.source}
               searchable={false}
-              emptyTitle={bi(locale, 'No accounts are transferred', 'لا تُنقل أي حسابات')}
+              emptyTitle={translate(locale, 'xwhmServer.transferSessionWizard.noAccountsTransferred')}
             />
           )}
           {session.state === 'reviewed' && (
@@ -694,30 +696,30 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-2">
                   <h3 id={`preflight-${session.id}`} className="text-[14px] font-semibold text-text">
-                    {bi(locale, 'Checks before the move', 'فحوص ما قبل النقل')}
+                    {translate(locale, 'xwhmServer.transferSessionWizard.checksBeforeMove')}
                   </h3>
                   <p className="text-[13px] text-text-2">
-                    {bi(locale, 'Free space, PHP versions and the xPanel version here. They run again when the transfer starts.', 'المساحة الحرة ونسخ PHP وإصدار xPanel هنا. تُعاد عند بدء النقل.')}
+                    {translate(locale, 'xwhmServer.transferSessionWizard.freeSpacePhpVersionsXpanel')}
                   </p>
                 </div>
                 <Button variant="secondary" loading={busy} disabled={busy} onClick={() => void runChecks()}>
-                  {preflight ? bi(locale, 'Check again', 'فحص مجدداً') : bi(locale, 'Run the checks', 'تشغيل الفحوص')}
+                  {preflight ? translate(locale, 'xwhmServer.transferSessionWizard.checkAgain') : translate(locale, 'xwhmServer.transferSessionWizard.runChecks')}
                 </Button>
               </div>
               {preflight && (
                 <div className="space-y-2" role="status">
                   {preflight.blocking.length === 0 && preflight.warnings.length === 0 && (
-                    <StatusBadge tone="ok" label={bi(locale, 'Nothing stops the move', 'لا شيء يمنع النقل')} />
+                    <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.transferSessionWizard.nothingStopsMove')} />
                   )}
                   {[...preflight.blocking.map(p => ['bad', p] as const), ...preflight.warnings.map(p => ['warn', p] as const)].map(([tone, p]) => (
                     <div key={`${p.code}-${p.message}`} className="flex flex-wrap items-start gap-2 text-[13px]">
-                      <StatusBadge tone={tone} label={tone === 'bad' ? bi(locale, 'Blocks the move', 'يمنع النقل') : bi(locale, 'Check', 'للتحقق')} />
+                      <StatusBadge tone={tone} label={tone === 'bad' ? translate(locale, 'xwhmServer.transferSessionWizard.blocksMove') : translate(locale, 'xwhmServer.transferSessionWizard.check')} />
                       <span className="text-text">{p.message}</span>
                       <span className="text-muted">{p.fix}</span>
                     </div>
                   ))}
                   <p className="text-[12px] text-muted tabular-nums">
-                    {bi(locale, 'Accounts', 'الحسابات')}: {formatCount(preflight.accounts, locale)} · <Bdi>{formatBytes(preflight.diskBytes, locale)}</Bdi>
+                    {translate(locale, 'xwhmServer.common.accounts')}: {formatCount(preflight.accounts, locale)} · <Bdi>{formatBytes(preflight.diskBytes, locale)}</Bdi>
                   </p>
                 </div>
               )}
@@ -725,7 +727,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
           )}
           {!canRun && (
             <p className="text-sm text-muted">
-              {bi(locale, 'Running the copy is not available on this server.', 'تشغيل النسخ غير متاح على هذا الخادم.')}
+              {translate(locale, 'xwhmServer.transferSessionWizard.runningCopyNotAvailableServer')}
             </p>
           )}
           {errorLine}
@@ -737,9 +739,9 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
   const dryRunPlan = review
     ? [
         ...review.plans.map(p => p.action === 'map'
-          ? bi(locale, `Plan ${p.source} uses ${p.target} here`, `الخطة ${p.source} تستخدم ${p.target} هنا`)
-          : bi(locale, `Plan ${p.source} is created here as ${p.target}`, `تُنشأ الخطة ${p.source} هنا باسم ${p.target}`)),
-        ...(review.skipped.length > 0 ? [`${bi(locale, 'Skipped accounts:', 'الحسابات المتخطّاة:')} ${review.skipped.join(', ')}`] : []),
+          ? translate(locale, 'xwhmServer.transferSessionWizard.planSourceUsesTargetHere', { source: p.source, target: p.target })
+          : translate(locale, 'xwhmServer.transferSessionWizard.planSourceCreatedHereTarget', { source: p.source, target: p.target })),
+        ...(review.skipped.length > 0 ? [`${translate(locale, 'xwhmServer.transferSessionWizard.skippedAccounts')} ${review.skipped.join(', ')}`] : []),
       ]
     : []
 
@@ -748,15 +750,15 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
       steps={steps}
       dryRunPlan={dryRunPlan}
       summaryItems={[
-        { label: bi(locale, 'State', 'الحالة'), value: <StatusBadge tone="info" label={stateLabel(locale, session.state)} /> },
-        { label: bi(locale, 'Accounts found', 'الحسابات المكتشفة'), value: formatCount(summary.foundCount, locale) },
-        { label: bi(locale, 'Selected', 'المحدد'), value: formatCount(summary.selectedCount, locale) },
-        { label: bi(locale, 'Open conflicts', 'التعارضات المفتوحة'), value: formatCount(summary.unresolvedConflictCount, locale) },
-        { label: bi(locale, 'Ready to run', 'جاهز للتشغيل'), value: formatCount(summary.readyCount, locale) },
+        { label: translate(locale, 'xwhmServer.common.state'), value: <StatusBadge tone="info" label={stateLabel(locale, session.state)} /> },
+        { label: translate(locale, 'xwhmServer.transferSessionWizard.accountsFound'), value: formatCount(summary.foundCount, locale) },
+        { label: translate(locale, 'xwhmServer.transferSessionWizard.selected'), value: formatCount(summary.selectedCount, locale) },
+        { label: translate(locale, 'xwhmServer.transferSessionWizard.openConflicts'), value: formatCount(summary.unresolvedConflictCount, locale) },
+        { label: translate(locale, 'xwhmServer.transferSessionWizard.readyRun'), value: formatCount(summary.readyCount, locale) },
       ]}
       submitting={busy}
-      submitLabel={bi(locale, 'Run transfer', 'تشغيل النقل')}
-      onSubmit={() => act({ action: 'run', digest: entry.digest }, bi(locale, 'Transfer started', 'بدأ النقل')).then(() => undefined)}
+      submitLabel={translate(locale, 'xwhmServer.transferSessionWizard.runTransfer')}
+      onSubmit={() => act({ action: 'run', digest: entry.digest }, translate(locale, 'xwhmServer.transferSessionWizard.transferStarted')).then(() => undefined)}
     />
   )
 }

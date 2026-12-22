@@ -21,17 +21,17 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { FEATURE_GROUPS, XPANEL_FEATURE_CATALOG, type FeatureCatalogEntry } from './feature-catalog.ts'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   type FeatureListRecord,
   type PlanRecord,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 interface PluginFeatureEntry {
   readonly key: string
@@ -98,14 +98,14 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
   }
 
   const allFeatureRows = useMemo<FeatureMatrixRow[]>(() => {
-    const groupMap = new Map(FEATURE_GROUPS.map(g => [g.id, bi(locale, g.en, g.ar)]))
+    const groupMap = new Map(FEATURE_GROUPS.map(g => [g.id, translate(locale, g.label)]))
     const rows: FeatureMatrixRow[] = XPANEL_FEATURE_CATALOG.map((entry: FeatureCatalogEntry) => ({
       key: entry.key,
       groupId: entry.groupId,
       groupLabel: groupMap.get(entry.groupId) ?? entry.groupId,
-      label: bi(locale, entry.en, entry.ar),
+      label: translate(locale, entry.label),
     }))
-    const pluginGroupLabel = bi(locale, 'Plugins', 'الإضافات')
+    const pluginGroupLabel = translate(locale, 'xwhmAccounts.featureLists.plugins')
     for (const pf of pluginFeatures) {
       rows.push({
         key: pf.key,
@@ -140,7 +140,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
         disabled: [...draftDisabled],
       })
       pushToast({
-        title: bi(locale, 'Feature list saved', 'تم حفظ قائمة المزايا'),
+        title: translate(locale, 'xwhmAccounts.featureLists.featureListSaved'),
         description: draftName.trim() || selectedList.name,
         tone: 'ok',
       })
@@ -149,7 +149,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Save failed', 'تعذر الحفظ'),
+        title: translate(locale, 'xwhmAccounts.common.saveFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -171,7 +171,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
       setNewListName('')
       setDuplicateFromId('')
       pushToast({
-        title: bi(locale, 'Feature list created', 'تم إنشاء قائمة المزايا'),
+        title: translate(locale, 'xwhmAccounts.featureLists.featureListCreated'),
         description: res.featureList.name,
         tone: 'ok',
       })
@@ -180,7 +180,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Create failed', 'تعذر الإنشاء'),
+        title: translate(locale, 'xwhmAccounts.featureLists.createFailed'),
         description: info.message,
         tone: 'bad',
       })
@@ -192,7 +192,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
   const columns = useMemo<DataTableColumn<FeatureMatrixRow>[]>(() => [
     {
       id: 'feature',
-      header: bi(locale, 'xPanel tool', 'أداة xPanel'),
+      header: translate(locale, 'xwhmAccounts.featureLists.xpanelTool'),
       sortValue: r => r.label,
       mobileRole: 'primary',
       cell: r => (
@@ -206,14 +206,14 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
     },
     {
       id: 'group',
-      header: bi(locale, 'Category', 'الفئة'),
+      header: translate(locale, 'xwhmAccounts.featureLists.category'),
       sortValue: r => r.groupLabel,
       mobileRole: 'secondary',
       cell: r => <span className="text-text-2">{r.groupLabel}</span>,
     },
     {
       id: 'enabled',
-      header: bi(locale, 'Access', 'الإتاحة'),
+      header: translate(locale, 'xwhmAccounts.featureLists.access'),
       sortValue: r => (draftDisabled.has(r.key) ? 0 : 1),
       align: 'end',
       mobileRole: 'metric',
@@ -226,7 +226,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
               checked={enabled}
               disabled={!canEditSelected}
               onChange={e => toggleFeature(r.key, e.target.checked)}
-              aria-label={bi(locale, `Enable ${r.label}`, `تفعيل ${r.label}`)}
+              aria-label={translate(locale, 'xwhmAccounts.featureLists.enableLabel', { label: r.label })}
               className="size-4 accent-accent cursor-pointer"
             />
             <StatusBadge
@@ -254,7 +254,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
         primaryAction={{
-          label: bi(locale, 'Create feature list', 'إنشاء قائمة مزايا'),
+          label: translate(locale, 'xwhmAccounts.featureLists.createFeatureList'),
           icon: <Plus className="size-4" />,
           onClick: () => {
             setNewListName('')
@@ -265,7 +265,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
         secondaryActions={selectedList ? [
           {
             id: 'duplicate',
-            label: bi(locale, 'Duplicate current list', 'نسخ القائمة الحالية'),
+            label: translate(locale, 'xwhmAccounts.featureLists.duplicateCurrentList'),
             icon: <Copy className="size-4" />,
             onSelect: () => {
               setNewListName(`${selectedList.name} Copy`)
@@ -298,7 +298,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
           getRowId={r => r.key}
           getRowLabel={r => r.label}
           searchable
-          searchPlaceholder={bi(locale, 'Search tools or keys...', 'ابحث عن الأدوات أو المفاتيح...')}
+          searchPlaceholder={translate(locale, 'xwhmAccounts.featureLists.searchToolsKeys')}
           searchMatcher={(r, q) =>
             r.label.toLowerCase().includes(q)
             || r.key.toLowerCase().includes(q)
@@ -308,7 +308,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
               {lists.length > 0 && (
                 <div className="w-44">
                   <Select
-                    ariaLabel={bi(locale, 'Feature list', 'قائمة المزايا')}
+                    ariaLabel={translate(locale, 'xwhmAccounts.common.featureList')}
                     value={selectedListId}
                     onValueChange={handleSelectList}
                     options={lists.map(l => ({ value: l.id, label: l.name }))}
@@ -318,7 +318,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
               {selectedList && (
                 <div className="w-40">
                   <Input
-                    aria-label={bi(locale, 'List name', 'اسم القائمة')}
+                    aria-label={translate(locale, 'xwhmAccounts.common.listName')}
                     value={draftName}
                     onChange={e => setDraftName(e.target.value)}
                     disabled={!canEditSelected}
@@ -327,19 +327,19 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
               )}
               <div className="w-40">
                 <Select
-                  ariaLabel={bi(locale, 'Filter by category', 'تصفية حسب الفئة')}
+                  ariaLabel={translate(locale, 'xwhmAccounts.featureLists.filterCategory')}
                   value={groupFilter}
                   onValueChange={setGroupFilter}
                   options={[
-                    { value: 'all', label: bi(locale, 'All categories', 'كل الفئات') },
-                    ...FEATURE_GROUPS.map(g => ({ value: g.id, label: bi(locale, g.en, g.ar) })),
-                    ...(pluginFeatures.length > 0 ? [{ value: 'plugins', label: bi(locale, 'Plugins', 'الإضافات') }] : []),
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.featureLists.allCategories') },
+                    ...FEATURE_GROUPS.map(g => ({ value: g.id, label: translate(locale, g.label) })),
+                    ...(pluginFeatures.length > 0 ? [{ value: 'plugins', label: translate(locale, 'xwhmAccounts.featureLists.plugins') }] : []),
                   ]}
                 />
               </div>
               {selectedList && (
                 <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-                  {bi(locale, `${formatNumber(assignedPlansCount, locale)} plans`, `${formatNumber(assignedPlansCount, locale)} خطط`)}
+                  {translate(locale, 'xwhmAccounts.featureLists.assignedplanscountPlans', { assignedPlansCount: formatNumber(assignedPlansCount, locale) })}
                 </span>
               )}
               {canEditSelected && (
@@ -349,15 +349,15 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
               )}
             </div>
           }
-          emptyTitle={bi(locale, 'No matching features', 'لا توجد مزايا مطابقة')}
-          emptyDescription={bi(locale, 'Clear filters to see all xPanel tools and plugins.', 'امسح المرشحات لعرض كافة أدوات وإضافات xPanel.')}
+          emptyTitle={translate(locale, 'xwhmAccounts.featureLists.noMatchingFeatures')}
+          emptyDescription={translate(locale, 'xwhmAccounts.featureLists.clearFiltersSeeAllXpanel')}
         />
       )}
 
       <Dialog
         open={createOpen}
         onOpenChange={(open) => { if (!open && !creating) setCreateOpen(false) }}
-        title={duplicateFromId ? bi(locale, 'Duplicate feature list', 'نسخ قائمة المزايا') : bi(locale, 'Create feature list', 'إنشاء قائمة مزايا')}
+        title={duplicateFromId ? translate(locale, 'xwhmAccounts.featureLists.duplicateFeatureList') : translate(locale, 'xwhmAccounts.featureLists.createFeatureList')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={creating}>
@@ -370,26 +370,26 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'List name', 'اسم القائمة')} required>
+          <Field label={translate(locale, 'xwhmAccounts.common.listName')} required>
             {({ id }) => (
               <Input
                 id={id}
                 value={newListName}
                 onChange={e => setNewListName(e.target.value)}
                 maxLength={128}
-                placeholder={bi(locale, 'Standard Hosting', 'الاستضافة القياسية')}
+                placeholder={translate(locale, 'xwhmAccounts.featureLists.standardHosting')}
               />
             )}
           </Field>
           {lists.length > 0 && (
-            <Field label={bi(locale, 'Copy disabled features from (optional)', 'نسخ المزايا المعطلة من (اختياري)')}>
+            <Field label={translate(locale, 'xwhmAccounts.featureLists.copyDisabledFeaturesOptional')}>
               {({ id }) => (
                 <Select
                   id={id}
                   value={duplicateFromId || '__none__'}
                   onValueChange={v => setDuplicateFromId(v === '__none__' ? '' : v)}
                   options={[
-                    { value: '__none__', label: bi(locale, 'Start with all tools enabled', 'البدء بتفعيل جميع الأدوات') },
+                    { value: '__none__', label: translate(locale, 'xwhmAccounts.featureLists.startAllToolsEnabled') },
                     ...lists.map(l => ({ value: l.id, label: l.name })),
                   ]}
                 />
@@ -403,15 +403,15 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
         reversible={false}
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
-        title={bi(locale, 'Delete feature list', 'حذف قائمة المزايا')}
-        description={bi(locale, 'The list is deleted. A list used by a plan is refused until the plan uses another one.', 'تُحذف القائمة. يُرفض حذف قائمة تستخدمها خطة حتى تُسند إلى الخطة قائمة أخرى.')}
+        title={translate(locale, 'xwhmAccounts.featureLists.deleteFeatureList')}
+        description={translate(locale, 'xwhmAccounts.featureLists.listDeletedCannotUndoneList')}
         targetLabel={deleteTarget?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteTarget) return
           await apiDelete(`/api/feature-lists/${deleteTarget.id}`)
-          pushToast({ title: bi(locale, 'Feature list deleted', 'تم حذف قائمة المزايا'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmAccounts.featureLists.featureListDeleted'), tone: 'ok' })
           await load()
         }}
       />

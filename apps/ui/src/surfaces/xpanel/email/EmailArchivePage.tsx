@@ -20,9 +20,9 @@ import {
   EmailPageShell,
   getErrorDetail,
   LtrCode,
-  useEmailTx,
 } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface ArchiveDomainRule {
   readonly domain: string
@@ -65,8 +65,7 @@ interface ArchiveTableRow {
 }
 
 export function EmailArchivePage(props: WorkspacePageProps) {
-  const { t } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadArchive } = useLiveResource(
@@ -102,14 +101,14 @@ export function EmailArchivePage(props: WorkspacePageProps) {
       })
       await loadArchive()
       pushToast({
-        title: tx('Archive retention policy saved', 'تم حفظ سياسة الأرشفة والاحتفاظ'),
+        title: t('xpanelEmail.emailArchive.archiveRetentionPolicySaved'),
         tone: 'ok',
       })
       return true
     } catch (err) {
       const msg = getErrorDetail(err, t('states.errorDefaultBody')).message
       setEditError(msg)
-      pushToast({ title: tx('Could not save archive policy', 'تعذر حفظ سياسة الأرشفة'), description: msg, tone: 'bad' })
+      pushToast({ title: t('xpanelEmail.emailArchive.couldNotSaveArchivePolicy'), description: msg, tone: 'bad' })
       return false
     } finally {
       setSaving(false)
@@ -144,7 +143,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
       nextRules = draftRules.filter(r => r.domain !== editDomain)
     } else {
       if (!editMailbox) {
-        setEditError(tx('Choose a mailbox on this domain to store archived copies.', 'اختر صندوق بريد على هذا النطاق لتخزين النسخ المؤرشفة.'))
+        setEditError(t('xpanelEmail.emailArchive.chooseMailboxDomainStoreArchived'))
         return
       }
       const days = Math.min(3650, Math.max(0, Math.round(Number(editRetentionDays) || 0)))
@@ -170,13 +169,13 @@ export function EmailArchivePage(props: WorkspacePageProps) {
         expectedRevision: data.revision,
       })
       pushToast({
-        title: tx('Retention job queued', 'تمت جدولة مهمة الاحتفاظ'),
+        title: t('xpanelEmail.emailArchive.retentionJobQueued'),
         description: domain,
         tone: 'ok',
       })
     } catch (err) {
       pushToast({
-        title: tx('Could not start retention', 'تعذر بدء مهمة الاحتفاظ'),
+        title: t('xpanelEmail.emailArchive.couldNotStartRetention'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -204,39 +203,39 @@ export function EmailArchivePage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<ArchiveTableRow>[]>(() => [
     {
       id: 'domain',
-      header: tx('Domain', 'النطاق'),
+      header: t('xpanelEmail.common.domain'),
       sortValue: row => row.domain,
       mobileRole: 'primary',
       cell: row => <span className="font-medium text-text"><LtrCode>{row.domain}</LtrCode></span>,
     },
     {
       id: 'mailbox',
-      header: tx('Archive destination', 'وجهة الأرشفة'),
+      header: t('xpanelEmail.emailArchive.archiveDestination'),
       mobileRole: 'secondary',
       cell: row =>
         row.rule ? (
           <div className="space-y-1">
             <LtrCode>{row.rule.mailbox}</LtrCode>
             <div className="flex flex-wrap gap-1.5">
-              {row.rule.incoming && <StatusBadge tone="info" label={tx('Incoming', 'الوارد')} />}
-              {row.rule.outgoing && <StatusBadge tone="info" label={tx('Outgoing', 'الصادر')} />}
+              {row.rule.incoming && <StatusBadge tone="info" label={t('xpanelEmail.emailArchive.incoming')} />}
+              {row.rule.outgoing && <StatusBadge tone="info" label={t('xpanelEmail.emailArchive.outgoing')} />}
             </div>
           </div>
         ) : (
-          <span className="text-[13px] text-muted">{tx('Not archived', 'غير مؤرشف')}</span>
+          <span className="text-[13px] text-muted">{t('xpanelEmail.emailArchive.notArchived')}</span>
         ),
     },
     {
       id: 'retention',
-      header: tx('Retention', 'الاحتفاظ'),
+      header: t('xpanelEmail.emailArchive.retention'),
       numeric: true,
       mobileRole: 'metric',
       cell: row =>
         row.rule ? (
           <span className="tabular-nums text-[13px] font-medium text-text">
             {row.rule.retentionDays === 0
-              ? tx('Keep forever', 'الاحتفاظ دائماً')
-              : `${formatNumber(row.rule.retentionDays, locale)} ${tx('days', 'يوم')}`}
+              ? t('xpanelEmail.emailArchive.keepForever')
+              : `${formatNumber(row.rule.retentionDays, locale)} ${t('xpanelEmail.emailArchive.days')}`}
           </span>
         ) : (
           <span className="text-muted">—</span>
@@ -249,7 +248,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
         row.rule ? (
           <ApplicationBadge state={row.admission ?? data?.state ?? 'pending'} />
         ) : (
-          <StatusBadge tone="neutral" label={tx('Inactive', 'غير مفعّل')} />
+          <StatusBadge tone="neutral" label={t('xpanelEmail.emailArchive.inactive')} />
         ),
     },
     {
@@ -265,7 +264,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
             leadingIcon={<Settings2 className="size-3.5" />}
             onClick={() => openConfigureDrawer(row)}
           >
-            {tx('Configure', 'إعداد')}
+            {t('xpanelEmail.emailArchive.configure')}
           </Button>
           {row.rule && row.rule.retentionDays > 0 && (
             <Button
@@ -276,13 +275,13 @@ export function EmailArchivePage(props: WorkspacePageProps) {
               loading={runningRetentionDomain === row.domain}
               onClick={() => { void handleRunRetention(row.domain) }}
             >
-              {tx('Run retention', 'تشغيل الاحتفاظ')}
+              {t('xpanelEmail.emailArchive.runRetention')}
             </Button>
           )}
         </div>
       ),
     },
-  ], [data, locale, runningRetentionDomain, t, tx])
+  ], [data, locale, runningRetentionDomain, t])
 
   const editChoice = editDomain ? rows.find(r => r.domain === editDomain) : undefined
 
@@ -291,7 +290,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
       {...props}
       statusPill={data ? <ApplicationBadge state={data.state} /> : undefined}
       primaryAction={{
-        label: tx('Review & apply', 'مراجعة وتطبيق'),
+        label: t('xpanelEmail.common.reviewApply'),
         icon: <Check className="size-4" />,
         disabled: loading || saving || !data,
         onClick: () => {
@@ -324,14 +323,14 @@ export function EmailArchivePage(props: WorkspacePageProps) {
           getRowId={r => r.domain}
           getRowLabel={r => r.domain}
           searchable
-          searchPlaceholder={tx('Search domains...', 'ابحث في النطاقات...')}
+          searchPlaceholder={t('xpanelEmail.common.searchDomains')}
           searchMatcher={(r, q) => r.domain.toLowerCase().includes(q)}
-          emptyTitle={tx('No domains available for archiving', 'لا توجد نطاقات متاحة للأرشفة')}
-          emptyDescription={tx('Add a domain and mailbox before configuring email archiving.', 'أضف نطاقاً وصندوق بريد قبل إعداد الأرشفة.')}
+          emptyTitle={t('xpanelEmail.emailArchive.noDomainsAvailableArchiving')}
+          emptyDescription={t('xpanelEmail.emailArchive.addDomainMailboxBeforeConfiguring')}
           toolbarExtra={
             data?.updatedAt ? (
               <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
-                {tx('Last saved:', 'آخر حفظ:')} <LtrCode>{formatDateTime(data.updatedAt, locale)}</LtrCode>
+                {t('xpanelEmail.common.lastSaved')} <LtrCode>{formatDateTime(data.updatedAt, locale)}</LtrCode>
               </span>
             ) : undefined
           }
@@ -344,7 +343,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setEditDomain(null)
         }}
-        title={tx('Archive & retention policy', 'سياسة الأرشفة والاحتفاظ')}
+        title={t('xpanelEmail.emailArchive.archiveRetentionPolicy')}
         description={editDomain ?? undefined}
         footer={
           <>
@@ -352,7 +351,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
               {t('common.cancel')}
             </Button>
             <Button type="submit" form="archive-domain-form" variant="primary" loading={saving}>
-              {tx('Save & apply', 'حفظ وتطبيق')}
+              {t('xpanelEmail.emailArchive.saveApply')}
             </Button>
           </>
         }
@@ -361,22 +360,19 @@ export function EmailArchivePage(props: WorkspacePageProps) {
           <Switch
             checked={editEnabled}
             onCheckedChange={setEditEnabled}
-            label={tx('Enable email archiving for this domain', 'تفعيل أرشفة البريد لهذا النطاق')}
+            label={t('xpanelEmail.emailArchive.enableEmailArchivingDomain')}
             disabled={(editChoice?.availableMailboxes.length ?? 0) === 0}
           />
 
           {(editChoice?.availableMailboxes.length ?? 0) === 0 && (
             <ErrorState
-              message={tx(
-                'Create at least one mailbox on this domain to receive archived messages.',
-                'أنشئ صندوق بريد واحد على الأقل على هذا النطاق لاستقبال النسخ المؤرشفة.',
-              )}
+              message={t('xpanelEmail.emailArchive.createLeastOneMailboxDomain')}
             />
           )}
 
           {editEnabled && (editChoice?.availableMailboxes.length ?? 0) > 0 && (
             <>
-              <Field label={tx('Archive mailbox', 'صندوق الأرشيف')} required>
+              <Field label={t('xpanelEmail.emailArchive.archiveMailbox')} required>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -390,18 +386,18 @@ export function EmailArchivePage(props: WorkspacePageProps) {
               <Switch
                 checked={editIncoming}
                 onCheckedChange={setEditIncoming}
-                label={tx('Archive incoming mail', 'أرشفة البريد الوارد')}
+                label={t('xpanelEmail.emailArchive.archiveIncomingMail')}
               />
 
               <Switch
                 checked={editOutgoing}
                 onCheckedChange={setEditOutgoing}
-                label={tx('Archive outgoing mail', 'أرشفة البريد الصادر')}
+                label={t('xpanelEmail.emailArchive.archiveOutgoingMail')}
               />
 
               <Field
-                label={tx('Retention period (days)', 'فترة الاحتفاظ (بالأيام)')}
-                hint={tx('Use 0 to keep archived messages indefinitely (max 3650 days).', 'استخدم 0 للاحتفاظ بالرسائل دون انتهاء (الحد الأقصى 3650 يوماً).')}
+                label={t('xpanelEmail.emailArchive.retentionPeriodDays')}
+                hint={t('xpanelEmail.emailArchive.use0KeepArchivedMessages')}
               >
                 {({ id }) => (
                   <div className="flex items-center gap-2">

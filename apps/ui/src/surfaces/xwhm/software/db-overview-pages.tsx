@@ -33,8 +33,9 @@ import {
   type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { bi, biTpl } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface OverviewAccountRow {
   readonly account: string
@@ -170,24 +171,24 @@ export function DatabasesPage(props: WorkspacePageProps) {
     return [
       {
         id: 'total-dbs',
-        label: bi(locale, 'Saved databases', 'قواعد البيانات المحفوظة'),
+        label: translate(locale, 'xwhmSoftware.dbOverview.savedDatabases'),
         value: totals ? formatNumber(totals.databases, locale) : '—',
         helper: totals
-          ? biTpl(locale, '{trashed} in trash', '{trashed} في السلة', { trashed: formatNumber(totals.trashedDatabases, locale) })
+          ? translate(locale, 'xwhmSoftware.dbOverview.trashedTrash', { trashed: formatNumber(totals.trashedDatabases, locale) })
           : undefined,
       },
       {
         id: 'schemas',
-        label: bi(locale, 'Observed schemas', 'المخططات المرصودة'),
+        label: translate(locale, 'xwhmSoftware.dbOverview.observedSchemas'),
         value: obs?.schemaCount !== null && obs?.schemaCount !== undefined ? formatNumber(obs.schemaCount, locale) : '—',
         helper: obs?.totalSizeBytes !== null && obs?.totalSizeBytes !== undefined ? formatBytes(obs.totalSizeBytes, locale) : undefined,
       },
       {
         id: 'users',
-        label: bi(locale, 'Users & grants', 'المستخدمون والصلاحيات'),
+        label: translate(locale, 'xwhmSoftware.dbOverview.usersGrants'),
         value: totals ? formatNumber(totals.users, locale) : '—',
         helper: totals
-          ? biTpl(locale, '{grants} grants across {accounts} accounts', '{grants} صلاحية عبر {accounts} حسابات', {
+          ? translate(locale, 'xwhmSoftware.dbOverview.grantsGrantsAcrossAccountsAccounts', {
               grants: formatNumber(totals.grants, locale),
               accounts: formatNumber(totals.accounts, locale),
             })
@@ -195,7 +196,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
       },
       {
         id: 'drift',
-        label: bi(locale, 'Schema drift', 'انحراف المخططات'),
+        label: translate(locale, 'xwhmSoftware.dbOverview.schemaDrift'),
         value: overview?.drift
           ? formatNumber(overview.drift.savedOnly + overview.drift.serverOnly, locale)
           : '—',
@@ -204,8 +205,8 @@ export function DatabasesPage(props: WorkspacePageProps) {
               tone: overview.drift.savedOnly + overview.drift.serverOnly === 0 ? 'ok' : 'warn',
               label:
                 overview.drift.savedOnly + overview.drift.serverOnly === 0
-                  ? bi(locale, 'In sync', 'متزامن')
-                  : bi(locale, 'Review drift', 'مراجعة الانحراف'),
+                  ? translate(locale, 'xwhmSoftware.common.sync')
+                  : translate(locale, 'xwhmSoftware.dbOverview.reviewDrift'),
             }
           : undefined,
       },
@@ -215,21 +216,21 @@ export function DatabasesPage(props: WorkspacePageProps) {
   const dbColumns = useMemo<DataTableColumn<OverviewDatabaseRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Database', 'قاعدة البيانات'),
+      header: translate(locale, 'xwhmSoftware.common.database'),
       cell: row => <Tech>{row.name}</Tech>,
       sortValue: row => row.name,
       mobileRole: 'primary',
     },
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmSoftware.common.account'),
       cell: row => (row.account ? <Tech>{row.account}</Tech> : <span className="text-muted">—</span>),
       sortValue: row => row.account ?? '',
       mobileRole: 'secondary',
     },
     {
       id: 'size',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xwhmSoftware.common.size'),
       numeric: true,
       cell: row => (row.sizeBytes !== null ? <Bdi className="tabular-nums">{formatBytes(row.sizeBytes, locale)}</Bdi> : <span className="text-muted">—</span>),
       sortValue: row => row.sizeBytes ?? -1,
@@ -237,26 +238,26 @@ export function DatabasesPage(props: WorkspacePageProps) {
     },
     {
       id: 'tables',
-      header: bi(locale, 'Tables', 'الجداول'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.tables'),
       numeric: true,
       cell: row => (row.tables !== null ? <Bdi className="tabular-nums">{formatNumber(row.tables, locale)}</Bdi> : <span className="text-muted">—</span>),
       sortValue: row => row.tables ?? -1,
     },
     {
       id: 'trashed',
-      header: bi(locale, 'Saved state', 'الحالة المحفوظة'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.savedState'),
       cell: row =>
         row.trashed === null ? (
           <span className="text-muted">—</span>
         ) : row.trashed ? (
-          <StatusBadge tone="warn" label={bi(locale, 'In trash', 'في السلة')} />
+          <StatusBadge tone="warn" label={translate(locale, 'xwhmSoftware.dbOverview.trash')} />
         ) : (
-          <StatusBadge tone="ok" label={bi(locale, 'Active', 'نشط')} />
+          <StatusBadge tone="ok" label={translate(locale, 'common.active')} />
         ),
     },
     {
       id: 'drift',
-      header: bi(locale, 'Drift', 'التزامن'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.drift'),
       cell: row => <DriftBadge drift={row.drift} locale={locale} />,
       sortValue: row => row.drift,
     },
@@ -265,20 +266,20 @@ export function DatabasesPage(props: WorkspacePageProps) {
   const accountColumns = useMemo<DataTableColumn<OverviewAccountRow>[]>(() => [
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmSoftware.common.account'),
       cell: row => <Tech>{row.account}</Tech>,
       sortValue: row => row.account,
       mobileRole: 'primary',
     },
     {
       id: 'owner',
-      header: bi(locale, 'Owner', 'المالك'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.owner'),
       cell: row => (row.owner ? <Tech>{row.owner}</Tech> : <span className="text-muted">root</span>),
       mobileRole: 'secondary',
     },
     {
       id: 'databases',
-      header: bi(locale, 'Databases', 'القواعد'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.databases'),
       numeric: true,
       cell: row => <Bdi className="tabular-nums">{formatNumber(row.databases, locale)}</Bdi>,
       sortValue: row => row.databases,
@@ -286,21 +287,21 @@ export function DatabasesPage(props: WorkspacePageProps) {
     },
     {
       id: 'users',
-      header: bi(locale, 'Users', 'المستخدمون'),
+      header: translate(locale, 'xwhmSoftware.common.users'),
       numeric: true,
       cell: row => <Bdi className="tabular-nums">{formatNumber(row.users, locale)}</Bdi>,
       sortValue: row => row.users,
     },
     {
       id: 'grants',
-      header: bi(locale, 'Grants', 'الصلاحيات'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.grants'),
       numeric: true,
       cell: row => <Bdi className="tabular-nums">{formatNumber(row.grants, locale)}</Bdi>,
       sortValue: row => row.grants,
     },
     {
       id: 'size',
-      header: bi(locale, 'Observed size', 'الحجم المرصود'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.observedSize'),
       numeric: true,
       cell: row => (row.observedSizeBytes !== null ? <Bdi className="tabular-nums">{formatBytes(row.observedSizeBytes, locale)}</Bdi> : <span className="text-muted">—</span>),
       sortValue: row => row.observedSizeBytes ?? -1,
@@ -310,26 +311,26 @@ export function DatabasesPage(props: WorkspacePageProps) {
   const maintColumns = useMemo<DataTableColumn<MaintenanceTableRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Table', 'الجدول'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.table'),
       cell: row => <Tech>{row.name}</Tech>,
       sortValue: row => row.name,
       mobileRole: 'primary',
     },
     {
       id: 'engine',
-      header: bi(locale, 'Engine', 'المحرك'),
+      header: translate(locale, 'xwhmSoftware.common.engine'),
       cell: row => (row.engine ? <Tech>{row.engine}</Tech> : <span className="text-muted">—</span>),
       mobileRole: 'secondary',
     },
     {
       id: 'result',
-      header: bi(locale, 'Result', 'النتيجة'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.result'),
       cell: row => <StatusBadge tone={stateTone(row.result)} label={stateLabel(locale, row.result)} />,
       mobileRole: 'metric',
     },
     {
       id: 'message',
-      header: bi(locale, 'Message', 'الرسالة'),
+      header: translate(locale, 'xwhmSoftware.common.message'),
       cell: row => row.message ?? <span className="text-muted">—</span>,
     },
   ], [locale])
@@ -337,21 +338,21 @@ export function DatabasesPage(props: WorkspacePageProps) {
   const quotaColumns = useMemo<DataTableColumn<QuotaRow>[]>(() => [
     {
       id: 'database',
-      header: bi(locale, 'Database', 'قاعدة البيانات'),
+      header: translate(locale, 'xwhmSoftware.common.database'),
       cell: row => <Tech>{row.database}</Tech>,
       sortValue: row => row.database,
       mobileRole: 'primary',
     },
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmSoftware.common.account'),
       cell: row => <Tech>{row.account}</Tech>,
       sortValue: row => row.account,
       mobileRole: 'secondary',
     },
     {
       id: 'size',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xwhmSoftware.common.size'),
       numeric: true,
       cell: row => (row.sizeBytes !== null ? <Bdi className="tabular-nums">{formatBytes(row.sizeBytes, locale)}</Bdi> : <span className="text-muted">{t('states.notMeasured')}</span>),
       sortValue: row => row.sizeBytes ?? -1,
@@ -359,25 +360,25 @@ export function DatabasesPage(props: WorkspacePageProps) {
     },
     {
       id: 'limit',
-      header: bi(locale, 'Limit', 'الحد'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.limit'),
       numeric: true,
       cell: row =>
         row.limitMb === null
-          ? bi(locale, 'No limit', 'بدون حد')
+          ? translate(locale, 'xwhmSoftware.dbOverview.noLimit')
           : <Bdi className="tabular-nums">{formatBytes(row.limitMb * 1048576, locale)}</Bdi>,
     },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmSoftware.common.state'),
       cell: row =>
         row.locked ? (
-          <StatusBadge tone="bad" label={bi(locale, 'Writes blocked', 'الكتابة محظورة')} />
+          <StatusBadge tone="bad" label={translate(locale, 'xwhmSoftware.dbOverview.writesBlocked')} />
         ) : row.limitMb === null ? (
           <span className="text-muted">—</span>
         ) : row.sizeBytes === null ? (
           <span className="text-muted">{t('states.notMeasured')}</span>
         ) : (
-          <StatusBadge tone="ok" label={bi(locale, 'Within limit', 'ضمن الحد')} />
+          <StatusBadge tone="ok" label={translate(locale, 'xwhmSoftware.dbOverview.withinLimit')} />
         ),
     },
   ], [locale, t])
@@ -394,7 +395,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
       setMaintRows(report.tables)
       setMaintObservedAt(report.observedAt)
       pushToast({
-        title: biTpl(locale, 'Completed {action} on {db}', 'اكتمل {action} على {db}', {
+        title: translate(locale, 'xwhmSoftware.dbOverview.completedActionDb', {
           action: maintAction,
           db: maintDb,
         }),
@@ -422,7 +423,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
       setMapDatabases('')
       setMapUsers('')
       pushToast({
-        title: biTpl(locale, 'Assigned objects to {account}', 'تم إسناد الكائنات إلى {account}', { account: res.account }),
+        title: translate(locale, 'xwhmSoftware.dbOverview.assignedObjectsAccount', { account: res.account }),
         tone: 'ok',
       })
       await load()
@@ -444,7 +445,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
         expectedRevision: quotaData.revision,
       })
       await reload()
-      pushToast({ title: bi(locale, 'Database quota updated.', 'تم تحديث حصة قاعدة البيانات.'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmSoftware.dbOverview.databaseQuotaUpdated'), tone: 'ok' })
     } catch (err) {
       setError(parseApiFailure(err, locale))
     } finally {
@@ -461,7 +462,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capState} />}
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading || busy,
           onClick: () => void load(),
@@ -477,7 +478,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'databases',
-              label: bi(locale, 'Databases & drift', 'القواعد والتزامن'),
+              label: translate(locale, 'xwhmSoftware.dbOverview.databasesDrift'),
               content: (
                 <div className="space-y-4">
                   <DataTable
@@ -488,20 +489,20 @@ export function DatabasesPage(props: WorkspacePageProps) {
                     searchMatcher={(r, q) =>
                       r.name.toLowerCase().includes(q) || (r.account?.toLowerCase().includes(q) ?? false)
                     }
-                    emptyTitle={bi(locale, 'No databases found', 'لا توجد قواعد بيانات')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.dbOverview.noDatabasesFound')}
                     toolbarExtra={
                       <Select
-                        ariaLabel={bi(locale, 'Filter by drift', 'تصفية حسب التزامن')}
+                        ariaLabel={translate(locale, 'xwhmSoftware.dbOverview.filterDrift')}
                         value={driftFilter}
                         onValueChange={setDriftFilter}
                         className="w-44"
                         options={[
-                          { value: '', label: bi(locale, 'All drift states', 'جميع الحالات') },
-                          { value: 'in-sync', label: bi(locale, 'In sync', 'متزامن') },
-                          { value: 'saved-only', label: bi(locale, 'Saved only', 'محفوظ فقط') },
-                          { value: 'server-only', label: bi(locale, 'Server only', 'على الخادم فقط') },
-                          { value: 'system', label: bi(locale, 'System', 'النظام') },
-                          { value: 'unverified', label: bi(locale, 'Unverified', 'غير متحقق') },
+                          { value: '', label: translate(locale, 'xwhmSoftware.dbOverview.allDriftStates') },
+                          { value: 'in-sync', label: translate(locale, 'xwhmSoftware.common.sync') },
+                          { value: 'saved-only', label: translate(locale, 'xwhmSoftware.common.savedOnly') },
+                          { value: 'server-only', label: translate(locale, 'xwhmSoftware.common.serverOnly') },
+                          { value: 'system', label: translate(locale, 'xwhmSoftware.common.system') },
+                          { value: 'unverified', label: translate(locale, 'xwhmSoftware.common.unverified') },
                         ]}
                       />
                     }
@@ -512,7 +513,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
             },
             {
               value: 'accounts',
-              label: bi(locale, 'By account', 'حسب الحساب'),
+              label: translate(locale, 'xwhmSoftware.dbOverview.account'),
               content: (
                 <DataTable
                   rows={overview?.saved.accounts ?? []}
@@ -527,14 +528,14 @@ export function DatabasesPage(props: WorkspacePageProps) {
             },
             {
               value: 'maintenance',
-              label: bi(locale, 'Check & repair', 'فحص وإصلاح'),
+              label: translate(locale, 'xwhmSoftware.dbOverview.checkRepair'),
               content: (
                 <div className="space-y-4">
                   <Card>
-                    <CardHeader title={bi(locale, 'Database table maintenance', 'صيانة جداول قاعدة البيانات')} />
+                    <CardHeader title={translate(locale, 'xwhmSoftware.dbOverview.databaseTableMaintenance')} />
                     <CardBody className="space-y-4">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={bi(locale, 'Database', 'قاعدة البيانات')}>
+                        <Field label={translate(locale, 'xwhmSoftware.common.database')}>
                           {({ id }) => (
                             <Select
                               id={id}
@@ -545,7 +546,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'Operation', 'العملية')}>
+                        <Field label={translate(locale, 'xwhmSoftware.dbOverview.operation')}>
                           {({ id }) => (
                             <Select
                               id={id}
@@ -553,8 +554,8 @@ export function DatabasesPage(props: WorkspacePageProps) {
                               onValueChange={v => setMaintAction(v as 'check' | 'repair')}
                               disabled={busy}
                               options={[
-                                { value: 'check', label: bi(locale, 'CHECK TABLE', 'فحص الجداول (CHECK)') },
-                                { value: 'repair', label: bi(locale, 'REPAIR TABLE', 'إصلاح الجداول (REPAIR)') },
+                                { value: 'check', label: translate(locale, 'xwhmSoftware.dbOverview.checkTable') },
+                                { value: 'repair', label: translate(locale, 'xwhmSoftware.dbOverview.repairTable') },
                               ]}
                             />
                           )}
@@ -574,7 +575,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
                             else void runMaintenance()
                           }}
                         >
-                          {bi(locale, 'Run operation', 'تنفيذ العملية')}
+                          {translate(locale, 'xwhmSoftware.dbOverview.runOperation')}
                         </Button>
                       </div>
                     </CardBody>
@@ -585,34 +586,30 @@ export function DatabasesPage(props: WorkspacePageProps) {
                     columns={maintColumns}
                     getRowId={r => r.name}
                     getRowLabel={r => r.name}
-                    emptyTitle={bi(locale, 'No maintenance report yet', 'لا يوجد تقرير صيانة بعد')}
-                    emptyDescription={bi(locale, 'Select an observed database and run CHECK or REPAIR.', 'اختر قاعدة بيانات مرصودة ونفذ الفحص أو الإصلاح.')}
+                    emptyTitle={translate(locale, 'xwhmSoftware.dbOverview.noMaintenanceReportYet')}
+                    emptyDescription={translate(locale, 'xwhmSoftware.dbOverview.selectObservedDatabaseRunCheck')}
                   />
                 </div>
               ),
             },
             {
               value: 'ownership',
-              label: bi(locale, 'Ownership map', 'تعيين الملكية'),
+              label: translate(locale, 'xwhmSoftware.dbOverview.ownershipMap'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Assign unowned objects to an account', 'إسناد الكائنات غير المملوكة لحساب')}
-                    subtitle={bi(
-                      locale,
-                      'Only databases and users that no account owns can be mapped. A name that starts with another account username stays with that account.',
-                      'يمكن إسناد القواعد والمستخدمين الذين لا يملكهم أي حساب فقط. والاسم الذي يبدأ باسم مستخدم حساب آخر يبقى لذلك الحساب.',
-                    )}
+                    title={translate(locale, 'xwhmSoftware.dbOverview.assignUnownedObjectsAccount')}
+                    subtitle={translate(locale, 'xwhmSoftware.dbOverview.onlyDatabasesUsersNoAccount')}
                   />
                   <CardBody className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <Field label={bi(locale, 'Account username', 'اسم مستخدم الحساب')}>
+                      <Field label={translate(locale, 'xwhmSoftware.dbOverview.accountUsername')}>
                         {({ id }) => <Input id={id} technicalLtr value={mapAccount} onChange={e => setMapAccount(e.target.value)} disabled={busy} />}
                       </Field>
-                      <Field label={bi(locale, 'Databases (comma-separated)', 'قواعد البيانات (مفصولة بفواصل)')}>
+                      <Field label={translate(locale, 'xwhmSoftware.dbOverview.databasesCommaseparated')}>
                         {({ id }) => <Input id={id} technicalLtr value={mapDatabases} onChange={e => setMapDatabases(e.target.value)} disabled={busy} />}
                       </Field>
-                      <Field label={bi(locale, 'Database users (comma-separated)', 'مستخدمو القواعد (مفصولة بفواصل)')}>
+                      <Field label={translate(locale, 'xwhmSoftware.dbOverview.databaseUsersCommaseparated')}>
                         {({ id }) => <Input id={id} technicalLtr value={mapUsers} onChange={e => setMapUsers(e.target.value)} disabled={busy} />}
                       </Field>
                     </div>
@@ -622,7 +619,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
                       disabled={busy || !mapAccount.trim() || (!mapDatabases.trim() && !mapUsers.trim())}
                       onClick={() => void submitMap()}
                     >
-                      {bi(locale, 'Assign to account', 'إسناد للحساب')}
+                      {translate(locale, 'xwhmSoftware.dbOverview.assignAccount')}
                     </Button>
                   </CardBody>
                 </Card>
@@ -630,7 +627,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
             },
             {
               value: 'quotas',
-              label: bi(locale, 'Size quotas', 'حصص المساحة'),
+              label: translate(locale, 'xwhmSoftware.dbOverview.sizeQuotas'),
               content: quotaError ? (
                 <ErrorState
                   tone="warn"
@@ -642,9 +639,9 @@ export function DatabasesPage(props: WorkspacePageProps) {
               ) : (
                 <div className="space-y-4">
                   <Card>
-                    <CardHeader title={bi(locale, 'Database size limit', 'حد حجم قاعدة البيانات')} />
+                    <CardHeader title={translate(locale, 'xwhmSoftware.dbOverview.databaseSizeLimit')} />
                     <CardBody className="flex flex-wrap items-end gap-4">
-                      <Field label={bi(locale, 'Database', 'قاعدة البيانات')} className="min-w-[220px]">
+                      <Field label={translate(locale, 'xwhmSoftware.common.database')} className="min-w-[220px]">
                         {({ id }) => (
                           <Select
                             id={id}
@@ -655,7 +652,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Limit (MiB)', 'الحد (MiB)')} className="w-40">
+                      <Field label={translate(locale, 'xwhmSoftware.dbOverview.limitMib')} className="w-40">
                         {({ id }) => (
                           <Input
                             id={id}
@@ -673,7 +670,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
                         disabled={busy || !quotaDb || !quotaLimitMb.trim()}
                         onClick={() => void updateQuota(Number(quotaLimitMb))}
                       >
-                        {bi(locale, 'Save limit', 'حفظ الحد')}
+                        {translate(locale, 'xwhmSoftware.dbOverview.saveLimit')}
                       </Button>
                       <Button
                         size="sm"
@@ -681,7 +678,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
                         disabled={busy || !quotaDb}
                         onClick={() => void updateQuota(null)}
                       >
-                        {bi(locale, 'Remove limit', 'إزالة الحد')}
+                        {translate(locale, 'xwhmSoftware.dbOverview.removeLimit')}
                       </Button>
                     </CardBody>
                   </Card>
@@ -703,11 +700,11 @@ export function DatabasesPage(props: WorkspacePageProps) {
         reversible={false}
         open={confirmRepair}
         onOpenChange={setConfirmRepair}
-        title={bi(locale, 'Run REPAIR TABLE?', 'تنفيذ REPAIR TABLE؟')}
-        description={bi(locale, 'The tables are locked and their files are rewritten. Damaged rows can be lost. This cannot be undone, so back up the database first.', 'تُقفل الجداول وتُعاد كتابة ملفاتها، وقد تُفقد صفوف تالفة. لا يمكن التراجع، لذا انسخ قاعدة البيانات أولًا.')}
+        title={translate(locale, 'xwhmSoftware.dbOverview.runRepairTable')}
+        description={translate(locale, 'xwhmSoftware.dbOverview.tablesLockedTheirFilesRewritten')}
         targetLabel={maintDb}
         destructive
-        confirmLabel={bi(locale, 'Repair tables', 'إصلاح الجداول')}
+        confirmLabel={translate(locale, 'xwhmSoftware.dbOverview.repairTables')}
         onConfirm={runMaintenance}
       />
     </div>
@@ -782,38 +779,38 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<DbUserRow>[]>(() => [
     {
       id: 'user',
-      header: bi(locale, 'User', 'المستخدم'),
+      header: translate(locale, 'xwhmSoftware.common.user'),
       cell: row => <Tech>{row.user}</Tech>,
       sortValue: row => row.user,
       mobileRole: 'primary',
     },
     {
       id: 'host',
-      header: bi(locale, 'Host', 'المضيف'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.host'),
       cell: row => <Tech>{row.host}</Tech>,
       sortValue: row => row.host,
       mobileRole: 'secondary',
     },
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmSoftware.common.account'),
       cell: row => (row.account ? <Tech>{row.account}</Tech> : <span className="text-muted">—</span>),
       sortValue: row => row.account ?? '',
     },
     {
       id: 'grants',
-      header: bi(locale, 'Grants', 'الصلاحيات'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.grants'),
       cell: row =>
         row.grants && row.grants.length > 0 ? (
           <div className="space-y-1">
             {row.grants.slice(0, 3).map(g => (
               <div key={g.database} className="text-[13px] leading-[20px]" title={g.privileges.join(', ')}>
-                {g.database === '*' ? bi(locale, 'All databases', 'كل قواعد البيانات') : <Tech>{g.database}</Tech>}
+                {g.database === '*' ? translate(locale, 'xwhmSoftware.common.allDatabases') : <Tech>{g.database}</Tech>}
               </div>
             ))}
             {row.grants.length > 3 && (
               <span className="text-[12px] text-muted">
-                {biTpl(locale, '+{n} more', '+{n} أخرى', { n: formatNumber(row.grants.length - 3, locale) })}
+                {translate(locale, 'xwhmSoftware.dbOverview.nMore', { n: formatNumber(row.grants.length - 3, locale) })}
               </span>
             )}
           </div>
@@ -823,7 +820,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
     },
     {
       id: 'drift',
-      header: bi(locale, 'Drift', 'التزامن'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.drift'),
       cell: row => <DriftBadge drift={row.drift} locale={locale} />,
       sortValue: row => row.drift,
       mobileRole: 'metric',
@@ -846,7 +843,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
       })
       hostsForm.markSaved()
       await reload()
-      pushToast({ title: bi(locale, 'Access hosts saved.', 'تم حفظ مضيفي الوصول.'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmSoftware.dbOverview.accessHostsSaved'), tone: 'ok' })
     } catch (err) {
       setError(parseApiFailure(err, locale))
     } finally {
@@ -865,7 +862,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
       const applied = report.accounts.filter(a => a.state === 'applied').length
       const failed = report.accounts.filter(a => a.state === 'failed').length
       pushToast({
-        title: biTpl(locale, 'Applied: {applied}, failed: {failed}', 'تم التطبيق: {applied}، فشل: {failed}', {
+        title: translate(locale, 'xwhmSoftware.dbOverview.appliedAppliedFailedFailed', {
           applied: formatNumber(applied, locale),
           failed: formatNumber(failed, locale),
         }),
@@ -889,7 +886,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading || busy,
           onClick: () => void load(),
@@ -905,7 +902,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'users',
-              label: bi(locale, 'Database users', 'مستخدمو قواعد البيانات'),
+              label: translate(locale, 'xwhmSoftware.dbOverview.databaseUsers'),
               content: (
                 <DataTable
                   rows={filteredUsers}
@@ -919,18 +916,18 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
                   }
                   toolbarExtra={
                     <Select
-                      ariaLabel={bi(locale, 'Filter by drift', 'تصفية حسب التزامن')}
+                      ariaLabel={translate(locale, 'xwhmSoftware.dbOverview.filterDrift')}
                       value={driftFilter}
                       onValueChange={setDriftFilter}
                       className="w-44"
                       options={[
-                        { value: '', label: bi(locale, 'All states', 'جميع الحالات') },
-                        { value: 'in-sync', label: bi(locale, 'In sync', 'متزامن') },
-                        { value: 'grants-differ', label: bi(locale, 'Grants differ', 'صلاحيات مختلفة') },
-                        { value: 'saved-only', label: bi(locale, 'Saved only', 'محفوظ فقط') },
-                        { value: 'server-only', label: bi(locale, 'Server only', 'على الخادم فقط') },
-                        { value: 'system', label: bi(locale, 'System', 'النظام') },
-                        { value: 'unverified', label: bi(locale, 'Unverified', 'غير متحقق') },
+                        { value: '', label: translate(locale, 'xwhmSoftware.dbOverview.allStates') },
+                        { value: 'in-sync', label: translate(locale, 'xwhmSoftware.common.sync') },
+                        { value: 'grants-differ', label: translate(locale, 'xwhmSoftware.common.grantsDiffer') },
+                        { value: 'saved-only', label: translate(locale, 'xwhmSoftware.common.savedOnly') },
+                        { value: 'server-only', label: translate(locale, 'xwhmSoftware.common.serverOnly') },
+                        { value: 'system', label: translate(locale, 'xwhmSoftware.common.system') },
+                        { value: 'unverified', label: translate(locale, 'xwhmSoftware.common.unverified') },
                       ]}
                     />
                   }
@@ -939,7 +936,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
             },
             {
               value: 'hosts',
-              label: bi(locale, 'Additional access hosts', 'مضيفو الوصول الإضافيون'),
+              label: translate(locale, 'xwhmSoftware.dbOverview.additionalAccessHosts'),
               content: hostsError ? (
                 <ErrorState
                   tone="warn"
@@ -951,16 +948,12 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
               ) : (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Global database access hosts', 'مضيفو الوصول العام لقواعد البيانات')}
-                    subtitle={bi(
-                      locale,
-                      'Enter exact IP addresses or IPv4 CIDR ranges, one per line.',
-                      'أدخل عناوين IP دقيقة أو نطاقات IPv4 CIDR، عنواناً واحداً في كل سطر.',
-                    )}
+                    title={translate(locale, 'xwhmSoftware.dbOverview.globalDatabaseAccessHosts')}
+                    subtitle={translate(locale, 'xwhmSoftware.dbOverview.enterExactIpAddressesIpv4')}
                   />
                   <CardBody className="space-y-4">
                     <LiveFormNotice form={hostsForm} />
-                    <Field label={bi(locale, 'Allowed hosts (one per line)', 'المضيفون المسموح بهم (سطر لكل عنوان)')}>
+                    <Field label={translate(locale, 'xwhmSoftware.dbOverview.allowedHostsOnePerLine')}>
                       {({ id }) => (
                         <textarea
                           id={id}
@@ -975,7 +968,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
                     </Field>
                     <div className="flex flex-wrap gap-2">
                       <Button size="sm" variant="primary" disabled={busy || !hostsData} onClick={() => void saveHosts()}>
-                        {bi(locale, 'Save list', 'حفظ القائمة')}
+                        {translate(locale, 'xwhmSoftware.dbOverview.saveList')}
                       </Button>
                       <Button
                         size="sm"
@@ -983,7 +976,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
                         disabled={busy || !hostsData || hostsData.hosts.length === 0}
                         onClick={() => setConfirmPush(true)}
                       >
-                        {bi(locale, 'Push to all accounts', 'تطبيق على جميع الحسابات')}
+                        {translate(locale, 'xwhmSoftware.dbOverview.pushAllAccounts')}
                       </Button>
                     </div>
                   </CardBody>
@@ -999,14 +992,10 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
         reversible={false}
         open={confirmPush}
         onOpenChange={setConfirmPush}
-        title={bi(locale, 'Push access hosts to every account?', 'تطبيق مضيفي الوصول على جميع الحسابات؟')}
-        description={bi(
-          locale,
-          'Every active account database user can connect from these hosts, and firewall port 3306 opens to them. There is no single step back: you remove the access again for each account.',
-          'يستطيع كل مستخدم قاعدة بيانات في الحسابات النشطة الاتصال من هذه العناوين، ويُفتح لها المنفذ 3306 في الجدار الناري. لا يوجد تراجع بخطوة واحدة: تُزال الصلاحية لكل حساب على حدة.',
-        )}
+        title={translate(locale, 'xwhmSoftware.dbOverview.pushAccessHostsEveryAccount')}
+        description={translate(locale, 'xwhmSoftware.dbOverview.everyActiveAccountDatabaseUser')}
         destructive
-        confirmLabel={bi(locale, 'Push hosts', 'تطبيق العناوين')}
+        confirmLabel={translate(locale, 'xwhmSoftware.dbOverview.pushHosts')}
         onConfirm={pushHosts}
       />
     </div>
@@ -1063,8 +1052,8 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
       pushToast({
         title:
           res.outcome === 'confirmed'
-            ? biTpl(locale, 'Thread {id} terminated ({after}).', 'تم إنهاء الجلسة {id} ({after}).', { id: row.id, after: res.after })
-            : biTpl(locale, 'Kill attempted on thread {id}; refresh to confirm.', 'تمت محاولة إنهاء الجلسة {id}؛ حدّث للتحقق.', { id: row.id }),
+            ? translate(locale, 'xwhmSoftware.dbOverview.threadIdTerminatedAfter', { id: row.id, after: res.after })
+            : translate(locale, 'xwhmSoftware.dbOverview.killAttemptedThreadIdRefresh', { id: row.id }),
         tone: res.outcome === 'confirmed' ? 'ok' : 'warn',
       })
       await load()
@@ -1078,7 +1067,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<DbProcessRow>[]>(() => [
     {
       id: 'id',
-      header: bi(locale, 'ID', 'المعرف'),
+      header: translate(locale, 'xwhmSoftware.common.id'),
       numeric: true,
       cell: row => <Bdi className="font-mono tabular-nums">{toAsciiDigits(String(row.id))}</Bdi>,
       sortValue: row => row.id,
@@ -1086,7 +1075,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
     },
     {
       id: 'user',
-      header: bi(locale, 'User', 'المستخدم'),
+      header: translate(locale, 'xwhmSoftware.common.user'),
       cell: row => (
         <div className="space-y-0.5">
           <div><Tech>{row.user}</Tech></div>
@@ -1098,18 +1087,18 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
     },
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmSoftware.common.account'),
       cell: row => (row.account ? <Tech>{row.account}</Tech> : <span className="text-muted">—</span>),
     },
     {
       id: 'db',
-      header: bi(locale, 'Database', 'القاعدة'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.database'),
       cell: row => (row.db ? <Tech>{row.db}</Tech> : <span className="text-muted">—</span>),
       sortValue: row => row.db ?? '',
     },
     {
       id: 'command',
-      header: bi(locale, 'Command / state', 'الأمر / الحالة'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.commandState'),
       cell: row => (
         <div className="space-y-0.5">
           <div><Tech>{row.command}</Tech></div>
@@ -1119,7 +1108,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
     },
     {
       id: 'time',
-      header: bi(locale, 'Duration', 'المدة'),
+      header: translate(locale, 'xwhmSoftware.dbOverview.duration'),
       numeric: true,
       cell: row => <Bdi className="tabular-nums">{formatDuration(row.timeSeconds, locale)}</Bdi>,
       sortValue: row => row.timeSeconds,
@@ -1127,7 +1116,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row =>
@@ -1135,7 +1124,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
           <StatusBadge
             tone="info"
             icon={<ShieldAlert className="size-3.5" aria-hidden="true" />}
-            label={row.protectedReason ? bi(locale, 'System thread, protected', 'خيط نظام محمي') : bi(locale, 'Protected', 'محمي')}
+            label={row.protectedReason ? translate(locale, 'xwhmSoftware.dbOverview.systemThreadProtected') : translate(locale, 'xwhmSoftware.dbOverview.protected')}
           />
         ) : (
           <div className="flex flex-wrap justify-end gap-2">
@@ -1145,7 +1134,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
               disabled={busy}
               onClick={() => setKillTarget({ row, mode: 'query' })}
             >
-              {bi(locale, 'Kill query', 'إنهاء الاستعلام')}
+              {translate(locale, 'xwhmSoftware.dbOverview.killQuery')}
             </Button>
             <Button
               size="sm"
@@ -1153,7 +1142,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
               disabled={busy}
               onClick={() => setKillTarget({ row, mode: 'connection' })}
             >
-              {bi(locale, 'Kill connection', 'قطع الاتصال')}
+              {translate(locale, 'xwhmSoftware.dbOverview.killConnection')}
             </Button>
           </div>
         ),
@@ -1171,7 +1160,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading || busy,
           onClick: () => void load(),
@@ -1191,18 +1180,18 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
                 items={[
                   {
                     id: 'observedAt',
-                    label: bi(locale, 'Observed at', 'وقت الرصد'),
+                    label: translate(locale, 'xwhmSoftware.common.observed'),
                     value: <TimestampCell value={data.observed.observedAt} locale={locale} />,
                   },
                   {
                     id: 'count',
-                    label: bi(locale, 'Active threads', 'الجلسات النشطة'),
+                    label: translate(locale, 'xwhmSoftware.dbOverview.activeThreads'),
                     value: formatNumber(data.processes?.length ?? 0, locale),
                   },
                   {
                     id: 'privacy',
-                    label: bi(locale, 'Query text policy', 'سياسة نص الاستعلام'),
-                    value: bi(locale, 'Hidden for privacy', 'مخفي للخصوصية'),
+                    label: translate(locale, 'xwhmSoftware.dbOverview.queryTextPolicy'),
+                    value: translate(locale, 'xwhmSoftware.dbOverview.hiddenPrivacy'),
                   },
                 ]}
               />
@@ -1220,8 +1209,8 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
               (r.db?.toLowerCase().includes(q) ?? false) ||
               (r.account?.toLowerCase().includes(q) ?? false)
             }
-            emptyTitle={bi(locale, 'No active processes', 'لا توجد عمليات نشطة')}
-            emptyDescription={bi(locale, 'No MariaDB client threads were reported.', 'لم يتم رصد أي جلسات عملاء MariaDB.')}
+            emptyTitle={translate(locale, 'xwhmSoftware.dbOverview.noActiveProcesses')}
+            emptyDescription={translate(locale, 'xwhmSoftware.dbOverview.noMariadbClientThreadsReported')}
           />
         </div>
       )}
@@ -1234,20 +1223,16 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
         }}
         title={
           killTarget?.mode === 'query'
-            ? bi(locale, 'Terminate running query?', 'إنهاء الاستعلام النشط؟')
-            : bi(locale, 'Terminate database connection?', 'قطع اتصال قاعدة البيانات؟')
+            ? translate(locale, 'xwhmSoftware.dbOverview.terminateRunningQuery')
+            : translate(locale, 'xwhmSoftware.dbOverview.terminateDatabaseConnection')
         }
-        description={bi(
-          locale,
-          'The program using it gets an error and its unfinished work is lost.',
-          'يتلقى البرنامج الذي يستخدمها خطأً ويُفقد عمله غير المكتمل.',
-        )}
+        description={translate(locale, 'xwhmSoftware.dbOverview.programUsingGetsErrorUnfinished')}
         targetLabel={killTarget ? `${killTarget.row.id} (${killTarget.row.user})` : ''}
         destructive
         confirmLabel={
           killTarget?.mode === 'query'
-            ? bi(locale, 'Kill query', 'إنهاء الاستعلام')
-            : bi(locale, 'Kill connection', 'قطع الاتصال')
+            ? translate(locale, 'xwhmSoftware.dbOverview.killQuery')
+            : translate(locale, 'xwhmSoftware.dbOverview.killConnection')
         }
         onConfirm={executeKill}
       />

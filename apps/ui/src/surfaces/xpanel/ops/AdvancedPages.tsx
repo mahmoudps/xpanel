@@ -43,13 +43,14 @@ import {
   OpsPageShell,
   TechnicalCode,
   formatApiError,
-  tr,
   useOpsPageMeta,
   useOwnedDomains,
   type OwnedDomainItem,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 // =============================================================================
 // 1. Cron Jobs (/advanced/cron)
@@ -118,7 +119,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       mailFailure: mailRes.status === 'rejected' ? (mailRes.reason as unknown) : null,
     }
   })
-  const error = loadError ? formatApiError(loadError, tr(locale, 'Could not load cron jobs', 'تعذر تحميل المهام المجدولة')) : null
+  const error = loadError ? formatApiError(loadError, translate(locale, 'xpanelOps.advanced.couldNotLoadCronJobs')) : null
   const data = loaded?.cronRes ?? null
   const mailtoData = loaded?.mailRes ?? null
   const mailtoError = loaded?.mailFailure ? formatApiError(loaded.mailFailure, t('states.errorDefaultBody')) : null
@@ -187,10 +188,10 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       })
       setPreview(res)
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Invalid cron expression', 'تعبير cron غير صالح'))
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.invalidCronExpression'))
       pushToast({
         tone: 'bad',
-        title: tr(locale, 'Schedule preview failed', 'فشلت معاينة الجدول'),
+        title: translate(locale, 'xpanelOps.advanced.schedulePreviewFailed'),
         description: formatted.message,
       })
     } finally {
@@ -226,15 +227,15 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       pushToast({
         tone: 'ok',
         title: editingJob
-          ? tr(locale, 'Cron job updated', 'تم تحديث المهمة المجدولة')
-          : tr(locale, 'Cron job created', 'تم إنشاء المهمة المجدولة'),
+          ? translate(locale, 'xpanelOps.advanced.cronJobUpdated')
+          : translate(locale, 'xpanelOps.advanced.cronJobCreated'),
       })
       await load()
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Could not save cron job', 'تعذر حفظ المهمة المجدولة'))
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.couldNotSaveCronJob'))
       pushToast({
         tone: 'bad',
-        title: tr(locale, 'Save failed', 'فشل الحفظ'),
+        title: translate(locale, 'xpanelOps.advanced.saveFailed'),
         description: formatted.message,
       })
     } finally {
@@ -252,10 +253,10 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
         })
         await load()
       } catch (err) {
-        const formatted = formatApiError(err, tr(locale, 'Could not toggle cron job', 'تعذر تغيير حالة المهمة'))
+        const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.couldNotToggleCronJob'))
         pushToast({
           tone: 'bad',
-          title: tr(locale, 'Update failed', 'فشل التحديث'),
+          title: translate(locale, 'xpanelOps.advanced.updateFailed'),
           description: formatted.message,
         })
       }
@@ -270,18 +271,17 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       try {
         await apiPost(`/api/account/cron/${encodeURIComponent(job.id)}/run`, {
           expectedRevision: data.revision,
-          confirmation: job.command,
         })
         pushToast({
           tone: 'ok',
-          title: tr(locale, 'Execution queued', 'تمت جدولة التنفيذ الفوري'),
+          title: translate(locale, 'xpanelOps.advanced.executionQueued'),
           description: job.command,
         })
       } catch (err) {
-        const formatted = formatApiError(err, tr(locale, 'Could not run cron job', 'تعذر تشغيل المهمة'))
+        const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.couldNotRunCronJob'))
         pushToast({
           tone: 'bad',
-          title: tr(locale, 'Run failed', 'فشل التشغيل'),
+          title: translate(locale, 'xpanelOps.advanced.runFailed'),
           description: formatted.message,
         })
       } finally {
@@ -296,19 +296,18 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
     try {
       await apiDelete(`/api/account/cron/${encodeURIComponent(confirmDelete.id)}`, {
         expectedRevision: data.revision,
-        confirmation: confirmDelete.command,
       })
       setConfirmDelete(null)
       pushToast({
         tone: 'ok',
-        title: tr(locale, 'Cron job deleted', 'تم حذف المهمة المجدولة'),
+        title: translate(locale, 'xpanelOps.advanced.cronJobDeleted'),
       })
       await load()
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Could not delete cron job', 'تعذر حذف المهمة'))
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.couldNotDeleteCronJob'))
       pushToast({
         tone: 'bad',
-        title: tr(locale, 'Delete failed', 'فشل الحذف'),
+        title: translate(locale, 'xpanelOps.advanced.deleteFailed'),
         description: formatted.message,
       })
     }
@@ -328,13 +327,13 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       await load()
       pushToast({
         tone: 'ok',
-        title: tr(locale, 'Notification settings saved', 'تم حفظ إعدادات الإشعار'),
+        title: translate(locale, 'xpanelOps.advanced.notificationSettingsSaved'),
       })
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Could not save cron email', 'تعذر حفظ بريد المهام'))
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.couldNotSaveCronEmail'))
       pushToast({
         tone: 'bad',
-        title: tr(locale, 'Save failed', 'فشل الحفظ'),
+        title: translate(locale, 'xpanelOps.advanced.saveFailed'),
         description: formatted.message,
       })
     } finally {
@@ -346,7 +345,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
     () => [
       {
         id: 'schedule',
-        header: tr(locale, 'Schedule', 'الجدول'),
+        header: translate(locale, 'xpanelOps.advanced.schedule'),
         mobileRole: 'secondary',
         cell: row => (
           <div className="space-y-0.5">
@@ -357,7 +356,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       },
       {
         id: 'command',
-        header: tr(locale, 'Command', 'الأمر'),
+        header: translate(locale, 'xpanelOps.advanced.command'),
         mobileRole: 'primary',
         cell: row => (
           <div className="space-y-0.5">
@@ -368,24 +367,24 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       },
       {
         id: 'status',
-        header: tr(locale, 'State', 'الحالة'),
+        header: translate(locale, 'xpanelOps.advanced.state'),
         mobileRole: 'metric',
         cell: row => (
           <div className="flex items-center gap-2">
             <Switch
               checked={row.enabled}
               onCheckedChange={checked => void toggleEnabled(row, checked)}
-              label={row.enabled ? tr(locale, 'Enabled', 'مفعّل') : tr(locale, 'Disabled', 'معطّل')}
+              label={row.enabled ? translate(locale, 'common.enabled') : translate(locale, 'common.disabled')}
             />
             {!row.scheduleSupported && (
-              <StatusBadge tone="warn" label={tr(locale, 'Unsupported', 'غير مدعوم')} />
+              <StatusBadge tone="warn" label={translate(locale, 'xpanelOps.advanced.unsupported')} />
             )}
           </div>
         ),
       },
       {
         id: 'actions',
-        header: tr(locale, 'Actions', 'الإجراءات'),
+        header: translate(locale, 'xpanelOps.advanced.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: row => (
@@ -398,17 +397,17 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
                 onClick={() => void runJobNow(row)}
               >
                 <Play className="size-3.5" />
-                {tr(locale, 'Run', 'تشغيل')}
+                {translate(locale, 'xpanelOps.common.run')}
               </Button>
             )}
             <Button size="sm" variant="ghost" onClick={() => openEdit(row)}>
-              {tr(locale, 'Edit', 'تعديل')}
+              {translate(locale, 'common.edit')}
             </Button>
             <Button
               size="sm"
               variant="ghost"
               iconOnly
-              aria-label={tr(locale, 'Delete job', 'حذف المهمة')}
+              aria-label={translate(locale, 'xpanelOps.advanced.deleteJob')}
               onClick={() => setConfirmDelete(row)}
             >
               <Trash2 className="size-4 text-bad" />
@@ -424,30 +423,30 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
     ? [
         {
           id: 'active',
-          label: tr(locale, 'Active jobs', 'المهام النشطة'),
+          label: translate(locale, 'xpanelOps.advanced.activeJobs'),
           value: `${data.jobs.filter(j => j.enabled).length} / ${data.jobs.length}`,
         },
         {
           id: 'quota',
-          label: tr(locale, 'Quota used', 'السعة المستخدمة'),
+          label: translate(locale, 'xpanelOps.advanced.quotaUsed'),
           value: `${data.capacity.used} / ${data.capacity.maxJobs}`,
         },
         {
           id: 'runtime',
-          label: tr(locale, 'Max runtime', 'الحد الأقصى للتشغيل'),
+          label: translate(locale, 'xpanelOps.advanced.maxRuntime'),
           value: `${data.capacity.maxRuntimeSec}s`,
         },
         {
           id: 'mailto',
-          label: tr(locale, 'Output email', 'بريد المخرجات'),
+          label: translate(locale, 'xpanelOps.advanced.outputEmail'),
           value: !data.capabilities.outputEmail ? (
-            tr(locale, 'No mail server on this host', 'لا يوجد خادم بريد على هذا الخادم')
+            translate(locale, 'xpanelOps.advanced.noMailServerHost')
           ) : mailtoError ? (
             t('states.unavailable')
           ) : mailtoData?.mailto ? (
             <TechnicalCode>{mailtoData.mailto}</TechnicalCode>
           ) : (
-            tr(locale, 'None', 'لا يوجد')
+            translate(locale, 'xpanelOps.advanced.none')
           ),
         },
       ]
@@ -463,7 +462,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       error={error}
       onRetry={load}
       primaryAction={{
-        label: tr(locale, 'Add cron job', 'إضافة مهمة مجدولة'),
+        label: translate(locale, 'xpanelOps.advanced.addCronJob'),
         icon: <Plus className="size-4" />,
         onClick: openCreate,
         disabled: data ? data.capacity.used >= data.capacity.maxJobs : false,
@@ -471,7 +470,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'refresh-cron',
-          label: tr(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           onSelect: () => void load(),
         },
@@ -486,18 +485,14 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
             getRowId={r => r.id}
             getRowLabel={r => r.command}
             searchable
-            searchPlaceholder={tr(locale, 'Search schedule, command, or note…', 'ابحث في الجدول أو الأمر أو الملاحظة…')}
+            searchPlaceholder={translate(locale, 'xpanelOps.advanced.searchScheduleCommandNote')}
             searchMatcher={(row, q) =>
               row.command.toLowerCase().includes(q) ||
               row.schedule.toLowerCase().includes(q) ||
               row.comment.toLowerCase().includes(q)
             }
-            emptyTitle={tr(locale, 'No cron jobs configured', 'لا توجد مهام مجدولة')}
-            emptyDescription={tr(
-              locale,
-              'Create a scheduled task using standard 5-field cron syntax.',
-              'أنشئ مهمة مجدولة باستخدام صيغة cron القياسية من 5 حقول.',
-            )}
+            emptyTitle={translate(locale, 'xpanelOps.advanced.noCronJobsConfigured')}
+            emptyDescription={translate(locale, 'xpanelOps.advanced.createScheduledTaskUsingStandard')}
           />
           <StatStrip items={stats} />
 
@@ -513,12 +508,12 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
           {data.capabilities.outputEmail && mailtoData && (
             <Card>
               <CardHeader
-                title={tr(locale, 'Cron output notification email', 'بريد إشعارات مخرجات Cron')}
-                subtitle={tr(locale, 'Send job stdout/stderr output when tasks run.', 'إرسال مخرجات المهام عند التشغيل.')}
+                title={translate(locale, 'xpanelOps.advanced.cronOutputNotificationEmail')}
+                subtitle={translate(locale, 'xpanelOps.advanced.sendJobStdoutStderrOutput')}
                 actions={
                   <Button size="sm" variant="primary" loading={savingMailto} onClick={() => void saveMailto()}>
                     <Mail className="size-4" />
-                    {tr(locale, 'Save email', 'حفظ البريد')}
+                    {translate(locale, 'xpanelOps.advanced.saveEmail')}
                   </Button>
                 }
               />
@@ -526,8 +521,8 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
                 <LiveFormNotice form={mailtoForm} />
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <Field
-                    label={tr(locale, 'Recipient email', 'البريد المستلم')}
-                    hint={tr(locale, 'Leave empty to disable', 'اتركه فارغاً للتعطيل')}
+                    label={translate(locale, 'xpanelOps.advanced.recipientEmail')}
+                    hint={translate(locale, 'xpanelOps.advanced.leaveEmptyDisable')}
                   >
                     {fieldProps => (
                       <Input
@@ -542,7 +537,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
                       />
                     )}
                   </Field>
-                  <Field label={tr(locale, 'Delivery mode', 'وضع الإرسال')}>
+                  <Field label={translate(locale, 'xpanelOps.advanced.deliveryMode')}>
                     {fieldProps => (
                       <Select
                         id={fieldProps.id}
@@ -550,9 +545,9 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
                         value={mailtoMode}
                         onValueChange={v => setMailtoMode(v as 'failures' | 'always' | 'never')}
                         options={[
-                          { value: 'failures', label: tr(locale, 'Failures only', 'عند الفشل فقط') },
-                          { value: 'always', label: tr(locale, 'Always send output', 'إرسال المخرجات دائماً') },
-                          { value: 'never', label: tr(locale, 'Never', 'أبداً') },
+                          { value: 'failures', label: translate(locale, 'xpanelOps.advanced.failuresOnly') },
+                          { value: 'always', label: translate(locale, 'xpanelOps.advanced.alwaysSendOutput') },
+                          { value: 'never', label: translate(locale, 'xpanelOps.advanced.never') },
                         ]}
                       />
                     )}
@@ -569,13 +564,13 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={setDialogOpen}
         title={
           editingJob
-            ? tr(locale, 'Edit cron job', 'تعديل المهمة المجدولة')
-            : tr(locale, 'Create cron job', 'إنشاء مهمة مجدولة')
+            ? translate(locale, 'xpanelOps.advanced.editCronJob')
+            : translate(locale, 'xpanelOps.advanced.createCronJob')
         }
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => setDialogOpen(false)}>
-              {tr(locale, 'Cancel', 'إلغاء')}
+              {translate(locale, 'common.cancel')}
             </Button>
             <Button
               variant="primary"
@@ -583,7 +578,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
               disabled={!command.trim() || !schedule.trim()}
               onClick={() => void saveJob()}
             >
-              {tr(locale, 'Save job', 'حفظ المهمة')}
+              {translate(locale, 'xpanelOps.advanced.saveJob')}
             </Button>
           </div>
         }
@@ -595,14 +590,14 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
             <p className="text-xs text-muted">{toAsciiDigits(describeCronExpression(schedule, locale))}</p>
             <Button size="sm" variant="secondary" loading={previewing} onClick={() => void runPreview()}>
               <Clock className="size-3.5" />
-              {tr(locale, 'Preview next runs', 'معاينة التشغيلات القادمة')}
+              {translate(locale, 'xpanelOps.advanced.previewNextRuns')}
             </Button>
           </div>
 
           {preview && (
             <div className="rounded-control border border-line bg-subtle p-3 space-y-1.5">
               <p className="text-xs font-medium text-text">
-                {tr(locale, 'Next 5 scheduled runs', 'التشغيلات الـ 5 القادمة')} (<Bdi>{preview.timezone}</Bdi>)
+                {translate(locale, 'xpanelOps.advanced.next5ScheduledRuns')} (<Bdi>{preview.timezone}</Bdi>)
               </p>
               <ul className="space-y-1 text-xs text-muted">
                 {preview.nextRuns.map(runAt => (
@@ -614,7 +609,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
             </div>
           )}
 
-          <Field label={tr(locale, 'Command', 'الأمر')} required>
+          <Field label={translate(locale, 'xpanelOps.advanced.command')} required>
             {fieldProps => (
               <Input
                 id={fieldProps.id}
@@ -628,20 +623,20 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
           </Field>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Field label={tr(locale, 'Comment / label', 'ملاحظة / وصف')}>
+            <Field label={translate(locale, 'xpanelOps.advanced.commentLabel')}>
               {fieldProps => (
                 <Input
                   id={fieldProps.id}
                   aria-describedby={fieldProps.describedBy}
                   value={comment}
                   onChange={e => setComment(e.target.value)}
-                  placeholder={tr(locale, 'Nightly cleanup', 'تنظيف ليلي')}
+                  placeholder={translate(locale, 'xpanelOps.advanced.nightlyCleanup')}
                 />
               )}
             </Field>
             <Field
-              label={tr(locale, 'Max runtime (seconds)', 'الحد الأقصى للتشغيل (ثوانٍ)')}
-              hint={data ? `${tr(locale, 'Up to', 'بحد أقصى')} ${data.capacity.maxRuntimeSec}s` : undefined}
+              label={translate(locale, 'xpanelOps.advanced.maxRuntimeSeconds')}
+              hint={data ? `${translate(locale, 'xpanelOps.advanced.up')} ${data.capacity.maxRuntimeSec}s` : undefined}
             >
               {fieldProps => (
                 <Input
@@ -661,7 +656,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
           <Switch
             checked={enabled}
             onCheckedChange={setEnabled}
-            label={tr(locale, 'Enable job immediately', 'تفعيل المهمة فوراً')}
+            label={translate(locale, 'xpanelOps.advanced.enableJobImmediately')}
           />
         </div>
       </Dialog>
@@ -672,14 +667,14 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setConfirmDelete(null)
         }}
-        title={tr(locale, 'Delete cron job?', 'حذف المهمة المجدولة؟')}
+        title={translate(locale, 'xpanelOps.advanced.deleteCronJob')}
         description={
           confirmDelete
-            ? `${tr(locale, 'Schedule', 'الجدول')}: ${confirmDelete.schedule}. ${tr(locale, 'The job no longer runs. This cannot be undone, but you can add it again.', 'لن تعمل المهمة بعد الآن. لا يمكن التراجع، لكن يمكنك إضافتها من جديد.')}`
+            ? `${translate(locale, 'xpanelOps.advanced.schedule')}: ${confirmDelete.schedule}. ${translate(locale, 'xpanelOps.advanced.jobNoLongerRunsCannot')}`
             : ''
         }
         targetLabel={confirmDelete?.command ?? ''}
-        confirmLabel={tr(locale, 'Delete', 'حذف')}
+        confirmLabel={translate(locale, 'common.delete')}
         destructive
         onConfirm={() => handleDelete()}
       />
@@ -750,10 +745,10 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
       const res = await apiPost<NetworkToolResponse>(`/api/account/network-tools/${tool}`, body)
       setResponse(res)
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Network diagnostic failed', 'فشل فحص الشبكة'))
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.networkDiagnosticFailed'))
       pushToast({
         tone: 'bad',
-        title: tr(locale, 'Diagnostic failed', 'فشل الفحص'),
+        title: translate(locale, 'xpanelOps.advanced.diagnosticFailed'),
         description: formatted.message,
       })
     } finally {
@@ -765,12 +760,8 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
     <div className="space-y-6">
       <Card>
         <CardHeader
-          title={tr(locale, 'Diagnostic probe', 'أداة الفحص')}
-          subtitle={tr(
-            locale,
-            'Runs bounded host diagnostics targeting public DNS and IP endpoints.',
-            'تشغيل فحوصات محدودة للشبكة نحو أسماء النطاقات والعناوين العامة.',
-          )}
+          title={translate(locale, 'xpanelOps.advanced.diagnosticProbe')}
+          subtitle={translate(locale, 'xpanelOps.advanced.runsBoundedHostDiagnosticsTargeting')}
           actions={
             <Button
               size="sm"
@@ -780,7 +771,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
               onClick={() => void runProbe()}
             >
               <Network className="size-4" />
-              {tr(locale, 'Run check', 'تشغيل الفحص')}
+              {translate(locale, 'xpanelOps.advanced.runCheck')}
             </Button>
           }
         />
@@ -789,8 +780,8 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
             <Field
               label={
                 tool === 'dns'
-                  ? tr(locale, 'Domain or hostname', 'النطاق أو المضيف')
-                  : tr(locale, 'Hostname or IP', 'المضيف أو عنوان IP')
+                  ? translate(locale, 'xpanelOps.advanced.domainHostname')
+                  : translate(locale, 'xpanelOps.advanced.hostnameIp')
               }
             >
               {fieldProps => (
@@ -805,7 +796,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
               )}
             </Field>
             {tool === 'dns' && (
-              <Field label={tr(locale, 'Record type', 'نوع السجل')}>
+              <Field label={translate(locale, 'xpanelOps.advanced.recordType')}>
                 {fieldProps => (
                   <Select
                     id={fieldProps.id}
@@ -821,7 +812,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
               </Field>
             )}
             {tool === 'port' && (
-              <Field label={tr(locale, 'TCP port', 'منفذ TCP')}>
+              <Field label={translate(locale, 'xpanelOps.advanced.tcpPort')}>
                 {fieldProps => (
                   <Input
                     id={fieldProps.id}
@@ -843,7 +834,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
       {response && (
         <Card>
           <CardHeader
-            title={tr(locale, 'Result', 'النتيجة')}
+            title={translate(locale, 'xpanelOps.common.result')}
             actions={
               <div className="flex items-center gap-2">
                 {response.target?.address && <TechnicalCode>{response.target.address}</TechnicalCode>}
@@ -854,22 +845,18 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
           <CardBody>
             {response.outcome === 'refused' && (
               <p className="text-sm text-muted">
-                {tr(
-                  locale,
-                  'The host resolves to a private, loopback or reserved address, so nothing was sent.',
-                  'يشير المضيف إلى عنوان خاص أو محلي أو محجوز، لذلك لم يُرسل أي شيء.',
-                )}
+                {translate(locale, 'xpanelOps.advanced.hostResolvesPrivateLoopbackReserved')}
               </p>
             )}
             {response.outcome === 'unresolved' && (
               <p className="text-sm text-muted">
-                {tr(locale, 'The host name did not resolve to any address.', 'لم يُحل اسم المضيف إلى أي عنوان.')}
+                {translate(locale, 'xpanelOps.advanced.hostNameDidNotResolve')}
               </p>
             )}
             {response.context.tool === 'dns' && response.result && (
               <div className="space-y-3">
                 <p className="text-xs text-muted">
-                  {tr(locale, 'Status', 'الحالة')}: <TechnicalCode>{response.result.status ?? 'ok'}</TechnicalCode>
+                  {translate(locale, 'common.status')}: <TechnicalCode>{response.result.status ?? 'ok'}</TechnicalCode>
                 </p>
                 {response.result.records && response.result.records.length > 0 ? (
                   <ul className="space-y-1.5 rounded-control border border-line bg-subtle p-3">
@@ -881,7 +868,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
                   </ul>
                 ) : (
                   <p className="text-sm text-muted">
-                    {tr(locale, 'No records returned.', 'لم يتم إرجاع أي سجلات.')}
+                    {translate(locale, 'xpanelOps.advanced.noRecordsReturned')}
                   </p>
                 )}
               </div>
@@ -890,12 +877,12 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
             {response.context.tool === 'ping' && response.result && (
               <StatStrip
                 items={[
-                  { id: 'tx', label: tr(locale, 'Transmitted', 'المرسل'), value: response.result.transmitted ?? 0 },
-                  { id: 'rx', label: tr(locale, 'Received', 'المستلم'), value: response.result.received ?? 0 },
-                  { id: 'loss', label: tr(locale, 'Loss', 'الفقد'), value: `${response.result.lossPercent ?? 0}%` },
+                  { id: 'tx', label: translate(locale, 'xpanelOps.advanced.transmitted'), value: response.result.transmitted ?? 0 },
+                  { id: 'rx', label: translate(locale, 'xpanelOps.advanced.received'), value: response.result.received ?? 0 },
+                  { id: 'loss', label: translate(locale, 'xpanelOps.advanced.loss'), value: `${response.result.lossPercent ?? 0}%` },
                   {
                     id: 'rtt',
-                    label: tr(locale, 'Average RTT', 'متوسط زمن الاستجابة'),
+                    label: translate(locale, 'xpanelOps.advanced.averageRtt'),
                     value: response.result.rtt ? `${response.result.rtt.avgMs} ms` : '—',
                   },
                 ]}
@@ -905,29 +892,29 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
             {response.context.tool === 'traceroute' && response.result && (
               <DataTable
                 columns={[
-                  { id: 'hop', header: tr(locale, 'Hop', 'القفزة'), mobileRole: 'metric', cell: r => <Bdi>{r.hop}</Bdi> },
+                  { id: 'hop', header: translate(locale, 'xpanelOps.advanced.hop'), mobileRole: 'metric', cell: r => <Bdi>{r.hop}</Bdi> },
                   {
                     id: 'addr',
-                    header: tr(locale, 'Address', 'العنوان'),
+                    header: translate(locale, 'xpanelOps.advanced.address'),
                     mobileRole: 'primary',
                     cell: r => <TechnicalCode>{r.address ?? '*'}</TechnicalCode>,
                   },
                   {
                     id: 'rtt',
-                    header: tr(locale, 'RTT', 'الزمن'),
+                    header: translate(locale, 'xpanelOps.advanced.rtt'),
                     mobileRole: 'metric',
                     cell: r => (typeof r.rttMs === 'number' ? <Bdi>{`${r.rttMs} ms`}</Bdi> : '—'),
                   },
                   {
                     id: 'note',
-                    header: tr(locale, 'Note', 'ملاحظة'),
+                    header: translate(locale, 'xpanelOps.advanced.note'),
                     mobileRole: 'secondary',
                     cell: r => r.note ?? '—',
                   },
                 ]}
                 rows={[...(response.result.hops ?? [])]}
                 getRowId={r => String(r.hop)}
-                emptyTitle={tr(locale, 'No hops recorded', 'لم يتم تسجيل قفزات')}
+                emptyTitle={translate(locale, 'xpanelOps.advanced.noHopsRecorded')}
               />
             )}
 
@@ -936,7 +923,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
                 items={[
                   {
                     id: 'state',
-                    label: tr(locale, 'Port state', 'حالة المنفذ'),
+                    label: translate(locale, 'xpanelOps.advanced.portState'),
                     value: response.result.state ?? 'unknown',
                     badge: {
                       tone: response.result.state === 'open' ? 'ok' : 'warn',
@@ -945,7 +932,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
                   },
                   {
                     id: 'elapsed',
-                    label: tr(locale, 'Elapsed time', 'الزمن المستغرق'),
+                    label: translate(locale, 'xpanelOps.advanced.elapsedTime'),
                     value: typeof response.result.elapsedMs === 'number' ? `${response.result.elapsedMs} ms` : '—',
                   },
                 ]}
@@ -966,10 +953,10 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
           setResponse(null)
         }}
         items={[
-          { value: 'dns', label: tr(locale, 'DNS Lookup (dig)', 'فحص DNS'), content: probeContent },
-          { value: 'ping', label: tr(locale, 'Ping', 'اختبار Ping'), content: probeContent },
-          { value: 'traceroute', label: tr(locale, 'Traceroute', 'تتبع المسار'), content: probeContent },
-          { value: 'port', label: tr(locale, 'TCP Port', 'فحص المنفذ'), content: probeContent },
+          { value: 'dns', label: translate(locale, 'xpanelOps.advanced.dnsLookupDig'), content: probeContent },
+          { value: 'ping', label: translate(locale, 'xpanelOps.advanced.ping'), content: probeContent },
+          { value: 'traceroute', label: translate(locale, 'xpanelOps.advanced.traceroute'), content: probeContent },
+          { value: 'port', label: translate(locale, 'xpanelOps.advanced.tcpPortLabel'), content: probeContent },
         ]}
       />
     </OpsPageShell>
@@ -1046,7 +1033,7 @@ function DomainScopeSelect({
   return (
     <div className="w-56">
       <Select
-        ariaLabel={tr(locale, 'Domain', 'النطاق')}
+        ariaLabel={translate(locale, 'xpanelOps.common.domain')}
         value={value}
         onValueChange={onValueChange}
         options={domains.map(d => ({ value: d.id, label: d.name, technical: true }))}
@@ -1099,12 +1086,12 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
       listingForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: tr(locale, 'Directory indexing updated', 'تم تحديث فهرسة المجلدات'),
+        title: translate(locale, 'xpanelOps.advanced.directoryIndexingUpdated'),
       })
       await load()
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Could not save index settings', 'تعذر حفظ إعدادات الفهرسة'))
-      pushToast({ tone: 'bad', title: tr(locale, 'Save failed', 'فشل الحفظ'), description: formatted.message })
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.couldNotSaveIndexSettings'))
+      pushToast({ tone: 'bad', title: translate(locale, 'xpanelOps.advanced.saveFailed'), description: formatted.message })
     } finally {
       setSaving(false)
     }
@@ -1120,7 +1107,7 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
       onRetry={domainsError ? reloadDomains : load}
       // Always rendered (disabled until the policy loads) so the header keeps its height on a phone.
       primaryAction={{
-        label: tr(locale, 'Save policy', 'حفظ السياسة'),
+        label: translate(locale, 'xpanelOps.advanced.savePolicy'),
         icon: <Save className="size-4" />,
         onClick: () => void save(),
         disabled: saving || !data?.capabilities.canSave,
@@ -1129,20 +1116,16 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
       {domains.length === 0 ? (
         <EmptyState
           icon={<FolderTree className="size-6" />}
-          title={tr(locale, 'No domains available', 'لا توجد نطاقات متاحة')}
-          description={tr(
-            locale,
-            'Add a domain before configuring directory index policies.',
-            'أضف نطاقاً قبل ضبط سياسات فهرسة المجلدات.',
-          )}
+          title={translate(locale, 'xpanelOps.advanced.noDomainsAvailable')}
+          description={translate(locale, 'xpanelOps.advanced.addDomainBeforeConfiguringDirectory')}
         />
       ) : (
         <div className="space-y-6">
           <Card>
-            <CardHeader title={tr(locale, 'Target domain', 'النطاق المستهدف')} />
+            <CardHeader title={translate(locale, 'xpanelOps.common.targetDomain')} />
             <CardBody>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
-                <Field label={tr(locale, 'Domain', 'النطاق')}>
+                <Field label={translate(locale, 'xpanelOps.common.domain')}>
                   {fieldProps => (
                     <Select
                       id={fieldProps.id}
@@ -1156,10 +1139,10 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
                 {data && (
                   <div className="text-xs text-muted space-y-1">
                     <p>
-                      {tr(locale, 'Path', 'المسار')}: <TechnicalCode>{data.context.path}</TechnicalCode>
+                      {translate(locale, 'xpanelOps.common.path')}: <TechnicalCode>{data.context.path}</TechnicalCode>
                     </p>
                     <p>
-                      {tr(locale, 'Engine', 'المحرك')}: <TechnicalCode>{data.context.engine}</TechnicalCode>
+                      {translate(locale, 'xpanelOps.common.engine')}: <TechnicalCode>{data.context.engine}</TechnicalCode>
                     </p>
                   </div>
                 )}
@@ -1170,19 +1153,15 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
           {data && (
             <Card>
               <CardHeader
-                title={tr(locale, 'Directory index listing', 'عرض فهرس المجلدات')}
+                title={translate(locale, 'xpanelOps.advanced.directoryIndexListing')}
                 subtitle={
                   data.capabilities.reason ??
-                  tr(
-                    locale,
-                    'Controls auto-index directory browsing for this document root.',
-                    'يتحكم في عرض قائمة الملفات عند غياب صفحة البداية.',
-                  )
+                  translate(locale, 'xpanelOps.advanced.controlsAutoindexDirectoryBrowsingDocument')
                 }
               />
               <CardBody className="space-y-4">
                 <LiveFormNotice form={listingForm} />
-                <Field label={tr(locale, 'Indexing mode', 'وضع الفهرسة')}>
+                <Field label={translate(locale, 'xpanelOps.advanced.indexingMode')}>
                   {fieldProps => (
                     <Select
                       id={fieldProps.id}
@@ -1191,9 +1170,9 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
                       disabled={!data.capabilities.canSave}
                       onValueChange={v => setListing(v as 'inherit' | 'enabled' | 'disabled')}
                       options={[
-                        { value: 'inherit', label: tr(locale, 'Inherit server default', 'وراثة الافتراضي من الخادم') },
-                        { value: 'enabled', label: tr(locale, 'Enable directory listing (Indexes)', 'تفعيل عرض الفهرس') },
-                        { value: 'disabled', label: tr(locale, 'Disable directory listing (-Indexes)', 'تعطيل عرض الفهرس') },
+                        { value: 'inherit', label: translate(locale, 'xpanelOps.advanced.inheritServerDefault') },
+                        { value: 'enabled', label: translate(locale, 'xpanelOps.advanced.enableDirectoryListingIndexes') },
+                        { value: 'disabled', label: translate(locale, 'xpanelOps.advanced.disableDirectoryListingIndexes') },
                       ]}
                     />
                   )}
@@ -1250,13 +1229,13 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
       })
       pushToast({
         tone: 'ok',
-        title: tr(locale, 'Error pages saved', 'تم حفظ صفحات الأخطاء'),
+        title: translate(locale, 'xpanelOps.advanced.errorPagesSaved'),
       })
       await load()
       return true
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Could not save error pages', 'تعذر حفظ صفحات الأخطاء'))
-      pushToast({ tone: 'bad', title: tr(locale, 'Save failed', 'فشل الحفظ'), description: formatted.message })
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.couldNotSaveErrorPages'))
+      pushToast({ tone: 'bad', title: translate(locale, 'xpanelOps.advanced.saveFailed'), description: formatted.message })
       return false
     } finally {
       setSaving(false)
@@ -1269,7 +1248,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
     if (!path.startsWith('/')) {
       pushToast({
         tone: 'warn',
-        title: tr(locale, 'Path must start with /', 'يجب أن يبدأ المسار بـ /'),
+        title: translate(locale, 'xpanelOps.advanced.pathMustStart'),
       })
       return
     }
@@ -1287,7 +1266,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
       error={domainsError ? { message: domainsError } : error}
       onRetry={domainsError ? reloadDomains : load}
       primaryAction={{
-        label: tr(locale, 'Set error page', 'تعيين الصفحة'),
+        label: translate(locale, 'xpanelOps.advanced.setErrorPage'),
         icon: <Plus className="size-4" />,
         onClick: () => setCreateOpen(true),
         disabled: !data?.capabilities.canSave,
@@ -1296,7 +1275,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
       {domains.length === 0 ? (
         <EmptyState
           icon={<FileWarning className="size-6" />}
-          title={tr(locale, 'No domains available', 'لا توجد نطاقات متاحة')}
+          title={translate(locale, 'xpanelOps.advanced.noDomainsAvailable')}
         />
       ) : (
         <>
@@ -1305,19 +1284,19 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
             columns={[
               {
                 id: 'code',
-                header: tr(locale, 'HTTP Status', 'رمز HTTP'),
+                header: translate(locale, 'xpanelOps.advanced.httpStatus'),
                 mobileRole: 'metric',
                 cell: r => <StatusBadge tone="warn" label={String(r.code)} />,
               },
               {
                 id: 'path',
-                header: tr(locale, 'Document path', 'المسار'),
+                header: translate(locale, 'xpanelOps.advanced.documentPath'),
                 mobileRole: 'primary',
                 cell: r => <TechnicalCode>{r.path}</TechnicalCode>,
               },
               {
                 id: 'actions',
-                header: tr(locale, 'Actions', 'الإجراءات'),
+                header: translate(locale, 'xpanelOps.advanced.actions'),
                 align: 'end',
                 mobileRole: 'actions',
                 cell: r => (
@@ -1325,7 +1304,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                     size="sm"
                     variant="ghost"
                     iconOnly
-                    aria-label={tr(locale, 'Remove rule', 'إزالة القاعدة')}
+                    aria-label={translate(locale, 'xpanelOps.advanced.removeRule')}
                     disabled={saving || !data?.capabilities.canSave}
                     onClick={() => void saveEntries(entries.filter(e => e.code !== r.code))}
                   >
@@ -1336,9 +1315,9 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
             ]}
             rows={entries}
             getRowId={r => String(r.code)}
-            emptyTitle={error?.message ?? tr(locale, 'No custom error pages', 'لا توجد صفحات أخطاء مخصصة')}
+            emptyTitle={error?.message ?? translate(locale, 'xpanelOps.advanced.noCustomErrorPages')}
           />
-          <Dialog open={createOpen} onOpenChange={setCreateOpen} title={tr(locale, 'Set error page', 'تعيين الصفحة')}>
+          <Dialog open={createOpen} onOpenChange={setCreateOpen} title={translate(locale, 'xpanelOps.advanced.setErrorPage')}>
             <form
               className="ds-form"
               onSubmit={(e: FormEvent) => {
@@ -1346,7 +1325,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                 void addEntry()
               }}
             >
-              <Field label={tr(locale, 'HTTP code', 'رمز الحالة')} required>
+              <Field label={translate(locale, 'xpanelOps.advanced.httpCode')} required>
                 {fieldProps => (
                   <Select
                     id={fieldProps.id}
@@ -1358,7 +1337,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
                 )}
               </Field>
               <FolderPathField
-                label={tr(locale, 'Document path', 'مسار الصفحة')}
+                label={translate(locale, 'xpanelOps.advanced.documentPathLabel')}
                 value={newPath}
                 onChange={setNewPath}
                 expect="file"
@@ -1370,7 +1349,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
                 <Button type="submit" variant="primary" loading={saving} disabled={!data?.capabilities.canSave || !newPath.trim()}>
-                  {tr(locale, 'Set error page', 'تعيين الصفحة')}
+                  {translate(locale, 'xpanelOps.advanced.setErrorPage')}
                 </Button>
               </div>
             </form>
@@ -1421,12 +1400,12 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
         expectedRevision: data.document.revision,
         model: { entries: nextEntries },
       })
-      pushToast({ tone: 'ok', title: tr(locale, 'Handlers updated', 'تم تحديث المعالجات') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xpanelOps.advanced.handlersUpdated') })
       await load()
       return true
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Could not save Apache handlers', 'تعذر حفظ معالجات Apache'))
-      pushToast({ tone: 'bad', title: tr(locale, 'Save failed', 'فشل الحفظ'), description: formatted.message })
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.couldNotSaveApacheHandlers'))
+      pushToast({ tone: 'bad', title: translate(locale, 'xpanelOps.advanced.saveFailed'), description: formatted.message })
       return false
     } finally {
       setSaving(false)
@@ -1454,14 +1433,14 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
       error={domainsError ? { message: domainsError } : error}
       onRetry={domainsError ? reloadDomains : load}
       primaryAction={{
-        label: tr(locale, 'Add handler', 'إضافة معالج'),
+        label: translate(locale, 'xpanelOps.advanced.addHandler'),
         icon: <Plus className="size-4" />,
         onClick: () => setCreateOpen(true),
         disabled: !data?.capabilities.canSave,
       }}
     >
       {domains.length === 0 ? (
-        <EmptyState icon={<Code2 className="size-6" />} title={tr(locale, 'No domains available', 'لا توجد نطاقات متاحة')} />
+        <EmptyState icon={<Code2 className="size-6" />} title={translate(locale, 'xpanelOps.advanced.noDomainsAvailable')} />
       ) : (
         <div className="space-y-6">
           <DataTable
@@ -1469,19 +1448,19 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
             columns={[
               {
                 id: 'handler',
-                header: tr(locale, 'Handler', 'المعالج'),
+                header: translate(locale, 'xpanelOps.common.handler'),
                 mobileRole: 'primary',
                 cell: r => <TechnicalCode>{r.handler}</TechnicalCode>,
               },
               {
                 id: 'extensions',
-                header: tr(locale, 'Extensions', 'الامتدادات'),
+                header: translate(locale, 'xpanelOps.advanced.extensions'),
                 mobileRole: 'secondary',
                 cell: r => <TechnicalCode>{r.extensions.join(' ')}</TechnicalCode>,
               },
               {
                 id: 'actions',
-                header: tr(locale, 'Actions', 'الإجراءات'),
+                header: translate(locale, 'xpanelOps.advanced.actions'),
                 align: 'end',
                 mobileRole: 'actions',
                 cell: r => (
@@ -1489,7 +1468,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
                     size="sm"
                     variant="ghost"
                     iconOnly
-                    aria-label={tr(locale, 'Remove handler', 'إزالة المعالج')}
+                    aria-label={translate(locale, 'xpanelOps.advanced.removeHandler')}
                     disabled={saving || !data?.capabilities.canSave}
                     onClick={() => void saveEntries(entries.filter(e => e.handler !== r.handler))}
                   >
@@ -1500,12 +1479,12 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
             ]}
             rows={[...entries]}
             getRowId={r => r.handler}
-            emptyTitle={error?.message ?? tr(locale, 'No custom handlers configured', 'لا توجد معالجات مخصصة')}
+            emptyTitle={error?.message ?? translate(locale, 'xpanelOps.advanced.noCustomHandlersConfigured')}
           />
 
           {data?.system && data.system.length > 0 && (
             <Card>
-              <CardHeader title={tr(locale, 'System-defined handlers', 'معالجات النظام الافتراضية')} />
+              <CardHeader title={translate(locale, 'xpanelOps.advanced.systemdefinedHandlers')} />
               <CardBody>
                 <div className="space-y-2">
                   {data.system.map(sys => (
@@ -1518,7 +1497,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
               </CardBody>
             </Card>
           )}
-          <Dialog open={createOpen} onOpenChange={setCreateOpen} title={tr(locale, 'Add handler', 'إضافة معالج')}>
+          <Dialog open={createOpen} onOpenChange={setCreateOpen} title={translate(locale, 'xpanelOps.advanced.addHandler')}>
             <form
               className="ds-form"
               onSubmit={(e: FormEvent) => {
@@ -1526,7 +1505,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
                 void addHandler()
               }}
             >
-              <Field label={tr(locale, 'Handler', 'المعالج')} required>
+              <Field label={translate(locale, 'xpanelOps.common.handler')} required>
                 {fieldProps => (
                   <Select
                     id={fieldProps.id}
@@ -1542,7 +1521,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
                   />
                 )}
               </Field>
-              <Field label={tr(locale, 'Extensions', 'الامتدادات')} required>
+              <Field label={translate(locale, 'xpanelOps.advanced.extensions')} required>
                 {fieldProps => (
                   <Input
                     id={fieldProps.id}
@@ -1558,7 +1537,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
                 <Button type="submit" variant="primary" loading={saving} disabled={!data?.capabilities.canSave}>
-                  {tr(locale, 'Add handler', 'إضافة معالج')}
+                  {translate(locale, 'xpanelOps.advanced.addHandler')}
                 </Button>
               </div>
             </form>
@@ -1609,12 +1588,12 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
         expectedRevision: data.document.revision,
         model: { entries: nextEntries },
       })
-      pushToast({ tone: 'ok', title: tr(locale, 'MIME types updated', 'تم تحديث أنواع MIME') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xpanelOps.advanced.mimeTypesUpdated') })
       await load()
       return true
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'Could not save MIME types', 'تعذر حفظ أنواع MIME'))
-      pushToast({ tone: 'bad', title: tr(locale, 'Save failed', 'فشل الحفظ'), description: formatted.message })
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.couldNotSaveMimeTypes'))
+      pushToast({ tone: 'bad', title: translate(locale, 'xpanelOps.advanced.saveFailed'), description: formatted.message })
       return false
     } finally {
       setSaving(false)
@@ -1643,14 +1622,14 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
       error={domainsError ? { message: domainsError } : error}
       onRetry={domainsError ? reloadDomains : load}
       primaryAction={{
-        label: tr(locale, 'Add MIME type', 'إضافة نوع'),
+        label: translate(locale, 'xpanelOps.advanced.addMimeType'),
         icon: <Plus className="size-4" />,
         onClick: () => setCreateOpen(true),
         disabled: !data?.capabilities.canSave,
       }}
     >
       {domains.length === 0 ? (
-        <EmptyState icon={<Globe className="size-6" />} title={tr(locale, 'No domains available', 'لا توجد نطاقات متاحة')} />
+        <EmptyState icon={<Globe className="size-6" />} title={translate(locale, 'xpanelOps.advanced.noDomainsAvailable')} />
       ) : (
         <>
           <DataTable
@@ -1658,19 +1637,19 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
             columns={[
               {
                 id: 'type',
-                header: tr(locale, 'MIME type', 'نوع MIME'),
+                header: translate(locale, 'xpanelOps.advanced.mimeType'),
                 mobileRole: 'primary',
                 cell: r => <TechnicalCode>{r.type}</TechnicalCode>,
               },
               {
                 id: 'extensions',
-                header: tr(locale, 'Extensions', 'الامتدادات'),
+                header: translate(locale, 'xpanelOps.advanced.extensions'),
                 mobileRole: 'secondary',
                 cell: r => <TechnicalCode>{r.extensions.join(' ')}</TechnicalCode>,
               },
               {
                 id: 'actions',
-                header: tr(locale, 'Actions', 'الإجراءات'),
+                header: translate(locale, 'xpanelOps.advanced.actions'),
                 align: 'end',
                 mobileRole: 'actions',
                 cell: r => (
@@ -1678,7 +1657,7 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
                     size="sm"
                     variant="ghost"
                     iconOnly
-                    aria-label={tr(locale, 'Remove MIME type', 'إزالة النوع')}
+                    aria-label={translate(locale, 'xpanelOps.advanced.removeMimeType')}
                     disabled={saving || !data?.capabilities.canSave}
                     onClick={() => void saveEntries(entries.filter(e => e.type !== r.type))}
                   >
@@ -1689,9 +1668,9 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
             ]}
             rows={[...entries]}
             getRowId={r => r.type}
-            emptyTitle={error?.message ?? tr(locale, 'No custom MIME types configured', 'لا توجد أنواع MIME مخصصة')}
+            emptyTitle={error?.message ?? translate(locale, 'xpanelOps.advanced.noCustomMimeTypesConfigured')}
           />
-          <Dialog open={createOpen} onOpenChange={setCreateOpen} title={tr(locale, 'Add MIME type', 'إضافة نوع')}>
+          <Dialog open={createOpen} onOpenChange={setCreateOpen} title={translate(locale, 'xpanelOps.advanced.addMimeType')}>
             <form
               className="ds-form"
               onSubmit={(e: FormEvent) => {
@@ -1699,7 +1678,7 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
                 void addMime()
               }}
             >
-              <Field label={tr(locale, 'MIME type', 'نوع MIME')} required>
+              <Field label={translate(locale, 'xpanelOps.advanced.mimeType')} required>
                 {fieldProps => (
                   <Input
                     id={fieldProps.id}
@@ -1712,7 +1691,7 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
                   />
                 )}
               </Field>
-              <Field label={tr(locale, 'Extensions', 'الامتدادات')} required>
+              <Field label={translate(locale, 'xpanelOps.advanced.extensions')} required>
                 {fieldProps => (
                   <Input
                     id={fieldProps.id}
@@ -1728,7 +1707,7 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
               <div className="flex justify-end gap-3 pt-2">
                 <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
                 <Button type="submit" variant="primary" loading={saving} disabled={!data?.capabilities.canSave}>
-                  {tr(locale, 'Add MIME type', 'إضافة نوع')}
+                  {translate(locale, 'xpanelOps.advanced.addMimeType')}
                 </Button>
               </div>
             </form>
@@ -1801,7 +1780,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
       }
     }
   })
-  const error = loadError ? formatApiError(loadError, tr(locale, 'Could not load API shell functions', 'تعذر تحميل وظائف واجهة API')) : null
+  const error = loadError ? formatApiError(loadError, translate(locale, 'xpanelOps.advanced.couldNotLoadApiShell')) : null
   const functions = data?.functions ?? NO_SHELL_FNS
   const fallbackOps = data?.fallbackOps ?? NO_FALLBACK_OPS
   const useFallback = data?.useFallback ?? false
@@ -1857,8 +1836,8 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
       })
       setCallResult(res)
     } catch (err) {
-      const formatted = formatApiError(err, tr(locale, 'API call failed', 'فشل استدعاء API'))
-      pushToast({ tone: 'bad', title: tr(locale, 'Request failed', 'فشل الطلب'), description: formatted.message })
+      const formatted = formatApiError(err, translate(locale, 'xpanelOps.advanced.apiCallFailed'))
+      pushToast({ tone: 'bad', title: translate(locale, 'xpanelOps.advanced.requestFailed'), description: formatted.message })
     } finally {
       setCalling(false)
     }
@@ -1876,7 +1855,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'open-openapi',
-          label: tr(locale, 'OpenAPI spec', 'مواصفات OpenAPI'),
+          label: translate(locale, 'xpanelOps.advanced.openapiSpec'),
           icon: <Code2 className="size-4" />,
           onSelect: () => {
             window.open('/api/account/developer/openapi', '_blank', 'noopener,noreferrer')
@@ -1884,7 +1863,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
         },
         {
           id: 'refresh-api-shell',
-          label: tr(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           onSelect: () => void load(),
         },
@@ -1893,12 +1872,8 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
       <div className="space-y-6">
         <Card>
           <CardHeader
-            title={tr(locale, 'Authorized API explorer', 'مستكشف API المصرح به')}
-            subtitle={tr(
-              locale,
-              'Executes session-authorized calls under your account permissions and CSRF origin.',
-              'ينفذ طلبات API مصرحاً بها ضمن صلاحيات حسابك وجلستك الحالية.',
-            )}
+            title={translate(locale, 'xpanelOps.advanced.authorizedApiExplorer')}
+            subtitle={translate(locale, 'xpanelOps.advanced.executesSessionauthorizedCallsUnderAccount')}
             actions={
               <Button
                 size="sm"
@@ -1908,13 +1883,13 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                 onClick={() => void executeCall()}
               >
                 <Send className="size-4" />
-                {tr(locale, 'Execute', 'تنفيذ')}
+                {translate(locale, 'xpanelOps.advanced.execute')}
               </Button>
             }
           />
           <CardBody>
             {useFallback ? (
-              <Field label={tr(locale, 'Operation', 'العملية')}>
+              <Field label={translate(locale, 'xpanelOps.advanced.operation')}>
                 {fieldProps => (
                   <Select
                     id={fieldProps.id}
@@ -1932,7 +1907,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
               <div className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="md:col-span-2">
-                    <Field label={tr(locale, 'API function', 'دالة API')}>
+                    <Field label={translate(locale, 'xpanelOps.advanced.apiFunction')}>
                       {fieldProps => (
                         <Select
                           id={fieldProps.id}
@@ -1951,7 +1926,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                     </Field>
                   </div>
                   {selectedFn?.method === 'GET' && (
-                    <Field label={tr(locale, 'Row limit', 'حد النتائج')}>
+                    <Field label={translate(locale, 'xpanelOps.advanced.rowLimit')}>
                       {fieldProps => (
                         <Input
                           id={fieldProps.id}
@@ -1994,7 +1969,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
         {callResult && (
           <Card>
             <CardHeader
-              title={tr(locale, 'Response payload', 'استجابة الخادم')}
+              title={translate(locale, 'xpanelOps.advanced.responsePayload')}
               actions={
                 <div className="flex items-center gap-2">
                   <TechnicalCode>{`${callResult.request.method} ${callResult.request.path}`}</TechnicalCode>
@@ -2002,7 +1977,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                     tone={callResult.status >= 200 && callResult.status < 300 ? 'ok' : 'warn'}
                     label={`HTTP ${callResult.status}`}
                   />
-                  {callResult.truncated && <StatusBadge tone="warn" label={tr(locale, 'Truncated', 'مقتطع')} />}
+                  {callResult.truncated && <StatusBadge tone="warn" label={translate(locale, 'xpanelOps.advanced.truncated')} />}
                 </div>
               }
             />
@@ -2011,7 +1986,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                 dir="ltr"
                 readOnly
                 rows={14}
-                aria-label={tr(locale, 'API response payload', 'محتوى استجابة API')}
+                aria-label={translate(locale, 'xpanelOps.advanced.apiResponsePayload')}
                 className="ds-input min-h-[260px] py-2 font-mono text-[13px]"
                 value={callResult.json !== undefined ? JSON.stringify(callResult.json, null, 2) : callResult.raw}
               />
@@ -2022,7 +1997,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
         {fallbackResult && (
           <Card>
             <CardHeader
-              title={tr(locale, 'Response payload', 'استجابة الخادم')}
+              title={translate(locale, 'xpanelOps.advanced.responsePayload')}
               actions={<Activity className="size-4 text-accent" />}
             />
             <CardBody>
@@ -2030,7 +2005,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
                 dir="ltr"
                 readOnly
                 rows={12}
-                aria-label={tr(locale, 'API response payload', 'محتوى استجابة API')}
+                aria-label={translate(locale, 'xpanelOps.advanced.apiResponsePayload')}
                 className="ds-input min-h-[220px] py-2 font-mono text-[13px]"
                 value={fallbackResult}
               />

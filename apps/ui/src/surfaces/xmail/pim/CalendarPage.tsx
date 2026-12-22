@@ -56,14 +56,15 @@ import {
   formatDayMonthYear,
   formatMonthYearTitle,
   formatWeekdayName,
-  usePimI18n,
 } from './pim-i18n.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type CalendarViewMode = 'month' | 'week' | 'agenda'
 
 export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
   const navigate = useNavigate()
-  const { locale, t, tPage, tSection, pt } = usePimI18n()
+  const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
   const pageTitle = tPage(surface, page.id, page.name)
@@ -76,7 +77,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
     ? null
     : error instanceof ApiError
       ? {
-          message: error.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : error.message,
+          message: error.reason === 'dav_store_too_large' ? t('xmailPim.pim.tooLargeError') : error.message,
           unknownOutcome: error.unknownOutcome,
           hostGated: error.hostGated,
         }
@@ -180,7 +181,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
       const slug = target.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'calendar'
       downloadTextFile(`${slug}.ics`, res.ics, 'text/calendar;charset=utf-8')
       pushToast({
-        title: pt('cal.icsExported', { count: formatNumber(res.eventsCount, locale) }),
+        title: t('xmailPim.cal.icsExported', { count: formatNumber(res.eventsCount, locale) }),
         tone: 'ok',
       })
     } catch (err) {
@@ -206,7 +207,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
     const target = writableCalendars.find(c => c.id === importTargetId)
     if (!target || importing) return
     if (!importIcsText.trim()) {
-      setImportError(pt('cal.icsRequired'))
+      setImportError(t('xmailPim.cal.icsRequired'))
       return
     }
     setImporting(true)
@@ -219,7 +220,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
       await loadWorkspace()
       setImportOpen(false)
       pushToast({
-        title: pt('cal.icsImported', { count: formatNumber(res.importedCount, locale) }),
+        title: t('xmailPim.cal.icsImported', { count: formatNumber(res.importedCount, locale) }),
         tone: 'ok',
       })
     } catch (err) {
@@ -230,24 +231,24 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
   }
 
   const formatOccurrenceTime = (occ: CalendarOccurrence): string => {
-    if (occ.placement.allDay) return pt('cal.allDay')
+    if (occ.placement.allDay) return t('xmailPim.cal.allDay')
     return `${formatAsciiTimeMinutes(occ.placement.startMinutes)}–${formatAsciiTimeMinutes(occ.placement.endMinutes)}`
   }
 
   const reminderLabel = (lead: CalendarOccurrence['parsed']['reminder']): string => {
-    if (lead === '5m') return pt('cal.reminder5m')
-    if (lead === '15m') return pt('cal.reminder15m')
-    if (lead === '30m') return pt('cal.reminder30m')
-    if (lead === '1h') return pt('cal.reminder1h')
-    if (lead === '1d') return pt('cal.reminder1d')
+    if (lead === '5m') return t('xmailPim.cal.reminder5m')
+    if (lead === '15m') return t('xmailPim.cal.reminder15m')
+    if (lead === '30m') return t('xmailPim.cal.reminder30m')
+    if (lead === '1h') return t('xmailPim.cal.reminder1h')
+    if (lead === '1d') return t('xmailPim.cal.reminder1d')
     return ''
   }
 
   const recurrenceLabel = (rule: CalendarOccurrence['parsed']['recurrence']): string => {
-    if (rule === 'daily') return pt('cal.recurrenceDaily')
-    if (rule === 'weekly') return pt('cal.recurrenceWeekly')
-    if (rule === 'monthly') return pt('cal.recurrenceMonthly')
-    if (rule === 'yearly') return pt('cal.recurrenceYearly')
+    if (rule === 'daily') return t('xmailPim.cal.recurrenceDaily')
+    if (rule === 'weekly') return t('xmailPim.cal.recurrenceWeekly')
+    if (rule === 'monthly') return t('xmailPim.cal.recurrenceMonthly')
+    if (rule === 'yearly') return t('xmailPim.cal.recurrenceYearly')
     return ''
   }
 
@@ -262,14 +263,14 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'import-ics',
-      label: pt('cal.importIcs'),
+      label: t('xmailPim.cal.importIcs'),
       icon: <Upload className="size-4" />,
       disabled: writableCalendars.length === 0,
       onSelect: handleOpenImport,
     },
     {
       id: 'export-ics',
-      label: pt('cal.exportIcs'),
+      label: t('xmailPim.cal.exportIcs'),
       icon: <Download className="size-4" />,
       disabled: calendars.length === 0,
       onSelect: () => {
@@ -278,13 +279,13 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
     },
     {
       id: 'settings',
-      label: pt('cal.manageCalendars'),
+      label: t('xmailPim.cal.manageCalendars'),
       icon: <Settings className="size-4" />,
       onSelect: () => {
         void navigate('/mail/settings/calendars')
       },
     },
-  ], [t, pt, loadWorkspace, writableCalendars.length, calendars.length, navigate])
+  ], [t, loadWorkspace, writableCalendars.length, calendars.length, navigate])
 
   const monthDays = useMemo(() => {
     const list: number[] = []
@@ -324,7 +325,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
         statusPill={!loading && <LiveReadState state={stale ? 'unavailable' : capabilityState} detail={stale ? t('states.stale') : undefined} />}
         primaryAction={{
-          label: pt('cal.newEvent'),
+          label: t('xmailPim.cal.newEvent'),
           icon: <Plus className="size-4" />,
           disabled: loading || writableCalendars.length === 0,
           onClick: () => openCreateEvent(),
@@ -360,19 +361,19 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                   variant="secondary"
                   size="sm"
                   iconOnly
-                  aria-label={pt('cal.previousPeriod')}
+                  aria-label={t('xmailPim.cal.previousPeriod')}
                   onClick={() => handleShiftPeriod(-1)}
                 >
                   <ChevronLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
                 </Button>
                 <Button variant="secondary" size="sm" onClick={handleToday}>
-                  {pt('cal.today')}
+                  {t('xmailPim.cal.today')}
                 </Button>
                 <Button
                   variant="secondary"
                   size="sm"
                   iconOnly
-                  aria-label={pt('cal.nextPeriod')}
+                  aria-label={t('xmailPim.cal.nextPeriod')}
                   onClick={() => handleShiftPeriod(1)}
                 >
                   <ChevronRight className="size-4 rtl:-scale-x-100" aria-hidden="true" />
@@ -387,9 +388,9 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                   <Select
                     value={calendarFilter}
                     onValueChange={setCalendarFilter}
-                    ariaLabel={pt('cal.filterCalendar')}
+                    ariaLabel={t('xmailPim.cal.filterCalendar')}
                     options={[
-                      { value: '__all__', label: pt('cal.allCalendars') },
+                      { value: '__all__', label: t('xmailPim.cal.allCalendars') },
                       ...calendars.map(cal => ({
                         value: cal.id,
                         label: cal.canManage ? cal.name : `${cal.name} (${cal.owner})`,
@@ -407,10 +408,10 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                     const active = viewMode === mode
                     const label =
                       mode === 'month'
-                        ? pt('cal.viewMonth')
+                        ? t('xmailPim.cal.viewMonth')
                         : mode === 'week'
-                          ? pt('cal.viewWeek')
-                          : pt('cal.viewAgenda')
+                          ? t('xmailPim.cal.viewWeek')
+                          : t('xmailPim.cal.viewAgenda')
                     return (
                       <button
                         key={mode}
@@ -481,7 +482,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                             <button
                               type="button"
                               onClick={() => openCreateEvent(day)}
-                              aria-label={`${pt('cal.newEvent')} (${isoDateFromDayNumber(day)})`}
+                              aria-label={`${t('xmailPim.cal.newEvent')} (${isoDateFromDayNumber(day)})`}
                               className="hidden sm:inline-flex items-center justify-center size-6 rounded-control text-muted hover:text-accent hover:bg-subtle cursor-pointer"
                             >
                               <Plus className="size-3.5" aria-hidden="true" />
@@ -535,7 +536,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                               }}
                               className="text-start px-1.5 text-[12px] leading-[18px] font-medium text-accent hover:underline cursor-pointer tabular-nums"
                             >
-                              {pt('cal.moreEvents', { count: formatNumber(dayItems.length - 3, locale) })}
+                              {t('xmailPim.cal.moreEvents', { count: formatNumber(dayItems.length - 3, locale) })}
                             </button>
                           )}
                         </div>
@@ -571,7 +572,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                           <button
                             type="button"
                             onClick={() => openCreateEvent(day)}
-                            aria-label={`${pt('cal.newEvent')} (${isoDateFromDayNumber(day)})`}
+                            aria-label={`${t('xmailPim.cal.newEvent')} (${isoDateFromDayNumber(day)})`}
                             className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] rounded-control text-muted hover:text-accent hover:bg-surface cursor-pointer"
                           >
                             <Plus className="size-4" aria-hidden="true" />
@@ -627,8 +628,8 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                 {agendaDays.length === 0 ? (
                   <EmptyState
                     icon={<CalendarIcon className="size-5" />}
-                    title={pt('cal.noEventsInPeriod')}
-                    description={pt('cal.noEventsDescription')}
+                    title={t('xmailPim.cal.noEventsInPeriod')}
+                    description={t('xmailPim.cal.noEventsDescription')}
                     action={
                       writableCalendars.length > 0 ? (
                         <Button
@@ -637,7 +638,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                           leadingIcon={<Plus className="size-4" />}
                           onClick={() => openCreateEvent()}
                         >
-                          {pt('cal.newEvent')}
+                          {t('xmailPim.cal.newEvent')}
                         </Button>
                       ) : undefined
                     }
@@ -651,7 +652,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                             <Bdi>{formatDayMonthYear(dateFromDayNumber(group.day), locale)}</Bdi>
                           </h3>
                           {group.day === todayDay && (
-                            <StatusBadge tone="info" label={pt('cal.today')} />
+                            <StatusBadge tone="info" label={t('xmailPim.cal.today')} />
                           )}
                         </div>
                         <div className="space-y-2">
@@ -692,7 +693,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                                       {occ.parsed.attendees.length > 0 && (
                                         <span className="inline-flex items-center gap-1 text-muted tabular-nums">
                                           <Users className="size-3.5" aria-hidden="true" />
-                                          <span>{pt('cal.attendeesBadge', { count: formatNumber(occ.parsed.attendees.length, locale) })}</span>
+                                          <span>{t('xmailPim.cal.attendeesBadge', { count: formatNumber(occ.parsed.attendees.length, locale) })}</span>
                                         </span>
                                       )}
                                       {occ.parsed.reminder !== 'none' && (
@@ -722,7 +723,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-line">
                 <div className="flex items-center gap-2">
                   <span className="text-[14px] leading-[22px] font-semibold text-text">
-                    {pt('cal.selectedDay')}:
+                    {t('xmailPim.cal.selectedDay')}:
                   </span>
                   <Bdi className="text-[14px] leading-[22px] font-semibold text-accent tabular-nums">
                     {formatDayMonthYear(dateFromDayNumber(selectedDay), locale)}
@@ -735,7 +736,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                     leadingIcon={<Plus className="size-4" />}
                     onClick={() => openCreateEvent(selectedDay)}
                   >
-                    {pt('cal.newEvent')}
+                    {t('xmailPim.cal.newEvent')}
                   </Button>
                 )}
               </div>
@@ -743,7 +744,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
               <div className="pt-3">
                 {selectedDayEvents.length === 0 ? (
                   <p className="text-[13px] leading-[20px] text-muted">
-                    {pt('cal.noEventsOnDay', { date: formatDayMonthYear(dateFromDayNumber(selectedDay), locale) })}
+                    {t('xmailPim.cal.noEventsOnDay', { date: formatDayMonthYear(dateFromDayNumber(selectedDay), locale) })}
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -795,8 +796,8 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
         onOpenChange={(next) => {
           if (!importing) setImportOpen(next)
         }}
-        title={pt('cal.importIcsTitle')}
-        description={pt('cal.importIcsDesc')}
+        title={t('xmailPim.cal.importIcsTitle')}
+        description={t('xmailPim.cal.importIcsDesc')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setImportOpen(false)} disabled={importing}>
@@ -810,7 +811,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                 void handleImportSubmit()
               }}
             >
-              {pt('pim.import')}
+              {t('xmailPim.pim.import')}
             </Button>
           </>
         }
@@ -818,7 +819,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
         <div className="ds-form">
           {importError && <ErrorState message={importError} />}
 
-          <Field label={pt('cal.targetCalendar')} required>
+          <Field label={t('xmailPim.cal.targetCalendar')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -830,7 +831,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
             )}
           </Field>
 
-          <Field label={pt('cal.icsFileLabel')}>
+          <Field label={t('xmailPim.cal.icsFileLabel')}>
             {({ id }) => (
               <input
                 id={id}
@@ -847,7 +848,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
             )}
           </Field>
 
-          <Field label={pt('cal.icsContentLabel')} required>
+          <Field label={t('xmailPim.cal.icsContentLabel')} required>
             {({ id }) => (
               <textarea
                 id={id}
@@ -855,7 +856,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                 dir="ltr"
                 value={importIcsText}
                 onChange={(e) => setImportIcsText(e.target.value)}
-                placeholder={pt('cal.icsPlaceholder')}
+                placeholder={t('xmailPim.cal.icsPlaceholder')}
                 disabled={importing}
                 className="ds-input font-mono min-h-[140px] py-2 resize-y"
               />

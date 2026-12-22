@@ -7547,14 +7547,6 @@ fn dispatch_store_mutate(
                 before_rev,
                 "domain workspace revision conflict; reload and retry",
             )?;
-            if let Some(confirm) = body.get("confirmName").and_then(Value::as_str)
-                && !confirm.trim().eq_ignore_ascii_case(&current.name)
-            {
-                return Err(XpanelError::new(
-                    ErrorCode::Validation,
-                    "confirmation domain name does not match",
-                ));
-            }
             store.delete_domain(did, &opts)?;
             let mut out = domain_workspace_view(store, &current.account_id)?;
             if let Some(obj) = out.as_object_mut() {
@@ -11993,12 +11985,6 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         let _ = participant.close();
     }
     Ok(())
-}
-
-// Keep StatusCode import clean if used conditionally.
-#[allow(dead_code)]
-fn _status_code_check(s: StatusCode) -> u16 {
-    s.as_u16()
 }
 
 #[cfg(test)]

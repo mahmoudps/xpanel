@@ -54,21 +54,22 @@ import {
   type PimContactGroupsSnapshot,
   type PimDavConfig,
 } from './pim-api.ts'
-import { usePimI18n, type PimMessageKey } from './pim-i18n.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 const EMAIL_RE = /^[^\s@/\\]+@[^\s@/\\]+$/
 
-const COLOR_LABEL_KEYS: Record<'jade' | 'blue' | 'green' | 'amber' | 'red' | 'slate', PimMessageKey> = {
-  jade: 'settings.colorJade',
-  blue: 'settings.colorBlue',
-  green: 'settings.colorGreen',
-  amber: 'settings.colorAmber',
-  red: 'settings.colorRed',
-  slate: 'settings.colorSlate',
+const COLOR_LABEL_KEYS: Record<'jade' | 'blue' | 'green' | 'amber' | 'red' | 'slate', string> = {
+  jade: 'xmailPim.settings.colorJade',
+  blue: 'xmailPim.settings.colorBlue',
+  green: 'xmailPim.settings.colorGreen',
+  amber: 'xmailPim.settings.colorAmber',
+  red: 'xmailPim.settings.colorRed',
+  slate: 'xmailPim.settings.colorSlate',
 }
 
 export function CalendarContactSettingsPage({ surface, section, page }: WorkspaceViewProps) {
-  const { locale, t, tPage, tSection, pt } = usePimI18n()
+  const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
   const pageTitle = tPage(surface, page.id, page.name)
@@ -90,7 +91,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
   const describeFailure = (err: unknown): { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } =>
     err instanceof ApiError
       ? {
-          message: err.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : err.message,
+          message: err.reason === 'dav_store_too_large' ? t('xmailPim.pim.tooLargeError') : err.message,
           unknownOutcome: err.unknownOutcome,
           hostGated: err.hostGated,
         }
@@ -151,7 +152,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
     if (calSaving) return
     const cleanName = calName.trim()
     if (!cleanName) {
-      setCalFormError(pt('settings.calNameLabel'))
+      setCalFormError(t('xmailPim.settings.calNameLabel'))
       return
     }
     setCalSaving(true)
@@ -164,7 +165,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           timezone: calTimezone,
           expectedRevision: editingCalendar.revision || undefined,
         })
-        pushToast({ title: pt('settings.calUpdated'), description: cleanName, tone: 'ok' })
+        pushToast({ title: t('xmailPim.settings.calUpdated'), description: cleanName, tone: 'ok' })
       } else {
         await createCalendar({
           name: cleanName,
@@ -172,7 +173,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           timezone: calTimezone,
           expectedRevision: calWorkspace?.revision || undefined,
         })
-        pushToast({ title: pt('settings.calCreated'), description: cleanName, tone: 'ok' })
+        pushToast({ title: t('xmailPim.settings.calCreated'), description: cleanName, tone: 'ok' })
       }
       setCalDrawerOpen(false)
       await loadAll()
@@ -188,7 +189,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
     if (!shareTarget || shareBusy) return
     const principal = shareRecipient.trim().toLowerCase()
     if (!EMAIL_RE.test(principal)) {
-      setShareError(pt('cal.errAttendeesInvalid'))
+      setShareError(t('xmailPim.cal.errAttendeesInvalid'))
       return
     }
     setShareBusy(true)
@@ -201,7 +202,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
       })
       setShareTarget(updated)
       setShareRecipient('')
-      pushToast({ title: pt('settings.calShareAdded'), description: principal, tone: 'ok' })
+      pushToast({ title: t('xmailPim.settings.calShareAdded'), description: principal, tone: 'ok' })
       await loadAll()
     } catch (err) {
       setShareError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
@@ -220,7 +221,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
         expectedRevision: shareTarget.revision || undefined,
       })
       setShareTarget(updated)
-      pushToast({ title: pt('settings.calShareRevoked'), description: principal, tone: 'ok' })
+      pushToast({ title: t('xmailPim.settings.calShareRevoked'), description: principal, tone: 'ok' })
       await loadAll()
     } catch (err) {
       setShareError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
@@ -248,7 +249,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
     if (groupSaving || !groupsSnapshot) return
     const cleanName = groupNameInput.trim()
     if (!cleanName) {
-      setGroupError(pt('settings.abGroupNameLabel'))
+      setGroupError(t('xmailPim.settings.abGroupNameLabel'))
       return
     }
     setGroupSaving(true)
@@ -264,7 +265,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
       } else {
         await createContactGroup(cleanName, [], groupsSnapshot.revision)
       }
-      pushToast({ title: pt('settings.abGroupSaved'), description: cleanName, tone: 'ok' })
+      pushToast({ title: t('xmailPim.settings.abGroupSaved'), description: cleanName, tone: 'ok' })
       setGroupDialogOpen(false)
       await loadAll()
     } catch (err) {
@@ -277,9 +278,9 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
   const handleCopy = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value)
-      pushToast({ title: pt('pim.copied'), description: value, tone: 'ok' })
+      pushToast({ title: t('xmailPim.pim.copied'), description: value, tone: 'ok' })
     } catch {
-      pushToast({ title: pt('pim.copyFailed'), tone: 'warn' })
+      pushToast({ title: t('xmailPim.pim.copyFailed'), tone: 'warn' })
     }
   }
 
@@ -292,7 +293,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
   const calendarColumns = useMemo<DataTableColumn<PimCalendar>[]>(() => [
     {
       id: 'name',
-      header: pt('settings.calColName'),
+      header: t('xmailPim.settings.calColName'),
       mobileRole: 'primary',
       sortValue: row => row.name,
       cell: row => {
@@ -314,14 +315,14 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
     },
     {
       id: 'timezone',
-      header: pt('settings.calColTimezone'),
+      header: t('xmailPim.settings.calColTimezone'),
       mobileRole: 'secondary',
       sortValue: row => row.timezone,
       cell: row => <Bdi className="font-mono text-[13px] leading-[20px] text-text-2">{row.timezone}</Bdi>,
     },
     {
       id: 'events',
-      header: pt('settings.calColEvents'),
+      header: t('xmailPim.settings.calColEvents'),
       align: 'end',
       numeric: true,
       mobileRole: 'metric',
@@ -334,7 +335,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
     },
     {
       id: 'shares',
-      header: pt('settings.calColShares'),
+      header: t('xmailPim.settings.calColShares'),
       align: 'end',
       numeric: true,
       sortValue: row => row.shares.length,
@@ -346,23 +347,23 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
     },
     {
       id: 'access',
-      header: pt('settings.calColAccess'),
+      header: t('xmailPim.settings.calColAccess'),
       cell: row => (
         row.canManage
-          ? <StatusBadge tone="ok" label={pt('pim.owner')} />
+          ? <StatusBadge tone="ok" label={t('xmailPim.pim.owner')} />
           : row.canWrite
-            ? <StatusBadge tone="info" label={pt('pim.readWrite')} />
-            : <StatusBadge tone="neutral" label={pt('pim.readOnly')} />
+            ? <StatusBadge tone="info" label={t('xmailPim.pim.readWrite')} />
+            : <StatusBadge tone="neutral" label={t('xmailPim.pim.readOnly')} />
       ),
     },
     {
       id: 'actions',
-      header: pt('contacts.colActions'),
+      header: t('xmailPim.contacts.colActions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
         <ActionMenu
-          label={`${pt('contacts.colActions')}: ${row.name}`}
+          label={`${t('xmailPim.contacts.colActions')}: ${row.name}`}
           items={[
             ...(row.canManage
               ? [
@@ -373,7 +374,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                   },
                   {
                     id: 'share',
-                    label: pt('settings.calShareAction'),
+                    label: t('xmailPim.settings.calShareAction'),
                     icon: <Share2 className="size-4" />,
                     onSelect: () => {
                       setShareTarget(row)
@@ -386,14 +387,14 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
               : []),
             {
               id: 'export',
-              label: pt('cal.exportIcs'),
+              label: t('xmailPim.cal.exportIcs'),
               icon: <Download className="size-4" />,
               onSelect: () => {
                 void exportCalendarIcs(row.id).then((res) => {
                   const slug = row.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'calendar'
                   downloadTextFile(`${slug}.ics`, res.ics, 'text/calendar;charset=utf-8')
                   pushToast({
-                    title: pt('cal.icsExported', { count: formatNumber(res.eventsCount, locale) }),
+                    title: t('xmailPim.cal.icsExported', { count: formatNumber(res.eventsCount, locale) }),
                     tone: 'ok',
                   })
                 }).catch((err: unknown) => {
@@ -418,19 +419,19 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
         />
       ),
     },
-  ], [pt, t, locale, pushToast])
+  ], [t, locale, pushToast])
 
   const groupColumns = useMemo<DataTableColumn<PimContactGroup>[]>(() => [
     {
       id: 'name',
-      header: pt('settings.abGroupNameLabel'),
+      header: t('xmailPim.settings.abGroupNameLabel'),
       mobileRole: 'primary',
       sortValue: row => row.name,
       cell: row => <span className="font-semibold text-text">{row.name}</span>,
     },
     {
       id: 'members',
-      header: pt('settings.abGroupMembersCol'),
+      header: t('xmailPim.settings.abGroupMembersCol'),
       align: 'end',
       numeric: true,
       mobileRole: 'metric',
@@ -443,16 +444,16 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
     },
     {
       id: 'actions',
-      header: pt('contacts.colActions'),
+      header: t('xmailPim.contacts.colActions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
         <ActionMenu
-          label={`${pt('contacts.colActions')}: ${row.name}`}
+          label={`${t('xmailPim.contacts.colActions')}: ${row.name}`}
           items={[
             {
               id: 'rename',
-              label: pt('settings.abRenameGroup'),
+              label: t('xmailPim.settings.abRenameGroup'),
               onSelect: () => openRenameGroup(row),
             },
             {
@@ -466,7 +467,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
         />
       ),
     },
-  ], [pt, t, locale])
+  ], [t, locale])
 
   const secondaryActions = useMemo(() => [
     {
@@ -480,7 +481,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
     ...(groupsSnapshot
       ? [{
           id: 'create-group',
-          label: pt('settings.abCreateGroup'),
+          label: t('xmailPim.settings.abCreateGroup'),
           icon: <FolderPlus className="size-4" />,
           onSelect: () => {
             setActiveTab('addressbooks')
@@ -488,7 +489,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           },
         }]
       : []),
-  ], [t, pt, loadAll, groupsSnapshot])
+  ], [t, loadAll, groupsSnapshot])
 
   const readFailure = loadError ?? groupsError ?? davError
   const capabilityState = readFailure ? (readFailure.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
@@ -496,12 +497,12 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
   const davEndpoints = useMemo(() => {
     if (!davConfig) return []
     return [
-      { id: 'server', label: pt('settings.syncServerUrl'), value: davConfig.server },
-      { id: 'principal', label: pt('settings.syncPrincipalUrl'), value: davConfig.principal },
-      { id: 'caldav', label: pt('settings.syncCaldavUrl'), value: davConfig.calendar },
-      { id: 'carddav', label: pt('settings.syncCarddavUrl'), value: davConfig.addressBook },
+      { id: 'server', label: t('xmailPim.settings.syncServerUrl'), value: davConfig.server },
+      { id: 'principal', label: t('xmailPim.settings.syncPrincipalUrl'), value: davConfig.principal },
+      { id: 'caldav', label: t('xmailPim.settings.syncCaldavUrl'), value: davConfig.calendar },
+      { id: 'carddav', label: t('xmailPim.settings.syncCarddavUrl'), value: davConfig.addressBook },
     ]
-  }, [davConfig, pt])
+  }, [davConfig, t])
 
   return (
     <div className="space-y-4">
@@ -510,7 +511,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
         statusPill={!loading && <LiveReadState state={stale ? 'unavailable' : capabilityState} detail={stale ? t('states.stale') : undefined} />}
         primaryAction={{
-          label: pt('settings.createCalendar'),
+          label: t('xmailPim.settings.createCalendar'),
           icon: <Plus className="size-4" />,
           disabled: loading || !calWorkspace,
           onClick: openCreateCalendar,
@@ -543,7 +544,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           items={[
             {
               value: 'calendars',
-              label: pt('settings.tabCalendars'),
+              label: t('xmailPim.settings.tabCalendars'),
               content: (
                 <DataTable
                   rows={calWorkspace?.calendars ?? []}
@@ -557,12 +558,12 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
             },
             {
               value: 'addressbooks',
-              label: pt('settings.tabAddressBooks'),
+              label: t('xmailPim.settings.tabAddressBooks'),
               content: (
                 <div className="space-y-6">
                   <Card>
                     <CardHeader
-                      title={pt('settings.abPrimaryTitle')}
+                      title={t('xmailPim.settings.abPrimaryTitle')}
                       actions={
                         groupsSnapshot ? (
                           <Button
@@ -571,7 +572,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                             leadingIcon={<FolderPlus className="size-4" />}
                             onClick={openCreateGroup}
                           >
-                            {pt('settings.abCreateGroup')}
+                            {t('xmailPim.settings.abCreateGroup')}
                           </Button>
                         ) : undefined
                       }
@@ -579,15 +580,15 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                     <CardBody>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <div className="space-y-1">
-                          <div className="text-[12px] leading-[18px] text-muted">{pt('settings.abPrimaryTitle')}</div>
+                          <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.abPrimaryTitle')}</div>
                           <div className="text-[14px] leading-[22px] font-semibold text-text">
-                            {pt('settings.abPrimaryName')}
+                            {t('xmailPim.settings.abPrimaryName')}
                           </div>
                         </div>
                         {groupsSnapshot && (
                           <>
                             <div className="space-y-1">
-                              <div className="text-[12px] leading-[18px] text-muted">{pt('settings.abCapacityLabel')}</div>
+                              <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.abCapacityLabel')}</div>
                               <div className="text-[14px] leading-[22px] font-semibold text-text tabular-nums">
                                 <Bdi>
                                   {`${formatNumber(groupsSnapshot.capacity.ownedContacts, locale)} / ${formatNumber(groupsSnapshot.capacity.maxContacts, locale)}`}
@@ -595,7 +596,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                               </div>
                             </div>
                             <div className="space-y-1">
-                              <div className="text-[12px] leading-[18px] text-muted">{pt('settings.abGroupsTitle')}</div>
+                              <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.abGroupsTitle')}</div>
                               <div className="text-[14px] leading-[22px] font-semibold text-text tabular-nums">
                                 <Bdi>
                                   {`${formatNumber(groupsSnapshot.capacity.groups, locale)} / ${formatNumber(groupsSnapshot.capacity.maxGroups, locale)}`}
@@ -626,7 +627,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                       getRowLabel={row => row.name}
                       searchable
                       pageSize={25}
-                      emptyTitle={pt('contacts.noGroups')}
+                      emptyTitle={t('xmailPim.contacts.noGroups')}
                       emptyAction={
                         <Button
                           variant="primary"
@@ -634,7 +635,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                           leadingIcon={<Plus className="size-4" />}
                           onClick={openCreateGroup}
                         >
-                          {pt('settings.abCreateGroup')}
+                          {t('xmailPim.settings.abCreateGroup')}
                         </Button>
                       }
                     />
@@ -644,17 +645,17 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
             },
             {
               value: 'sync',
-              label: pt('settings.tabSync'),
+              label: t('xmailPim.settings.tabSync'),
               content: (
                 <Card>
                   <CardHeader
-                    title={pt('settings.tabSync')}
+                    title={t('xmailPim.settings.tabSync')}
                     actions={
                       davConfig ? (
                         davConfig.server ? (
-                          <StatusBadge tone="ok" label={pt('settings.syncActive')} />
+                          <StatusBadge tone="ok" label={t('xmailPim.settings.syncActive')} />
                         ) : (
-                          <StatusBadge tone="warn" label={pt('settings.syncPendingCert')} />
+                          <StatusBadge tone="warn" label={t('xmailPim.settings.syncPendingCert')} />
                         )
                       ) : undefined
                     }
@@ -673,33 +674,33 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                       <div className="space-y-6">
                         {!davConfig.server && (
                           <div className="rounded-control border border-warn-line bg-warn-soft p-4 text-[14px] leading-[22px] text-text">
-                            {pt('settings.syncPendingCertDesc')}
+                            {t('xmailPim.settings.syncPendingCertDesc')}
                           </div>
                         )}
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           <div className="rounded-control border border-line bg-subtle p-4 space-y-1">
-                            <div className="text-[12px] leading-[18px] text-muted">{pt('settings.syncAccountLabel')}</div>
+                            <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.syncAccountLabel')}</div>
                             <div className="text-[14px] leading-[22px] font-mono font-semibold text-text">
                               <Bdi>{davConfig.login}</Bdi>
                             </div>
                           </div>
                           <div className="rounded-control border border-line bg-subtle p-4 space-y-1">
-                            <div className="text-[12px] leading-[18px] text-muted">{pt('settings.syncPortLabel')}</div>
+                            <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.syncPortLabel')}</div>
                             <div className="text-[14px] leading-[22px] font-mono font-semibold text-text tabular-nums">
                               <Bdi>{formatNumber(davConfig.port, locale)}</Bdi>
                             </div>
                           </div>
                           <div className="rounded-control border border-line bg-subtle p-4 space-y-1">
-                            <div className="text-[12px] leading-[18px] text-muted">{pt('settings.syncAuthLabel')}</div>
+                            <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.syncAuthLabel')}</div>
                             <div className="text-[14px] leading-[22px] text-text">
-                              {pt('settings.syncAuthValue')}
+                              {t('xmailPim.settings.syncAuthValue')}
                             </div>
                           </div>
                           <div className="rounded-control border border-line bg-subtle p-4 space-y-1">
-                            <div className="text-[12px] leading-[18px] text-muted">{pt('settings.syncDiscoveryLabel')}</div>
+                            <div className="text-[12px] leading-[18px] text-muted">{t('xmailPim.settings.syncDiscoveryLabel')}</div>
                             <div className="text-[14px] leading-[22px] text-text">
-                              <Bdi>{pt('settings.syncDiscoveryValue')}</Bdi>
+                              <Bdi>{t('xmailPim.settings.syncDiscoveryValue')}</Bdi>
                             </div>
                           </div>
                         </div>
@@ -728,7 +729,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                                       void handleCopy(entry.value!)
                                     }}
                                   >
-                                    {pt('pim.copy')}
+                                    {t('xmailPim.pim.copy')}
                                   </Button>
                                 )}
                               </div>
@@ -739,7 +740,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                         {davConfig.profile && (
                           <div className="pt-4 border-t border-line flex flex-wrap items-center justify-between gap-4">
                             <p className="text-[13px] leading-[20px] text-muted">
-                              {pt('settings.syncDownloadProfileHint')}
+                              {t('xmailPim.settings.syncDownloadProfileHint')}
                             </p>
                             <a
                               href={davConfig.profile}
@@ -747,7 +748,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                               className="ds-btn ds-btn--secondary shrink-0"
                             >
                               <Download className="size-4" aria-hidden="true" />
-                              <span>{pt('settings.syncDownloadProfile')}</span>
+                              <span>{t('xmailPim.settings.syncDownloadProfile')}</span>
                             </a>
                           </div>
                         )}
@@ -767,7 +768,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
         onOpenChange={(next) => {
           if (!calSaving) setCalDrawerOpen(next)
         }}
-        title={editingCalendar ? pt('settings.editCalendar') : pt('settings.createCalendar')}
+        title={editingCalendar ? t('xmailPim.settings.editCalendar') : t('xmailPim.settings.createCalendar')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCalDrawerOpen(false)} disabled={calSaving}>
@@ -794,13 +795,13 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
         >
           {calFormError && <ErrorState message={calFormError} />}
 
-          <Field label={pt('settings.calNameLabel')} required>
+          <Field label={t('xmailPim.settings.calNameLabel')} required>
             {({ id }) => (
               <Input
                 id={id}
                 value={calName}
                 onChange={(e) => setCalName(e.target.value)}
-                placeholder={pt('settings.calNamePlaceholder')}
+                placeholder={t('xmailPim.settings.calNamePlaceholder')}
                 disabled={calSaving}
                 maxLength={200}
                 autoFocus
@@ -810,7 +811,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
 
           <div className="ds-field">
             <span className="text-[14px] leading-[22px] font-medium text-text">
-              {pt('settings.calColorLabel')}
+              {t('xmailPim.settings.calColorLabel')}
             </span>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {CALENDAR_COLOR_PRESETS.map((preset) => {
@@ -830,7 +831,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                   >
                     <span className="flex items-center gap-2">
                       <span className={`size-3 rounded-pill ${preset.dotClass}`} aria-hidden="true" />
-                      <span>{pt(COLOR_LABEL_KEYS[preset.id])}</span>
+                      <span>{t(COLOR_LABEL_KEYS[preset.id])}</span>
                     </span>
                     {selected && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
                   </button>
@@ -839,7 +840,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
             </div>
           </div>
 
-          <Field label={pt('settings.calTimezoneLabel')} required>
+          <Field label={t('xmailPim.settings.calTimezoneLabel')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -859,8 +860,8 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
         onOpenChange={(next) => {
           if (!next && !shareBusy) setShareTarget(null)
         }}
-        title={shareTarget ? `${pt('settings.calShareTitle')}: ${shareTarget.name}` : pt('settings.calShareTitle')}
-        description={pt('settings.calShareDesc')}
+        title={shareTarget ? `${t('xmailPim.settings.calShareTitle')}: ${shareTarget.name}` : t('xmailPim.settings.calShareTitle')}
+        description={t('xmailPim.settings.calShareDesc')}
         footer={
           <Button variant="secondary" onClick={() => setShareTarget(null)} disabled={shareBusy}>
             {t('common.close')}
@@ -877,29 +878,29 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                 void handleAddShare(e)
               }}
             >
-              <Field label={pt('settings.calShareRecipient')} required>
+              <Field label={t('xmailPim.settings.calShareRecipient')} required>
                 {({ id }) => (
                   <Input
                     id={id}
                     type="email"
                     value={shareRecipient}
                     onChange={(e) => setShareRecipient(e.target.value)}
-                    placeholder={pt('settings.calShareRecipientPlaceholder')}
+                    placeholder={t('xmailPim.settings.calShareRecipientPlaceholder')}
                     technicalLtr
                     disabled={shareBusy}
                   />
                 )}
               </Field>
 
-              <Field label={pt('settings.calSharePermission')} required>
+              <Field label={t('xmailPim.settings.calSharePermission')} required>
                 {({ id }) => (
                   <Select
                     id={id}
                     value={sharePermission}
                     onValueChange={(val) => setSharePermission(val as 'read' | 'read-write')}
                     options={[
-                      { value: 'read', label: pt('pim.readOnly') },
-                      { value: 'read-write', label: pt('pim.readWrite') },
+                      { value: 'read', label: t('xmailPim.pim.readOnly') },
+                      { value: 'read-write', label: t('xmailPim.pim.readWrite') },
                     ]}
                     disabled={shareBusy}
                   />
@@ -916,7 +917,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
             <div className="pt-4 border-t border-line space-y-3">
               {shareTarget.shares.length === 0 ? (
                 <p className="text-[13px] leading-[20px] text-muted">
-                  {pt('settings.calShareEmpty')}
+                  {t('xmailPim.settings.calShareEmpty')}
                 </p>
               ) : (
                 shareTarget.shares.map((share) => (
@@ -931,10 +932,10 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                       <div className="flex flex-wrap items-center gap-2">
                         <StatusBadge
                           tone={share.permission === 'read-write' ? 'info' : 'neutral'}
-                          label={share.permission === 'read-write' ? pt('pim.readWrite') : pt('pim.readOnly')}
+                          label={share.permission === 'read-write' ? t('xmailPim.pim.readWrite') : t('xmailPim.pim.readOnly')}
                         />
                         {share.effective === false && (
-                          <StatusBadge tone="warn" label={pt('settings.calShareEffectivePending')} />
+                          <StatusBadge tone="warn" label={t('xmailPim.settings.calShareEffectivePending')} />
                         )}
                       </div>
                     </div>
@@ -946,7 +947,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
                         void handleRevokeShare(share.principal)
                       }}
                     >
-                      {pt('settings.calRevoke')}
+                      {t('xmailPim.settings.calRevoke')}
                     </Button>
                   </div>
                 ))
@@ -964,15 +965,15 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           onOpenChange={(next) => {
             if (!next) setDeleteCalTarget(null)
           }}
-          title={pt('settings.calDeleteTitle')}
-          description={pt('settings.calDeleteBody')}
+          title={t('xmailPim.settings.calDeleteTitle')}
+          description={t('xmailPim.settings.calDeleteBody')}
           targetLabel={deleteCalTarget.name}
           confirmLabel={t('common.delete')}
           destructive
           onConfirm={async () => {
             await deleteCalendar(deleteCalTarget.id, deleteCalTarget.revision || undefined)
             pushToast({
-              title: pt('settings.calDeleted'),
+              title: t('xmailPim.settings.calDeleted'),
               description: deleteCalTarget.name,
               tone: 'ok',
             })
@@ -988,7 +989,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
         onOpenChange={(next) => {
           if (!groupSaving) setGroupDialogOpen(next)
         }}
-        title={editingGroup ? pt('settings.abRenameGroup') : pt('settings.abCreateGroup')}
+        title={editingGroup ? t('xmailPim.settings.abRenameGroup') : t('xmailPim.settings.abCreateGroup')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setGroupDialogOpen(false)} disabled={groupSaving}>
@@ -1014,7 +1015,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           }}
         >
           {groupError && <ErrorState message={groupError} />}
-          <Field label={pt('settings.abGroupNameLabel')} required>
+          <Field label={t('xmailPim.settings.abGroupNameLabel')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -1037,15 +1038,15 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           onOpenChange={(next) => {
             if (!next) setDeleteGroupTarget(null)
           }}
-          title={pt('settings.abDeleteGroupTitle')}
-          description={pt('settings.abDeleteGroupBody')}
+          title={t('xmailPim.settings.abDeleteGroupTitle')}
+          description={t('xmailPim.settings.abDeleteGroupBody')}
           targetLabel={deleteGroupTarget.name}
           confirmLabel={t('common.delete')}
           destructive
           onConfirm={async () => {
             await deleteContactGroup(deleteGroupTarget.name, deleteGroupTarget.revision)
             pushToast({
-              title: pt('settings.abGroupDeleted'),
+              title: t('xmailPim.settings.abGroupDeleted'),
               description: deleteGroupTarget.name,
               tone: 'ok',
             })

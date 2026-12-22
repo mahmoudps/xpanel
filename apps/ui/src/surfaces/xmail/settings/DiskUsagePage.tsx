@@ -18,13 +18,14 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import {
-  bi,
   formatApiError,
   SettingsLoadError,
   SettingsTableLoading,
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type FolderSize =
   | { readonly state: 'measured'; readonly bytes: number; readonly method: 'status-size' | 'message-sizes' }
@@ -113,14 +114,14 @@ export function DiskUsagePage(props: WorkspacePageProps) {
     if (olderThanDays.trim()) {
       const d = Number(olderThanDays.trim())
       if (!Number.isSafeInteger(d) || d < 1 || d > 36500) {
-        throw new Error(bi(locale, 'Age must be between 1 and 36500 days.', 'يجب أن يكون العمر بين 1 و 36500 يومًا.'))
+        throw new Error(translate(locale, 'xmailSettings.diskUsage.ageMustBetween136500'))
       }
       criteria.olderThanDays = d
     }
     if (largerThanMb.trim()) {
       const m = Number(largerThanMb.trim())
       if (!Number.isSafeInteger(m) || m < 1 || m > 10240) {
-        throw new Error(bi(locale, 'Minimum size must be between 1 and 10240 MB.', 'يجب أن يكون الحجم الأدنى بين 1 و 10240 ميجابايت.'))
+        throw new Error(translate(locale, 'xmailSettings.diskUsage.minimumSizeMustBetween1'))
       }
       criteria.largerThanMb = m
     }
@@ -128,7 +129,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
       criteria.seen = true
     }
     if (Object.keys(criteria).length === 0) {
-      throw new Error(bi(locale, 'Choose at least one cleanup criterion.', 'اختر معيار تنظيف واحدًا على الأقل.'))
+      throw new Error(translate(locale, 'xmailSettings.diskUsage.chooseLeastOneCleanupCriterion'))
     }
     return criteria
   }
@@ -177,35 +178,22 @@ export function DiskUsagePage(props: WorkspacePageProps) {
     setExecuting(true)
     try {
       const endpoint = preview.isTrash ? '/api/webmail/disk-usage/purge' : '/api/webmail/disk-usage/cleanup'
-      const body = preview.isTrash
-        ? {
-            folder: preview.folder,
-            uidValidity: preview.uidValidity,
-            criteria,
-            uids: preview.batch.uids,
-            confirm: { folder: preview.folder, count: preview.batch.count },
-          }
-        : {
-            folder: preview.folder,
-            uidValidity: preview.uidValidity,
-            criteria,
-            uids: preview.batch.uids,
-          }
-      const res = await apiPost<CleanupResultView>(endpoint, body)
+      const res = await apiPost<CleanupResultView>(endpoint, {
+        folder: preview.folder,
+        uidValidity: preview.uidValidity,
+        criteria,
+        uids: preview.batch.uids,
+      })
       if (res.outcome !== 'confirmed') {
         setCleanupError({
-          message: bi(
-            locale,
-            `Completed ${res.completed} of ${res.requested} messages (${res.outcome}). Reloading usage to verify.`,
-            `تم تنفيذ ${res.completed} من أصل ${res.requested} رسالة (${res.outcome}). جارٍ إعادة التحميل للتحقق.`,
-          ),
+          message: translate(locale, 'xmailSettings.diskUsage.completedCompletedRequestedMessagesOutcome', { completed: res.completed, requested: res.requested, outcome: res.outcome }),
           unknownOutcome: true,
         })
       } else {
         pushToast({
           title: preview.isTrash
-            ? bi(locale, 'Messages permanently deleted', 'تم حذف الرسائل نهائيًا')
-            : bi(locale, 'Messages moved to Trash', 'تم نقل الرسائل إلى المهملات'),
+            ? translate(locale, 'xmailSettings.diskUsage.messagesPermanentlyDeleted')
+            : translate(locale, 'xmailSettings.diskUsage.messagesMovedTrash'),
           tone: 'ok',
         })
         setCleanupOpen(false)
@@ -228,16 +216,16 @@ export function DiskUsagePage(props: WorkspacePageProps) {
     const quota = view.quota
     const usedVal = quota.state === 'read' ? formatBytes(quota.usedBytes, locale) : formatBytes(totalMeasuredBytes, locale)
     const limitVal = quota.state === 'read'
-      ? (quota.limitBytes !== null ? formatBytes(quota.limitBytes, locale) : bi(locale, 'Unlimited', 'غير محدود'))
+      ? (quota.limitBytes !== null ? formatBytes(quota.limitBytes, locale) : translate(locale, 'xmailSettings.common.unlimited'))
       : quota.state === 'no-storage-limit'
-        ? bi(locale, 'Unlimited', 'غير محدود')
+        ? translate(locale, 'xmailSettings.common.unlimited')
         : t('common.unavailable')
     const pct = quota.state === 'read' && quota.limitBytes ? Math.min(100, (quota.usedBytes / quota.limitBytes) * 100) : null
 
     return [
       {
         id: 'quota-used',
-        label: bi(locale, 'Storage used', 'المساحة المستخدمة'),
+        label: translate(locale, 'xmailSettings.diskUsage.storageUsed'),
         value: usedVal,
         badge: pct !== null
           ? { tone: pct >= 90 ? 'bad' : pct >= 75 ? 'warn' : 'ok', label: formatPercent(pct, locale) }
@@ -245,17 +233,17 @@ export function DiskUsagePage(props: WorkspacePageProps) {
       },
       {
         id: 'quota-limit',
-        label: bi(locale, 'Quota limit', 'حد المساحة'),
+        label: translate(locale, 'xmailSettings.diskUsage.quotaLimit'),
         value: limitVal,
       },
       {
         id: 'measured-total',
-        label: bi(locale, 'Measured folders', 'المجلدات المقاسة'),
+        label: translate(locale, 'xmailSettings.diskUsage.measuredFolders'),
         value: formatBytes(totalMeasuredBytes, locale),
       },
       {
         id: 'folder-count',
-        label: bi(locale, 'Folders', 'المجلدات'),
+        label: translate(locale, 'xmailSettings.diskUsage.folders'),
         value: formatNumber(view.folders.length, locale),
       },
     ]
@@ -264,7 +252,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<MailboxUsageFolder>[]>(() => [
     {
       id: 'folder',
-      header: bi(locale, 'Folder', 'المجلد'),
+      header: translate(locale, 'xmailSettings.diskUsage.folder'),
       mobileRole: 'primary',
       sortValue: row => row.name,
       cell: row => (
@@ -276,7 +264,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
     },
     {
       id: 'messages',
-      header: bi(locale, 'Messages', 'الرسائل'),
+      header: translate(locale, 'xmailSettings.diskUsage.messages'),
       numeric: true,
       sortValue: row => row.messages ?? -1,
       cell: row => (
@@ -287,7 +275,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
     },
     {
       id: 'unseen',
-      header: bi(locale, 'Unread', 'غير مقروءة'),
+      header: translate(locale, 'xmailSettings.diskUsage.unread'),
       numeric: true,
       sortValue: row => row.unseen ?? -1,
       cell: row => (
@@ -298,7 +286,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
     },
     {
       id: 'size',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xmailSettings.common.size'),
       numeric: true,
       mobileRole: 'metric',
       sortValue: row => (row.size.state === 'measured' ? row.size.bytes : -1),
@@ -310,9 +298,9 @@ export function DiskUsagePage(props: WorkspacePageProps) {
             tone="warn"
             label={
               row.size.reason === 'too-many-messages'
-                ? bi(locale, 'Too many messages', 'رسائل كثيرة جدًا')
+                ? translate(locale, 'xmailSettings.diskUsage.tooManyMessages')
                 : row.size.reason === 'changed'
-                  ? bi(locale, 'Folder changed', 'تغير المجلد')
+                  ? translate(locale, 'xmailSettings.diskUsage.folderChanged')
                   : t('common.unavailable')
             }
           />
@@ -330,7 +318,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
           leadingIcon={row.folder === view?.trash ? <Trash2 className="size-3.5" /> : <Eraser className="size-3.5" />}
           onClick={() => openCleanupFor(row.folder)}
         >
-          {row.folder === view?.trash ? bi(locale, 'Purge', 'إفراغ') : bi(locale, 'Clean up', 'تنظيف')}
+          {row.folder === view?.trash ? translate(locale, 'xmailSettings.diskUsage.purge') : translate(locale, 'xmailSettings.diskUsage.cleanUp')}
         </Button>
       ),
     },
@@ -342,7 +330,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         primaryAction={{
-          label: bi(locale, 'Clean up', 'تنظيف'),
+          label: translate(locale, 'xmailSettings.diskUsage.cleanUp'),
           icon: <Eraser className="size-4" />,
           disabled: loading || Boolean(loadError) || !view?.folders.length,
           onClick: () => openCleanupFor(view?.folders[0]?.folder ?? 'INBOX'),
@@ -373,7 +361,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
             getRowLabel={row => row.name}
             searchable
             searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.folder.toLowerCase().includes(q)}
-            emptyTitle={bi(locale, 'No folders found', 'لم يُعثر على مجلدات')}
+            emptyTitle={translate(locale, 'xmailSettings.diskUsage.noFoldersFound')}
           />
         </div>
       ) : null}
@@ -383,12 +371,8 @@ export function DiskUsagePage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!previewing && !executing) setCleanupOpen(open)
         }}
-        title={bi(locale, 'Mailbox cleanup', 'تنظيف صندوق البريد')}
-        description={bi(
-          locale,
-          'Preview matching messages before moving them to Trash or permanently deleting from Trash.',
-          'عاين الرسائل المطابقة قبل نقلها إلى المهملات أو حذفها نهائيًا من المهملات.',
-        )}
+        title={translate(locale, 'xmailSettings.diskUsage.mailboxCleanup')}
+        description={translate(locale, 'xmailSettings.diskUsage.previewMatchingMessagesBeforeMoving')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCleanupOpen(false)} disabled={previewing || executing}>
@@ -404,8 +388,8 @@ export function DiskUsagePage(props: WorkspacePageProps) {
                 }}
               >
                 {preview.isTrash
-                  ? bi(locale, `Delete ${formatNumber(preview.batch.count, locale)} permanently`, `حذف ${formatNumber(preview.batch.count, locale)} نهائيًا`)
-                  : bi(locale, `Move ${formatNumber(preview.batch.count, locale)} to Trash`, `نقل ${formatNumber(preview.batch.count, locale)} إلى المهملات`)}
+                  ? translate(locale, 'xmailSettings.diskUsage.deleteCountPermanently', { count: formatNumber(preview.batch.count, locale) })
+                  : translate(locale, 'xmailSettings.diskUsage.moveCountTrash', { count: formatNumber(preview.batch.count, locale) })}
               </Button>
             )}
           </>
@@ -415,7 +399,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
           {cleanupError && <ErrorState message={cleanupError.message} unknownOutcome={cleanupError.unknownOutcome} />}
 
           <form className="ds-form" onSubmit={(e) => { void handlePreview(e) }} noValidate>
-            <Field label={bi(locale, 'Folder', 'المجلد')}>
+            <Field label={translate(locale, 'xmailSettings.diskUsage.folder')}>
               {({ id }) => (
                 <Select
                   id={id}
@@ -431,7 +415,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
             </Field>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Older than (days)', 'أقدم من (أيام)')}>
+              <Field label={translate(locale, 'xmailSettings.diskUsage.olderDays')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -449,7 +433,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
                 )}
               </Field>
 
-              <Field label={bi(locale, 'Larger than (MB)', 'أكبر من (ميجابايت)')}>
+              <Field label={translate(locale, 'xmailSettings.diskUsage.largerMb')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -463,14 +447,14 @@ export function DiskUsagePage(props: WorkspacePageProps) {
                     }}
                     disabled={previewing || executing}
                     technicalLtr
-                    placeholder={bi(locale, 'Optional', 'اختياري')}
+                    placeholder={translate(locale, 'common.optional')}
                   />
                 )}
               </Field>
             </div>
 
             <Switch
-              label={bi(locale, 'Only read messages', 'الرسائل المقروءة فقط')}
+              label={translate(locale, 'xmailSettings.diskUsage.onlyReadMessages')}
               checked={seenOnly}
               onCheckedChange={(checked) => {
                 setSeenOnly(checked)
@@ -481,7 +465,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
 
             <div className="flex justify-end">
               <Button type="submit" variant="secondary" loading={previewing} disabled={previewing || executing}>
-                {bi(locale, 'Preview matching messages', 'معاينة الرسائل المطابقة')}
+                {translate(locale, 'xmailSettings.diskUsage.previewMatchingMessages')}
               </Button>
             </div>
           </form>
@@ -492,7 +476,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[14px] leading-[22px] font-semibold text-text">
-                      {bi(locale, 'Preview result', 'نتيجة المعاينة')}
+                      {translate(locale, 'xmailSettings.diskUsage.previewResult')}
                     </span>
                     <StatusBadge
                       tone={preview.matched > 0 ? (preview.isTrash ? 'bad' : 'warn') : 'ok'}
@@ -501,16 +485,12 @@ export function DiskUsagePage(props: WorkspacePageProps) {
                   </div>
                   {preview.matched > preview.batch.count && (
                     <p className="text-[13px] leading-[20px] text-muted">
-                      {bi(
-                        locale,
-                        `First batch includes ${formatNumber(preview.batch.count, locale)} messages (${formatBytes(preview.batch.bytes, locale)}).`,
-                        `تشمل الدفعة الأولى ${formatNumber(preview.batch.count, locale)} رسالة (${formatBytes(preview.batch.bytes, locale)}).`,
-                      )}
+                      {translate(locale, 'xmailSettings.diskUsage.firstBatchIncludesCountMessages', { count: formatNumber(preview.batch.count, locale), bytes: formatBytes(preview.batch.bytes, locale) })}
                     </p>
                   )}
                   {preview.isTrash && preview.batch.count > 0 && (
                     <p className="text-[13px] leading-[20px] text-bad">
-                      {bi(locale, 'These messages are deleted for good. This cannot be undone.', 'تُحذف هذه الرسائل نهائيًا، ولا يمكن التراجع.')}
+                      {translate(locale, 'xmailSettings.diskUsage.messagesDeletedGoodCannotUndone')}
                     </p>
                   )}
                 </div>

@@ -26,13 +26,14 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-c
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { AccountAddresses } from './AccountAddresses.tsx'
 import {
-  bi,
   extractErrorInfo,
   formatCount,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface ServerIpEntry {
   readonly id: string
@@ -117,11 +118,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
   const [rangeCidr, setRangeCidr] = useState('')
   const [rangeTarget, setRangeTarget] = useState<Ipv6Range | null>(null)
 
-  const natHint = bi(
-    locale,
-    'Where the world reaches this address. DNS zones and AutoSSL publish it in place of the local one. Leave empty when the server is not behind NAT.',
-    'العنوان الذي يصل منه الناس إلى هذا العنوان. تنشره مناطق DNS وAutoSSL بدل العنوان المحلي. اتركه فارغًا إن لم يكن الخادم خلف NAT.',
-  )
+  const natHint = translate(locale, 'xwhmServer.ipAddresses.whereWorldReachesAddressDns')
 
   const usageById = useMemo(() => new Map(usageRows.map(u => [u.id, u])), [usageRows])
 
@@ -145,7 +142,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       setPtrHostname('')
       setPublicAddress('')
       setNotes('')
-      pushToast({ title: bi(locale, 'IP address added', 'تمت إضافة عنوان IP'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.ipAddresses.ipAddressAdded'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -160,8 +157,8 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
     try {
       const res = await apiPost<{ added: readonly ServerIpEntry[] }>('/api/ips/rebuild', {})
       pushToast({
-        title: bi(locale, 'IP pool rebuilt', 'تمت إعادة بناء مجمع IP'),
-        description: bi(locale, `${formatCount(res.added.length, locale)} new addresses discovered`, `تم اكتشاف ${formatCount(res.added.length, locale)} عنواناً جديداً`),
+        title: translate(locale, 'xwhmServer.ipAddresses.ipPoolRebuilt'),
+        description: translate(locale, 'xwhmServer.ipAddresses.addedcountNewAddressesDiscovered', { addedCount: formatCount(res.added.length, locale) }),
         tone: 'ok',
       })
       await loadAll()
@@ -176,7 +173,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
   const handleToggleReserved = async (entry: ServerIpEntry) => {
     try {
       await apiPatch(`/api/ips/${entry.id}`, { reserved: !entry.reserved })
-      pushToast({ title: bi(locale, 'IP reservation updated', 'تم تحديث حالة الحجز'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.ipAddresses.ipReservationUpdated'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -195,7 +192,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
     try {
       await apiPatch(`/api/ips/${natTarget.id}`, { publicAddress: natAddress.trim() || null })
       setNatTarget(null)
-      pushToast({ title: bi(locale, 'Public NAT address saved', 'تم حفظ العنوان العام خلف NAT'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.ipAddresses.publicNatAddressSaved'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -212,7 +209,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       const added: Ipv6Range = { id: crypto.randomUUID(), cidr: rangeCidr.trim(), ownerKind: 'root', ownerId: null, notes: '' }
       await apiPut('/api/ips/ranges', { ranges: [...overview.ipv6Ranges, added] })
       setRangeCidr('')
-      pushToast({ title: bi(locale, 'IPv6 range saved', 'تم حفظ نطاق IPv6'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.ipAddresses.ipv6RangeSaved'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -225,7 +222,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
   const poolColumns = useMemo<DataTableColumn<ServerIpEntry>[]>(() => [
     {
       id: 'address',
-      header: bi(locale, 'IP address', 'عنوان IP'),
+      header: translate(locale, 'xwhmServer.ipAddresses.ipAddress'),
       cell: row => (
         <div className="space-y-0.5">
           <div className="font-mono font-semibold text-text">
@@ -236,7 +233,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
           </div>
           {row.publicAddress && (
             <div className="text-[12px] text-text-2">
-              {bi(locale, 'Public (NAT)', 'العنوان العام (NAT)')}: <Bdi className="font-mono">{row.publicAddress}</Bdi>
+              {translate(locale, 'xwhmServer.ipAddresses.publicNat')}: <Bdi className="font-mono">{row.publicAddress}</Bdi>
             </div>
           )}
         </div>
@@ -246,18 +243,18 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
     },
     {
       id: 'role',
-      header: bi(locale, 'Role', 'الدور'),
+      header: translate(locale, 'xwhmServer.common.role'),
       cell: row => (
         <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge tone={row.isPrimary ? 'ok' : 'info'} label={row.isPrimary ? `${stateLabel(locale, row.role)} (${bi(locale, 'primary', 'أساسي')})` : stateLabel(locale, row.role)} />
-          {row.reserved && <StatusBadge tone="warn" label={bi(locale, 'Reserved', 'محجوز')} />}
+          <StatusBadge tone={row.isPrimary ? 'ok' : 'info'} label={row.isPrimary ? `${stateLabel(locale, row.role)} (${translate(locale, 'xwhmServer.ipAddresses.primary')})` : stateLabel(locale, row.role)} />
+          {row.reserved && <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.ipAddresses.reserved')} />}
         </div>
       ),
       mobileRole: 'secondary',
     },
     {
       id: 'binding',
-      header: bi(locale, 'Host binding', 'الربط على الخادم'),
+      header: translate(locale, 'xwhmServer.ipAddresses.hostBinding'),
       cell: row => {
         const usage = usageById.get(row.id)
         const binding = usage?.binding ?? 'unverified'
@@ -266,7 +263,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
             <StatusBadge tone={bindingTone(binding)} label={stateLabel(locale, binding)} />
             {usage && (
               <span className="text-[12px] text-muted tabular-nums">
-                {bi(locale, 'Accounts', 'الحسابات')}: {formatCount(usage.accounts.length, locale)}
+                {translate(locale, 'xwhmServer.common.accounts')}: {formatCount(usage.accounts.length, locale)}
               </span>
             )}
           </div>
@@ -284,14 +281,14 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
           items={[
             {
               id: 'reserve',
-              label: row.reserved ? bi(locale, 'Unreserve', 'إلغاء الحجز') : bi(locale, 'Mark reserved', 'تحديد كمحجوز'),
+              label: row.reserved ? translate(locale, 'xwhmServer.ipAddresses.unreserve') : translate(locale, 'xwhmServer.ipAddresses.markReserved'),
               onSelect: () => {
                 void handleToggleReserved(row)
               },
             },
             {
               id: 'nat',
-              label: bi(locale, 'Set public NAT address', 'تعيين العنوان العام خلف NAT'),
+              label: translate(locale, 'xwhmServer.ipAddresses.setPublicNatAddress'),
               onSelect: () => openNat(row),
             },
             {
@@ -311,13 +308,13 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
   const ipv6Columns = useMemo<DataTableColumn<Ipv6Range>[]>(() => [
     {
       id: 'cidr',
-      header: bi(locale, 'IPv6 CIDR range', 'نطاق IPv6 CIDR'),
+      header: translate(locale, 'xwhmServer.ipAddresses.ipv6CidrRange'),
       cell: row => <span className="font-mono font-medium"><Bdi>{row.cidr}</Bdi></span>,
       mobileRole: 'primary',
     },
     {
       id: 'notes',
-      header: bi(locale, 'Notes', 'ملاحظات'),
+      header: translate(locale, 'xwhmServer.ipAddresses.notes'),
       cell: row => <span className="text-text-2">{row.notes || '—'}</span>,
       mobileRole: 'secondary',
     },
@@ -347,7 +344,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Add IP address', 'إضافة عنوان IP'),
+          label: translate(locale, 'xwhmServer.ipAddresses.addIpAddress'),
           icon: <Plus className="size-4" />,
           disabled: loading,
           onClick: () => setAddOpen(true),
@@ -355,7 +352,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'rebuild',
-            label: bi(locale, 'Rebuild IP pool', 'إعادة بناء المجمع'),
+            label: translate(locale, 'xwhmServer.ipAddresses.rebuildIpPool'),
             icon: <ShieldCheck className="size-4" />,
             onSelect: () => {
               void handleRebuildPool()
@@ -382,7 +379,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'pool',
-              label: `${bi(locale, 'IP pool', 'مجمع IP')} (${formatCount(overview?.ipPool.length ?? 0, locale)})`,
+              label: `${translate(locale, 'xwhmServer.ipAddresses.ipPool')} (${formatCount(overview?.ipPool.length ?? 0, locale)})`,
               content: (
                 <DataTable
                   rows={overview?.ipPool ?? []}
@@ -394,22 +391,22 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
                     || r.interfaceName.toLowerCase().includes(q)
                     || (r.ptrHostname?.toLowerCase().includes(q) ?? false)
                   }
-                  emptyTitle={bi(locale, 'No IP addresses in pool', 'لا توجد عناوين IP في المجمع')}
+                  emptyTitle={translate(locale, 'xwhmServer.ipAddresses.noIpAddressesPool')}
                 />
               ),
             },
             {
               value: 'accounts',
-              label: bi(locale, 'Accounts', 'الحسابات'),
+              label: translate(locale, 'xwhmServer.common.accounts'),
               content: <AccountAddresses pool={overview?.ipPool ?? []} ranges={overview?.ipv6Ranges ?? []} onChanged={loadAll} />,
             },
             {
               value: 'ipv6',
-              label: `${bi(locale, 'IPv6 ranges', 'نطاقات IPv6')} (${formatCount(overview?.ipv6Ranges.length ?? 0, locale)})`,
+              label: `${translate(locale, 'xwhmServer.ipAddresses.ipv6Ranges')} (${formatCount(overview?.ipv6Ranges.length ?? 0, locale)})`,
               content: (
                 <div className="space-y-4">
                   <Card>
-                    <CardHeader title={bi(locale, 'Add IPv6 allocation range', 'إضافة نطاق تخصيص IPv6')} />
+                    <CardHeader title={translate(locale, 'xwhmServer.ipAddresses.addIpv6AllocationRange')} />
                     <CardBody className="flex flex-wrap items-end gap-3">
                       <div className="flex-1 min-w-[240px]">
                         <Field label="CIDR">
@@ -428,25 +425,25 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
                     getRowId={r => r.id}
                     getRowLabel={r => r.cidr}
                     searchable={false}
-                    emptyTitle={bi(locale, 'No IPv6 ranges configured', 'لا توجد نطاقات IPv6 مهيأة')}
+                    emptyTitle={translate(locale, 'xwhmServer.ipAddresses.noIpv6RangesConfigured')}
                   />
                 </div>
               ),
             },
             {
               value: 'acl',
-              label: `${bi(locale, 'Reseller ACL lists', 'قوائم ACL للموزعين')} (${formatCount(overview?.aclLists.length ?? 0, locale)})`,
+              label: `${translate(locale, 'xwhmServer.ipAddresses.resellerAclLists')} (${formatCount(overview?.aclLists.length ?? 0, locale)})`,
               content: (
                 <Card>
-                  <CardHeader title={bi(locale, 'Registered ACL profiles', 'ملفات ACL المسجلة')} />
+                  <CardHeader title={translate(locale, 'xwhmServer.ipAddresses.registeredAclProfiles')} />
                   <CardBody className="space-y-2">
                     {(overview?.aclLists ?? []).length === 0 ? (
-                      <p className="text-[13px] text-muted">{bi(locale, 'No reseller ACL lists saved.', 'لا توجد قوائم ACL محفوظة.')}</p>
+                      <p className="text-[13px] text-muted">{translate(locale, 'xwhmServer.ipAddresses.noResellerAclListsSaved')}</p>
                     ) : (
                       overview?.aclLists.map(acl => (
                         <div key={acl.name} className="rounded-control border border-line p-3 flex items-center justify-between gap-2">
                           <span className="font-semibold text-text">{acl.name}</span>
-                          <StatusBadge tone="info" label={bi(locale, `${formatCount(acl.permissions?.length ?? 0, locale)} perms`, `الصلاحيات: ${formatCount(acl.permissions?.length ?? 0, locale)}`)} />
+                          <StatusBadge tone="info" label={translate(locale, 'xwhmServer.ipAddresses.permissionscountPerms', { permissionsCount: formatCount(acl.permissions?.length ?? 0, locale) })} />
                         </div>
                       ))
                     )}
@@ -461,7 +458,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       <Drawer
         open={addOpen}
         onOpenChange={setAddOpen}
-        title={bi(locale, 'Add IP address', 'إضافة عنوان IP')}
+        title={translate(locale, 'xwhmServer.ipAddresses.addIpAddress')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
@@ -470,18 +467,18 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'IPv4 or IPv6 address', 'عنوان IPv4 أو IPv6')} required>
+          <Field label={translate(locale, 'xwhmServer.ipAddresses.ipv4Ipv6Address')} required>
             {({ id }) => <Input id={id} technicalLtr value={address} onChange={(e) => setAddress(e.target.value)} placeholder="192.0.2.10" />}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Prefix length', 'طول البادئة')}>
+            <Field label={translate(locale, 'xwhmServer.ipAddresses.prefixLength')}>
               {({ id }) => <Input id={id} type="number" technicalLtr value={prefixLength} onChange={(e) => setPrefixLength(e.target.value)} />}
             </Field>
-            <Field label={bi(locale, 'Interface', 'الواجهة')}>
+            <Field label={translate(locale, 'xwhmServer.common.interface')}>
               {({ id }) => <Input id={id} technicalLtr value={interfaceName} onChange={(e) => setInterfaceName(e.target.value)} />}
             </Field>
           </div>
-          <Field label={bi(locale, 'Role', 'الدور')}>
+          <Field label={translate(locale, 'xwhmServer.common.role')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -495,13 +492,13 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={bi(locale, 'PTR hostname (optional)', 'اسم PTR (اختياري)')}>
+          <Field label={translate(locale, 'xwhmServer.ipAddresses.ptrHostnameOptional')}>
             {({ id }) => <Input id={id} technicalLtr value={ptrHostname} onChange={(e) => setPtrHostname(e.target.value)} />}
           </Field>
-          <Field label={bi(locale, 'Public address behind NAT (optional)', 'العنوان العام خلف NAT (اختياري)')} hint={natHint}>
+          <Field label={translate(locale, 'xwhmServer.ipAddresses.publicAddressBehindNatOptional')} hint={natHint}>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={publicAddress} onChange={(e) => setPublicAddress(e.target.value)} placeholder="203.0.113.10" />}
           </Field>
-          <Field label={bi(locale, 'Notes', 'ملاحظات')}>
+          <Field label={translate(locale, 'xwhmServer.ipAddresses.notes')}>
             {({ id }) => <Input id={id} value={notes} onChange={(e) => setNotes(e.target.value)} />}
           </Field>
         </div>
@@ -512,7 +509,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setNatTarget(null)
         }}
-        title={bi(locale, 'Public NAT address', 'العنوان العام خلف NAT')}
+        title={translate(locale, 'xwhmServer.ipAddresses.publicNatAddress')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setNatTarget(null)} disabled={submitting}>{t('common.cancel')}</Button>
@@ -521,10 +518,10 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Local address', 'العنوان المحلي')}>
+          <Field label={translate(locale, 'xwhmServer.ipAddresses.localAddress')}>
             {({ id }) => <Input id={id} technicalLtr readOnly value={natTarget?.address ?? ''} />}
           </Field>
-          <Field label={bi(locale, 'Public address', 'العنوان العام')} hint={natHint}>
+          <Field label={translate(locale, 'xwhmServer.ipAddresses.publicAddress')} hint={natHint}>
             {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={natAddress} onChange={(e) => setNatAddress(e.target.value)} placeholder="203.0.113.10" />}
           </Field>
         </div>
@@ -536,15 +533,15 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={bi(locale, 'Remove IP address', 'حذف عنوان IP')}
-        description={bi(locale, 'The address leaves the pool and the server settings are applied again. Sites can no longer use it. This cannot be undone, but you can add it again.', 'يخرج العنوان من المجمع وتُطبَّق إعدادات الخادم من جديد، ولن تستخدمه المواقع. لا يمكن التراجع، لكن يمكنك إضافته من جديد.')}
+        title={translate(locale, 'xwhmServer.ipAddresses.removeIpAddress')}
+        description={translate(locale, 'xwhmServer.ipAddresses.addressLeavesPoolServerSettings')}
         targetLabel={deleteTarget?.address ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteTarget) return
           await apiDelete(`/api/ips/${deleteTarget.id}`)
-          pushToast({ title: bi(locale, 'IP address deleted', 'تم حذف عنوان IP'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmServer.ipAddresses.ipAddressDeleted'), tone: 'ok' })
           await loadAll()
         }}
       />
@@ -555,15 +552,15 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setRangeTarget(null)
         }}
-        title={bi(locale, 'Remove IPv6 range', 'حذف نطاق IPv6')}
-        description={bi(locale, 'New addresses are no longer taken from this range. Addresses already assigned stay in the pool. You can add the range again.', 'لن تُؤخذ عناوين جديدة من هذا النطاق، وتبقى العناوين المخصصة سابقًا في المجمع. يمكنك إضافة النطاق من جديد.')}
+        title={translate(locale, 'xwhmServer.ipAddresses.removeIpv6Range')}
+        description={translate(locale, 'xwhmServer.ipAddresses.newAddressesNoLongerTaken')}
         targetLabel={rangeTarget?.cidr ?? ''}
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!overview || !rangeTarget) return
           await apiPut('/api/ips/ranges', { ranges: overview.ipv6Ranges.filter(range => range.id !== rangeTarget.id) })
-          pushToast({ title: bi(locale, 'IPv6 range removed', 'تم حذف نطاق IPv6'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmServer.ipAddresses.ipv6RangeRemoved'), tone: 'ok' })
           await loadAll()
         }}
       />

@@ -26,12 +26,11 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { phpVersionChoices } from '../../../lib/php-versions.ts'
 import { useLiveForm, useLiveResource, type LiveForm } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { FolderPathField, withoutHome } from '../files/FolderPathField.tsx'
-import { useDomainCopy, type DomainCopy } from './labels.ts'
 import { TextareaField, parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DomainCustomConfig,
@@ -44,6 +43,7 @@ import type {
   SiteSettingsResponse,
   WorkspacePageProps,
 } from './types.ts'
+import './messages.ts'
 
 
 function parseKeyValueLines(raw: string, separator: '=' | ':'): Record<string, string> {
@@ -66,17 +66,18 @@ function formatKeyValueLines(obj: Readonly<Record<string, string>> | undefined, 
 }
 
 /** What the server enforces now, which can differ from the saved limit. */
-function quotaHint(
-  quota: SiteSettingsResponse['quota'],
-  saved: LimitValue,
-  locale: LocaleCode,
-  copy: DomainCopy['siteSettings'],
-) {
-  if (quota.state === 'unsupported') return copy.quotaUnsupported[quota.reason ?? 'filesystem']
-  if (quota.state !== 'ready') return copy.quotaUnavailable
-  if ((quota.limitMb ?? 'unlimited') !== saved) return copy.quotaNotApplied
-  if (quota.usedBytes == null) return copy.quotaReady
-  return `${copy.quotaUsed} \u2068${formatBytes(quota.usedBytes, locale)}\u2069`
+const QUOTA_UNSUPPORTED = {
+  filesystem: 'xpanelDomains.siteSettings.quotaUnsupported.filesystem',
+  mount_option: 'xpanelDomains.siteSettings.quotaUnsupported.mount_option',
+  tool: 'xpanelDomains.siteSettings.quotaUnsupported.tool',
+} as const
+
+function quotaHint(quota: SiteSettingsResponse['quota'], saved: LimitValue, locale: LocaleCode) {
+  if (quota.state === 'unsupported') return translate(locale, QUOTA_UNSUPPORTED[quota.reason ?? 'filesystem'])
+  if (quota.state !== 'ready') return translate(locale, 'xpanelDomains.siteSettings.quotaUnavailable')
+  if ((quota.limitMb ?? 'unlimited') !== saved) return translate(locale, 'xpanelDomains.siteSettings.quotaNotApplied')
+  if (quota.usedBytes == null) return translate(locale, 'xpanelDomains.siteSettings.quotaReady')
+  return `${translate(locale, 'xpanelDomains.siteSettings.quotaUsed')} \u2068${formatBytes(quota.usedBytes, locale)}\u2069`
 }
 
 /**
@@ -97,7 +98,6 @@ function useDomainForm<F extends { readonly domainId: string }>(saved: F | null,
 export function SiteSettingsPage(props: WorkspacePageProps) {
   const { page } = props
   const { t, locale } = useI18n()
-  const { copy } = useDomainCopy()
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -320,9 +320,9 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       )
       generalForm.markSaved()
       await Promise.all([loadWorkspace(), reloadDetail()])
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setActionError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -340,9 +340,9 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
         suspended: suspend,
       })
       await loadWorkspace()
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setActionError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -390,9 +390,9 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       }
       phpForm.markSaved()
       await loadWorkspace()
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setActionError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -414,9 +414,9 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       })
       directivesForm.markSaved()
       await reloadDetail()
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setActionError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -428,7 +428,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     if (!selectedDomain) return
     await apiDelete(`/api/domains/${selectedDomain.id}/custom-config`)
     await reloadDetail()
-    pushToast({ title: copy.common.saved, tone: 'ok' })
+    pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
   }
 
   const handleAddDenyRule = () => {
@@ -463,9 +463,9 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       })
       trafficForm.markSaved()
       await loadWorkspace()
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setActionError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -481,16 +481,16 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     return [
       {
         value: 'general',
-        label: copy.siteSettings.tabGeneral,
+        label: t('xpanelDomains.siteSettings.tabGeneral'),
         content: (
           <div className="space-y-6">
             <Card>
               <CardHeader
-                title={copy.siteSettings.tabGeneral}
+                title={t('xpanelDomains.siteSettings.tabGeneral')}
                 actions={
                   <StatusBadge
                     tone={selectedDomain.suspended ? 'bad' : 'ok'}
-                    label={selectedDomain.suspended ? copy.common.suspended : copy.common.active}
+                    label={selectedDomain.suspended ? t('xpanelDomains.common.suspended') : t('xpanelDomains.common.active')}
                   />
                 }
               />
@@ -499,14 +499,14 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                   <LiveFormNotice form={generalForm} />
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <FolderPathField
-                      label={copy.siteSettings.docRootLabel}
+                      label={t('xpanelDomains.siteSettings.docRootLabel')}
                       expect="any"
                       value={docRoot}
                       onChange={setDocRoot}
                       home={home}
                       disabled={isAlias || saving}
                     />
-                    <Field label={copy.siteSettings.runDirLabel} hint={copy.siteSettings.runDirHint}>
+                    <Field label={t('xpanelDomains.siteSettings.runDirLabel')} hint={t('xpanelDomains.siteSettings.runDirHint')}>
                       {({ id, describedBy }) => (
                         <Input
                           id={id}
@@ -523,8 +523,8 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <Field
-                      label={copy.siteSettings.pathQuotaLabel}
-                      hint={siteDetail ? quotaHint(siteDetail.quota, selectedDomain.pathQuotaMb, locale, copy.siteSettings) : undefined}
+                      label={t('xpanelDomains.siteSettings.pathQuotaLabel')}
+                      hint={siteDetail ? quotaHint(siteDetail.quota, selectedDomain.pathQuotaMb, locale) : undefined}
                     >
                       {({ id, describedBy }) => (
                         <Input
@@ -539,7 +539,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={copy.siteSettings.expiresAtLabel} hint={copy.siteSettings.expiresAtHint}>
+                    <Field label={t('xpanelDomains.siteSettings.expiresAtLabel')} hint={t('xpanelDomains.siteSettings.expiresAtHint')}>
                       {({ id, describedBy }) => (
                         <Input
                           id={id}
@@ -555,21 +555,21 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                   </div>
 
                   <Switch
-                    label={copy.siteSettings.unlimitedQuotaLabel}
+                    label={t('xpanelDomains.siteSettings.unlimitedQuotaLabel')}
                     checked={unlimitedQuota}
                     onCheckedChange={setUnlimitedQuota}
                     disabled={isAlias || saving || (unlimitedQuota && siteDetail?.quota.state !== 'ready')}
                   />
 
                   <Switch
-                    label={copy.siteSettings.visitorLogLabel}
-                    description={copy.siteSettings.visitorLogDesc}
+                    label={t('xpanelDomains.siteSettings.visitorLogLabel')}
+                    description={t('xpanelDomains.siteSettings.visitorLogDesc')}
                     checked={recordVisitorLog}
                     onCheckedChange={setRecordVisitorLog}
                     disabled={isAlias || saving}
                   />
 
-                  <Field label={copy.siteSettings.stoppedMessageLabel}>
+                  <Field label={t('xpanelDomains.siteSettings.stoppedMessageLabel')}>
                     {({ id }) => (
                       <Input
                         id={id}
@@ -594,7 +594,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                           void handleTogglePower(false)
                         }}
                       >
-                        {copy.siteSettings.startSite}
+                        {t('xpanelDomains.siteSettings.startSite')}
                       </Button>
                     ) : (
                       <Button
@@ -605,12 +605,12 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                           void handleTogglePower(true)
                         }}
                       >
-                        {copy.siteSettings.stopSite}
+                        {t('xpanelDomains.siteSettings.stopSite')}
                       </Button>
                     )}
                     {stoppedByAdmin && (
                       <span className="text-[13px] leading-[20px] text-warn">
-                        {copy.siteSettings.stoppedByAdminNote}
+                        {t('xpanelDomains.siteSettings.stoppedByAdminNote')}
                       </span>
                     )}
                   </div>
@@ -622,7 +622,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                       void handleSaveGeneral()
                     }}
                   >
-                    {copy.siteSettings.saveGeneral}
+                    {t('xpanelDomains.siteSettings.saveGeneral')}
                   </Button>
                 </div>
               </CardFooter>
@@ -632,15 +632,15 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       },
       {
         value: 'php',
-        label: copy.siteSettings.tabPhp,
+        label: t('xpanelDomains.siteSettings.tabPhp'),
         content: (
           <Card>
-            <CardHeader title={copy.siteSettings.tabPhp} />
+            <CardHeader title={t('xpanelDomains.siteSettings.tabPhp')} />
             <CardBody>
               <div className="ds-form">
                 <LiveFormNotice form={phpForm} />
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <Field label={copy.siteSettings.phpVersionLabel}>
+                  <Field label={t('xpanelDomains.siteSettings.phpVersionLabel')}>
                     {({ id }) => (
                       <Select
                         id={id}
@@ -651,7 +651,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                       />
                     )}
                   </Field>
-                  <Field label={copy.siteSettings.phpHandlerLabel}>
+                  <Field label={t('xpanelDomains.siteSettings.phpHandlerLabel')}>
                     {({ id }) => (
                       <Select
                         id={id}
@@ -665,7 +665,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                       />
                     )}
                   </Field>
-                  <Field label={copy.siteSettings.fpmModeLabel}>
+                  <Field label={t('xpanelDomains.siteSettings.fpmModeLabel')}>
                     {({ id }) => (
                       <Select
                         id={id}
@@ -683,7 +683,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <Field label={copy.siteSettings.fpmMaxChildrenLabel}>
+                  <Field label={t('xpanelDomains.siteSettings.fpmMaxChildrenLabel')}>
                     {({ id }) => (
                       <Input
                         id={id}
@@ -696,7 +696,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                       />
                     )}
                   </Field>
-                  <Field label={copy.siteSettings.fpmMaxRequestsLabel}>
+                  <Field label={t('xpanelDomains.siteSettings.fpmMaxRequestsLabel')}>
                     {({ id }) => (
                       <Input
                         id={id}
@@ -709,7 +709,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                       />
                     )}
                   </Field>
-                  <Field label={copy.siteSettings.fpmIdleTimeoutLabel}>
+                  <Field label={t('xpanelDomains.siteSettings.fpmIdleTimeoutLabel')}>
                     {({ id }) => (
                       <Input
                         id={id}
@@ -725,8 +725,8 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                 </div>
 
                 <Switch
-                  label={copy.siteSettings.openBasedirLabel}
-                  description={copy.siteSettings.openBasedirDesc}
+                  label={t('xpanelDomains.siteSettings.openBasedirLabel')}
+                  description={t('xpanelDomains.siteSettings.openBasedirDesc')}
                   checked={isolated}
                   onCheckedChange={setIsolated}
                   disabled={isAlias || saving || selectedDomain.siteType !== 'php'}
@@ -742,7 +742,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                   void handleSavePhpAndIsolation()
                 }}
               >
-                {copy.siteSettings.savePhp}
+                {t('xpanelDomains.siteSettings.savePhp')}
               </Button>
             </CardFooter>
           </Card>
@@ -750,19 +750,19 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       },
       {
         value: 'directives',
-        label: copy.siteSettings.tabDirectives,
+        label: t('xpanelDomains.siteSettings.tabDirectives'),
         content: (
           <Card>
             <CardHeader
-              title={copy.siteSettings.tabDirectives}
-              subtitle={copy.siteSettings.directivesSecurityNote}
+              title={t('xpanelDomains.siteSettings.tabDirectives')}
+              subtitle={t('xpanelDomains.siteSettings.directivesSecurityNote')}
             />
             <CardBody>
               <div className="ds-form">
                 <LiveFormNotice form={directivesForm} />
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <TextareaField
-                    label={copy.siteSettings.nginxIncludeLabel}
+                    label={t('xpanelDomains.siteSettings.nginxIncludeLabel')}
                     value={nginxInclude}
                     onChange={setNginxInclude}
                     rows={6}
@@ -770,7 +770,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                     disabled={saving}
                   />
                   <TextareaField
-                    label={copy.siteSettings.apacheIncludeLabel}
+                    label={t('xpanelDomains.siteSettings.apacheIncludeLabel')}
                     value={apacheInclude}
                     onChange={setApacheInclude}
                     rows={6}
@@ -780,8 +780,8 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                 </div>
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                   <TextareaField
-                    label={copy.siteSettings.userIniLabel}
-                    hint={copy.siteSettings.userIniHint}
+                    label={t('xpanelDomains.siteSettings.userIniLabel')}
+                    hint={t('xpanelDomains.siteSettings.userIniHint')}
                     value={userIniText}
                     onChange={setUserIniText}
                     rows={4}
@@ -789,8 +789,8 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                     disabled={saving}
                   />
                   <TextareaField
-                    label={copy.siteSettings.customHeadersLabel}
-                    hint={copy.siteSettings.customHeadersHint}
+                    label={t('xpanelDomains.siteSettings.customHeadersLabel')}
+                    hint={t('xpanelDomains.siteSettings.customHeadersHint')}
                     value={customHeadersText}
                     onChange={setCustomHeadersText}
                     rows={4}
@@ -798,8 +798,8 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                     disabled={saving}
                   />
                   <TextareaField
-                    label={copy.siteSettings.cacheBypassLabel}
-                    hint={copy.siteSettings.cacheBypassHint}
+                    label={t('xpanelDomains.siteSettings.cacheBypassLabel')}
+                    hint={t('xpanelDomains.siteSettings.cacheBypassHint')}
                     value={cacheBypassText}
                     onChange={setCacheBypassText}
                     rows={4}
@@ -815,7 +815,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                 disabled={saving}
                 onClick={() => setResetCustomOpen(true)}
               >
-                {copy.siteSettings.resetDirectives}
+                {t('xpanelDomains.siteSettings.resetDirectives')}
               </Button>
               <Button
                 variant="primary"
@@ -824,7 +824,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                   void handleSaveDirectives()
                 }}
               >
-                {copy.siteSettings.saveDirectives}
+                {t('xpanelDomains.siteSettings.saveDirectives')}
               </Button>
             </CardFooter>
           </Card>
@@ -832,19 +832,19 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       },
       {
         value: 'traffic',
-        label: copy.siteSettings.tabTraffic,
+        label: t('xpanelDomains.siteSettings.tabTraffic'),
         content: (
           <Card>
-            <CardHeader title={copy.siteSettings.tabTraffic} />
+            <CardHeader title={t('xpanelDomains.siteSettings.tabTraffic')} />
             <CardBody>
               <div className="space-y-6">
                 <LiveFormNotice form={trafficForm} />
                 <div className="space-y-4">
                   <h3 className="text-[16px] leading-[24px] font-semibold text-text">
-                    {copy.siteSettings.trafficLimitTitle}
+                    {t('xpanelDomains.siteSettings.trafficLimitTitle')}
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <Field label={copy.siteSettings.siteConnectionsLabel}>
+                    <Field label={t('xpanelDomains.siteSettings.siteConnectionsLabel')}>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -857,7 +857,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={copy.siteSettings.ipConnectionsLabel}>
+                    <Field label={t('xpanelDomains.siteSettings.ipConnectionsLabel')}>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -870,7 +870,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={copy.siteSettings.rateKbLabel}>
+                    <Field label={t('xpanelDomains.siteSettings.rateKbLabel')}>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -888,7 +888,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
 
                 <div className="space-y-4 pt-4 border-t border-line">
                   <h3 className="text-[16px] leading-[24px] font-semibold text-text">
-                    {copy.siteSettings.denyRulesTitle}
+                    {t('xpanelDomains.siteSettings.denyRulesTitle')}
                   </h3>
                   {denyRules.length > 0 && (
                     <div className="space-y-2">
@@ -906,7 +906,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                             variant="ghost"
                             size="sm"
                             iconOnly
-                            aria-label={`${copy.common.remove} ${rule.name}`}
+                            aria-label={`${t('xpanelDomains.common.remove')} ${rule.name}`}
                             disabled={isAlias || saving}
                             onClick={() => setDenyRules(prev => prev.filter(r => r.name !== rule.name))}
                           >
@@ -918,7 +918,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                   )}
 
                   <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
-                    <Field label={copy.siteSettings.denyRuleName}>
+                    <Field label={t('xpanelDomains.siteSettings.denyRuleName')}>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -930,7 +930,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={copy.siteSettings.denyRuleDir}>
+                    <Field label={t('xpanelDomains.siteSettings.denyRuleDir')}>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -942,7 +942,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={copy.siteSettings.denyRuleExt}>
+                    <Field label={t('xpanelDomains.siteSettings.denyRuleExt')}>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -961,7 +961,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         disabled={isAlias || saving || !newDenyName.trim() || !newDenyDir.trim() || !newDenyExt.trim()}
                         onClick={handleAddDenyRule}
                       >
-                        {copy.siteSettings.addDenyRule}
+                        {t('xpanelDomains.siteSettings.addDenyRule')}
                       </Button>
                     </div>
                   </div>
@@ -977,7 +977,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                   void handleSaveTrafficAndDeny()
                 }}
               >
-                {copy.siteSettings.saveTraffic}
+                {t('xpanelDomains.siteSettings.saveTraffic')}
               </Button>
             </CardFooter>
           </Card>
@@ -986,7 +986,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     ]
   }, [
     selectedDomain,
-    copy,
+    t,
     docRoot,
     runDirectory,
     pathQuotaMb,
@@ -1053,13 +1053,13 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
         </div>
       ) : !selectedDomain ? (
         <Card>
-          <EmptyState title={t('states.emptyDefaultTitle')} description={copy.common.noDomains} />
+          <EmptyState title={t('states.emptyDefaultTitle')} description={t('xpanelDomains.common.noDomains')} />
         </Card>
       ) : (
         <div className="space-y-6">
           <Card>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
-              <Field label={copy.common.selectDomain}>
+              <Field label={t('xpanelDomains.common.selectDomain')}>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -1072,13 +1072,13 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                 )}
               </Field>
               <div className="space-y-1">
-                <span className="text-[12px] leading-[18px] text-muted">{copy.common.type}</span>
+                <span className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.common.type')}</span>
                 <div className="text-[14px] leading-[22px] font-medium text-text">
                   <Bdi>{`${selectedDomain.kind} · ${selectedDomain.siteType}`}</Bdi>
                 </div>
               </div>
               <div className="space-y-1">
-                <span className="text-[12px] leading-[18px] text-muted">{copy.common.docRoot}</span>
+                <span className="text-[12px] leading-[18px] text-muted">{t('xpanelDomains.common.docRoot')}</span>
                 <div className="text-[13px] leading-[20px] font-mono text-text-2 truncate">
                   <Bdi>{selectedDomain.docRoot}</Bdi>
                 </div>
@@ -1086,7 +1086,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             </div>
             {isAlias && (
               <p className="mt-4 text-[13px] leading-[20px] text-warn">
-                {copy.siteSettings.aliasReadOnlyNotice}
+                {t('xpanelDomains.siteSettings.aliasReadOnlyNotice')}
               </p>
             )}
           </Card>
@@ -1105,8 +1105,8 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
         reversible={false}
         open={resetCustomOpen}
         onOpenChange={setResetCustomOpen}
-        title={copy.siteSettings.resetDirectives}
-        description={copy.siteSettings.resetDirectivesDesc}
+        title={t('xpanelDomains.siteSettings.resetDirectives')}
+        description={t('xpanelDomains.siteSettings.resetDirectivesDesc')}
         targetLabel={selectedDomain?.name ?? ''}
         destructive
         onConfirm={handleResetDirectives}

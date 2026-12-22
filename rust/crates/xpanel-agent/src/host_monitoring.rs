@@ -503,10 +503,10 @@ pub async fn host_monitoring_benchmark_job(
     actor: &str,
     body: &Value,
 ) -> Result<Value> {
-    if body.get("confirm").and_then(Value::as_str) != Some("RUN") {
+    if !body.as_object().is_some_and(serde_json::Map::is_empty) {
         return Err(xpanel_err(
             ErrorCode::Validation,
-            "confirm=\"RUN\" is required to start benchmark",
+            "a benchmark starts with an empty object",
         ));
     }
     let now = now_iso_utc();

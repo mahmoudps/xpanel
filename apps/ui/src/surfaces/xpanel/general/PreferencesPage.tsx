@@ -17,10 +17,11 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPatch, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { DensityMode, LocaleCode, ThemeMode } from '../../../lib/types.ts'
-import { bi, buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import { buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import './messages.ts'
 
 interface PersonalPreferencesView {
   readonly state: 'default' | 'saved' | 'invalid'
@@ -51,15 +52,15 @@ interface AccountContactPreferencesView {
 function positionLabel(pos: string, locale: LocaleCode): string {
   switch (pos) {
     case 'top-right':
-      return bi(locale, 'Top right', 'أعلى اليمين')
+      return translate(locale, 'xpanelGeneral.preferences.topRight')
     case 'top-left':
-      return bi(locale, 'Top left', 'أعلى اليسار')
+      return translate(locale, 'xpanelGeneral.preferences.topLeft')
     case 'bottom-right':
-      return bi(locale, 'Bottom right', 'أسفل اليمين')
+      return translate(locale, 'xpanelGeneral.preferences.bottomRight')
     case 'bottom-left':
-      return bi(locale, 'Bottom left', 'أسفل اليسار')
+      return translate(locale, 'xpanelGeneral.preferences.bottomLeft')
     case 'center':
-      return bi(locale, 'Center', 'المنتصف')
+      return translate(locale, 'xpanelGeneral.preferences.center')
     default:
       return pos
   }
@@ -161,13 +162,13 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
       // The save is confirmed above; a failed session refresh only delays the new values elsewhere in this tab.
       await refreshSession().catch(() => undefined)
       pushToast({
-        title: bi(locale, 'Preferences saved', 'تم حفظ التفضيلات'),
+        title: translate(locale, 'xpanelGeneral.preferences.preferencesSaved'),
         tone: 'ok',
       })
     } catch (err) {
       const parsed = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Could not save preferences', 'تعذر حفظ التفضيلات'),
+        title: translate(locale, 'xpanelGeneral.preferences.couldNotSavePreferences'),
         description: parsed.message,
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
       })
@@ -181,12 +182,12 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
     if (!contact || savingContact) return
     const nextEmail = contactEmail.trim()
     if (!nextEmail) {
-      setContactError(bi(locale, 'Enter a valid contact email address.', 'أدخل بريد تواصل إلكترونياً صالحاً.'))
+      setContactError(translate(locale, 'xpanelGeneral.preferences.enterValidContactEmailAddress'))
       return
     }
     const emailChanged = nextEmail !== contact.preferences.contactEmail
     if (emailChanged && !currentPassword) {
-      setContactError(bi(locale, 'Current password is required to change the contact email.', 'كلمة المرور الحالية مطلوبة لتغيير بريد التواصل.'))
+      setContactError(translate(locale, 'xpanelGeneral.preferences.currentPasswordRequiredChangeContact'))
       return
     }
 
@@ -202,7 +203,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
       setCurrentPassword('')
       await loadPreferences()
       pushToast({
-        title: bi(locale, 'Contact email updated', 'تم تحديث بريد التواصل'),
+        title: translate(locale, 'xpanelGeneral.preferences.contactEmailUpdated'),
         description: updated.preferences.contactEmail,
         tone: 'ok',
       })
@@ -251,11 +252,11 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
           <div className="space-y-6">
             <Card>
               <CardHeader
-                title={bi(locale, 'Appearance & density', 'المظهر وكثافة العرض')}
-                subtitle={bi(locale, 'Stored immediately for this workspace.', 'يُحفظ مباشرة في هذه الواجهة.')}
+                title={translate(locale, 'xpanelGeneral.preferences.appearanceDensity')}
+                subtitle={translate(locale, 'xpanelGeneral.preferences.storedImmediatelyWorkspace')}
               />
               <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label={bi(locale, 'Color theme', 'سمة الألوان')}>
+                <Field label={translate(locale, 'xpanelGeneral.preferences.colorTheme')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -269,7 +270,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                   )}
                 </Field>
 
-                <Field label={bi(locale, 'Table & control density', 'كثافة الجداول والعناصر')}>
+                <Field label={translate(locale, 'xpanelGeneral.preferences.tableControlDensity')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -287,11 +288,11 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
 
             <Card>
               <CardHeader
-                title={bi(locale, 'Account contact email', 'البريد الإلكتروني للتواصل')}
-                subtitle={bi(locale, 'Used for account recovery notices and administrative alerts.', 'يُستخدم لإشعارات الاسترداد والتنبيهات الإدارية للحساب.')}
+                title={translate(locale, 'xpanelGeneral.preferences.accountContactEmail')}
+                subtitle={translate(locale, 'xpanelGeneral.preferences.usedAccountRecoveryNoticesAdministrative')}
                 actions={
                   contactForbidden
-                    ? <StatusBadge tone="warn" label={bi(locale, 'Owner only', 'للمالك فقط')} />
+                    ? <StatusBadge tone="warn" label={translate(locale, 'xpanelGeneral.preferences.ownerOnly')} />
                     : contact
                       ? <StatusBadge tone="ok" label={t('common.active')} />
                       : undefined
@@ -300,7 +301,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
               {contactForbidden ? (
                 <CardBody>
                   <p className="text-[14px] leading-[22px] text-text-2">
-                    {bi(locale, 'Only the account owner can view or update the account contact email.', 'مالك الحساب فقط يمكنه عرض أو تعديل البريد الإلكتروني للتواصل.')}
+                    {translate(locale, 'xpanelGeneral.preferences.onlyAccountOwnerViewUpdate')}
                   </p>
                 </CardBody>
               ) : (
@@ -310,7 +311,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                     {contact && (
                       <div className="rounded-control border border-line bg-subtle px-3 py-2">
                         <span className="block text-[12px] leading-[18px] text-muted">
-                          {bi(locale, 'Saved contact email', 'البريد المحفوظ حالياً')}
+                          {translate(locale, 'xpanelGeneral.preferences.savedContactEmail')}
                         </span>
                         <span className="font-mono text-[14px] leading-[22px] text-text">
                           <Bdi>{contact.preferences.contactEmail}</Bdi>
@@ -319,7 +320,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                     )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                      <Field label={bi(locale, 'Contact email', 'بريد التواصل')} required>
+                      <Field label={translate(locale, 'xpanelGeneral.preferences.contactEmail')} required>
                         {({ id }) => (
                           <Input
                             id={id}
@@ -336,7 +337,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                       <Field
                         label={t('auth.currentPasswordLabel')}
                         required={Boolean(contact && contactEmail.trim() !== contact.preferences.contactEmail)}
-                        hint={bi(locale, 'Required when changing the saved contact email.', 'مطلوبة عند تغيير البريد المحفوظ.')}
+                        hint={translate(locale, 'xpanelGeneral.preferences.requiredWhenChangingSavedContact')}
                       >
                         {({ id }) => (
                           <Input
@@ -361,7 +362,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                       loading={savingContact}
                       disabled={savingContact || !contact}
                     >
-                      {bi(locale, 'Update contact email', 'تحديث بريد التواصل')}
+                      {translate(locale, 'xpanelGeneral.preferences.updateContactEmail')}
                     </Button>
                   </CardFooter>
                 </form>
@@ -371,7 +372,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
 
           <Card>
             <CardHeader
-              title={bi(locale, 'Notifications & workspace', 'الإشعارات وإعدادات العرض')}
+              title={translate(locale, 'xpanelGeneral.preferences.notificationsWorkspace')}
               actions={
                 personal.updatedAt
                   ? <span className="text-[12px] leading-[18px] text-muted tabular-nums"><Bdi>{formatDateTime(personal.updatedAt, locale)}</Bdi></span>
@@ -380,7 +381,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
             />
             <CardBody className="ds-form">
               <LiveFormNotice form={personalForm} />
-              <Field label={bi(locale, 'Toast notification position', 'موضع الإشعارات')}>
+              <Field label={translate(locale, 'xpanelGeneral.preferences.toastNotificationPosition')}>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -395,7 +396,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                 )}
               </Field>
 
-              <Field label={bi(locale, 'Time zone', 'المنطقة الزمنية')}>
+              <Field label={translate(locale, 'xpanelGeneral.preferences.timeZone')}>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -404,7 +405,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                     disabled={savingPersonal}
                     options={personal.choices.timeZones.map(tz => ({
                       value: tz,
-                      label: tz === 'local' ? bi(locale, 'Browser local time', 'الوقت المحلي للمتصفح') : tz,
+                      label: tz === 'local' ? translate(locale, 'xpanelGeneral.preferences.browserLocalTime') : tz,
                     }))}
                   />
                 )}
@@ -415,28 +416,28 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                   checked={notifyDisk}
                   onCheckedChange={setNotifyDisk}
                   disabled={savingPersonal}
-                  label={bi(locale, 'Disk quota warnings', 'تنبيهات مساحة القرص')}
-                  description={bi(locale, 'Show alerts when disk usage approaches your plan limit.', 'عرض تنبيه عند اقتراب استخدام القرص من حد الخطة.')}
+                  label={translate(locale, 'xpanelGeneral.preferences.diskQuotaWarnings')}
+                  description={translate(locale, 'xpanelGeneral.preferences.showAlertsWhenDiskUsage')}
                 />
                 <Switch
                   checked={notifyBandwidth}
                   onCheckedChange={setNotifyBandwidth}
                   disabled={savingPersonal}
-                  label={bi(locale, 'Bandwidth warnings', 'تنبيهات نقل البيانات')}
-                  description={bi(locale, 'Show alerts for monthly bandwidth thresholds.', 'عرض تنبيهات عند بلوغ حدود نقل البيانات الشهرية.')}
+                  label={translate(locale, 'xpanelGeneral.preferences.bandwidthWarnings')}
+                  description={translate(locale, 'xpanelGeneral.preferences.showAlertsMonthlyBandwidthThresholds')}
                 />
                 <Switch
                   checked={notifyAnnouncements}
                   onCheckedChange={setNotifyAnnouncements}
                   disabled={savingPersonal}
-                  label={bi(locale, 'Provider announcements', 'إعلانات المزوّد')}
-                  description={bi(locale, 'Display active maintenance and service announcements on Home.', 'عرض إعلانات الصيانة والخدمة النشطة في الصفحة الرئيسية.')}
+                  label={translate(locale, 'xpanelGeneral.preferences.providerAnnouncements')}
+                  description={translate(locale, 'xpanelGeneral.preferences.displayActiveMaintenanceServiceAnnouncements')}
                 />
                 <Switch
                   checked={onboardingDismissed}
                   onCheckedChange={setOnboardingDismissed}
                   disabled={savingPersonal}
-                  label={bi(locale, 'Hide onboarding checklist', 'إخفاء قائمة البدء السريع')}
+                  label={translate(locale, 'xpanelGeneral.preferences.hideOnboardingChecklist')}
                 />
               </div>
             </CardBody>

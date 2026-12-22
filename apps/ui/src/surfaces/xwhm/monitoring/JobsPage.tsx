@@ -16,14 +16,15 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatDuration, formatPercent } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { jobStatusBadge, pick } from './i18n.ts'
+import { jobStatusBadge } from './i18n.ts'
 import type { HostJobLogPayload, WorkspacePageProps } from './types.ts'
 import type { JobView } from '../../../lib/jobs.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { ProgressBar } from '../../../components/ProgressMeter.tsx'
+import './messages.ts'
 
 export default function JobsPage(props: WorkspacePageProps) {
   const { title, breadcrumbs, capabilityState } = useWhmPageMeta(props)
@@ -81,7 +82,7 @@ export default function JobsPage(props: WorkspacePageProps) {
     try {
       const res = await apiPost<{ readonly job: JobView }>(`/api/jobs/${job.id}/cancel`)
       pushToast({
-        title: pick(locale, 'Cancellation requested. The running step finishes first.', 'طُلب الإلغاء. تنتهي الخطوة الجارية أولًا.'),
+        title: translate(locale, 'xwhmMonitoring.jobs.cancellationRequestedRunningStepFinishes'),
         description: res.job.referenceCode ?? job.id,
         tone: 'warn',
       })
@@ -89,7 +90,7 @@ export default function JobsPage(props: WorkspacePageProps) {
       if (selectedJobId === job.id) refreshSelectedJob()
     } catch (err) {
       pushToast({
-        title: pick(locale, 'Could not cancel the job', 'تعذّر إلغاء المهمة'),
+        title: translate(locale, 'xwhmMonitoring.jobs.couldNotCancelJob'),
         description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
         tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
       })
@@ -101,7 +102,7 @@ export default function JobsPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<JobView>[]>(() => [
     {
       id: 'reference',
-      header: pick(locale, 'Reference', 'المرجع'),
+      header: translate(locale, 'xwhmMonitoring.jobs.reference'),
       cell: (row) => (
         <div className="min-w-0">
           <div className="font-mono text-[13px] leading-[20px] font-semibold text-text">
@@ -117,7 +118,7 @@ export default function JobsPage(props: WorkspacePageProps) {
     },
     {
       id: 'summary',
-      header: pick(locale, 'Summary', 'الملخص'),
+      header: translate(locale, 'xwhmMonitoring.common.summary'),
       cell: (row) => <span className="text-text-2"><IsolatedText text={row.summary} tokens={row.summaryValues} /></span>,
       sortValue: (row) => row.summary,
       mobileRole: 'secondary',
@@ -145,7 +146,7 @@ export default function JobsPage(props: WorkspacePageProps) {
     },
     {
       id: 'createdAt',
-      header: pick(locale, 'Created', 'تاريخ الإنشاء'),
+      header: translate(locale, 'xwhmMonitoring.jobs.created'),
       cell: (row) => (
         <span className="text-[13px] leading-[20px] text-text-2 tabular-nums" data-ds-ts="true">
           <Bdi>{formatDateTime(row.createdAt, locale)}</Bdi>
@@ -166,7 +167,7 @@ export default function JobsPage(props: WorkspacePageProps) {
             leadingIcon={<FileText className="size-3.5" />}
             onClick={() => setSelectedJobId(row.id)}
           >
-            {pick(locale, 'Log', 'السجل')}
+            {translate(locale, 'xwhmMonitoring.jobs.log')}
           </Button>
           {(row.status === 'queued' || row.status === 'running') && !row.cancelRequested && (
             <Button
@@ -205,8 +206,8 @@ export default function JobsPage(props: WorkspacePageProps) {
       {!isRoot ? (
         <Card>
           <EmptyState
-            title={pick(locale, 'Root administrator scope required', 'يتطلب صلاحية مدير النظام الجذر')}
-            description={pick(locale, 'Background host job logs contain system-wide execution state accessible only to root administrators.', 'تحتوي سجلات مهام الخادم على حالة تنفيذ على مستوى النظام متاحة فقط لمديري الجذر.')}
+            title={translate(locale, 'xwhmMonitoring.common.rootAdministratorScopeRequired')}
+            description={translate(locale, 'xwhmMonitoring.jobs.backgroundHostJobLogsContain')}
           />
         </Card>
       ) : (
@@ -227,24 +228,24 @@ export default function JobsPage(props: WorkspacePageProps) {
               columns={columns}
               getRowId={(row) => row.id}
               getRowLabel={(row) => `${row.referenceCode ?? row.id} ${row.kind} ${row.summary}`}
-              searchPlaceholder={pick(locale, 'Search jobs by reference, kind, or summary...', 'ابحث في المهام بالمرجع أو النوع أو الملخص...')}
+              searchPlaceholder={translate(locale, 'xwhmMonitoring.jobs.searchJobsReferenceKindSummary')}
               toolbarExtra={
                 <Select
-                  ariaLabel={pick(locale, 'Filter by status', 'تصفية حسب الحالة')}
+                  ariaLabel={translate(locale, 'xwhmMonitoring.jobs.filterStatus')}
                   value={statusFilter}
                   onValueChange={setStatusFilter}
                   options={[
                     { value: 'all', label: t('common.all') },
-                    { value: 'running', label: pick(locale, 'Running', 'قيد التنفيذ') },
-                    { value: 'queued', label: pick(locale, 'Queued', 'في الانتظار') },
-                    { value: 'succeeded', label: pick(locale, 'Succeeded', 'نجحت') },
-                    { value: 'failed', label: pick(locale, 'Failed', 'فشلت') },
-                    { value: 'cancelled', label: pick(locale, 'Cancelled', 'ملغاة') },
+                    { value: 'running', label: translate(locale, 'xwhmMonitoring.common.running') },
+                    { value: 'queued', label: translate(locale, 'xwhmMonitoring.jobs.queued') },
+                    { value: 'succeeded', label: translate(locale, 'xwhmMonitoring.jobs.succeeded') },
+                    { value: 'failed', label: translate(locale, 'xwhmMonitoring.jobs.failed') },
+                    { value: 'cancelled', label: translate(locale, 'xwhmMonitoring.jobs.cancelled') },
                   ]}
                 />
               }
-              emptyTitle={pick(locale, 'No background jobs recorded', 'لا توجد مهام خلفية مسجلة')}
-              emptyDescription={pick(locale, 'System repairs, updates, and benchmarks appear here as they run.', 'تظهر عمليات الإصلاح والتحديث والقياس هنا أثناء تشغيلها.')}
+              emptyTitle={translate(locale, 'xwhmMonitoring.jobs.noBackgroundJobsRecorded')}
+              emptyDescription={translate(locale, 'xwhmMonitoring.jobs.systemRepairsUpdatesBenchmarksAppear')}
             />
           )}
         </>
@@ -255,13 +256,13 @@ export default function JobsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setSelectedJobId(null)
         }}
-        title={activeJob?.referenceCode ?? pick(locale, 'Job execution log', 'سجل تنفيذ المهمة')}
+        title={activeJob?.referenceCode ?? translate(locale, 'xwhmMonitoring.jobs.jobExecutionLog')}
         description={activeJob ? <><Bdi>{activeJob.kind}</Bdi> · <IsolatedText text={activeJob.summary} tokens={activeJob.summaryValues} /></> : undefined}
         footer={
           <>
             {activeJob && (activeJob.status === 'queued' || activeJob.status === 'running') && !activeJob.cancelRequested && (
               <Button variant="danger" loading={cancelingId === activeJob.id} onClick={() => { void handleCancelJob(activeJob) }}>
-                {pick(locale, 'Cancel job', 'إلغاء المهمة')}
+                {translate(locale, 'xwhmMonitoring.jobs.cancelJob')}
               </Button>
             )}
             <Button
@@ -289,17 +290,17 @@ export default function JobsPage(props: WorkspacePageProps) {
                 </div>
               </div>
               <div>
-                <div className="text-muted">{pick(locale, 'Actor', 'المنفّذ')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmMonitoring.common.actor')}</div>
                 <div className="mt-1 font-mono text-text"><Bdi>{activeJob.actor}</Bdi></div>
               </div>
               <div>
-                <div className="text-muted">{pick(locale, 'Started', 'بدأ في')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmMonitoring.jobs.started')}</div>
                 <div className="mt-1 text-text tabular-nums" data-ds-ts="true">
                   <Bdi>{formatDateTime(activeJob.startedAt, locale)}</Bdi>
                 </div>
               </div>
               <div>
-                <div className="text-muted">{pick(locale, 'Log size', 'حجم السجل')}</div>
+                <div className="text-muted">{translate(locale, 'xwhmMonitoring.jobs.logSize')}</div>
                 <div className="mt-1 text-text tabular-nums">{formatBytes(activeJob.logBytes, locale)}</div>
               </div>
             </div>
@@ -315,7 +316,7 @@ export default function JobsPage(props: WorkspacePageProps) {
             {activeJob.steps.length > 0 && (
               <div className="space-y-2">
                 <h3 className="text-[14px] leading-[22px] font-semibold text-text">
-                  {pick(locale, 'Execution steps', 'خطوات التنفيذ')}
+                  {translate(locale, 'xwhmMonitoring.jobs.executionSteps')}
                 </h3>
                 <ul className="ps-0 list-none space-y-2">
                   {activeJob.steps.map((step) => (
@@ -353,13 +354,13 @@ export default function JobsPage(props: WorkspacePageProps) {
 
             <div className="space-y-2">
               <h3 className="text-[14px] leading-[22px] font-semibold text-text">
-                {pick(locale, 'Output log', 'سجل المخرجات')}
+                {translate(locale, 'xwhmMonitoring.jobs.outputLog')}
               </h3>
               {logResource.error ? (
                 <ErrorState message={logResource.error.message} onRetry={refreshSelectedJob} />
               ) : (
                 <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80 whitespace-pre-wrap break-all">
-                  <Bdi>{logText || pick(locale, '(No output recorded yet)', '(لا توجد مخرجات مسجلة بعد)')}</Bdi>
+                  <Bdi>{logText || translate(locale, 'xwhmMonitoring.jobs.noOutputRecordedYet')}</Bdi>
                 </pre>
               )}
             </div>

@@ -24,9 +24,9 @@ import {
   getErrorDetail,
   launchXmailHandoff,
   LtrCode,
-  useEmailTx,
 } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface DavPrincipal {
   readonly kind: 'main' | 'mailbox'
@@ -105,10 +105,10 @@ interface CalendarFlatRow {
 }
 
 const CALENDAR_COLORS = [
-  { value: 'oklch(0.45 0.1 175)', labelEn: 'Jade', labelAr: 'أخضر زمردي' },
-  { value: 'oklch(0.48 0.15 250)', labelEn: 'Cobalt', labelAr: 'أزرق' },
-  { value: 'oklch(0.55 0.14 65)', labelEn: 'Amber', labelAr: 'كهرماني' },
-  { value: 'oklch(0.50 0.16 20)', labelEn: 'Crimson', labelAr: 'قرمزي' },
+  { value: 'oklch(0.45 0.1 175)', label: 'xpanelEmail.calendarsContacts.calendarColors.jade' },
+  { value: 'oklch(0.48 0.15 250)', label: 'xpanelEmail.calendarsContacts.calendarColors.cobalt' },
+  { value: 'oklch(0.55 0.14 65)', label: 'xpanelEmail.calendarsContacts.calendarColors.amber' },
+  { value: 'oklch(0.50 0.16 20)', label: 'xpanelEmail.calendarsContacts.calendarColors.crimson' },
 ] as const
 
 interface CollectionFormValues {
@@ -138,8 +138,7 @@ function collectionFormValues(view: CollectionsView, targetMb: string): Collecti
 }
 
 export function CalendarsContactsPage(props: WorkspacePageProps) {
-  const { t } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
   const [activeTab, setActiveTab] = useState('endpoints')
@@ -293,7 +292,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     const mb = collab.mailboxes.find(m => m.mailbox === calMailbox)
     const openedRevision = editingCal ? editingCal.mailboxRevision : calRevisions[calMailbox]
     if (!mb || !openedRevision) {
-      setCalError(tx('Select a valid mailbox.', 'اختر صندوق بريد صالحاً.'))
+      setCalError(t('xpanelEmail.calendarsContacts.selectValidMailbox'))
       return
     }
     setCalPending(true)
@@ -307,7 +306,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           timezone: calTimezone.trim(),
           expectedRevision: openedRevision,
         })
-        pushToast({ title: tx('Calendar updated', 'تم تحديث التقويم'), description: calName.trim(), tone: 'ok' })
+        pushToast({ title: t('xpanelEmail.calendarsContacts.calendarUpdated'), description: calName.trim(), tone: 'ok' })
       } else {
         await apiPost('/api/account/collaboration/calendars', {
           mailbox: calMailbox,
@@ -316,7 +315,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           timezone: calTimezone.trim(),
           expectedRevision: openedRevision,
         })
-        pushToast({ title: tx('Calendar created', 'تم إنشاء التقويم'), description: calName.trim(), tone: 'ok' })
+        pushToast({ title: t('xpanelEmail.calendarsContacts.calendarCreated'), description: calName.trim(), tone: 'ok' })
       }
       setCalDrawerOpen(false)
       await loadAll()
@@ -353,10 +352,10 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
       const stored = collectionFormValues(updated, colMailbox)
       if (stored) colForm.setValues(stored)
       await loadAll()
-      pushToast({ title: tx('Collection settings saved', 'تم حفظ إعدادات المجموعات'), tone: 'ok' })
+      pushToast({ title: t('xpanelEmail.calendarsContacts.collectionSettingsSaved'), tone: 'ok' })
     } catch (err) {
       pushToast({
-        title: tx('Could not save collections', 'تعذر حفظ المجموعات'),
+        title: t('xpanelEmail.calendarsContacts.couldNotSaveCollections'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -369,7 +368,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     const res = await launchXmailHandoff(mailbox, landing)
     if (!res.ok) {
       pushToast({
-        title: tx('Could not open xMail', 'تعذر فتح xMail'),
+        title: t('xpanelEmail.calendarsContacts.couldNotOpenXmail'),
         description: res.message ?? t('states.errorDefaultBody'),
         tone: 'bad',
       })
@@ -379,7 +378,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
   const davColumns = useMemo<DataTableColumn<DavPrincipal>[]>(() => [
     {
       id: 'login',
-      header: tx('Account / Mailbox', 'الحساب / صندوق البريد'),
+      header: t('xpanelEmail.calendarsContacts.accountMailbox'),
       sortValue: row => row.login,
       mobileRole: 'primary',
       cell: row => (
@@ -387,20 +386,20 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           <div className="font-medium text-text"><LtrCode>{row.login}</LtrCode></div>
           <StatusBadge
             tone={row.kind === 'main' ? 'info' : 'neutral'}
-            label={row.kind === 'main' ? tx('Account owner', 'مالك الحساب') : tx('Mailbox', 'صندوق بريد')}
+            label={row.kind === 'main' ? t('xpanelEmail.calendarsContacts.accountOwner') : t('xpanelEmail.calendarsContacts.mailbox')}
           />
         </div>
       ),
     },
     {
       id: 'endpoints',
-      header: tx('CalDAV / CardDAV URIs', 'روابط CalDAV / CardDAV'),
+      header: t('xpanelEmail.calendarsContacts.caldavCarddavUris'),
       mobileRole: 'secondary',
       cell: row =>
         row.principal ? (
           <div className="space-y-1.5 text-[12px]">
             <div className="flex items-center gap-1.5">
-              <span className="text-muted shrink-0">{tx('Principal:', 'المعرّف:')}</span>
+              <span className="text-muted shrink-0">{t('xpanelEmail.calendarsContacts.principal')}</span>
               <LtrCode className="break-all">{row.principal}</LtrCode>
               <CopyButton value={row.principal} />
             </div>
@@ -421,7 +420,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           </div>
         ) : (
           <span className="text-[13px] text-warn">
-            {tx('Requires a domain with an active TLS certificate.', 'يتطلب نطاقاً بشهادة TLS نشطة.')}
+            {t('xpanelEmail.calendarsContacts.requiresDomainActiveTlsCertificate')}
           </span>
         ),
     },
@@ -438,18 +437,18 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
             className="ds-btn ds-btn--secondary ds-btn--sm"
           >
             <Download className="size-3.5" aria-hidden="true" />
-            <span>{tx('Apple profile', 'ملف Apple')}</span>
+            <span>{t('xpanelEmail.calendarsContacts.appleProfile')}</span>
           </a>
         ) : (
           <span className="text-[12px] text-muted">—</span>
         ),
     },
-  ], [t, tx])
+  ], [t])
 
   const calColumns = useMemo<DataTableColumn<CalendarFlatRow>[]>(() => [
     {
       id: 'name',
-      header: tx('Calendar', 'التقويم'),
+      header: t('xpanelEmail.calendarsContacts.calendar'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -461,7 +460,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     },
     {
       id: 'events',
-      header: tx('Events', 'الأحداث'),
+      header: t('xpanelEmail.calendarsContacts.events'),
       numeric: true,
       sortValue: row => row.eventCount,
       mobileRole: 'metric',
@@ -469,11 +468,11 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     },
     {
       id: 'shares',
-      header: tx('Delegation / Shares', 'المشاركة والتفويض'),
+      header: t('xpanelEmail.calendarsContacts.delegationShares'),
       mobileRole: 'secondary',
       cell: row =>
         row.shares.length === 0 ? (
-          <span className="text-[13px] text-muted">{tx('Private', 'خاص')}</span>
+          <span className="text-[13px] text-muted">{t('xpanelEmail.calendarsContacts.private')}</span>
         ) : (
           <div className="flex flex-wrap gap-1.5">
             {row.shares.map(s => (
@@ -499,7 +498,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
             leadingIcon={<ExternalLink className="size-3.5" />}
             onClick={() => { void handleOpenXmail(row.mailbox, 'calendar') }}
           >
-            {tx('Open xMail', 'فتح xMail')}
+            {t('xpanelEmail.calendarsContacts.openXmail')}
           </Button>
           <Button
             variant="secondary"
@@ -521,7 +520,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, t, tx])
+  ], [locale, t])
 
   const currentColMailbox = collections?.mailboxes.find(m => m.mailbox === colMailbox)
 
@@ -529,7 +528,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: tx('Create calendar', 'إنشاء تقويم'),
+        label: t('xpanelEmail.calendarsContacts.createCalendar'),
         icon: <CalendarPlus className="size-4" />,
         disabled: validMailboxes.length === 0,
         onClick: openCreateCalendar,
@@ -560,7 +559,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'endpoints',
-              label: tx('CalDAV & CardDAV sync', 'مزامنة CalDAV و CardDAV'),
+              label: t('xpanelEmail.calendarsContacts.caldavCarddavSync'),
               content: partFailure(data?.failures.endpoints) ?? (
                 <div className="space-y-4">
                   <DataTable
@@ -569,18 +568,15 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                     getRowId={r => `${r.kind}:${r.login}`}
                     getRowLabel={r => r.login}
                     searchable
-                    searchPlaceholder={tx('Search accounts...', 'ابحث في الحسابات...')}
+                    searchPlaceholder={t('xpanelEmail.calendarsContacts.searchAccounts')}
                     searchMatcher={(r, q) => r.login.toLowerCase().includes(q)}
-                    emptyTitle={tx('No DAV endpoints available', 'لا توجد نقاط مزامنة متاحة')}
+                    emptyTitle={t('xpanelEmail.calendarsContacts.noDavEndpointsAvailable')}
                   />
                   {davConfig && davConfig.unsecuredDomains.length > 0 && (
                     <Card className="space-y-2">
                       <CardHeader
-                        title={tx('Domains without TLS coverage', 'نطاقات بدون شهادة TLS')}
-                        subtitle={tx(
-                          'CalDAV/CardDAV requires HTTPS. Install an SSL certificate on these domains to enable sync endpoints:',
-                          'تتطلب مزامنة CalDAV/CardDAV اتصال HTTPS. ثبّت شهادة SSL لهذه النطاقات لتفعيل المزامنة:',
-                        )}
+                        title={t('xpanelEmail.calendarsContacts.domainsWithoutTlsCoverage')}
+                        subtitle={t('xpanelEmail.calendarsContacts.caldavCarddavRequiresHttpsInstall')}
                       />
                       <CardBody>
                         <div className="flex flex-wrap gap-2">
@@ -596,7 +592,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
             },
             {
               value: 'calendars',
-              label: tx('Calendars & delegation', 'التقاويم والتفويض'),
+              label: t('xpanelEmail.calendarsContacts.calendarsDelegation'),
               content: partFailure(data?.failures.calendars) ?? (
                 <DataTable
                   rows={calendarRows}
@@ -604,28 +600,25 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                   getRowId={r => `${r.mailbox}:${r.id}`}
                   getRowLabel={r => r.name}
                   searchable
-                  searchPlaceholder={tx('Search calendars...', 'ابحث في التقاويم...')}
+                  searchPlaceholder={t('xpanelEmail.calendarsContacts.searchCalendars')}
                   searchMatcher={(r, q) =>
                     r.name.toLowerCase().includes(q) || r.mailbox.toLowerCase().includes(q)
                   }
-                  emptyTitle={tx('No calendars yet', 'لا توجد تقاويم بعد')}
-                  emptyDescription={tx(
-                    'Create a calendar for one of your mailboxes to sync across devices.',
-                    'أنشئ تقويماً لأحد صناديق البريد لمزامنته عبر أجهزتك.',
-                  )}
+                  emptyTitle={t('xpanelEmail.calendarsContacts.noCalendarsYet')}
+                  emptyDescription={t('xpanelEmail.calendarsContacts.createCalendarOneMailboxesSync')}
                 />
               ),
             },
             {
               value: 'collections',
-              label: tx('Address books & task lists', 'دفاتر العناوين والمهام'),
+              label: t('xpanelEmail.calendarsContacts.addressBooksTaskLists'),
               content: partFailure(data?.failures.collections) ?? (
                 <div className="space-y-6">
                   <Card className="space-y-4">
                     <LiveFormNotice form={colForm} />
                     <div className="flex flex-wrap items-end justify-between gap-4">
                       <div className="flex flex-wrap items-end gap-4">
-                        <Field label={tx('Mailbox', 'صندوق البريد')} className="min-w-[220px]">
+                        <Field label={t('xpanelEmail.common.mailbox')} className="min-w-[220px]">
                           {({ id }) => (
                             <Select
                               id={id}
@@ -639,7 +632,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                         {currentColMailbox && currentColMailbox.calendars.length > 0 && (
-                          <Field label={tx('Default calendar', 'التقويم الافتراضي')} className="min-w-[200px]">
+                          <Field label={t('xpanelEmail.calendarsContacts.defaultCalendar')} className="min-w-[200px]">
                             {({ id }) => (
                               <Select
                                 id={id}
@@ -659,7 +652,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                             leadingIcon={<ExternalLink className="size-3.5" />}
                             onClick={() => { void handleOpenXmail(colMailbox, 'contacts') }}
                           >
-                            {tx('Open xMail Contacts', 'فتح جهات اتصال xMail')}
+                            {t('xpanelEmail.calendarsContacts.openXmailContacts')}
                           </Button>
                         )}
                         <Button
@@ -677,14 +670,14 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                     {/* Address Books */}
                     <div className="space-y-3 pt-4 border-t border-line">
                       <h3 className="text-[16px] font-semibold text-text">
-                        {tx('Address books (CardDAV)', 'دفاتر العناوين (CardDAV)')}
+                        {t('xpanelEmail.calendarsContacts.addressBooksCarddav')}
                       </h3>
                       <div className="space-y-2">
                         {colAddressBooks.map((book, idx) => (
                           <div key={book.id ?? `new-ab-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-subtle px-3 py-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="font-medium text-text">{book.name}</span>
-                              {book.isDefault && <StatusBadge tone="ok" label={tx('Default', 'افتراضي')} />}
+                              {book.isDefault && <StatusBadge tone="ok" label={t('xpanelEmail.calendarsContacts.default')} />}
                             </div>
                             <div className="flex items-center gap-2">
                               {!book.isDefault && (
@@ -697,7 +690,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                                     )
                                   }
                                 >
-                                  {tx('Set default', 'تعيين كافتراضي')}
+                                  {t('xpanelEmail.calendarsContacts.setDefault')}
                                 </Button>
                               )}
                               {book.removable !== false && (
@@ -719,10 +712,10 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <Input
-                          aria-label={tx('New address book name', 'اسم دفتر العناوين الجديد')}
+                          aria-label={t('xpanelEmail.calendarsContacts.newAddressBookName')}
                           value={newBookName}
                           onChange={e => setNewBookName(e.target.value)}
-                          placeholder={tx('Add address book...', 'إضافة دفتر عناوين...')}
+                          placeholder={t('xpanelEmail.calendarsContacts.addAddressBook')}
                           className="max-w-xs"
                         />
                         <Button
@@ -746,14 +739,14 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                     {/* Task Lists */}
                     <div className="space-y-3 pt-4 border-t border-line">
                       <h3 className="text-[16px] font-semibold text-text">
-                        {tx('Task lists', 'قوائم المهام')}
+                        {t('xpanelEmail.calendarsContacts.taskLists')}
                       </h3>
                       <div className="space-y-2">
                         {colTaskLists.map((list, idx) => (
                           <div key={list.id ?? `new-tl-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-subtle px-3 py-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="font-medium text-text">{list.name}</span>
-                              {list.isDefault && <StatusBadge tone="ok" label={tx('Default', 'افتراضي')} />}
+                              {list.isDefault && <StatusBadge tone="ok" label={t('xpanelEmail.calendarsContacts.default')} />}
                             </div>
                             <div className="flex items-center gap-2">
                               {!list.isDefault && (
@@ -766,7 +759,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                                     )
                                   }
                                 >
-                                  {tx('Set default', 'تعيين كافتراضي')}
+                                  {t('xpanelEmail.calendarsContacts.setDefault')}
                                 </Button>
                               )}
                               {list.removable !== false && (
@@ -788,10 +781,10 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <Input
-                          aria-label={tx('New task list name', 'اسم قائمة المهام الجديدة')}
+                          aria-label={t('xpanelEmail.calendarsContacts.newTaskListName')}
                           value={newTaskName}
                           onChange={e => setNewTaskName(e.target.value)}
-                          placeholder={tx('Add task list...', 'إضافة قائمة مهام...')}
+                          placeholder={t('xpanelEmail.calendarsContacts.addTaskList')}
                           className="max-w-xs"
                         />
                         <Button
@@ -823,7 +816,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
       <Drawer
         open={calDrawerOpen}
         onOpenChange={setCalDrawerOpen}
-        title={editingCal ? tx('Edit calendar', 'تعديل التقويم') : tx('Create calendar', 'إنشاء تقويم')}
+        title={editingCal ? t('xpanelEmail.calendarsContacts.editCalendar') : t('xpanelEmail.calendarsContacts.createCalendar')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setCalDrawerOpen(false)} disabled={calPending}>
@@ -836,7 +829,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
         }
       >
         <form id="collab-cal-form" className="ds-form" onSubmit={e => { void handleSaveCalendar(e) }}>
-          <Field label={tx('Owner mailbox', 'صندوق البريد المالك')} required>
+          <Field label={t('xpanelEmail.calendarsContacts.ownerMailbox')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -848,19 +841,19 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={tx('Calendar name', 'اسم التقويم')} required>
+          <Field label={t('xpanelEmail.calendarsContacts.calendarName')} required>
             {({ id }) => (
               <Input
                 id={id}
                 value={calName}
                 onChange={e => setCalName(e.target.value)}
-                placeholder={tx('Team Schedule', 'جدول الفريق')}
+                placeholder={t('xpanelEmail.calendarsContacts.teamSchedule')}
                 required
               />
             )}
           </Field>
 
-          <Field label={tx('Color', 'اللون')}>
+          <Field label={t('xpanelEmail.calendarsContacts.color')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -868,13 +861,13 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                 onValueChange={setCalColor}
                 options={CALENDAR_COLORS.map(c => ({
                   value: c.value,
-                  label: tx(c.labelEn, c.labelAr),
+                  label: t(c.label),
                 }))}
               />
             )}
           </Field>
 
-          <Field label={tx('Time zone (IANA)', 'المنطقة الزمنية (IANA)')} required>
+          <Field label={t('xpanelEmail.calendarsContacts.timeZoneIana')} required>
             {({ id }) => (
               <Input
                 id={id}
@@ -897,8 +890,8 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteCal(null)
         }}
-        title={tx('Delete calendar', 'حذف التقويم')}
-        description={tx('The calendar and its events are deleted from the server and from every synced device.', 'يُحذف التقويم وأحداثه من الخادم ومن كل جهاز متزامن.')}
+        title={t('xpanelEmail.calendarsContacts.deleteCalendar')}
+        description={t('xpanelEmail.calendarsContacts.calendarEventsDeletedServerEvery')}
         targetLabel={deleteCal?.name ?? ''}
         destructive
         confirmLabel={t('common.delete')}
@@ -908,7 +901,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
             mailbox: deleteCal.mailbox,
             expectedRevision: deleteCal.mailboxRevision,
           })
-          pushToast({ title: tx('Calendar deleted', 'تم حذف التقويم'), description: deleteCal.name, tone: 'ok' })
+          pushToast({ title: t('xpanelEmail.calendarsContacts.calendarDeleted'), description: deleteCal.name, tone: 'ok' })
           await loadAll()
         }}
       />

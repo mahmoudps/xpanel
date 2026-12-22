@@ -8,10 +8,11 @@ import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
-import { bi, extractErrorMessage } from './shared.tsx'
+import { extractErrorMessage } from './shared.tsx'
+import './messages.ts'
 
 interface ActivityRow {
   readonly id: string
@@ -36,7 +37,7 @@ export function TeamActivity() {
   const columns: readonly DataTableColumn<ActivityRow>[] = [
     {
       id: 'action',
-      header: bi(locale, 'Action', 'الإجراء'),
+      header: translate(locale, 'xpanelGeneral.teamActivity.action'),
       mobileRole: 'primary',
       cell: row => (
         <div className="min-w-0">
@@ -48,11 +49,11 @@ export function TeamActivity() {
     },
     {
       id: 'caller',
-      header: bi(locale, 'User', 'المستخدم'),
+      header: translate(locale, 'xpanelGeneral.teamActivity.user'),
       mobileRole: 'secondary',
-      cell: row => <span><Bdi>{row.caller}</Bdi> ({row.kind === 'owner' ? bi(locale, 'owner', 'المالك') : bi(locale, 'team', 'الفريق')})</span>,
+      cell: row => <span><Bdi>{row.caller}</Bdi> ({row.kind === 'owner' ? translate(locale, 'xpanelGeneral.teamActivity.owner') : translate(locale, 'xpanelGeneral.teamActivity.team')})</span>,
     },
-    { id: 'at', header: bi(locale, 'Time', 'الوقت'), mobileRole: 'secondary', cell: row => <Bdi>{formatDateTime(row.at, locale)}</Bdi> },
+    { id: 'at', header: translate(locale, 'xpanelGeneral.teamActivity.time'), mobileRole: 'secondary', cell: row => <Bdi>{formatDateTime(row.at, locale)}</Bdi> },
     {
       id: 'outcome',
       header: t('common.status'),
@@ -65,11 +66,11 @@ export function TeamActivity() {
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'Account activity', 'نشاط الحساب')}
+        title={translate(locale, 'xpanelGeneral.teamActivity.accountActivity')}
         actions={
           <div className="flex gap-2">
-            {before && <Button size="sm" variant="secondary" onClick={() => setBefore(null)}>{bi(locale, 'Newest', 'الأحدث')}</Button>}
-            <Button size="sm" variant="secondary" disabled={entries.length < 50} onClick={() => setBefore(entries[entries.length - 1]?.id ?? null)}>{bi(locale, 'Older', 'الأقدم')}</Button>
+            {before && <Button size="sm" variant="secondary" onClick={() => setBefore(null)}>{translate(locale, 'xpanelGeneral.teamActivity.newest')}</Button>}
+            <Button size="sm" variant="secondary" disabled={entries.length < 50} onClick={() => setBefore(entries[entries.length - 1]?.id ?? null)}>{translate(locale, 'xpanelGeneral.teamActivity.older')}</Button>
           </div>
         }
       />
@@ -84,8 +85,8 @@ export function TeamActivity() {
           getRowId={row => row.id}
           getRowLabel={row => `${row.action} ${row.caller} ${row.target}`}
           searchable
-          emptyTitle={bi(locale, 'No activity recorded', 'لا يوجد نشاط مسجل')}
-          emptyDescription={bi(locale, 'Sign-ins and changes of the account appear here.', 'تظهر هنا عمليات الدخول والتغييرات في الحساب.')}
+          emptyTitle={translate(locale, 'xpanelGeneral.teamActivity.noActivityRecorded')}
+          emptyDescription={translate(locale, 'xpanelGeneral.teamActivity.signinsChangesAccountAppearHere')}
         />
       )}
     </Card>

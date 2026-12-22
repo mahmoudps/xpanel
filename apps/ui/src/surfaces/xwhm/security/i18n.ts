@@ -1,28 +1,12 @@
 import { useCallback } from 'react'
 import { ApiError } from '../../../lib/api-client.ts'
 import { formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
-
-function interpolateMsg(template: string, vars?: Record<string, string | number>): string {
-  if (!vars) return toAsciiDigits(template)
-  const replaced = template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, key: string) => {
-    const val = vars[key]
-    return val === undefined ? `{${key}}` : String(val)
-  })
-  return toAsciiDigits(replaced)
-}
+import './messages.ts'
 
 export function useSecurityText() {
   const { locale, dir, t, tPage, tSection } = useI18n()
-
-  const text = useCallback(
-    (en: string, ar: string, vars?: Record<string, string | number>): string => {
-      const template = locale === 'ar' ? ar : en
-      return interpolateMsg(template, vars)
-    },
-    [locale],
-  )
 
   const formatTs = useCallback(
     (value: string | number | Date | null | undefined): string => {
@@ -42,7 +26,7 @@ export function useSecurityText() {
     [locale],
   )
 
-  return { locale, dir, t, tPage, tSection, text, formatTs, formatNum, formatDur }
+  return { locale, dir, t, tPage, tSection, formatTs, formatNum, formatDur }
 }
 
 export function describeApiError(error: unknown, locale: LocaleCode): {
@@ -53,12 +37,9 @@ export function describeApiError(error: unknown, locale: LocaleCode): {
   if (error instanceof ApiError) {
     if (error.unknownOutcome || error.status === 503) {
       return {
-        message: toAsciiDigits(
-          error.message ||
-            (locale === 'ar'
-              ? 'لم يكتمل التحقق من النتيجة. راجع حالة الخادم قبل إعادة المحاولة.'
-              : 'Outcome verification did not complete. Review current server state before retrying.'),
-        ),
+        message: error.message
+          ? toAsciiDigits(error.message)
+          : translate(locale, 'xwhmSecurity.i18n.outcomeVerificationDidNotComplete'),
         unknownOutcome: true,
         verificationRequired: true,
       }
@@ -77,7 +58,7 @@ export function describeApiError(error: unknown, locale: LocaleCode): {
     }
   }
   return {
-    message: locale === 'ar' ? 'تعذر إكمال الطلب.' : 'Request could not be completed.',
+    message: translate(locale, 'xwhmSecurity.i18n.requestCouldNotCompleted'),
     unknownOutcome: false,
     verificationRequired: false,
   }
@@ -90,30 +71,25 @@ export function describeReconcile(status: unknown, locale: LocaleCode): {
   if (status === 'applied' || status === 'requested' || status === 'noop') {
     return {
       tone: 'ok',
-      label:
-        locale === 'ar'
-          ? status === 'noop'
-            ? 'متطابق دون تغييرات'
-            : 'تم إرسال المزامنة إلى الخادم'
-          : status === 'noop'
-            ? 'Already converged'
-            : 'Host reconciliation requested',
+      label: translate(locale, status === 'noop'
+        ? 'xwhmSecurity.i18n.alreadyConverged'
+        : 'xwhmSecurity.i18n.hostReconciliationRequested'),
     }
   }
   if (status === 'not_connected') {
     return {
       tone: 'warn',
-      label: locale === 'ar' ? 'محفوظ محليًا (وكيل المضيف غير متصل)' : 'Saved (host agent disconnected)',
+      label: translate(locale, 'xwhmSecurity.i18n.savedHostAgentDisconnected'),
     }
   }
   if (status === 'failed') {
     return {
       tone: 'bad',
-      label: locale === 'ar' ? 'رفض المضيف التطبيق' : 'Host reconciliation failed',
+      label: translate(locale, 'xwhmSecurity.i18n.hostReconciliationFailed'),
     }
   }
   return {
     tone: 'warn',
-    label: locale === 'ar' ? 'يتطلب التحقق من المزامنة' : 'Reconciliation verification required',
+    label: translate(locale, 'xwhmSecurity.i18n.reconciliationVerificationRequired'),
   }
 }

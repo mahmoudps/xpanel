@@ -27,6 +27,7 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface FailureLimit {
   readonly attempts: number
@@ -110,7 +111,7 @@ interface SecurityQuestionsServerView {
 }
 
 export function SignInPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum } = useSecurityText()
+  const { locale, t, formatTs, formatNum } = useSecurityText()
   const { me, refreshSession } = useAuth()
   const { pushToast } = useToast()
 
@@ -278,13 +279,13 @@ export function SignInPage(props: WorkspacePageProps) {
 
       pushToast({
         tone: 'ok',
-        title: text('Sign-in & session policy saved', 'تم حفظ سياسة الدخول والجلسات'),
+        title: t('xwhmSecurity.signIn.signinSessionPolicySaved'),
       })
       await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Save refused', 'تم رفض الحفظ'),
+        title: t('xwhmSecurity.common.saveRefused'),
         description: describeApiError(err, locale).message,
       })
       // The sign-in policy was accepted: load its new revision so a retry is not refused.
@@ -304,21 +305,21 @@ export function SignInPage(props: WorkspacePageProps) {
         )
         pushToast({
           tone: 'ok',
-          title: text('Lockout cleared', 'تم فك القفل'),
+          title: t('xwhmSecurity.signIn.lockoutCleared'),
           description: entry.username ?? entry.ip ?? undefined,
         })
         await loadData()
       } catch (err) {
         pushToast({
           tone: 'bad',
-          title: text('Unlock failed', 'فشل فك القفل'),
+          title: t('xwhmSecurity.signIn.unlockFailed'),
           description: describeApiError(err, locale).message,
         })
       } finally {
         setSaving(false)
       }
     },
-    [locale, text, pushToast, loadData],
+    [locale, t, pushToast, loadData],
   )
 
   const [resetOpen, setResetOpen] = useState(false)
@@ -335,14 +336,14 @@ export function SignInPage(props: WorkspacePageProps) {
       pushToast({
         tone: 'ok',
         title: removed
-          ? text('Security questions cleared', 'تم مسح أسئلة الأمان')
-          : text('This user had no security questions', 'لم يكن لهذا المستخدم أسئلة أمان'),
+          ? t('xwhmSecurity.signIn.securityQuestionsCleared')
+          : t('xwhmSecurity.signIn.userHadNoSecurityQuestions'),
         description: username,
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Reset failed', 'فشلت إعادة الضبط'),
+        title: t('xwhmSecurity.signIn.resetFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -384,12 +385,12 @@ export function SignInPage(props: WorkspacePageProps) {
       setProvClientSecret('')
       pushToast({
         tone: 'ok',
-        title: text('OIDC identity provider saved', 'تم حفظ مزود الهوية OIDC'),
+        title: t('xwhmSecurity.signIn.oidcIdentityProviderSaved'),
       })
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Provider verification failed', 'فشل التحقق من المزود'),
+        title: t('xwhmSecurity.signIn.providerVerificationFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -415,18 +416,18 @@ export function SignInPage(props: WorkspacePageProps) {
             })),
         })
         await loadData()
-        pushToast({ tone: 'ok', title: text('OIDC provider removed', 'تمت إزالة مزود OIDC') })
+        pushToast({ tone: 'ok', title: t('xwhmSecurity.signIn.oidcProviderRemoved') })
       } catch (err) {
         pushToast({
           tone: 'bad',
-          title: text('Remove failed', 'فشلت الإزالة'),
+          title: t('xwhmSecurity.common.removeFailed'),
           description: describeApiError(err, locale).message,
         })
       } finally {
         setSaving(false)
       }
     },
-    [oidcResp, locale, text, pushToast, loadData],
+    [oidcResp, locale, t, pushToast, loadData],
   )
 
   const handleUnlinkIdentity = useCallback(
@@ -435,25 +436,25 @@ export function SignInPage(props: WorkspacePageProps) {
       try {
         await apiDelete<ExternalAuthResponse>(`/api/server/sec/external-auth/links/${encodeURIComponent(id)}`)
         await loadData()
-        pushToast({ tone: 'ok', title: text('External identity unlinked', 'تم فك ارتباط الهوية الخارجية') })
+        pushToast({ tone: 'ok', title: t('xwhmSecurity.signIn.externalIdentityUnlinked') })
       } catch (err) {
         pushToast({
           tone: 'bad',
-          title: text('Unlink failed', 'فشل فك الارتباط'),
+          title: t('xwhmSecurity.signIn.unlinkFailed'),
           description: describeApiError(err, locale).message,
         })
       } finally {
         setSaving(false)
       }
     },
-    [locale, text, pushToast, loadData],
+    [locale, t, pushToast, loadData],
   )
 
   const lockoutColumns = useMemo<DataTableColumn<LockoutEntry>[]>(
     () => [
       {
         id: 'target',
-        header: text('Locked user / IP', 'المستخدم / عنوان IP المقفل'),
+        header: t('xwhmSecurity.signIn.lockedUserIp'),
         sortValue: (row) => row.username ?? row.ip ?? '',
         mobileRole: 'primary',
         cell: (row) => (
@@ -464,7 +465,7 @@ export function SignInPage(props: WorkspacePageProps) {
       },
       {
         id: 'failures',
-        header: text('Failures', 'المحاولات الفاشلة'),
+        header: t('xwhmSecurity.signIn.failures'),
         numeric: true,
         sortValue: (row) => row.failures,
         mobileRole: 'secondary',
@@ -472,7 +473,7 @@ export function SignInPage(props: WorkspacePageProps) {
       },
       {
         id: 'lockedUntil',
-        header: text('Locked until', 'مقفل حتى'),
+        header: t('xwhmSecurity.signIn.lockedUntil'),
         sortValue: (row) => row.lockedUntil,
         mobileRole: 'metric',
         cell: (row) => (
@@ -483,7 +484,7 @@ export function SignInPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -495,20 +496,20 @@ export function SignInPage(props: WorkspacePageProps) {
               leadingIcon={<Unlock className="size-3.5" aria-hidden="true" />}
               onClick={() => void handleUnlock(row)}
             >
-              {text('Unlock', 'فك القفل')}
+              {t('xwhmSecurity.signIn.unlock')}
             </Button>
           </div>
         ),
       },
     ],
-    [text, formatNum, formatTs, saving, handleUnlock],
+    [t, formatNum, formatTs, saving, handleUnlock],
   )
 
   const oidcColumns = useMemo<DataTableColumn<OidcProviderView>[]>(
     () => [
       {
         id: 'label',
-        header: text('Provider', 'المزود'),
+        header: t('xwhmSecurity.signIn.provider'),
         sortValue: (row) => row.label,
         mobileRole: 'primary',
         cell: (row) => (
@@ -522,7 +523,7 @@ export function SignInPage(props: WorkspacePageProps) {
       },
       {
         id: 'entryPoints',
-        header: text('Enabled panels', 'اللوحات المفعّلة'),
+        header: t('xwhmSecurity.signIn.enabledPanels'),
         mobileRole: 'secondary',
         cell: (row) => (
           <div className="flex flex-wrap gap-1.5">
@@ -533,7 +534,7 @@ export function SignInPage(props: WorkspacePageProps) {
       },
       {
         id: 'actions',
-        header: text('Actions', 'الإجراءات'),
+        header: t('xwhmSecurity.common.actions'),
         align: 'end',
         mobileRole: 'actions',
         cell: (row) => (
@@ -542,7 +543,7 @@ export function SignInPage(props: WorkspacePageProps) {
               variant="ghost"
               size="sm"
               disabled={saving}
-              aria-label={text('Remove provider', 'إزالة المزود')}
+              aria-label={t('xwhmSecurity.signIn.removeProvider')}
               onClick={() => void handleRemoveProvider(row.id)}
             >
               <Trash2 className="size-4 text-bad" aria-hidden="true" />
@@ -551,7 +552,7 @@ export function SignInPage(props: WorkspacePageProps) {
         ),
       },
     ],
-    [text, saving, handleRemoveProvider],
+    [t, saving, handleRemoveProvider],
   )
 
   return (
@@ -563,8 +564,8 @@ export function SignInPage(props: WorkspacePageProps) {
             tone={me.totpEnabled ? 'ok' : 'info'}
             label={
               me.totpEnabled
-                ? text('2FA enrolled', 'المصادقة الثنائية مفعّلة')
-                : text('MFA mode: {mode}', 'وضع المصادقة: {mode}', { mode: stateLabel(locale, me.mfaMode) })
+                ? t('xwhmSecurity.signIn.2faEnrolled')
+                : t('xwhmSecurity.signIn.mfaModeMode', { mode: stateLabel(locale, me.mfaMode) })
             }
           />
         ) : undefined
@@ -573,7 +574,7 @@ export function SignInPage(props: WorkspacePageProps) {
       error={error}
       onRetry={() => void loadData()}
       primaryAction={{
-        label: text('Review & apply', 'مراجعة وتطبيق'),
+        label: t('xwhmSecurity.common.reviewApply'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !signInView,
         onClick: () => void handleSavePolicy(),
@@ -581,13 +582,13 @@ export function SignInPage(props: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'add-oidc',
-          label: text('Add OIDC provider', 'إضافة مزود OIDC'),
+          label: t('xwhmSecurity.signIn.addOidcProvider'),
           icon: <Plus className="size-4" aria-hidden="true" />,
           onSelect: () => setAddOidcOpen(true),
         },
         {
           id: 'refresh',
-          label: text('Refresh', 'تحديث'),
+          label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           onSelect: () => {
             void loadData()
@@ -602,7 +603,7 @@ export function SignInPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'policy',
-            label: text('Password, lockout & session policy', 'سياسة كلمات المرور والقفل والجلسات'),
+            label: t('xwhmSecurity.signIn.passwordLockoutSessionPolicy'),
             content: (
               <div className="space-y-6">
                 <FactGrid
@@ -610,26 +611,26 @@ export function SignInPage(props: WorkspacePageProps) {
                   items={[
                     {
                       id: 'mfa-mode',
-                      label: text('Authenticator mode', 'وضع المصادقة الثنائية'),
+                      label: t('xwhmSecurity.signIn.authenticatorMode'),
                       value: stateLabel(locale, me?.mfaMode ?? 'optional'),
                       badge: {
                         tone: me?.totpEnabled ? 'ok' : 'info',
-                        label: me?.totpEnabled ? text('Enrolled', 'مفعّل') : text('Optional opt-in', 'اختياري'),
+                        label: me?.totpEnabled ? t('xwhmSecurity.signIn.enrolled') : t('xwhmSecurity.signIn.optionalOptin'),
                       },
                     },
                     {
                       id: 'pw-strength',
-                      label: text('Minimum password score', 'الحد الأدنى لقوة كلمة المرور'),
+                      label: t('xwhmSecurity.signIn.minimumPasswordScore'),
                       value: `${formatNum(Number(defaultStrength))} / 100`,
                     },
                     {
                       id: 'session-limits',
-                      label: text('Session idle / absolute', 'مهلة الخمول / الجلسة القصوى'),
+                      label: t('xwhmSecurity.signIn.sessionIdleAbsolute'),
                       value: `${formatNum(Number(idleMin))}m / ${formatNum(Number(absoluteHours))}h`,
                     },
                     {
                       id: 'client-ip',
-                      label: text('Current session IP', 'عنوان IP للجلسة الحالية'),
+                      label: t('xwhmSecurity.signIn.currentSessionIp'),
                       value: signInView?.client.address ?? '—',
                       technical: true,
                     },
@@ -639,17 +640,14 @@ export function SignInPage(props: WorkspacePageProps) {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <Card>
                     <CardHeader
-                      title={text('Brute-force lockout thresholds', 'حدود قفل محاولات الدخول الفاشلة')}
-                      subtitle={text(
-                        'Protect panel accounts and IP listeners against credential stuffing.',
-                        'حماية حسابات اللوحة وعناوين الدخول من هجمات التخمين المتكررة.',
-                      )}
+                      title={t('xwhmSecurity.signIn.bruteforceLockoutThresholds')}
+                      subtitle={t('xwhmSecurity.signIn.protectPanelAccountsIpListeners')}
                     />
                     <CardBody>
                       <div className="ds-form">
                         <LiveFormNotice form={policyNotice} />
                         <div className="grid grid-cols-3 gap-3">
-                          <Field label={text('User attempts', 'محاولات المستخدم')}>
+                          <Field label={t('xwhmSecurity.signIn.userAttempts')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -660,7 +658,7 @@ export function SignInPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={text('Window (min)', 'النافذة (دقيقة)')}>
+                          <Field label={t('xwhmSecurity.signIn.windowMin')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -671,7 +669,7 @@ export function SignInPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={text('Lock (min)', 'القفل (دقيقة)')}>
+                          <Field label={t('xwhmSecurity.signIn.lockMin')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -685,7 +683,7 @@ export function SignInPage(props: WorkspacePageProps) {
                         </div>
 
                         <div className="grid grid-cols-3 gap-3">
-                          <Field label={text('IP attempts', 'محاولات IP')}>
+                          <Field label={t('xwhmSecurity.signIn.ipAttempts')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -696,7 +694,7 @@ export function SignInPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={text('Window (min)', 'النافذة (دقيقة)')}>
+                          <Field label={t('xwhmSecurity.signIn.windowMin')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -707,7 +705,7 @@ export function SignInPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={text('Lock (min)', 'القفل (دقيقة)')}>
+                          <Field label={t('xwhmSecurity.signIn.lockMin')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -721,13 +719,13 @@ export function SignInPage(props: WorkspacePageProps) {
                         </div>
 
                         <ListTextareaField
-                          label={text('Never lock (IP allowlist)', 'لا يُقفل أبدًا (قائمة سماح IP)')}
+                          label={t('xwhmSecurity.signIn.neverLockIpAllowlist')}
                           value={ipAllowText}
                           onChange={setIpAllowText}
                           rows={3}
                         />
                         <ListTextareaField
-                          label={text('Always refuse sign-in (IP denylist)', 'رفض الدخول دائمًا (قائمة حظر IP)')}
+                          label={t('xwhmSecurity.signIn.alwaysRefuseSigninIpDenylist')}
                           value={ipDenyText}
                           onChange={setIpDenyText}
                           rows={3}
@@ -738,17 +736,14 @@ export function SignInPage(props: WorkspacePageProps) {
 
                   <Card>
                     <CardHeader
-                      title={text('Password strength & session policy', 'قوة كلمة المرور وسياسة الجلسات')}
-                      subtitle={text(
-                        'Enforce minimum password scores, session timeouts, and security question IP checks.',
-                        'فرض الحد الأدنى لقوة كلمات المرور ومهلات الجلسات والتحقق من عناوين IP.',
-                      )}
+                      title={t('xwhmSecurity.signIn.passwordStrengthSessionPolicy')}
+                      subtitle={t('xwhmSecurity.signIn.enforceMinimumPasswordScoresSession')}
                     />
                     <CardBody>
                       <div className="ds-form">
                         <Field
-                          label={text('Default minimum password strength (0-100)', 'الحد الأدنى الافتراضي لقوة كلمة المرور (0-100)')}
-                          hint={text('Rounded up to multiples of 5.', 'يُقرّب لأعلى مضاعفات العدد 5.')}
+                          label={t('xwhmSecurity.signIn.defaultMinimumPasswordStrength0100')}
+                          hint={t('xwhmSecurity.signIn.roundedUpMultiples5')}
                         >
                           {({ id }) => (
                             <Input
@@ -764,7 +759,7 @@ export function SignInPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <Field label={text('Session idle timeout (min, max 30)', 'مهلة الخمول (دقيقة، حد أقصى 30)')}>
+                          <Field label={t('xwhmSecurity.signIn.sessionIdleTimeoutMinMax')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -777,7 +772,7 @@ export function SignInPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={text('Absolute session lifetime (hours, max 24)', 'المدة القصوى للجلسة (ساعة، حد أقصى 24)')}>
+                          <Field label={t('xwhmSecurity.signIn.absoluteSessionLifetimeHoursMax')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -794,20 +789,20 @@ export function SignInPage(props: WorkspacePageProps) {
                         <Switch
                           checked={verifiedIpSignIn}
                           disabled={!questionsResp}
-                          description={questionsResp ? undefined : text('This setting could not be read.', 'تعذّرت قراءة هذا الإعداد.')}
+                          description={questionsResp ? undefined : t('xwhmSecurity.signIn.settingCouldNotRead')}
                           onCheckedChange={setVerifiedIpSignIn}
-                          label={text('Require security questions on unverified IP addresses', 'طلب أسئلة الأمان عند الدخول من عنوان IP غير موثق')}
+                          label={t('xwhmSecurity.signIn.requireSecurityQuestionsUnverifiedIp')}
                         />
                         <div>
                           <Button variant="secondary" size="sm" disabled={saving} onClick={() => setResetOpen(true)}>
-                            {text("Clear a user's security questions", 'مسح أسئلة الأمان لمستخدم')}
+                            {t('xwhmSecurity.signIn.clearUsersSecurityQuestions')}
                           </Button>
                         </div>
                       </div>
                     </CardBody>
                     <CardFooter>
                       <Button variant="primary" loading={saving} onClick={() => void handleSavePolicy()}>
-                        {text('Review & apply', 'مراجعة وتطبيق')}
+                        {t('xwhmSecurity.common.reviewApply')}
                       </Button>
                     </CardFooter>
                   </Card>
@@ -817,7 +812,7 @@ export function SignInPage(props: WorkspacePageProps) {
           },
           {
             value: 'lockouts',
-            label: text('Active lockouts ({count})', 'الأقفال النشطة ({count})', {
+            label: t('xwhmSecurity.signIn.activeLockoutsCount', {
               count: formatNum(lockouts?.lockouts.length ?? 0),
             }),
             content: data?.lockoutsError ? (
@@ -828,22 +823,19 @@ export function SignInPage(props: WorkspacePageProps) {
                 columns={lockoutColumns}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.username ?? row.ip ?? row.id}
-                searchPlaceholder={text('Search locked accounts or IPs...', 'ابحث بالحسابات أو عناوين IP المقفلة...')}
+                searchPlaceholder={t('xwhmSecurity.signIn.searchLockedAccountsIps')}
                 searchMatcher={(row, q) =>
                   (row.username?.toLowerCase().includes(q) ?? false) ||
                   (row.ip?.toLowerCase().includes(q) ?? false)
                 }
-                emptyTitle={text('No active sign-in lockouts', 'لا توجد أقفال دخول نشطة')}
-                emptyDescription={text(
-                  'Locked usernames or IP addresses appear here until unlocked or expired.',
-                  'تظهر أسماء المستخدمين أو عناوين IP المقفلة هنا حتى فك القفل أو انتهاء المدة.',
-                )}
+                emptyTitle={t('xwhmSecurity.signIn.noActiveSigninLockouts')}
+                emptyDescription={t('xwhmSecurity.signIn.lockedUsernamesIpAddressesAppear')}
               />
             ),
           },
           {
             value: 'oidc',
-            label: text('OIDC external auth ({count})', 'المصادقة الخارجية OIDC ({count})', {
+            label: t('xwhmSecurity.signIn.oidcExternalAuthCount', {
               count: formatNum(oidcResp?.providers.length ?? 0),
             }),
             content: data?.oidcError ? (
@@ -855,7 +847,7 @@ export function SignInPage(props: WorkspacePageProps) {
                   columns={oidcColumns}
                   getRowId={(row) => row.id}
                   getRowLabel={(row) => row.label}
-                  searchPlaceholder={text('Search OIDC providers...', 'ابحث في مزودي OIDC...')}
+                  searchPlaceholder={t('xwhmSecurity.signIn.searchOidcProviders')}
                   searchMatcher={(row, q) =>
                     row.label.toLowerCase().includes(q) || row.issuer.toLowerCase().includes(q)
                   }
@@ -866,20 +858,17 @@ export function SignInPage(props: WorkspacePageProps) {
                       leadingIcon={<Plus className="size-3.5" aria-hidden="true" />}
                       onClick={() => setAddOidcOpen(true)}
                     >
-                      {text('Add OIDC provider', 'إضافة مزود OIDC')}
+                      {t('xwhmSecurity.signIn.addOidcProvider')}
                     </Button>
                   }
-                  emptyTitle={text('No OIDC identity providers configured', 'لا يوجد مزودو هوية OIDC مكونون')}
-                  emptyDescription={text(
-                    'Add an OpenID Connect provider so linked principals can sign in via external SSO.',
-                    'أضف مزود OpenID Connect لتمكين الحسابات المرتبطة من تسجيل الدخول عبر الهوية الخارجية.',
-                  )}
+                  emptyTitle={t('xwhmSecurity.signIn.noOidcIdentityProvidersConfigured')}
+                  emptyDescription={t('xwhmSecurity.signIn.addOpenidConnectProviderLinked')}
                 />
 
                 {oidcResp && oidcResp.identities.length > 0 && (
                   <Card>
                     <CardHeader
-                      title={text('Linked external identities ({count})', 'الهويات الخارجية المرتبطة ({count})', {
+                      title={t('xwhmSecurity.signIn.linkedExternalIdentitiesCount', {
                         count: formatNum(oidcResp.identities.length),
                       })}
                     />
@@ -907,7 +896,7 @@ export function SignInPage(props: WorkspacePageProps) {
                               disabled={saving}
                               onClick={() => void handleUnlinkIdentity(ident.id)}
                             >
-                              {text('Unlink', 'فك الارتباط')}
+                              {t('xwhmSecurity.signIn.unlink')}
                             </Button>
                           </div>
                         ))}
@@ -925,23 +914,20 @@ export function SignInPage(props: WorkspacePageProps) {
         open={resetOpen}
         onOpenChange={setResetOpen}
         busy={saving}
-        title={text("Clear a user's security questions", 'مسح أسئلة الأمان لمستخدم')}
-        description={text(
-          'The user signs in with the password alone and can then save new questions. Saved answers are never shown.',
-          'يسجّل المستخدم الدخول بكلمة المرور وحدها ثم يمكنه حفظ أسئلة جديدة. لا تُعرض الإجابات المحفوظة أبدًا.',
-        )}
+        title={t('xwhmSecurity.signIn.clearUsersSecurityQuestions')}
+        description={t('xwhmSecurity.signIn.userSignsPasswordAloneSave')}
         footer={
           <>
             <Button variant="secondary" disabled={saving} onClick={() => setResetOpen(false)}>
-              {text('Cancel', 'إلغاء')}
+              {t('common.cancel')}
             </Button>
             <Button variant="danger" loading={saving} disabled={!resetUser.trim()} onClick={() => void handleResetQuestions()}>
-              {text('Clear questions', 'مسح الأسئلة')}
+              {t('xwhmSecurity.signIn.clearQuestions')}
             </Button>
           </>
         }
       >
-        <Field label={text('Username', 'اسم المستخدم')} required>
+        <Field label={t('xwhmSecurity.common.username')} required>
           {({ id }) => (
             <Input id={id} value={resetUser} autoComplete="off" technicalLtr required data-dialog-initial
               onChange={(e) => setResetUser(e.target.value)} />
@@ -952,18 +938,15 @@ export function SignInPage(props: WorkspacePageProps) {
       <Drawer
         open={addOidcOpen}
         onOpenChange={setAddOidcOpen}
-        title={text('Add OpenID Connect provider', 'إضافة مزود OpenID Connect')}
-        description={text(
-          'Discovery metadata is verified live before the provider is saved.',
-          'يتم التحقق من بيانات الاكتشاف حيًا قبل حفظ المزود.',
-        )}
+        title={t('xwhmSecurity.signIn.addOpenidConnectProvider')}
+        description={t('xwhmSecurity.signIn.discoveryMetadataVerifiedLiveBefore')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setAddOidcOpen(false)} disabled={saving}>
-              {text('Cancel', 'إلغاء')}
+              {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={saving} onClick={() => void handleAddOidcProvider()}>
-              {text('Verify & save', 'تحقق وحفظ')}
+              {t('xwhmSecurity.signIn.verifySave')}
             </Button>
           </>
         }
@@ -972,8 +955,8 @@ export function SignInPage(props: WorkspacePageProps) {
           {(['xpanel', 'xwhm'] as const).map(panel => (
             <Field
               key={panel}
-              label={text(`Redirect address for ${panel === 'xwhm' ? 'xWHM' : 'xPanel'}`, `عنوان العودة إلى ${panel === 'xwhm' ? 'xWHM' : 'xPanel'}`)}
-              hint={text('Register this address at the provider.', 'سجّل هذا العنوان لدى المزود.')}
+              label={t('xwhmSecurity.signIn.redirectAddressPanel', { panel: panel === 'xwhm' ? 'xWHM' : 'xPanel' })}
+              hint={t('xwhmSecurity.signIn.registerAddressProvider')}
             >
               {({ id, describedBy }) => (
                 <Input id={id} aria-describedby={describedBy} value={oidcResp?.redirectUris[panel] ?? ''} technicalLtr readOnly />
@@ -981,8 +964,8 @@ export function SignInPage(props: WorkspacePageProps) {
             </Field>
           ))}
           <Field
-            label={text('Provider ID (slug)', 'معرّف المزود')}
-            hint={text('Lowercase letters, digits and hyphens.', 'أحرف إنجليزية صغيرة وأرقام وشرطات.')}
+            label={t('xwhmSecurity.signIn.providerIdSlug')}
+            hint={t('xwhmSecurity.signIn.lowercaseLettersDigitsHyphens')}
           >
             {({ id }) => (
               <Input
@@ -994,17 +977,17 @@ export function SignInPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={text('Display label', 'الاسم الظاهر')}>
+          <Field label={t('xwhmSecurity.signIn.displayLabel')}>
             {({ id }) => (
               <Input
                 id={id}
                 value={provLabel}
                 onChange={(e) => setProvLabel(e.target.value)}
-                placeholder={text('Corporate SSO', 'الدخول الموحد للشركة (SSO)')}
+                placeholder={t('xwhmSecurity.signIn.corporateSso')}
               />
             )}
           </Field>
-          <Field label={text('Issuer HTTPS URL', 'رابط المُصدر HTTPS')}>
+          <Field label={t('xwhmSecurity.signIn.issuerHttpsUrl')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -1015,7 +998,7 @@ export function SignInPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={text('Client ID', 'معرّف العميل Client ID')}>
+          <Field label={t('xwhmSecurity.signIn.clientId')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -1025,7 +1008,7 @@ export function SignInPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={text('Client Secret', 'سر العميل Client Secret')}>
+          <Field label={t('xwhmSecurity.signIn.clientSecret')}>
             {({ id }) => (
               <Input
                 id={id}
@@ -1035,8 +1018,8 @@ export function SignInPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Switch checked={provXwhm} onCheckedChange={setProvXwhm} label={text('Offer on xWHM (:2087)', 'إتاحته في xWHM (:2087)')} />
-          <Switch checked={provXpanel} onCheckedChange={setProvXpanel} label={text('Offer on xPanel (:2083)', 'إتاحته في xPanel (:2083)')} />
+          <Switch checked={provXwhm} onCheckedChange={setProvXwhm} label={t('xwhmSecurity.signIn.offerXwhm2087')} />
+          <Switch checked={provXpanel} onCheckedChange={setProvXpanel} label={t('xwhmSecurity.signIn.offerXpanel2083')} />
         </div>
       </Drawer>
     </SecurityPageShell>

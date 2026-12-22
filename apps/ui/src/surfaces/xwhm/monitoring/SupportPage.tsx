@@ -14,28 +14,28 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatDuration, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type { SupportSummaryPayload, WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 // The bundle manifest names its parts by id; the server's English text is the fallback.
-const MANIFEST_TEXT: Record<string, readonly [string, string]> = {
-  release: ['Installed panel release, operating system and uptime', 'إصدار اللوحة المثبّت ونظام التشغيل ومدة التشغيل'],
-  services: ['System services and their state', 'خدمات النظام وحالة كل منها'],
-  resources: ['Load, memory and disk use', 'الحِمل واستخدام الذاكرة والقرص'],
-  generation: ['Active configuration generation', 'نسخة الإعدادات النشطة'],
-  drift: ['Number of managed files that differ from it, by reason', 'عدد الملفات المُدارة المختلفة عنها حسب السبب'],
-  failedJobs: ['Last failed jobs with their redacted error', 'آخر المهام الفاشلة مع نص الخطأ بعد التنقيح'],
-  secrets: ['Tokens, private keys, password hashes', 'الرموز والمفاتيح الخاصة وبصمات كلمات المرور'],
-  accounts: ['Account, domain, mailbox and database records', 'سجلات الحسابات والنطاقات وصناديق البريد وقواعد البيانات'],
-  configuration: ['Configuration files and their paths', 'ملفات الإعدادات ومساراتها'],
+const MANIFEST_TEXT: Record<string, string> = {
+  release: 'xwhmMonitoring.support.manifestText.release',
+  services: 'xwhmMonitoring.support.manifestText.services',
+  resources: 'xwhmMonitoring.support.manifestText.resources',
+  generation: 'xwhmMonitoring.support.manifestText.generation',
+  drift: 'xwhmMonitoring.support.manifestText.drift',
+  failedJobs: 'xwhmMonitoring.support.manifestText.failedJobs',
+  secrets: 'xwhmMonitoring.support.manifestText.secrets',
+  accounts: 'xwhmMonitoring.support.manifestText.accounts',
+  configuration: 'xwhmMonitoring.support.manifestText.configuration',
 }
 
 function manifestText(locale: LocaleCode, id: string, fallback: string): string {
-  const pair = MANIFEST_TEXT[id]
-  return pair ? pick(locale, pair[0], pair[1]) : fallback
+  const key = MANIFEST_TEXT[id]
+  return key ? translate(locale, key) : fallback
 }
 
 export default function SupportPage(props: WorkspacePageProps) {
@@ -83,13 +83,13 @@ export default function SupportPage(props: WorkspacePageProps) {
       anchor.remove()
       URL.revokeObjectURL(url)
       pushToast({
-        title: pick(locale, 'Diagnostics bundle downloaded', 'تم تنزيل حزمة التشخيص'),
+        title: translate(locale, 'xwhmMonitoring.support.diagnosticsBundleDownloaded'),
         description: filename,
         tone: 'ok',
       })
     } catch (err) {
       pushToast({
-        title: pick(locale, 'Bundle download failed', 'تعذّر تنزيل الحزمة'),
+        title: translate(locale, 'xwhmMonitoring.support.bundleDownloadFailed'),
         description: err instanceof Error ? err.message : t('states.errorDefaultBody'),
         tone: 'bad',
       })
@@ -109,45 +109,45 @@ export default function SupportPage(props: WorkspacePageProps) {
     return [
       {
         id: 'release',
-        label: pick(locale, 'Panel release', 'إصدار اللوحة'),
+        label: translate(locale, 'xwhmMonitoring.support.panelRelease'),
         value: summary?.release ? <Bdi>{summary.release}</Bdi> : '—',
         helper: generation?.id !== undefined
-          ? pick(locale, 'Generation #{id}', 'الجيل #{id}').replace('{id}', formatNumber(generation.id, locale))
+          ? translate(locale, 'xwhmMonitoring.common.generationId').replace('{id}', formatNumber(generation.id, locale))
           : undefined,
       },
       {
         id: 'os',
-        label: pick(locale, 'Operating system', 'نظام التشغيل'),
+        label: translate(locale, 'xwhmMonitoring.support.operatingSystem'),
         value: summary ? <Bdi>{`${summary.os.id} ${summary.os.versionId}`}</Bdi> : '—',
         helper: summary?.os.prettyName ? <Bdi>{summary.os.prettyName}</Bdi> : undefined,
       },
       {
         id: 'uptime',
-        label: pick(locale, 'Host uptime', 'مدة تشغيل الخادم'),
+        label: translate(locale, 'xwhmMonitoring.support.hostUptime'),
         value: summary && summary.uptimeSeconds !== null ? formatDuration(summary.uptimeSeconds, locale) : '—',
       },
       {
         id: 'services',
-        label: pick(locale, 'Services running', 'الخدمات العاملة'),
+        label: translate(locale, 'xwhmMonitoring.support.servicesRunning'),
         value: summary?.services.state === 'read'
           ? <Bdi>{`${formatNumber(installed.length - stopped.length, locale)} / ${formatNumber(installed.length, locale)}`}</Bdi>
           : '—',
         helper: stopped.length > 0
-          ? <>{pick(locale, 'Stopped:', 'المتوقفة:')} <Bdi>{stopped.map((service) => service.label).join(', ')}</Bdi></>
+          ? <>{translate(locale, 'xwhmMonitoring.support.stopped')} <Bdi>{stopped.map((service) => service.label).join(', ')}</Bdi></>
           : undefined,
-        badge: stopped.length > 0 ? { tone: 'warn', label: pick(locale, 'Attention', 'تنبيه') } : undefined,
+        badge: stopped.length > 0 ? { tone: 'warn', label: translate(locale, 'xwhmMonitoring.support.attention') } : undefined,
       },
       {
         id: 'failed-jobs',
-        label: pick(locale, 'Recent failed jobs', 'المهام الفاشلة الأخيرة'),
+        label: translate(locale, 'xwhmMonitoring.support.recentFailedJobs'),
         value: failed?.state === 'read' ? formatNumber(failed.items.length, locale) : '—',
         helper: drift?.count !== undefined
-          ? pick(locale, '{count} drifted files', '{count} ملفات منحرفة').replace('{count}', formatNumber(drift.count, locale))
+          ? translate(locale, 'xwhmMonitoring.support.countDriftedFiles').replace('{count}', formatNumber(drift.count, locale))
           : undefined,
         badge: failed?.state === 'read'
           ? failed.items.length > 0
-            ? { tone: 'warn', label: pick(locale, 'Attention', 'تنبيه') }
-            : { tone: 'ok', label: pick(locale, 'Clear', 'سليم') }
+            ? { tone: 'warn', label: translate(locale, 'xwhmMonitoring.support.attention') }
+            : { tone: 'ok', label: translate(locale, 'xwhmMonitoring.support.clear') }
           : undefined,
       },
     ]
@@ -163,8 +163,8 @@ export default function SupportPage(props: WorkspacePageProps) {
           isRoot
             ? {
                 label: downloading
-                  ? pick(locale, 'Preparing bundle...', 'جارٍ تجهيز الحزمة...')
-                  : pick(locale, 'Download bundle', 'تنزيل حزمة التشخيص'),
+                  ? translate(locale, 'xwhmMonitoring.support.preparingBundle')
+                  : translate(locale, 'xwhmMonitoring.support.downloadBundle'),
                 icon: <Download className="size-4" />,
                 disabled: downloading || !summary,
                 onClick: () => {
@@ -190,8 +190,8 @@ export default function SupportPage(props: WorkspacePageProps) {
       {!isRoot ? (
         <Card>
           <EmptyState
-            title={pick(locale, 'Root administrator scope required', 'يتطلب صلاحية مدير النظام الجذر')}
-            description={pick(locale, 'Host diagnostics bundles are generated only by root administrators. Contact your server administrator for support escalation.', 'يتم إنشاء حزم تشخيص الخادم بواسطة مديري النظام الجذر فقط.')}
+            title={translate(locale, 'xwhmMonitoring.common.rootAdministratorScopeRequired')}
+            description={translate(locale, 'xwhmMonitoring.support.hostDiagnosticsBundlesGeneratedOnly')}
           />
         </Card>
       ) : (
@@ -218,8 +218,8 @@ export default function SupportPage(props: WorkspacePageProps) {
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <Card>
                   <CardHeader
-                    title={pick(locale, 'Support contact', 'بيانات التواصل للدعم')}
-                    subtitle={pick(locale, 'Configured in Branding & themes.', 'يتم ضبطها في الهوية والمظاهر.')}
+                    title={translate(locale, 'xwhmMonitoring.support.supportContact')}
+                    subtitle={translate(locale, 'xwhmMonitoring.support.configuredBrandingThemes')}
                   />
                   <CardBody>
                     {data?.contact.state === 'configured' ? (
@@ -242,8 +242,8 @@ export default function SupportPage(props: WorkspacePageProps) {
                       </div>
                     ) : (
                       <EmptyState
-                        title={pick(locale, 'No support contact configured', 'لم يتم إعداد جهة اتصال للدعم')}
-                        description={pick(locale, 'Add a support email or portal URL in Branding & themes.', 'أضف بريد الدعم أو رابط البوابة من إعدادات الهوية والمظاهر.')}
+                        title={translate(locale, 'xwhmMonitoring.support.noSupportContactConfigured')}
+                        description={translate(locale, 'xwhmMonitoring.support.addSupportEmailPortalUrl')}
                       />
                     )}
                   </CardBody>
@@ -251,18 +251,18 @@ export default function SupportPage(props: WorkspacePageProps) {
 
                 <Card>
                   <CardHeader
-                    title={pick(locale, 'Redacted bundle manifest', 'بيان الحزمة المنقّحة')}
+                    title={translate(locale, 'xwhmMonitoring.support.redactedBundleManifest')}
                     subtitle={data?.manifest.id ? (
                       <span className="font-mono">
                         <Bdi>{data.manifest.id}</Bdi>
                       </span>
                     ) : undefined}
-                    actions={<StatusBadge tone="ok" icon={<ShieldCheck className="size-3.5 shrink-0" />} label={pick(locale, 'Secrets excluded', 'الأسرار مستبعدة')} />}
+                    actions={<StatusBadge tone="ok" icon={<ShieldCheck className="size-3.5 shrink-0" />} label={translate(locale, 'xwhmMonitoring.support.secretsExcluded')} />}
                   />
                   <CardBody className="space-y-4">
                     <div>
                       <h3 className="mb-2 text-[13px] leading-[20px] font-semibold text-text">
-                        {pick(locale, 'Included sections', 'الأقسام المضمّنة')}
+                        {translate(locale, 'xwhmMonitoring.support.includedSections')}
                       </h3>
                       <ul className="ps-4 space-y-1 text-[13px] leading-[20px] text-text-2">
                         {(data?.manifest.sections ?? []).map((sec) => (
@@ -275,7 +275,7 @@ export default function SupportPage(props: WorkspacePageProps) {
 
                     <div>
                       <h3 className="mb-2 text-[13px] leading-[20px] font-semibold text-text">
-                        {pick(locale, 'Excluded from export', 'مستبعد من التصدير')}
+                        {translate(locale, 'xwhmMonitoring.support.excludedExport')}
                       </h3>
                       <ul className="ps-4 space-y-1 text-[13px] leading-[20px] text-muted">
                         {(data?.manifest.excluded ?? []).map((ex) => (
@@ -292,7 +292,7 @@ export default function SupportPage(props: WorkspacePageProps) {
               {summary && summary.failedJobs.items.length > 0 && (
                 <Card>
                   <CardHeader
-                    title={pick(locale, 'Failed host jobs included in summary', 'المهام الفاشلة المضمّنة في الملخص')}
+                    title={translate(locale, 'xwhmMonitoring.support.failedHostJobsIncludedSummary')}
                   />
                   <CardBody className="space-y-2">
                     {summary.failedJobs.items.map((job) => (

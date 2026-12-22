@@ -17,10 +17,12 @@ import { apiPatch } from '../../../lib/api-client.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useJob } from '../../../lib/jobs.ts'
 import { JobProgress } from '../../../components/ProgressMeter.tsx'
-import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
+import { extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
 import type { TransferAccountProgress, TransferRevertImpact, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
+import './messages.ts'
 
 // Final states of a run; a session in one of them can be removed.
 export const TRANSFER_FINAL_STATES = ['completed', 'failed', 'cancelled']
@@ -42,11 +44,11 @@ function checkTone(state: string): 'ok' | 'warn' | 'bad' | 'neutral' {
 
 function checkName(locale: LocaleCode, name: string): string {
   switch (name) {
-    case 'files': return bi(locale, 'Files', 'الملفات')
-    case 'databases': return bi(locale, 'Databases', 'قواعد البيانات')
-    case 'mail': return bi(locale, 'Mail', 'البريد')
+    case 'files': return translate(locale, 'xwhmServer.transferRunPanel.files')
+    case 'databases': return translate(locale, 'xwhmServer.common.databases')
+    case 'mail': return translate(locale, 'xwhmServer.transferRunPanel.mail')
     case 'dns': return 'DNS'
-    case 'web': return bi(locale, 'Website', 'الموقع')
+    case 'web': return translate(locale, 'xwhmServer.transferRunPanel.website')
     default: return name
   }
 }
@@ -57,8 +59,8 @@ function Verification({ locale, verification }: { readonly locale: LocaleCode; r
     <ul className="space-y-1 p-0 list-none text-[12px]">
       {web && web.total > 0 && (
         <li className="text-text-2">
-          {bi(locale, 'Sites checked', 'المواقع المفحوصة')} <Bdi>{`${web.probed}/${web.total}`}</Bdi>
-          {' · '}{bi(locale, 'Matched', 'المتطابقة')} <Bdi>{web.passed}</Bdi>
+          {translate(locale, 'xwhmServer.transferRunPanel.sitesChecked')} <Bdi>{`${web.probed}/${web.total}`}</Bdi>
+          {' · '}{translate(locale, 'xwhmServer.transferRunPanel.matched')} <Bdi>{web.passed}</Bdi>
         </li>
       )}
       {verification.checks.map((c, i) => (
@@ -76,7 +78,7 @@ function AccountLog({ locale, steps }: { readonly locale: LocaleCode; readonly s
   return (
     <details className="text-[12px]">
       <summary className="cursor-pointer text-accent">
-        {bi(locale, 'Log', 'السجل')} <Bdi>{formatCount(steps.length, locale)}</Bdi>
+        {translate(locale, 'xwhmServer.transferRunPanel.log')} <Bdi>{formatCount(steps.length, locale)}</Bdi>
       </summary>
       <ol className="mt-2 space-y-1 p-0 list-none">
         {steps.map((s, i) => (
@@ -107,7 +109,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
   const { data: job } = useJob(session.job ?? null)
   const [busy, setBusy] = useState(false)
   const [revertPreview, setRevertPreview] = useState<TransferRevertImpact | null>(null)
-  const errorTitle = bi(locale, 'The action was not done', 'لم يُنفَّذ الإجراء')
+  const errorTitle = translate(locale, 'xwhmServer.transferRunPanel.actionNotDone')
 
   const act = async (body: Record<string, unknown>, done: string) => {
     setBusy(true)
@@ -138,16 +140,12 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
   }
 
   const describeImpact = (impact: TransferRevertImpact): string => {
-    const unknown = bi(locale, 'unknown', 'غير معروف')
+    const unknown = translate(locale, 'xwhmServer.transferRunPanel.unknown')
     const mail = impact.mail === 'unknown' ? unknown : formatCount(impact.mail.reduce((n, m) => n + m.messages, 0), locale)
     const files = impact.files === 'unknown' ? unknown : formatCount(impact.files, locale)
     const zones = impact.zones === 'unknown' ? unknown : `${formatCount(impact.zones.changed, locale)} / ${formatCount(impact.zones.total, locale)}`
     const edge = impact.edgeNotCarriedBack === 'unknown' ? unknown : impact.edgeNotCarriedBack.join(', ') || '—'
-    return bi(
-      locale,
-      `The source resumes service with its prior zones. The destination copy moves to Account trash. New data stays there. Changes since cutover include mail messages ${mail}; other files ${files}; databases on the copy ${formatCount(impact.databases.onCopy, locale)} (changes unknown); zones changed ${zones}; edge settings saved ${edge}.`,
-      `يعود المصدر لخدمة الحساب بمناطقه كما كانت عند التحويل، وتنتقل نسخة الوجهة إلى سلة الحسابات. تبقى التغييرات الجديدة هناك. تشمل التغييرات منذ التحويل رسائل البريد ${mail}؛ ملفات أخرى ${files}؛ قواعد البيانات على النسخة ${formatCount(impact.databases.onCopy, locale)} (تغييراتها غير معروفة)؛ مناطق تغيّرت ${zones}؛ إعدادات الحافة المحفوظة ${edge}.`,
-    )
+    return translate(locale, 'xwhmServer.transferRunPanel.sourceResumesServicePriorZones', { mail, files, onCopy: formatCount(impact.databases.onCopy, locale), zones, edge })
   }
 
   const rows = useMemo(() => {
@@ -172,7 +170,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
   const columns: DataTableColumn<(typeof rows)[number]>[] = [
     {
       id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmServer.common.account'),
       cell: row => (
         <div>
           <div className="font-mono font-medium"><Bdi>{row.source}</Bdi></div>
@@ -185,7 +183,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
     },
     {
       id: 'phase',
-      header: bi(locale, 'Phase', 'المرحلة'),
+      header: translate(locale, 'xwhmServer.common.phase'),
       cell: row => {
         const phase = row.progress?.phase ?? 'pending'
         const tone = row.progress?.error || row.result?.rollbackFailed ? 'bad' : row.result?.rolledBack ? 'warn' : phase === 'done' ? 'ok' : 'info'
@@ -200,35 +198,35 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
               <p className="text-[12px] text-muted">
                 {size && <Bdi>{size}</Bdi>}
                 {size && since && ' · '}
-                {since && <>{bi(locale, 'Since', 'منذ')} <Bdi>{since}</Bdi></>}
+                {since && <>{translate(locale, 'xwhmServer.transferRunPanel.since')} <Bdi>{since}</Bdi></>}
               </p>
             )}
             {row.result?.recoveryRequired && (phase === 'done' || phase === 'failed') ? (
               <p className="text-[12px] text-bad">
                 {phase === 'done'
-                  ? bi(locale, 'Reversal incomplete. Check both servers.', 'لم يكتمل التراجع. افحص الخادمين.')
+                  ? translate(locale, 'xwhmServer.transferRunPanel.reversalIncompleteCheckBothServers')
                   : row.result.sourceRevertConfirmed
-                    ? bi(locale, 'The source confirmed reversal. Review the retained copy.', 'أكّد المصدر التراجع. راجع النسخة المحفوظة في الوجهة.')
-                    : bi(locale, 'Source reversal unconfirmed. The destination copy was kept.', 'لم يتأكد التراجع في المصدر. احتفظنا بنسخة الوجهة.')}
+                    ? translate(locale, 'xwhmServer.transferRunPanel.sourceConfirmedReversalReviewRetained')
+                    : translate(locale, 'xwhmServer.transferRunPanel.sourceReversalUnconfirmedDestinationCopy')}
               </p>
             ) : row.progress?.error && <p className="text-[12px] text-bad">{row.progress.error}</p>}
             {(row.result?.rolledBack || row.result?.rollbackFailed) && (
               <p className="text-[12px] text-muted">
                 {row.result.rollbackFailed
-                  ? bi(locale, 'Rollback failed: check the account by hand', 'فشل التراجع: افحص الحساب يدوياً')
-                  : bi(locale, 'Rolled back', 'تم التراجع')}
+                  ? translate(locale, 'xwhmServer.transferRunPanel.rollbackFailedCheckAccountHand')
+                  : translate(locale, 'xwhmServer.transferRunPanel.rolledBack')}
               </p>
             )}
             {row.result?.live && !row.result.recoveryRequired && (
               <p className="text-[12px] text-muted">
                 {row.result.live.revertedAt
-                  ? <>{bi(locale, 'Cutover reverted', 'تم التراجع عن التحويل')} <Bdi>{formatTimestamp(row.result.live.revertedAt, locale)}</Bdi></>
-                  : <>{bi(locale, 'Cut over', 'تم التحويل')} <Bdi>{formatTimestamp(row.result.live.cutoverAt, locale)}</Bdi></>}
+                  ? <>{translate(locale, 'xwhmServer.transferRunPanel.cutoverReverted')} <Bdi>{formatTimestamp(row.result.live.revertedAt, locale)}</Bdi></>
+                  : <>{translate(locale, 'xwhmServer.transferRunPanel.cutOver')} <Bdi>{formatTimestamp(row.result.live.cutoverAt, locale)}</Bdi></>}
               </p>
             )}
             {row.result?.live && !row.result.recoveryRequired && !row.result.live.revertedAt && (
               <Button size="sm" variant="secondary" disabled={busy} onClick={() => void previewRevert(row.source)}>
-                {bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
+                {translate(locale, 'xwhmServer.transferRunPanel.revertCutover')}
               </Button>
             )}
             {row.progress?.history && row.progress.history.length > 0 && (
@@ -241,20 +239,20 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
     },
     {
       id: 'copied',
-      header: bi(locale, 'Copied', 'المنسوخ'),
+      header: translate(locale, 'xwhmServer.transferRunPanel.copied'),
       cell: row => row.result?.domains ? (
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[12px]">
-          <dt className="text-muted">{bi(locale, 'Domains', 'النطاقات')}</dt>
+          <dt className="text-muted">{translate(locale, 'xwhmServer.common.domains')}</dt>
           <dd className="tabular-nums">{formatCount(row.result.domains.length, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'Databases', 'قواعد البيانات')}</dt>
+          <dt className="text-muted">{translate(locale, 'xwhmServer.common.databases')}</dt>
           <dd className="tabular-nums">{formatCount(row.result.databases?.length ?? 0, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'Database users', 'مستخدمو قواعد البيانات')}</dt>
+          <dt className="text-muted">{translate(locale, 'xwhmServer.transferRunPanel.databaseUsers')}</dt>
           <dd className="tabular-nums">{formatCount(row.result.databaseUsers ?? 0, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'Mailboxes', 'صناديق البريد')}</dt>
+          <dt className="text-muted">{translate(locale, 'xwhmServer.common.mailboxes')}</dt>
           <dd className="tabular-nums">{formatCount(row.result.mailboxes ?? 0, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'DNS zones', 'مناطق DNS')}</dt>
+          <dt className="text-muted">{translate(locale, 'xwhmServer.common.dnsZones')}</dt>
           <dd className="tabular-nums">{formatCount(row.result.zones?.length ?? 0, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'Cron jobs', 'مهام Cron')}</dt>
+          <dt className="text-muted">{translate(locale, 'xwhmServer.transferRunPanel.cronJobs')}</dt>
           <dd className="tabular-nums">{formatCount(row.result.cronJobs ?? 0, locale)}</dd>
         </dl>
       ) : '—',
@@ -262,14 +260,14 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
     },
     {
       id: 'checks',
-      header: bi(locale, 'Checked here', 'التحقق هنا'),
+      header: translate(locale, 'xwhmServer.transferRunPanel.checkedHere'),
       cell: row => row.result?.verification
         ? <Verification locale={locale} verification={row.result.verification} />
         : '—',
     },
     {
       id: 'dropped',
-      header: bi(locale, 'Not copied', 'لم يُنسخ'),
+      header: translate(locale, 'xwhmServer.transferRunPanel.notCopied'),
       cell: row => row.result?.droppedDomains?.length ? (
         <ul className="space-y-1 text-[12px] font-mono">
           {row.result.droppedDomains.map(d => <li key={d}><Bdi>{d}</Bdi></li>)}
@@ -282,7 +280,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
   return (
     <Card>
       <CardHeader
-        title={bi(locale, 'Transfer progress', 'تقدّم النقل')}
+        title={translate(locale, 'xwhmServer.transferRunPanel.transferProgress')}
         subtitle={<Bdi>{summary.source || session.id}</Bdi>}
         actions={
           <div className="inline-flex flex-wrap items-center gap-2">
@@ -296,10 +294,10 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
                 disabled={busy}
                 onClick={() => void act(
                   { action: 'retry', expectedRevision: entry.revision, digest: entry.digest },
-                  bi(locale, 'Retry started', 'بدأت إعادة المحاولة'),
+                  translate(locale, 'xwhmServer.transferRunPanel.retryStarted'),
                 )}
               >
-                {bi(locale, `Retry the accounts not moved (${left})`, `إعادة محاولة الحسابات غير المنقولة (${formatCount(left, locale)})`)}
+                {translate(locale, 'xwhmServer.transferRunPanel.retryAccountsNotMovedLeft', { left: formatCount(left, locale) })}
               </Button>
             )}
           </div>
@@ -312,40 +310,33 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
             {phpNotes.map(note => <li key={note}>{note}</li>)}
           </ul>
         )}
-        {recovery && (
-          <ErrorState message={bi(locale,
-            'Retry is blocked. DNS or mail may still point to the destination. Check both servers for new messages and data before starting a new transfer.',
-            'إعادة المحاولة غير متاحة. قد تظل سجلات DNS أو حركة البريد موجّهة إلى الوجهة. افحص الرسائل والبيانات الجديدة على الخادمين قبل بدء نقل جديد.',
-          )} />
-        )}
+        {recovery ? (
+          <ErrorState message={translate(locale, 'xwhmServer.transferRunPanel.retryBlockedDnsMailMay')} />
+        ) : !job && session.error && TRANSFER_FINAL_STATES.includes(session.state) && <ErrorState message={session.error} />}
         <DataTable
           rows={rows}
           columns={columns}
           getRowId={r => r.source}
           getRowLabel={r => r.source}
           searchable={rows.length > 10}
-          emptyTitle={bi(locale, 'Nothing has run yet', 'لم يُشغَّل شيء بعد')}
-          emptyDescription={bi(
-            locale,
-            'Run a reviewed session to copy its accounts. Each account shows its phase and what was copied.',
-            'شغّل جلسة تمت مراجعتها لنسخ حساباتها. يظهر لكل حساب مرحلته وما نُسخ منه.',
-          )}
+          emptyTitle={translate(locale, 'xwhmServer.transferRunPanel.nothingHasRunYet')}
+          emptyDescription={translate(locale, 'xwhmServer.transferRunPanel.runReviewedSessionCopyAccounts')}
         />
       </CardBody>
       <ConfirmDialog
         reversible={false}
         open={revertPreview !== null}
         onOpenChange={(open) => { if (!open) setRevertPreview(null) }}
-        title={bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
+        title={translate(locale, 'xwhmServer.transferRunPanel.revertCutover')}
         description={revertPreview ? describeImpact(revertPreview) : ''}
         targetLabel={revertPreview?.destination ?? ''}
-        confirmLabel={bi(locale, 'Revert', 'تراجع')}
+        confirmLabel={translate(locale, 'xwhmServer.transferRunPanel.revert')}
         destructive
         onConfirm={async () => {
           if (!revertPreview) return
           await act(
             { action: 'revert', account: revertPreview.account, confirmation: revertPreview.digest },
-            bi(locale, 'Cutover reverted', 'تم التراجع عن التحويل'),
+            translate(locale, 'xwhmServer.transferRunPanel.cutoverReverted'),
           )
         }}
       />

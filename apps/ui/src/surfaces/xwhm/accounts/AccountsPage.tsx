@@ -24,12 +24,11 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { BulkChangeDialog, type BulkChange } from './BulkChangeDialog.tsx'
 import { HomeMoveDialog } from './HomeMoveDialog.tsx'
 import {
-  bi,
   buildBreadcrumbs,
   computeQuotaPercent,
   effectiveAccountBandwidthLimit,
@@ -46,6 +45,7 @@ import {
   type ResellerRecord,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 interface RetainedAccount {
   readonly id: string
@@ -192,8 +192,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     const bwParsed = parseOverrideInput(editBandwidthMb)
     if (diskParsed === 'invalid' || bwParsed === 'invalid') {
       pushToast({
-        title: bi(locale, 'Invalid quota value', 'قيمة الحصة غير صالحة'),
-        description: bi(locale, 'Enter a positive integer in MiB, "unlimited", or leave blank for plan default.', 'أدخل عددًا صحيحًا موجبًا بالميغابايت، أو "unlimited"، أو اتركه فارغًا لحد الخطة.'),
+        title: translate(locale, 'xwhmAccounts.accounts.invalidQuotaValue'),
+        description: translate(locale, 'xwhmAccounts.accounts.enterPositiveIntegerMibUnlimited'),
         tone: 'bad',
       })
       return
@@ -220,7 +220,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       }
 
       pushToast({
-        title: bi(locale, 'Account updated', 'تم تحديث الحساب'),
+        title: translate(locale, 'xwhmAccounts.accounts.accountUpdated'),
         description: editing.username,
         tone: 'ok',
       })
@@ -229,7 +229,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: info.unknownOutcome ? t('states.unknownOutcomeTitle') : bi(locale, 'Update failed', 'تعذر تحديث الحساب'),
+        title: info.unknownOutcome ? t('states.unknownOutcomeTitle') : translate(locale, 'xwhmAccounts.accounts.updateFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -242,7 +242,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     if (!editing || savingPassword) return
     if (newPassword.length < 8) {
       pushToast({
-        title: bi(locale, 'Password too short', 'كلمة المرور قصيرة جدًا'),
+        title: translate(locale, 'xwhmAccounts.accounts.passwordTooShort'),
         description: t('auth.passwordMinLength'),
         tone: 'bad',
       })
@@ -253,14 +253,14 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       await apiPost(`/api/accounts/${editing.id}/password`, { password: newPassword })
       setNewPassword('')
       pushToast({
-        title: bi(locale, 'Password updated', 'تم تحديث كلمة المرور'),
+        title: translate(locale, 'xwhmAccounts.accounts.passwordUpdated'),
         description: editing.username,
         tone: 'ok',
       })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Password update failed', 'تعذر تحديث كلمة المرور'),
+        title: translate(locale, 'xwhmAccounts.accounts.passwordUpdateFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -275,18 +275,18 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     try {
       const grant = await apiPost<unknown>('/api/handoff/xpanel', { accountId: acc.id })
       if (!isValidHandoffGrant(grant)) {
-        throw new Error(bi(locale, 'The xPanel handoff link could not be verified.', 'تعذر التحقق من رابط تمرير الجلسة إلى xPanel.'))
+        throw new Error(translate(locale, 'xwhmAccounts.accounts.xpanelHandoffLinkCouldNot'))
       }
       submitXpanelHandoff(grant)
       pushToast({
-        title: bi(locale, 'Opened xPanel in a new tab', 'تم فتح xPanel في تبويب جديد'),
+        title: translate(locale, 'xwhmAccounts.accounts.openedXpanelNewTab'),
         description: acc.username,
         tone: 'ok',
       })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: bi(locale, 'Could not open xPanel', 'تعذر فتح xPanel'),
+        title: translate(locale, 'xwhmAccounts.accounts.couldNotOpenXpanel'),
         description: info.message,
         tone: 'bad',
       })
@@ -303,7 +303,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       if (suspendTarget.length === 1) {
         await apiPost(`/api/accounts/${suspendTarget[0]!.id}/suspend`, reason ? { reason } : {})
         pushToast({
-          title: bi(locale, 'Account suspended', 'تم تعليق الحساب'),
+          title: translate(locale, 'xwhmAccounts.accounts.accountSuspended'),
           description: suspendTarget[0]!.username,
           tone: 'ok',
         })
@@ -314,12 +314,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           ...(reason ? { reason } : {}),
         })
         pushToast({
-          title: bi(locale, 'Bulk suspension finished', 'انتهى التعليق الجماعي'),
-          description: bi(
-            locale,
-            `${formatNumber(res.summary.applied, locale)} applied, ${formatNumber(res.summary.refused + res.summary.reviewRequired, locale)} not applied`,
-            `تم تطبيق ${formatNumber(res.summary.applied, locale)}، تعذر تطبيق ${formatNumber(res.summary.refused + res.summary.reviewRequired, locale)}`,
-          ),
+          title: translate(locale, 'xwhmAccounts.accounts.bulkSuspensionFinished'),
+          description: translate(locale, 'xwhmAccounts.accounts.appliedAppliedRefusedNotApplied', { applied: formatNumber(res.summary.applied, locale), refused: formatNumber(res.summary.refused + res.summary.reviewRequired, locale) }),
           tone: res.summary.reviewRequired > 0 ? 'warn' : 'ok',
         })
       }
@@ -329,7 +325,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     } catch (err) {
       const info = extractErrorMessage(err, locale)
       pushToast({
-        title: info.unknownOutcome ? t('states.unknownOutcomeTitle') : bi(locale, 'Suspension failed', 'تعذر تعليق الحساب'),
+        title: info.unknownOutcome ? t('states.unknownOutcomeTitle') : translate(locale, 'xwhmAccounts.accounts.suspensionFailed'),
         description: info.message,
         tone: info.unknownOutcome ? 'warn' : 'bad',
       })
@@ -343,7 +339,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       if (accounts.length === 1) {
         await apiPost(`/api/accounts/${accounts[0]!.id}/unsuspend`, {})
         pushToast({
-          title: bi(locale, 'Account unsuspended', 'تم إلغاء تعليق الحساب'),
+          title: translate(locale, 'xwhmAccounts.accounts.accountUnsuspended'),
           description: accounts[0]!.username,
           tone: 'ok',
         })
@@ -353,18 +349,14 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           accounts: accounts.map(a => ({ id: a.id })),
         })
         pushToast({
-          title: bi(locale, 'Bulk unsuspension finished', 'انتهى إلغاء التعليق الجماعي'),
-          description: bi(
-            locale,
-            `${formatNumber(res.summary.applied, locale)} applied, ${formatNumber(res.summary.refused + res.summary.reviewRequired, locale)} not applied`,
-            `تم تطبيق ${formatNumber(res.summary.applied, locale)}، تعذر تطبيق ${formatNumber(res.summary.refused + res.summary.reviewRequired, locale)}`,
-          ),
+          title: translate(locale, 'xwhmAccounts.accounts.bulkUnsuspensionFinished'),
+          description: translate(locale, 'xwhmAccounts.accounts.appliedAppliedRefusedNotApplied', { applied: formatNumber(res.summary.applied, locale), refused: formatNumber(res.summary.refused + res.summary.reviewRequired, locale) }),
           tone: res.summary.reviewRequired > 0 ? 'warn' : 'ok',
         })
       }
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Could not unsuspend', 'تعذر إلغاء التعليق'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.common.couldNotUnsuspend'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     }
     await load()
   }, [load, locale, pushToast])
@@ -373,10 +365,10 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     setRestoringId(account.id)
     try {
       await apiPost(trashPath, { accountId: account.id, action: 'restore', expectedRevision: revision })
-      pushToast({ title: bi(locale, 'Account restored', 'استُعيد الحساب'), description: account.username, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.accounts.accountRestored'), description: account.username, tone: 'ok' })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Could not restore the account', 'تعذرت استعادة الحساب'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: translate(locale, 'xwhmAccounts.accounts.couldNotRestoreAccount'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       await Promise.all([load(), trash.reload()])
       setRestoringId(null)
@@ -386,7 +378,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const columns = useMemo<DataTableColumn<AccountRecord>[]>(() => [
     {
       id: 'username',
-      header: bi(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmAccounts.common.account'),
       sortValue: row => row.username,
       mobileRole: 'primary',
       cell: row => (
@@ -406,7 +398,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'domain',
-      header: bi(locale, 'Domain & IP', 'النطاق وعنوان IP'),
+      header: translate(locale, 'xwhmAccounts.accounts.domainIp'),
       sortValue: row => row.primaryDomain,
       mobileRole: 'secondary',
       cell: row => (
@@ -422,7 +414,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'plan',
-      header: bi(locale, 'Plan & owner', 'الخطة والمالك'),
+      header: translate(locale, 'xwhmAccounts.accounts.planOwner'),
       sortValue: row => plansById.get(row.planId)?.name ?? '',
       cell: (row) => {
         const plan = plansById.get(row.planId)
@@ -439,7 +431,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     },
     {
       id: 'usage',
-      header: bi(locale, 'Disk & bandwidth', 'القرص والنطاق الترددي'),
+      header: translate(locale, 'xwhmAccounts.accounts.diskBandwidth'),
       sortValue: row => usageById[row.id]?.disk.bytes ?? -1,
       mobileRole: 'metric',
       cell: (row) => {
@@ -452,14 +444,14 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         return (
           <div className="min-w-[160px] space-y-1.5">
             <QuotaBar
-              label={bi(locale, 'Disk', 'القرص')}
+              label={translate(locale, 'xwhmAccounts.common.disk')}
               usedLabel={diskBytes !== null ? <Bdi>{formatBytes(diskBytes, locale)}</Bdi> : '—'}
               limitLabel={<Bdi>{formatMibLimit(diskLimit, locale)}</Bdi>}
               percent={computeQuotaPercent(diskBytes, diskLimit)}
               locale={locale}
             />
             <div className="text-[12px] leading-[18px] text-muted tabular-nums">
-              {bi(locale, 'BW', 'النطاق')}:{' '}
+              {translate(locale, 'xwhmAccounts.accounts.bw')}:{' '}
               <Bdi>{bwBytes !== null ? formatBytes(bwBytes, locale) : '—'}</Bdi> / <Bdi>{formatMibLimit(bwLimit, locale)}</Bdi>
             </div>
           </div>
@@ -477,8 +469,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             row.status === 'active'
               ? t('common.active')
               : row.status === 'suspended'
-                ? bi(locale, 'Suspended', 'معلّق')
-                : bi(locale, 'Terminating', 'قيد الإنهاء')
+                ? translate(locale, 'xwhmAccounts.common.suspended')
+                : translate(locale, 'xwhmAccounts.accounts.terminating')
           }
         />
       ),
@@ -494,7 +486,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             ...(canEdit || canChangePlan || canChangePassword
               ? [{
                   id: 'edit',
-                  label: bi(locale, 'Manage account', 'إدارة الحساب'),
+                  label: translate(locale, 'xwhmAccounts.accounts.manageAccount'),
                   icon: <SlidersHorizontal className="size-4" />,
                   onSelect: () => openEditor(row),
                 }]
@@ -502,7 +494,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             ...(!me?.impersonation && row.status === 'active'
               ? [{
                   id: 'impersonate',
-                  label: bi(locale, 'Open xPanel', 'فتح xPanel'),
+                  label: translate(locale, 'xwhmAccounts.accounts.openXpanel'),
                   icon: <ExternalLink className="size-4" />,
                   disabled: handoffPendingId === row.id,
                   onSelect: () => { void handleImpersonate(row) },
@@ -511,7 +503,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             ...(canSuspend && row.status === 'active'
               ? [{
                   id: 'suspend',
-                  label: bi(locale, 'Suspend', 'تعليق'),
+                  label: translate(locale, 'xwhmAccounts.common.suspend'),
                   icon: <PauseCircle className="size-4" />,
                   onSelect: () => {
                     setSuspendReason('')
@@ -522,7 +514,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             ...(canSuspend && row.status === 'suspended'
               ? [{
                   id: 'unsuspend',
-                  label: bi(locale, 'Unsuspend', 'إلغاء التعليق'),
+                  label: translate(locale, 'xwhmAccounts.common.unsuspend'),
                   icon: <PlayCircle className="size-4" />,
                   onSelect: () => { void handleUnsuspend([row]) },
                 }]
@@ -530,7 +522,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             ...(isRoot && row.status !== 'terminating'
               ? [{
                   id: 'home',
-                  label: bi(locale, 'Move home directory', 'نقل مجلد الحساب'),
+                  label: translate(locale, 'xwhmAccounts.common.moveHomeDirectory'),
                   icon: <FolderInput className="size-4" />,
                   onSelect: () => setHomeMove(row),
                 }]
@@ -538,7 +530,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             ...(canTrash && data && row.status !== 'terminating'
               ? [{
                   id: 'trash',
-                  label: bi(locale, 'Move to trash', 'نقل إلى السلة'),
+                  label: translate(locale, 'xwhmAccounts.accounts.moveTrash'),
                   icon: <Trash2 className="size-4" />,
                   destructive: true,
                   onSelect: () => setChange({ account: row, revision: data.revision }),
@@ -547,7 +539,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             ...(canTerminate && row.status !== 'terminating'
               ? [{
                   id: 'terminate',
-                  label: bi(locale, 'Terminate', 'إنهاء الحساب'),
+                  label: translate(locale, 'xwhmAccounts.accounts.terminate'),
                   icon: <Trash2 className="size-4" />,
                   destructive: true,
                   onSelect: () => setTerminateTarget(row),
@@ -586,7 +578,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     return [
       ...(canSuspend ? [{
         id: 'bulk-suspend',
-        label: bi(locale, 'Suspend selected', 'تعليق المحدد'),
+        label: translate(locale, 'xwhmAccounts.accounts.suspendSelected'),
         variant: 'secondary' as const,
         onAction: (selected: readonly AccountRecord[]) => {
           setSuspendReason('')
@@ -595,14 +587,14 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       },
       {
         id: 'bulk-unsuspend',
-        label: bi(locale, 'Unsuspend selected', 'إلغاء تعليق المحدد'),
+        label: translate(locale, 'xwhmAccounts.accounts.unsuspendSelected'),
         variant: 'secondary' as const,
         onAction: (selected: readonly AccountRecord[]) => { void handleUnsuspend(selected) },
       }] : []),
-      ...(canChangePlan ? [change('plan', bi(locale, 'Change plan', 'تغيير الخطة'))] : []),
-      ...(isRoot ? [change('owner', bi(locale, 'Change owner', 'تغيير المالك'))] : []),
-      ...(canEdit ? [change('shell', bi(locale, 'Change shell', 'تغيير الطرفية'))] : []),
-      ...(canBulkTerminate ? [change('terminate', bi(locale, 'Terminate selected', 'إنهاء المحدد'), 'danger')] : []),
+      ...(canChangePlan ? [change('plan', translate(locale, 'xwhmAccounts.accounts.changePlan'))] : []),
+      ...(isRoot ? [change('owner', translate(locale, 'xwhmAccounts.accounts.changeOwner'))] : []),
+      ...(canEdit ? [change('shell', translate(locale, 'xwhmAccounts.accounts.changeShell'))] : []),
+      ...(canBulkTerminate ? [change('terminate', translate(locale, 'xwhmAccounts.accounts.terminateSelected'), 'danger')] : []),
     ]
   }, [canSuspend, canChangePlan, isRoot, canEdit, canBulkTerminate, handleUnsuspend, locale])
 
@@ -616,7 +608,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
         primaryAction={canCreate ? {
-          label: bi(locale, 'Create account', 'إنشاء حساب'),
+          label: translate(locale, 'xwhmAccounts.common.createAccount'),
           icon: <Plus className="size-4" />,
           onClick: () => navigate('/whm/accounts/new'),
         } : undefined}
@@ -635,7 +627,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           selectable={bulkActions.length > 0}
           bulkActions={bulkActions}
           searchable
-          searchPlaceholder={bi(locale, 'Search username, domain, or IP...', 'ابحث باسم المستخدم أو النطاق أو IP...')}
+          searchPlaceholder={translate(locale, 'xwhmAccounts.accounts.searchUsernameDomainIp')}
           searchMatcher={(row, q) =>
             row.username.toLowerCase().includes(q)
             || row.primaryDomain.toLowerCase().includes(q)
@@ -649,21 +641,21 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   value={statusFilter}
                   onValueChange={setStatusFilter}
                   options={[
-                    { value: 'all', label: bi(locale, 'All statuses', 'كل الحالات') },
+                    { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allStatuses') },
                     { value: 'active', label: t('common.active') },
-                    { value: 'suspended', label: bi(locale, 'Suspended', 'معلّق') },
-                    { value: 'terminating', label: bi(locale, 'Terminating', 'قيد الإنهاء') },
+                    { value: 'suspended', label: translate(locale, 'xwhmAccounts.common.suspended') },
+                    { value: 'terminating', label: translate(locale, 'xwhmAccounts.accounts.terminating') },
                   ]}
                 />
               </div>
               {plans.length > 0 && (
                 <div className="w-40">
                   <Select
-                    ariaLabel={bi(locale, 'Filter by plan', 'تصفية حسب الخطة')}
+                    ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterPlan')}
                     value={planFilter}
                     onValueChange={setPlanFilter}
                     options={[
-                      { value: 'all', label: bi(locale, 'All plans', 'كل الخطط') },
+                      { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allPlans') },
                       ...plans.map(p => ({ value: p.id, label: p.name })),
                     ]}
                   />
@@ -672,11 +664,11 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
               {isRoot && resellers.length > 0 && (
                 <div className="w-40">
                   <Select
-                    ariaLabel={bi(locale, 'Filter by owner', 'تصفية حسب المالك')}
+                    ariaLabel={translate(locale, 'xwhmAccounts.accounts.filterOwner')}
                     value={ownerFilter}
                     onValueChange={setOwnerFilter}
                     options={[
-                      { value: 'all', label: bi(locale, 'All owners', 'كل المالكين') },
+                      { value: 'all', label: translate(locale, 'xwhmAccounts.accounts.allOwners') },
                       { value: 'root', label: 'root' },
                       ...resellers.map(r => ({ value: r.id, label: r.username })),
                     ]}
@@ -685,7 +677,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
               )}
               {canTrash && (
                 <Button variant="secondary" size="sm" leadingIcon={<Trash2 className="size-4" />} onClick={() => setTrashOpen(true)}>
-                  {bi(locale, 'Account trash', 'سلة الحسابات')}
+                  {translate(locale, 'xwhmAccounts.accounts.accountTrash')}
                 </Button>
               )}
               <Button variant="secondary" size="sm" leadingIcon={<RefreshCw className="size-4" />} onClick={() => void load()}>
@@ -693,11 +685,11 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
               </Button>
             </div>
           }
-          emptyTitle={bi(locale, 'No hosting accounts yet', 'لا توجد حسابات استضافة بعد')}
-          emptyDescription={bi(locale, 'Create the first hosting account to provision websites, mail, and databases.', 'أنشئ أول حساب استضافة لتجهيز المواقع والبريد وقواعد البيانات.')}
+          emptyTitle={translate(locale, 'xwhmAccounts.accounts.noHostingAccountsYet')}
+          emptyDescription={translate(locale, 'xwhmAccounts.accounts.createFirstHostingAccountProvision')}
           emptyAction={canCreate ? (
             <Button variant="primary" size="sm" onClick={() => navigate('/whm/accounts/new')}>
-              {bi(locale, 'Create account', 'إنشاء حساب')}
+              {translate(locale, 'xwhmAccounts.common.createAccount')}
             </Button>
           ) : undefined}
         />
@@ -717,7 +709,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                 loading={handoffPendingId === editing.id}
                 onClick={() => { if (editing) void handleImpersonate(editing) }}
               >
-                {bi(locale, 'Open xPanel', 'فتح xPanel')}
+                {translate(locale, 'xwhmAccounts.accounts.openXpanel')}
               </Button>
             )}
             <Button variant="secondary" onClick={() => setEditing(null)} disabled={savingEdit}>
@@ -734,7 +726,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         {editing && (
           <div className="space-y-6">
             <div className="ds-form">
-              <Field label={bi(locale, 'Hosting plan', 'خطة الاستضافة')}>
+              <Field label={translate(locale, 'xwhmAccounts.common.hostingPlan')}>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -745,7 +737,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   />
                 )}
               </Field>
-              <Field label={bi(locale, 'Contact email', 'البريد الإلكتروني للتواصل')}>
+              <Field label={translate(locale, 'xwhmAccounts.common.contactEmail')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -757,7 +749,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   />
                 )}
               </Field>
-              <Field label={bi(locale, 'Shell access', 'صلاحية الصدفة (Shell)')}>
+              <Field label={translate(locale, 'xwhmAccounts.common.shellAccessLabel')}>
                 {({ id }) => (
                   <Select
                     id={id}
@@ -765,15 +757,15 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                     onValueChange={v => setEditShell(v as 'none' | 'jailed')}
                     disabled={!canEdit}
                     options={[
-                      { value: 'jailed', label: bi(locale, 'Jailed shell', 'صدفة معزولة (Jailed)') },
-                      { value: 'none', label: bi(locale, 'Disabled', 'معطّلة') },
+                      { value: 'jailed', label: translate(locale, 'xwhmAccounts.common.jailedShell') },
+                      { value: 'none', label: translate(locale, 'xwhmAccounts.common.disabled') },
                     ]}
                   />
                 )}
               </Field>
               <Field
-                label={bi(locale, 'Disk quota override (MiB)', 'تجاوز حصة القرص (MiB)')}
-                hint={bi(locale, 'Leave blank to use plan limit, or enter "unlimited".', 'اتركه فارغًا لاستخدام حد الخطة، أو اكتب "unlimited".')}
+                label={translate(locale, 'xwhmAccounts.accounts.diskQuotaOverrideMib')}
+                hint={translate(locale, 'xwhmAccounts.accounts.leaveBlankUsePlanLimit')}
               >
                 {({ id, describedBy }) => (
                   <Input
@@ -788,8 +780,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                 )}
               </Field>
               <Field
-                label={bi(locale, 'Monthly bandwidth override (MiB)', 'تجاوز النطاق الترددي الشهري (MiB)')}
-                hint={bi(locale, 'Leave blank to use plan limit, or enter "unlimited".', 'اتركه فارغًا لاستخدام حد الخطة، أو اكتب "unlimited".')}
+                label={translate(locale, 'xwhmAccounts.accounts.monthlyBandwidthOverrideMib')}
+                hint={translate(locale, 'xwhmAccounts.accounts.leaveBlankUsePlanLimit')}
               >
                 {({ id, describedBy }) => (
                   <Input
@@ -808,7 +800,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
             {canChangePassword && (
               <div className="pt-4 border-t border-line space-y-3">
                 <h2 className="text-[16px] leading-[24px] font-semibold text-text">
-                  {bi(locale, 'Reset account password', 'إعادة تعيين كلمة مرور الحساب')}
+                  {translate(locale, 'xwhmAccounts.accounts.resetAccountPassword')}
                 </h2>
                 <Field label={t('auth.newPasswordLabel')}>
                   {({ id }) => (
@@ -832,7 +824,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                     loading={savingPassword}
                     onClick={() => void handleSetPassword()}
                   >
-                    {bi(locale, 'Update password', 'تحديث كلمة المرور')}
+                    {translate(locale, 'xwhmAccounts.accounts.updatePassword')}
                   </Button>
                 </div>
               </div>
@@ -846,8 +838,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         onOpenChange={(open) => { if (!open && !suspending) setSuspendTarget(null) }}
         title={
           suspendTarget && suspendTarget.length > 1
-            ? bi(locale, `Suspend ${formatNumber(suspendTarget.length, locale)} accounts`, `تعليق ${formatNumber(suspendTarget.length, locale)} حسابات`)
-            : bi(locale, 'Suspend account', 'تعليق الحساب')
+            ? translate(locale, 'xwhmAccounts.accounts.suspendSuspendtargetcountAccounts', { suspendTargetCount: formatNumber(suspendTarget.length, locale) })
+            : translate(locale, 'xwhmAccounts.accounts.suspendAccount')
         }
         description={
           suspendTarget
@@ -860,18 +852,18 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
               {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={suspending} onClick={() => void handleConfirmSuspend()}>
-              {bi(locale, 'Suspend', 'تعليق')}
+              {translate(locale, 'xwhmAccounts.common.suspend')}
             </Button>
           </>
         }
       >
-        <Field label={bi(locale, 'Reason (optional)', 'السبب (اختياري)')}>
+        <Field label={translate(locale, 'xwhmAccounts.common.reasonOptional')}>
           {({ id }) => (
             <Input
               id={id}
               value={suspendReason}
               onChange={e => setSuspendReason(e.target.value)}
-              placeholder={bi(locale, 'Billing hold or maintenance', 'إجراء مالي أو صيانة')}
+              placeholder={translate(locale, 'xwhmAccounts.accounts.billingHoldMaintenance')}
               maxLength={400}
             />
           )}
@@ -880,38 +872,38 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
 
       {canTrash && (
         <Drawer open={trashOpen} onOpenChange={setTrashOpen}
-          title={bi(locale, 'Account trash', 'سلة الحسابات')}
-          description={bi(locale, 'Accounts keep their names, files, mail and databases. They still use disk space. There is no automatic removal.', 'تبقى الأسماء محجوزة والملفات والبريد وقواعد البيانات محفوظة. تظل المساحة مستخدمة ولا تُحذف الحسابات تلقائيًا.')}
+          title={translate(locale, 'xwhmAccounts.accounts.accountTrash')}
+          description={translate(locale, 'xwhmAccounts.accounts.accountsKeepTheirNamesFiles')}
         >
           {trash.loading ? <TableSkeleton rows={3} columns={2} /> : trash.error || trash.stale || !trash.data ? (
-            <ErrorState message={trash.error?.message ?? bi(locale, 'Reload the list before restoring an account.', 'حدّث القائمة قبل استعادة أي حساب.')} onRetry={() => void trash.reload()} />
+            <ErrorState message={trash.error?.message ?? translate(locale, 'xwhmAccounts.accounts.reloadListBeforeRestoringAccount')} onRetry={() => void trash.reload()} />
           ) : (
             <DataTable<RetainedAccount>
               rows={trash.data.accounts}
               getRowId={row => row.id}
               getRowLabel={row => row.username}
               searchMatcher={(row, q) => row.username.toLowerCase().includes(q) || row.primaryDomain.toLowerCase().includes(q)}
-              emptyTitle={bi(locale, 'Account trash is empty', 'سلة الحسابات فارغة')}
+              emptyTitle={translate(locale, 'xwhmAccounts.accounts.accountTrashEmpty')}
               columns={[
-                { id: 'account', header: bi(locale, 'Account', 'الحساب'), mobileRole: 'primary', sortValue: row => row.username,
+                { id: 'account', header: translate(locale, 'xwhmAccounts.common.account'), mobileRole: 'primary', sortValue: row => row.username,
                   cell: row => <div className="grid gap-1 wrap-anywhere">
                     <Bdi className="font-mono font-semibold">{row.username}</Bdi>
                     <Bdi className="text-muted">{row.primaryDomain}</Bdi>
                     {row.restorePending && (
-                      <span role="alert">{bi(locale, 'Unconfirmed restore. Check services before retrying.', 'لم تتأكد الاستعادة. افحص الخدمات قبل إعادة المحاولة.')}</span>
+                      <span role="alert">{translate(locale, 'xwhmAccounts.accounts.unconfirmedRestoreCheckServicesBefore')}</span>
                     )}
                     {row.retainedImports > 0 && (
-                      <span>{bi(locale, 'Saved imports', 'سجلات الاستيراد المحفوظة')} <Bdi>{formatNumber(row.retainedImports, locale)}</Bdi></span>
+                      <span>{translate(locale, 'xwhmAccounts.accounts.savedImports')} <Bdi>{formatNumber(row.retainedImports, locale)}</Bdi></span>
                     )}
-                    <span>{row.wasSuspended ? bi(locale, 'Returns suspended', 'يعود معلّقًا') : bi(locale, 'Returns active', 'يعود نشطًا')}</span>
+                    <span>{row.wasSuspended ? translate(locale, 'xwhmAccounts.accounts.returnsSuspended') : translate(locale, 'xwhmAccounts.accounts.returnsActive')}</span>
                   </div> },
-                { id: 'date', header: bi(locale, 'Moved', 'تاريخ النقل'), mobileRole: 'secondary', sortValue: row => row.movedAt,
+                { id: 'date', header: translate(locale, 'xwhmAccounts.accounts.moved'), mobileRole: 'secondary', sortValue: row => row.movedAt,
                   cell: row => <Bdi>{formatDateTime(row.movedAt, locale)}</Bdi> },
-                { id: 'restore', header: bi(locale, 'Action', 'الإجراء'), mobileRole: 'actions',
+                { id: 'restore', header: translate(locale, 'xwhmAccounts.accounts.action'), mobileRole: 'actions',
                   cell: row => <Button variant="secondary" size="sm" leadingIcon={<ArchiveRestore className="size-4" />}
                     loading={restoringId === row.id} disabled={restoringId !== null}
                     onClick={() => { if (trash.data) void handleRestoreFromTrash(row, trash.data.revision) }}>
-                    {bi(locale, 'Restore', 'استعادة')}
+                    {translate(locale, 'xwhmAccounts.accounts.restore')}
                   </Button> },
               ]}
             />
@@ -923,17 +915,17 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         reversible
         open={canTrash && change !== null}
         onOpenChange={open => { if (!open) setChange(null) }}
-        title={bi(locale, 'Move account to trash', 'نقل الحساب إلى السلة')}
-        description={bi(locale, 'Its websites, mail and panel access stop. The data stays in place and you can restore the account from the trash.', 'تتوقف مواقعه وبريده ودخوله إلى اللوحة. تبقى البيانات في مكانها ويمكنك استعادة الحساب من السلة.')}
+        title={translate(locale, 'xwhmAccounts.accounts.moveAccountTrash')}
+        description={translate(locale, 'xwhmAccounts.accounts.websitesMailPanelAccessStop')}
         targetLabel={change?.account.username ?? ''}
         destructive
-        confirmLabel={bi(locale, 'Move to trash', 'نقل إلى السلة')}
+        confirmLabel={translate(locale, 'xwhmAccounts.accounts.moveTrash')}
         onConfirm={async () => {
           if (!change) return
           const { account, revision } = change
           try {
             await apiPost(trashPath, { accountId: account.id, action: 'trash', expectedRevision: revision })
-            pushToast({ title: bi(locale, 'Account moved to trash', 'نُقل الحساب إلى السلة'), description: account.username, tone: 'ok' })
+            pushToast({ title: translate(locale, 'xwhmAccounts.accounts.accountMovedTrash'), description: account.username, tone: 'ok' })
           } finally {
             await Promise.all([load(), trash.reload()])
           }
@@ -944,16 +936,16 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         reversible={false}
         open={terminateTarget !== null}
         onOpenChange={(open) => { if (!open) setTerminateTarget(null) }}
-        title={bi(locale, 'Terminate account', 'إنهاء الحساب نهائيًا')}
-        description={bi(locale, 'The account, its websites, mailboxes and databases are deleted.', 'يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته.')}
+        title={translate(locale, 'xwhmAccounts.accounts.terminateAccount')}
+        description={translate(locale, 'xwhmAccounts.accounts.accountWebsitesMailboxesDatabasesDeleted')}
         targetLabel={terminateTarget?.username ?? ''}
         destructive
-        confirmLabel={bi(locale, 'Terminate', 'إنهاء الحساب')}
+        confirmLabel={translate(locale, 'xwhmAccounts.accounts.terminate')}
         onConfirm={async () => {
           if (!terminateTarget) return
           await apiDelete(`/api/accounts/${terminateTarget.id}`)
           pushToast({
-            title: bi(locale, 'Account terminated', 'تم إنهاء الحساب'),
+            title: translate(locale, 'xwhmAccounts.accounts.accountTerminated'),
             description: terminateTarget.username,
             tone: 'ok',
           })

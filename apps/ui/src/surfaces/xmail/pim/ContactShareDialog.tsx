@@ -10,7 +10,8 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { revokeContactShare, shareContact, type PimContact } from './pim-api.ts'
-import { usePimI18n } from './pim-i18n.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 const EMAIL_RE = /^[^\s@/\\]+@[^\s@/\\]+$/
 
@@ -24,7 +25,7 @@ export interface ContactShareDialogProps {
 
 /** Grants and revokes other mailboxes of the account access to one own contact. */
 export function ContactShareDialog({ contact, open, onOpenChange, onChanged }: ContactShareDialogProps) {
-  const { t, pt } = usePimI18n()
+  const { t } = useI18n()
   const { pushToast } = useToast()
   const [recipient, setRecipient] = useState('')
   const [permission, setPermission] = useState<'read' | 'read-write'>('read')
@@ -44,7 +45,7 @@ export function ContactShareDialog({ contact, open, onOpenChange, onChanged }: C
     } catch (err) {
       if (err instanceof ApiError) {
         setError({
-          message: err.status === 409 ? pt('pim.conflictError') : err.unknownOutcome ? pt('pim.unknownOutcome') : err.message,
+          message: err.status === 409 ? t('xmailPim.pim.conflictError') : err.unknownOutcome ? t('xmailPim.pim.unknownOutcome') : err.message,
           unknownOutcome: err.unknownOutcome,
         })
       } else {
@@ -60,12 +61,12 @@ export function ContactShareDialog({ contact, open, onOpenChange, onChanged }: C
     e.preventDefault()
     const principal = recipient.trim().toLowerCase()
     if (!EMAIL_RE.test(principal)) {
-      setError({ message: pt('contacts.shareRecipientInvalid'), unknownOutcome: false })
+      setError({ message: t('xmailPim.contacts.shareRecipientInvalid'), unknownOutcome: false })
       return
     }
     const ok = await run(
       c => shareContact(c.id, { principal, permission, expectedRevision: c.revision }),
-      pt('contacts.shareAdded'),
+      t('xmailPim.contacts.shareAdded'),
       principal,
     )
     if (ok) setRecipient('')
@@ -77,8 +78,8 @@ export function ContactShareDialog({ contact, open, onOpenChange, onChanged }: C
       onOpenChange={(next) => {
         if (!busy) onOpenChange(next)
       }}
-      title={contact ? `${pt('contacts.shareTitle')}: ${contact.fullName}` : pt('contacts.shareTitle')}
-      description={pt('contacts.shareDesc')}
+      title={contact ? `${t('xmailPim.contacts.shareTitle')}: ${contact.fullName}` : t('xmailPim.contacts.shareTitle')}
+      description={t('xmailPim.contacts.shareDesc')}
       footer={
         <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
           {t('common.close')}
@@ -86,35 +87,35 @@ export function ContactShareDialog({ contact, open, onOpenChange, onChanged }: C
       }
     >
       {!contact ? (
-        <ErrorState message={pt('contacts.shareGone')} />
+        <ErrorState message={t('xmailPim.contacts.shareGone')} />
       ) : (
         <div className="space-y-6">
           {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
 
           <form className="ds-form" onSubmit={(e) => { void handleAdd(e) }}>
-            <Field label={pt('settings.calShareRecipient')} required>
+            <Field label={t('xmailPim.settings.calShareRecipient')} required>
               {({ id }) => (
                 <Input
                   id={id}
                   type="email"
                   value={recipient}
                   onChange={(e) => setRecipient(e.target.value)}
-                  placeholder={pt('settings.calShareRecipientPlaceholder')}
+                  placeholder={t('xmailPim.settings.calShareRecipientPlaceholder')}
                   technicalLtr
                   maxLength={254}
                   disabled={busy}
                 />
               )}
             </Field>
-            <Field label={pt('settings.calSharePermission')} required>
+            <Field label={t('xmailPim.settings.calSharePermission')} required>
               {({ id }) => (
                 <Select
                   id={id}
                   value={permission}
                   onValueChange={(val) => setPermission(val === 'read-write' ? 'read-write' : 'read')}
                   options={[
-                    { value: 'read', label: pt('pim.readOnly') },
-                    { value: 'read-write', label: pt('pim.readWrite') },
+                    { value: 'read', label: t('xmailPim.pim.readOnly') },
+                    { value: 'read-write', label: t('xmailPim.pim.readWrite') },
                   ]}
                   disabled={busy}
                 />
@@ -129,7 +130,7 @@ export function ContactShareDialog({ contact, open, onOpenChange, onChanged }: C
 
           <div className="pt-4 border-t border-line space-y-2">
             {contact.shares.length === 0 ? (
-              <p className="text-[13px] leading-[20px] text-muted">{pt('contacts.shareEmpty')}</p>
+              <p className="text-[13px] leading-[20px] text-muted">{t('xmailPim.contacts.shareEmpty')}</p>
             ) : (
               <ul className="space-y-2 p-0 list-none">
                 {contact.shares.map((share) => (
@@ -143,23 +144,23 @@ export function ContactShareDialog({ contact, open, onOpenChange, onChanged }: C
                       </div>
                       <StatusBadge
                         tone={share.permission === 'read-write' ? 'info' : 'neutral'}
-                        label={share.permission === 'read-write' ? pt('pim.readWrite') : pt('pim.readOnly')}
+                        label={share.permission === 'read-write' ? t('xmailPim.pim.readWrite') : t('xmailPim.pim.readOnly')}
                       />
                     </div>
                     <Button
                       variant="danger"
                       size="sm"
                       disabled={busy}
-                      aria-label={`${pt('settings.calRevoke')}: ${share.principal}`}
+                      aria-label={`${t('xmailPim.settings.calRevoke')}: ${share.principal}`}
                       onClick={() => {
                         void run(
                           c => revokeContactShare(c.id, { principal: share.principal, expectedRevision: c.revision }),
-                          pt('contacts.shareRevoked'),
+                          t('xmailPim.contacts.shareRevoked'),
                           share.principal,
                         )
                       }}
                     >
-                      {pt('settings.calRevoke')}
+                      {t('xmailPim.settings.calRevoke')}
                     </Button>
                   </li>
                 ))}

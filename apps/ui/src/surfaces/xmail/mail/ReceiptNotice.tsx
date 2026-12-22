@@ -1,7 +1,8 @@
 import { Bdi } from '../../../components/Bdi.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { mailText } from './i18n-mail.ts'
 import type { FolderListResponse, MailMessageSummary } from './types.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 // Deduplicate refreshes within this view. Never put message identifiers in browser storage.
 export function newDisplayReports(response: FolderListResponse, seen: Set<string>): number {
@@ -35,18 +36,18 @@ export function ReceiptNotice({ message, folder, locale }: {
       {report ? (
         <>
           <p className="font-semibold">
-            {mailText(locale, 'reportedDisplay')} <Bdi className="break-all">{report.recipient}</Bdi>
+            {translate(locale, 'xmailMail.reportedDisplay')} <Bdi className="break-all">{report.recipient}</Bdi>
           </p>
           <p>
-            {mailText(locale, report.matchesSent === true ? 'receiptMatched' : report.matchesSent === false
-              ? 'receiptNotMatched' : 'receiptUnverified')}
+            {translate(locale, report.matchesSent === true ? 'xmailMail.receiptMatched' : report.matchesSent === false
+              ? 'xmailMail.receiptNotMatched' : 'xmailMail.receiptUnverified')}
             {' · '}<Bdi className="font-mono break-all">{report.originalMessageId}</Bdi>
           </p>
-          <p>{mailText(locale, 'receiptLimits')}</p>
+          <p>{translate(locale, 'xmailMail.receiptLimits')}</p>
         </>
       ) : (
-        <p>{mailText(locale, message.receiptCandidate ? 'receiptUnsupported' : folder === 'Sent'
-          ? 'receiptSent' : folder === 'Drafts' ? 'receiptDraft' : 'receiptIncoming')}</p>
+        <p>{translate(locale, message.receiptCandidate ? 'xmailMail.receiptUnsupported' : folder === 'Sent'
+          ? 'xmailMail.receiptSent' : folder === 'Drafts' ? 'xmailMail.receiptDraft' : 'xmailMail.receiptIncoming')}</p>
       )}
     </section>
   )

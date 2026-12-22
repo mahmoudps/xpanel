@@ -70,10 +70,6 @@ impl SqliteAgentDb {
         }
     }
 
-    pub fn sync_sidecars(&self) {
-        sync_sqlite_sidecar_permissions(&self.db_path, self.sidecar_owner);
-    }
-
     fn run_write<F, T>(&self, f: F) -> BoxFuture<'static, Result<T>>
     where
         F: FnOnce() -> Result<T> + Send + 'static,

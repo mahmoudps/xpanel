@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react'
 import { ApiError } from '../../../lib/api-client.ts'
-import { formatBytes, formatNumber, formatPercent, toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatBytes, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import type { LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 import { getDefaultHomeRoute } from '../../manifests.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 export interface WorkspacePageProps {
   readonly surface: Surface
@@ -158,10 +160,6 @@ export interface ServerIpRecord {
   readonly reserved?: boolean
 }
 
-export function bi(locale: LocaleCode, en: string, ar: string): string {
-  return toAsciiDigits(locale === 'ar' ? ar : en)
-}
-
 export function buildBreadcrumbs(
   surface: Surface,
   sectionTitle: string,
@@ -192,14 +190,14 @@ export function extractErrorMessage(err: unknown, locale: LocaleCode): {
     return { message: err.message, unknownOutcome: false }
   }
   return {
-    message: bi(locale, 'The request could not be completed.', 'تعذر إكمال الطلب.'),
+    message: translate(locale, 'common.requestNotCompleted'),
     unknownOutcome: false,
   }
 }
 
 export function formatLimitValue(value: LimitValue | undefined, locale: LocaleCode, unit = ''): string {
   if (value === undefined) return '—'
-  if (value === 'unlimited') return bi(locale, 'Unlimited', 'غير محدود')
+  if (value === 'unlimited') return translate(locale, 'xwhmAccounts.common.unlimited')
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
   const num = formatNumber(value, locale)
   return unit ? `${num} ${unit}` : num
@@ -207,7 +205,7 @@ export function formatLimitValue(value: LimitValue | undefined, locale: LocaleCo
 
 export function formatMibLimit(value: LimitValue | undefined, locale: LocaleCode): string {
   if (value === undefined) return '—'
-  if (value === 'unlimited') return bi(locale, 'Unlimited', 'غير محدود')
+  if (value === 'unlimited') return translate(locale, 'xwhmAccounts.common.unlimited')
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
   return formatBytes(value * 1024 * 1024, locale)
 }
@@ -281,87 +279,39 @@ export function QuotaBar({ label, usedLabel, limitLabel, percent, locale }: Quot
   )
 }
 
-export const RESELLER_ACL_GROUPS: readonly {
-  readonly id: string
-  readonly en: string
-  readonly ar: string
-  readonly items: readonly { readonly key: ResellerAclKey; readonly en: string; readonly ar: string }[]
-}[] = [
-  {
-    id: 'accounts',
-    en: 'Accounts',
-    ar: 'الحسابات',
-    items: [
-      { key: 'list-accounts', en: 'List accounts', ar: 'عرض الحسابات' },
-      { key: 'create-account', en: 'Create accounts', ar: 'إنشاء الحسابات' },
-      { key: 'edit-account', en: 'Modify accounts', ar: 'تعديل الحسابات' },
-      { key: 'suspend-account', en: 'Suspend accounts', ar: 'تعليق الحسابات' },
-      { key: 'terminate-account', en: 'Terminate accounts', ar: 'إنهاء الحسابات' },
-      { key: 'change-plan', en: 'Change plan', ar: 'تغيير الخطة' },
-      { key: 'change-password', en: 'Change passwords', ar: 'تغيير كلمات المرور' },
-    ],
-  },
-  {
-    id: 'plans',
-    en: 'Plans & limits',
-    ar: 'الخطط والحدود',
-    items: [
-      { key: 'manage-plans', en: 'Manage plans', ar: 'إدارة الخطط' },
-      { key: 'manage-feature-lists', en: 'Feature lists', ar: 'قوائم المزايا' },
-      { key: 'allow-unlimited-plans', en: 'Allow unlimited plans', ar: 'السماح بخطط غير محدودة' },
-      { key: 'allow-oversell', en: 'Allow overselling', ar: 'السماح بتجاوز التخصيص' },
-    ],
-  },
-  {
-    id: 'domains',
-    en: 'Domains & transfers',
-    ar: 'النطاقات والنقل',
-    items: [
-      { key: 'manage-dns', en: 'Manage DNS', ar: 'إدارة DNS' },
-      { key: 'manage-ssl', en: 'Manage SSL/TLS', ar: 'إدارة SSL/TLS' },
-      { key: 'transfer', en: 'Transfer accounts', ar: 'نقل الحسابات' },
-    ],
-  },
-]
-
-export const ALL_RESELLER_ACLS: readonly { readonly key: ResellerAclKey; readonly en: string; readonly ar: string }[] =
-  RESELLER_ACL_GROUPS.flatMap(g => g.items)
-
 export const PLAN_RESOURCE_FIELDS: readonly {
   readonly key: keyof ResourceLimitsData
-  readonly en: string
-  readonly ar: string
+  readonly label: string
   readonly min: number
   readonly max: number
   readonly scale: number
 }[] = [
-  { key: 'diskMb', en: 'Disk (MiB)', ar: 'القرص (MiB)', min: 1, max: 1_000_000_000, scale: 1 },
-  { key: 'bandwidthMbMonth', en: 'Monthly bandwidth (MiB)', ar: 'النطاق الترددي الشهري (MiB)', min: 1, max: 1_000_000_000, scale: 1 },
-  { key: 'ioReadBps', en: 'Disk read (MiB/s)', ar: 'سرعة القراءة (MiB/s)', min: 1_048_576, max: 1_000_000_000, scale: 1_048_576 },
-  { key: 'ioWriteBps', en: 'Disk write (MiB/s)', ar: 'سرعة الكتابة (MiB/s)', min: 1_048_576, max: 1_000_000_000, scale: 1_048_576 },
-  { key: 'ioReadIops', en: 'Read IOPS', ar: 'عمليات القراءة/ث', min: 10, max: 1_000_000_000, scale: 1 },
-  { key: 'ioWriteIops', en: 'Write IOPS', ar: 'عمليات الكتابة/ث', min: 10, max: 1_000_000_000, scale: 1 },
-  { key: 'memoryMb', en: 'Memory (MiB)', ar: 'الذاكرة (MiB)', min: 64, max: 1_000_000_000, scale: 1 },
-  { key: 'maxProcesses', en: 'Processes', ar: 'العمليات', min: 10, max: 4_194_304, scale: 1 },
-  { key: 'cpuPercent', en: 'CPU (% of 1 core)', ar: 'المعالج (% من نواة)', min: 1, max: 409_600, scale: 1 },
+  { key: 'diskMb', label: 'xwhmAccounts.planFields.resources.diskMb', min: 1, max: 1_000_000_000, scale: 1 },
+  { key: 'bandwidthMbMonth', label: 'xwhmAccounts.planFields.resources.bandwidthMbMonth', min: 1, max: 1_000_000_000, scale: 1 },
+  { key: 'ioReadBps', label: 'xwhmAccounts.planFields.resources.ioReadBps', min: 1_048_576, max: 1_000_000_000, scale: 1_048_576 },
+  { key: 'ioWriteBps', label: 'xwhmAccounts.planFields.resources.ioWriteBps', min: 1_048_576, max: 1_000_000_000, scale: 1_048_576 },
+  { key: 'ioReadIops', label: 'xwhmAccounts.planFields.resources.ioReadIops', min: 10, max: 1_000_000_000, scale: 1 },
+  { key: 'ioWriteIops', label: 'xwhmAccounts.planFields.resources.ioWriteIops', min: 10, max: 1_000_000_000, scale: 1 },
+  { key: 'memoryMb', label: 'xwhmAccounts.planFields.resources.memoryMb', min: 64, max: 1_000_000_000, scale: 1 },
+  { key: 'maxProcesses', label: 'xwhmAccounts.planFields.resources.maxProcesses', min: 10, max: 4_194_304, scale: 1 },
+  { key: 'cpuPercent', label: 'xwhmAccounts.planFields.resources.cpuPercent', min: 1, max: 409_600, scale: 1 },
 ]
 
 export const PLAN_CAP_FIELDS: readonly {
   readonly key: keyof PlanCapsData
-  readonly en: string
-  readonly ar: string
+  readonly label: string
   readonly min: number
   readonly max: number
 }[] = [
-  { key: 'addonDomains', en: 'Addon domains', ar: 'النطاقات الإضافية', min: 0, max: 1_000_000_000 },
-  { key: 'aliasDomains', en: 'Alias domains', ar: 'النطاقات المستعارة', min: 0, max: 1_000_000_000 },
-  { key: 'subdomains', en: 'Subdomains', ar: 'النطاقات الفرعية', min: 0, max: 1_000_000_000 },
-  { key: 'mailboxes', en: 'Mailboxes', ar: 'صناديق البريد', min: 0, max: 1_000_000_000 },
-  { key: 'forwarders', en: 'Forwarders', ar: 'إعادة التوجيه', min: 0, max: 1_000_000_000 },
-  { key: 'mailingLists', en: 'Mailing lists', ar: 'القوائم البريدية', min: 0, max: 1_000_000_000 },
-  { key: 'ftpAccounts', en: 'FTP accounts', ar: 'حسابات FTP', min: 0, max: 1_000_000_000 },
-  { key: 'databases', en: 'Databases', ar: 'قواعد البيانات', min: 0, max: 1_000_000_000 },
-  { key: 'phpWorkers', en: 'PHP workers', ar: 'عمال PHP', min: 1, max: 1024 },
+  { key: 'addonDomains', label: 'xwhmAccounts.planFields.caps.addonDomains', min: 0, max: 1_000_000_000 },
+  { key: 'aliasDomains', label: 'xwhmAccounts.planFields.caps.aliasDomains', min: 0, max: 1_000_000_000 },
+  { key: 'subdomains', label: 'xwhmAccounts.planFields.caps.subdomains', min: 0, max: 1_000_000_000 },
+  { key: 'mailboxes', label: 'xwhmAccounts.planFields.caps.mailboxes', min: 0, max: 1_000_000_000 },
+  { key: 'forwarders', label: 'xwhmAccounts.planFields.caps.forwarders', min: 0, max: 1_000_000_000 },
+  { key: 'mailingLists', label: 'xwhmAccounts.planFields.caps.mailingLists', min: 0, max: 1_000_000_000 },
+  { key: 'ftpAccounts', label: 'xwhmAccounts.planFields.caps.ftpAccounts', min: 0, max: 1_000_000_000 },
+  { key: 'databases', label: 'xwhmAccounts.planFields.caps.databases', min: 0, max: 1_000_000_000 },
+  { key: 'phpWorkers', label: 'xwhmAccounts.planFields.caps.phpWorkers', min: 1, max: 1024 },
 ]
 
 export interface HandoffGrant {

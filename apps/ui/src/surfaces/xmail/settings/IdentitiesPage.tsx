@@ -16,13 +16,14 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import {
-  bi,
   formatApiError,
   SettingsLoadError,
   SettingsTableLoading,
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface WebmailIdentityItem {
   readonly id: string
@@ -96,11 +97,11 @@ export function IdentitiesPage(props: WorkspacePageProps) {
     const trimmedName = displayName.trim()
     const trimmedReplyTo = replyTo.trim().toLowerCase()
     if (!trimmedName) {
-      setFormError({ message: bi(locale, 'Display name is required.', 'الاسم المعروض مطلوب.'), unknownOutcome: false })
+      setFormError({ message: translate(locale, 'xmailSettings.identities.displayNameRequired'), unknownOutcome: false })
       return
     }
     if (!EMAIL_RE.test(trimmedReplyTo)) {
-      setFormError({ message: bi(locale, 'Reply-To must be a valid email address.', 'يجب أن يكون عنوان الرد بريدًا إلكترونيًا صالحًا.'), unknownOutcome: false })
+      setFormError({ message: translate(locale, 'xmailSettings.identities.replytoMustValidEmailAddress'), unknownOutcome: false })
       return
     }
 
@@ -115,7 +116,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
           htmlSignature,
           isDefault,
         })
-        pushToast({ title: bi(locale, 'Identity updated', 'تم تحديث الهوية'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailSettings.identities.identityUpdated'), tone: 'ok' })
       } else {
         await apiPost('/api/webmail/identities', {
           displayName: trimmedName,
@@ -125,7 +126,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
           htmlSignature,
           isDefault,
         })
-        pushToast({ title: bi(locale, 'Identity created', 'تم إنشاء الهوية'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailSettings.identities.identityCreated'), tone: 'ok' })
       }
       setEditorOpen(false)
       await loadIdentities()
@@ -139,7 +140,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
   const handleSetDefault = useCallback(async (item: WebmailIdentityItem) => {
     try {
       await apiPatch(`/api/webmail/identities/${encodeURIComponent(item.id)}`, { isDefault: true })
-      pushToast({ title: bi(locale, 'Default identity updated', 'تم تحديث الهوية الافتراضية'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailSettings.identities.defaultIdentityUpdated'), tone: 'ok' })
       await loadIdentities()
     } catch (err) {
       pushToast({ title: formatApiError(err, locale).message, tone: 'bad' })
@@ -149,26 +150,26 @@ export function IdentitiesPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<WebmailIdentityItem>[]>(() => [
     {
       id: 'displayName',
-      header: bi(locale, 'Identity', 'الهوية'),
+      header: translate(locale, 'xmailSettings.identities.identity'),
       mobileRole: 'primary',
       sortValue: row => row.displayName,
       cell: row => (
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-text">{row.displayName}</span>
-          {row.isDefault && <StatusBadge tone="ok" label={bi(locale, 'Default', 'افتراضي')} />}
+          {row.isDefault && <StatusBadge tone="ok" label={translate(locale, 'xmailSettings.identities.default')} />}
         </div>
       ),
     },
     {
       id: 'addresses',
-      header: bi(locale, 'From & reply-to', 'المرسل وعنوان الرد'),
+      header: translate(locale, 'xmailSettings.identities.replyto'),
       mobileRole: 'secondary',
       cell: row => (
         <div className="space-y-0.5 text-[13px] leading-[20px]">
           <div><Bdi className="font-mono text-text">{row.email}</Bdi></div>
           {row.replyTo !== row.email && (
             <div className="text-muted">
-              {bi(locale, 'Reply-To:', 'الرد إلى:')} <Bdi className="font-mono">{row.replyTo}</Bdi>
+              {translate(locale, 'xmailSettings.identities.replytoDiv')} <Bdi className="font-mono">{row.replyTo}</Bdi>
             </div>
           )}
         </div>
@@ -176,10 +177,10 @@ export function IdentitiesPage(props: WorkspacePageProps) {
     },
     {
       id: 'signature',
-      header: bi(locale, 'Signature', 'التوقيع'),
+      header: translate(locale, 'xmailSettings.identities.signature'),
       cell: row => (
         <span className="text-[13px] leading-[20px] text-text-2 line-clamp-1">
-          {row.textSignature.trim() || (row.htmlSignature.trim() ? bi(locale, 'HTML signature', 'توقيع HTML') : '—')}
+          {row.textSignature.trim() || (row.htmlSignature.trim() ? translate(locale, 'xmailSettings.identities.htmlSignature') : '—')}
         </span>
       ),
     },
@@ -199,7 +200,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
                 void handleSetDefault(row)
               }}
             >
-              {bi(locale, 'Set default', 'تعيين كافتراضي')}
+              {translate(locale, 'xmailSettings.identities.setDefault')}
             </Button>
           )}
           <Button
@@ -231,7 +232,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         primaryAction={{
-          label: bi(locale, 'Add identity', 'إضافة هوية'),
+          label: translate(locale, 'xmailSettings.identities.addIdentity'),
           icon: <Plus className="size-4" />,
           disabled: loading || Boolean(loadError) || !mailboxAddress,
           onClick: openCreate,
@@ -254,16 +255,12 @@ export function IdentitiesPage(props: WorkspacePageProps) {
             || row.email.toLowerCase().includes(q)
             || row.replyTo.toLowerCase().includes(q)
           }
-          emptyTitle={bi(locale, 'No sender identities yet', 'لا توجد هويات إرسال بعد')}
-          emptyDescription={bi(
-            locale,
-            'Create an identity to customize your display name, reply-to address, and email signature.',
-            'أنشئ هوية لتخصيص اسم العرض وعنوان الرد وتوقيع الرسائل.',
-          )}
+          emptyTitle={translate(locale, 'xmailSettings.identities.noSenderIdentitiesYet')}
+          emptyDescription={translate(locale, 'xmailSettings.identities.createIdentityCustomizeDisplayName')}
           emptyAction={
             mailboxAddress ? (
               <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={openCreate}>
-                {bi(locale, 'Add identity', 'إضافة هوية')}
+                {translate(locale, 'xmailSettings.identities.addIdentity')}
               </Button>
             ) : undefined
           }
@@ -275,7 +272,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!saving) setEditorOpen(open)
         }}
-        title={editing ? bi(locale, 'Edit identity', 'تعديل الهوية') : bi(locale, 'Add identity', 'إضافة هوية')}
+        title={editing ? translate(locale, 'xmailSettings.identities.editIdentity') : translate(locale, 'xmailSettings.identities.addIdentity')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setEditorOpen(false)} disabled={saving}>
@@ -290,20 +287,20 @@ export function IdentitiesPage(props: WorkspacePageProps) {
         <form id="xmail-identity-form" className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
           {formError && <ErrorState message={formError.message} unknownOutcome={formError.unknownOutcome} />}
 
-          <Field label={bi(locale, 'Display name', 'الاسم المعروض')} required>
+          <Field label={translate(locale, 'xmailSettings.identities.displayName')} required>
             {({ id }) => (
               <Input
                 id={id}
                 value={displayName}
                 onChange={e => setDisplayName(e.target.value)}
-                placeholder={bi(locale, 'Support Team', 'فريق الدعم')}
+                placeholder={translate(locale, 'xmailSettings.identities.supportTeam')}
                 disabled={saving}
               />
             )}
           </Field>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label={bi(locale, 'Sender address', 'عنوان المرسل')}>
+            <Field label={translate(locale, 'xmailSettings.identities.senderAddress')}>
               {({ id }) => (
                 <Input
                   id={id}
@@ -313,7 +310,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={bi(locale, 'Reply-To address', 'عنوان الرد')} required>
+            <Field label={translate(locale, 'xmailSettings.identities.replytoAddress')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -327,7 +324,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
             </Field>
           </div>
 
-          <Field label={bi(locale, 'Plain text signature', 'التوقيع النصي')}>
+          <Field label={translate(locale, 'xmailSettings.identities.plainTextSignature')}>
             {({ id }) => (
               <textarea
                 id={id}
@@ -339,7 +336,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field label={bi(locale, 'HTML signature (optional)', 'توقيع HTML (اختياري)')}>
+          <Field label={translate(locale, 'xmailSettings.identities.htmlSignatureOptional')}>
             {({ id }) => (
               <textarea
                 id={id}
@@ -353,7 +350,7 @@ export function IdentitiesPage(props: WorkspacePageProps) {
           </Field>
 
           <Switch
-            label={bi(locale, 'Default sender identity', 'تعيين كهوية إرسال افتراضية')}
+            label={translate(locale, 'xmailSettings.identities.defaultSenderIdentity')}
             checked={isDefault}
             onCheckedChange={setIsDefault}
             disabled={saving || Boolean(editing?.isDefault)}
@@ -367,19 +364,15 @@ export function IdentitiesPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={bi(locale, 'Delete sender identity', 'حذف هوية الإرسال')}
-        description={bi(
-          locale,
-          'The sender profile and its signature are deleted.',
-          'يُحذف ملف المرسل وتوقيعه.',
-        )}
+        title={translate(locale, 'xmailSettings.identities.deleteSenderIdentity')}
+        description={translate(locale, 'xmailSettings.identities.senderProfileSignatureDeletedCannot')}
         targetLabel={deleteTarget ? `${deleteTarget.displayName} <${deleteTarget.email}>` : ''}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {
           if (!deleteTarget) return
           await apiDelete(`/api/webmail/identities/${encodeURIComponent(deleteTarget.id)}`, {})
-          pushToast({ title: bi(locale, 'Identity deleted', 'تم حذف الهوية'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xmailSettings.identities.identityDeleted'), tone: 'ok' })
           await loadIdentities()
         }}
       />

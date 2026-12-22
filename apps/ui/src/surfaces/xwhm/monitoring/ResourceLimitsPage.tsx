@@ -10,14 +10,14 @@ import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
-import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { formatBytes, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type { AccountLimits, AccountLimitRow, LimitResource, ServerLimitsReport, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 export default function ResourceLimitsPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -39,42 +39,41 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
     return [
       {
         id: 'accounts',
-        label: pick(locale, 'Observed accounts', 'الحسابات المرصودة'),
+        label: translate(locale, 'xwhmMonitoring.resourceLimits.observedAccounts'),
         value: report ? formatNumber(accounts.length, locale) : '—',
       },
       {
         id: 'high',
-        label: pick(locale, 'High usage alerts', 'تنبيهات الاستخدام العالي'),
+        label: translate(locale, 'xwhmMonitoring.resourceLimits.highUsageAlerts'),
         value: report ? formatNumber(totalHigh, locale) : '—',
-        badge: report ? { tone: totalHigh > 0 ? 'warn' : 'ok', label: totalHigh > 0 ? pick(locale, 'High', 'مرتفع') : pick(locale, 'Normal', 'طبيعي') } : undefined,
+        badge: report ? { tone: totalHigh > 0 ? 'warn' : 'ok', label: totalHigh > 0 ? translate(locale, 'xwhmMonitoring.resourceLimits.high') : translate(locale, 'xwhmMonitoring.resourceLimits.normal') } : undefined,
       },
       {
         id: 'drift',
-        label: pick(locale, 'Enforcement drift', 'انحراف التقييد'),
+        label: translate(locale, 'xwhmMonitoring.resourceLimits.enforcementDrift'),
         value: report ? formatNumber(totalDrift, locale) : '—',
-        badge: report ? { tone: totalDrift > 0 ? 'bad' : 'ok', label: totalDrift > 0 ? pick(locale, 'Drift', 'انحراف') : pick(locale, 'Matched', 'متطابق') } : undefined,
+        badge: report ? { tone: totalDrift > 0 ? 'bad' : 'ok', label: totalDrift > 0 ? translate(locale, 'xwhmMonitoring.resourceLimits.drift') : translate(locale, 'xwhmMonitoring.resourceLimits.matched') } : undefined,
       },
     ]
   }, [accounts, locale, report])
 
   const resourceLabel = (id: LimitResource): string => {
-    const map: Record<LimitResource, readonly [string, string]> = {
-      cpu: ['CPU quota', 'حصة المعالج'],
-      memory: ['Memory limit', 'حد الذاكرة'],
-      processes: ['Max processes (PIDs)', 'الحد الأقصى للعمليات'],
-      'io-read-bps': ['Disk read throughput', 'سرعة القراءة'],
-      'io-write-bps': ['Disk write throughput', 'سرعة الكتابة'],
-      'io-read-iops': ['Disk read IOPS', 'عمليات القراءة/ث'],
-      'io-write-iops': ['Disk write IOPS', 'عمليات الكتابة/ث'],
-      disk: ['Disk quota', 'حصة القرص'],
+    const map: Record<LimitResource, string> = {
+      cpu: 'xwhmMonitoring.resourceLimits.map.cpu',
+      memory: 'xwhmMonitoring.resourceLimits.map.memory',
+      processes: 'xwhmMonitoring.resourceLimits.map.processes',
+      'io-read-bps': 'xwhmMonitoring.resourceLimits.map.ioReadBps',
+      'io-write-bps': 'xwhmMonitoring.resourceLimits.map.ioWriteBps',
+      'io-read-iops': 'xwhmMonitoring.resourceLimits.map.ioReadIops',
+      'io-write-iops': 'xwhmMonitoring.resourceLimits.map.ioWriteIops',
+      disk: 'xwhmMonitoring.resourceLimits.map.disk',
     }
-    const pair = map[id]
-    return pick(locale, pair[0], pair[1])
+    return translate(locale, map[id])
   }
 
   const formatLimitValue = (id: LimitResource, value: AccountLimitRow['limit']): string => {
     if (value === null) return '—'
-    if (value === 'unlimited') return pick(locale, 'Unlimited', 'غير محدود')
+    if (value === 'unlimited') return translate(locale, 'xwhmMonitoring.common.unlimited')
     if (id === 'memory' || id === 'disk') return formatBytes(value * 1024 * 1024, locale)
     if (id === 'io-read-bps' || id === 'io-write-bps') return formatRate(value, locale)
     if (id === 'io-read-iops' || id === 'io-write-iops') return formatNumber(value, locale, { maximumFractionDigits: 1 })
@@ -85,7 +84,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<AccountLimits>[]>(() => [
     {
       id: 'username',
-      header: pick(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmMonitoring.common.account'),
       cell: (row) => (
         <div>
           <div className="font-mono font-semibold text-text"><Bdi>{row.username}</Bdi></div>
@@ -97,7 +96,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
     },
     {
       id: 'slice',
-      header: pick(locale, 'Cgroup slice', 'شريحة Cgroup'),
+      header: translate(locale, 'xwhmMonitoring.resourceLimits.cgroupSlice'),
       cell: (row) => (
         <StatusBadge
           tone={row.slice === 'read' ? 'ok' : row.slice === 'not-active' ? 'info' : 'neutral'}
@@ -109,7 +108,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
     },
     {
       id: 'drift',
-      header: pick(locale, 'Drift', 'الانحراف'),
+      header: translate(locale, 'xwhmMonitoring.resourceLimits.driftHeader'),
       numeric: true,
       cell: (row) => (
         <StatusBadge
@@ -122,7 +121,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
     },
     {
       id: 'high',
-      header: pick(locale, 'High usage', 'استخدام مرتفع'),
+      header: translate(locale, 'xwhmMonitoring.resourceLimits.highUsage'),
       numeric: true,
       cell: (row) => (
         <StatusBadge
@@ -144,7 +143,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
           leadingIcon={<Eye className="size-3.5" />}
           onClick={() => setSelectedAccount(row)}
         >
-          {pick(locale, 'Inspect', 'فحص')}
+          {translate(locale, 'xwhmMonitoring.resourceLimits.inspect')}
         </Button>
       ),
     },
@@ -190,7 +189,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
             columns={columns}
             getRowId={(r) => r.username}
             getRowLabel={(r) => `${r.username} ${r.plan ?? ''}`}
-            emptyTitle={pick(locale, 'No accounts to inspect', 'لا توجد حسابات للفحص')}
+            emptyTitle={translate(locale, 'xwhmMonitoring.resourceLimits.noAccountsInspect')}
             pageSize={25}
           />
           <StatStrip items={stats} />
@@ -223,11 +222,11 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-[12px] leading-[18px]">
                   <div>
-                    <span className="text-muted">{pick(locale, 'Plan limit', 'حد الخطة')}: </span>
+                    <span className="text-muted">{translate(locale, 'xwhmMonitoring.resourceLimits.planLimit')}: </span>
                     <span className="text-text tabular-nums">{formatLimitValue(row.id, row.limit)}</span>
                   </div>
                   <div>
-                    <span className="text-muted">{pick(locale, 'Usage', 'الاستخدام')}: </span>
+                    <span className="text-muted">{translate(locale, 'xwhmMonitoring.resourceLimits.usage')}: </span>
                     <span className="text-text tabular-nums">{formatLimitValue(row.id, row.usage)}</span>
                   </div>
                 </div>
@@ -236,7 +235,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
                 )}
                 {row.enforcement === 'drift' && (
                   <div className="text-[12px] leading-[18px]">
-                    <span className="text-muted">{pick(locale, 'Applied on the server', 'المطبّق على الخادم')}: </span>
+                    <span className="text-muted">{translate(locale, 'xwhmMonitoring.resourceLimits.appliedServer')}: </span>
                     <span className="text-text tabular-nums">{formatLimitValue(row.id, row.enforced)}</span>
                   </div>
                 )}

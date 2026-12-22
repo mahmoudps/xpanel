@@ -1,4 +1,4 @@
-use crate::errors::{fail_precondition, fail_validation};
+use crate::errors::fail_validation;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::Result;
 
 pub const MIN_ARGON2_MEMORY_KIB: u64 = 65_536;
 pub const REDACTED: &str = "[REDACTED]";
@@ -497,16 +497,4 @@ pub fn validate_non_empty_path(path: &str, label: &str) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-pub fn require_strict_precondition(ok: bool, msg: &str) -> Result<()> {
-    if ok {
-        Ok(())
-    } else {
-        Err(fail_precondition(msg))
-    }
-}
-
-pub fn xerr(code: ErrorCode, msg: impl Into<String>) -> XpanelError {
-    XpanelError::new(code, msg)
 }

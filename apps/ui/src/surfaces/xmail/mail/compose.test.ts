@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { apiPost } from '../../../lib/api-client.ts'
+import { translate } from '../../../lib/i18n.tsx'
 import { prepareMessage } from './ComposePage.tsx'
-import { mailText } from './i18n-mail.ts'
 import { saveMailDraft, sendMailMessage } from './mail-api.ts'
 
 vi.mock('../../../lib/api-client.ts', async original => ({
@@ -66,8 +66,8 @@ describe('xMail compose', () => {
     expect(privacy).toBe('checkDuplicate')
     expect(payload).toMatchObject({ to: first.address, cc: second.address, bcc: second.address })
     for (const locale of ['en', 'ar'] as const) {
-      const copy = checks.map(check => mailText(locale, check.error ?? check.label))
-      copy.push(mailText(locale, privacy!), mailText(locale, 'receiptExplanation'))
+      const copy = checks.map(check => translate(locale, `xmailMail.${check.error ?? check.label}`))
+      copy.push(translate(locale, `xmailMail.${privacy!}`), translate(locale, 'xmailMail.receiptExplanation'))
       expect(copy.every(label => label.length > 0 && !label.includes('@'))).toBe(true)
     }
   })

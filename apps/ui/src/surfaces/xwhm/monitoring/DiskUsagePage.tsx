@@ -10,13 +10,13 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type { DiskObservation, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 const PSEUDO_FS = new Set(['tmpfs', 'devtmpfs', 'ramfs', 'squashfs', 'overlay', 'efivarfs', 'iso9660'])
 
@@ -41,26 +41,26 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
     return [
       {
         id: 'filesystems',
-        label: pick(locale, 'Persistent mounts', 'نقاط التحميل الدائمة'),
+        label: translate(locale, 'xwhmMonitoring.diskUsage.persistentMounts'),
         value: data ? formatNumber(items.length, locale) : '—',
-        helper: data ? pick(locale, '{n} total mounts', '{n} نقطة تحميل إجمالًا').replace('{n}', formatNumber(data.filesystems.items.length, locale)) : undefined,
+        helper: data ? translate(locale, 'xwhmMonitoring.diskUsage.nTotalMounts').replace('{n}', formatNumber(data.filesystems.items.length, locale)) : undefined,
       },
       {
         id: 'capacity',
-        label: pick(locale, 'Total capacity', 'السعة الإجمالية'),
+        label: translate(locale, 'xwhmMonitoring.diskUsage.totalCapacity'),
         value: data && totalBytes > 0 ? formatBytes(totalBytes, locale) : '—',
-        helper: data && availBytes > 0 ? `${formatBytes(availBytes, locale)} ${pick(locale, 'free', 'متاح')}` : undefined,
+        helper: data && availBytes > 0 ? `${formatBytes(availBytes, locale)} ${translate(locale, 'xwhmMonitoring.diskUsage.free')}` : undefined,
       },
       {
         id: 'used',
-        label: pick(locale, 'Total used', 'المستخدم إجمالًا'),
+        label: translate(locale, 'xwhmMonitoring.diskUsage.totalUsed'),
         value: usedPct !== null ? formatPercent(usedPct, locale, 1) : '—',
         helper: data && usedBytes > 0 ? formatBytes(usedBytes, locale) : undefined,
         badge: usedPct !== null ? { tone: usedPct >= 95 ? 'bad' : usedPct >= 85 ? 'warn' : 'ok', label: formatPercent(usedPct, locale, 0) } : undefined,
       },
       {
         id: 'quotas',
-        label: pick(locale, 'Account quotas', 'حصص الحسابات'),
+        label: translate(locale, 'xwhmMonitoring.diskUsage.accountQuotas'),
         value: data ? formatNumber(data.accounts.items.length, locale) : '—',
         helper: data?.accounts.mount ? <Bdi>{data.accounts.mount}</Bdi> : (data?.accounts.reason ?? undefined),
         badge: data
@@ -76,7 +76,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
   const fsColumns = useMemo<DataTableColumn<DiskObservation['filesystems']['items'][number]>[]>(() => [
     {
       id: 'mount',
-      header: pick(locale, 'Mount point', 'نقطة التحميل'),
+      header: translate(locale, 'xwhmMonitoring.diskUsage.mountPoint'),
       cell: (row) => (
         <div>
           <div className="font-mono font-semibold text-text"><Bdi>{row.mount}</Bdi></div>
@@ -88,12 +88,12 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
     },
     {
       id: 'space',
-      header: pick(locale, 'Used / Total', 'المستخدم / الإجمالي'),
+      header: translate(locale, 'xwhmMonitoring.common.usedTotal'),
       numeric: true,
       cell: (row) => (
         <div className="text-[13px] tabular-nums">
           <div><Bdi>{`${formatBytes(row.usedBytes, locale)} / ${formatBytes(row.totalBytes, locale)}`}</Bdi></div>
-          <div className="text-[12px] text-muted">{formatBytes(row.availableBytes, locale)} {pick(locale, 'free', 'متاح')}</div>
+          <div className="text-[12px] text-muted">{formatBytes(row.availableBytes, locale)} {translate(locale, 'xwhmMonitoring.diskUsage.free')}</div>
         </div>
       ),
       sortValue: (row) => row.usedBytes,
@@ -101,7 +101,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
     },
     {
       id: 'pct',
-      header: pick(locale, 'Usage', 'النسبة'),
+      header: translate(locale, 'xwhmMonitoring.common.usage'),
       numeric: true,
       cell: (row) => {
         const denom = row.usedBytes + row.availableBytes
@@ -118,7 +118,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
     },
     {
       id: 'inodes',
-      header: pick(locale, 'Inodes', 'عقد الملفات'),
+      header: translate(locale, 'xwhmMonitoring.diskUsage.inodes'),
       numeric: true,
       cell: (row) => {
         if (!row.inodes) return <span className="text-muted">—</span>
@@ -136,14 +136,14 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
   const quotaColumns = useMemo<DataTableColumn<DiskObservation['accounts']['items'][number]>[]>(() => [
     {
       id: 'username',
-      header: pick(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmMonitoring.common.account'),
       cell: (row) => <span className="font-mono font-semibold text-text"><Bdi>{row.username}</Bdi></span>,
       sortValue: (row) => row.username,
       mobileRole: 'primary',
     },
     {
       id: 'used',
-      header: pick(locale, 'Used', 'المستخدم'),
+      header: translate(locale, 'xwhmMonitoring.diskUsage.used'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
@@ -155,18 +155,18 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
     },
     {
       id: 'limit',
-      header: pick(locale, 'Hard limit', 'الحد الأقصى'),
+      header: translate(locale, 'xwhmMonitoring.diskUsage.hardLimit'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums">
-          {row.limitBytes !== null ? formatBytes(row.limitBytes, locale) : pick(locale, 'Unlimited', 'غير محدود')}
+          {row.limitBytes !== null ? formatBytes(row.limitBytes, locale) : translate(locale, 'xwhmMonitoring.common.unlimited')}
         </span>
       ),
       sortValue: (row) => row.limitBytes ?? Number.MAX_SAFE_INTEGER,
     },
     {
       id: 'pct',
-      header: pick(locale, 'Quota usage', 'نسبة الحصة'),
+      header: translate(locale, 'xwhmMonitoring.diskUsage.quotaUsage'),
       numeric: true,
       cell: (row) => {
         if (row.usedBytes === null || row.limitBytes === null || row.limitBytes <= 0) {
@@ -235,7 +235,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'filesystems',
-                label: pick(locale, 'Filesystems', 'أنظمة الملفات'),
+                label: translate(locale, 'xwhmMonitoring.diskUsage.filesystems'),
                 content: (
                   <DataTable
                     rows={data?.filesystems.items ?? []}
@@ -248,15 +248,15 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
               },
               {
                 value: 'quotas',
-                label: pick(locale, 'Account disk quotas', 'حصص أقراص الحسابات'),
+                label: translate(locale, 'xwhmMonitoring.diskUsage.accountDiskQuotas'),
                 content: (
                   <DataTable
                     rows={data?.accounts.items ?? []}
                     columns={quotaColumns}
                     getRowId={(r) => r.username}
                     getRowLabel={(r) => r.username}
-                    emptyTitle={pick(locale, 'Account quota report unavailable', 'تقرير حصص الحسابات غير متاح')}
-                    emptyDescription={data?.accounts.reason ?? pick(locale, 'No quota records reported on the home filesystem.', 'لا توجد سجلات حصص على نظام ملفات المنزل.')}
+                    emptyTitle={translate(locale, 'xwhmMonitoring.diskUsage.accountQuotaReportUnavailable')}
+                    emptyDescription={data?.accounts.reason ?? translate(locale, 'xwhmMonitoring.diskUsage.noQuotaRecordsReportedHome')}
                     pageSize={25}
                   />
                 ),

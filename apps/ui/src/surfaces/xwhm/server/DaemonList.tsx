@@ -1,9 +1,10 @@
 import { Play, RotateCw, Square } from 'lucide-react'
 import { Bdi, StatusBadge } from '../../../components/index.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { PolicyCard } from './PolicyCard.tsx'
 import { RecordList, type RecordsView } from './RecordList.tsx'
-import { bi, formatCount, formatTimestamp } from './shared.tsx'
+import { formatCount, formatTimestamp } from './shared.tsx'
+import './messages.ts'
 
 /** What systemd says about a unit of the host tools. */
 export interface UnitObservation {
@@ -17,13 +18,13 @@ export interface UnitObservation {
 export function UnitStatus({ unit }: { readonly unit: UnitObservation }) {
   const { locale } = useI18n()
   const label = {
-    active: bi(locale, 'Running', 'يعمل'),
-    activating: bi(locale, 'Starting', 'يبدأ'),
-    inactive: bi(locale, 'Stopped', 'متوقف'),
-    failed: bi(locale, 'Failed', 'فشل'),
+    active: translate(locale, 'xwhmServer.daemonList.running'),
+    activating: translate(locale, 'xwhmServer.daemonList.starting'),
+    inactive: translate(locale, 'xwhmServer.daemonList.stopped'),
+    failed: translate(locale, 'common.failed'),
   }[unit.activeState ?? '']
   const tone = unit.activeState === 'active' ? 'ok' : unit.activeState === 'failed' ? 'bad' : 'neutral'
-  return <StatusBadge tone={tone} label={label ?? unit.activeState ?? bi(locale, 'Unknown', 'غير معروف')} />
+  return <StatusBadge tone={tone} label={label ?? unit.activeState ?? translate(locale, 'common.unknown')} />
 }
 
 interface Daemon {
@@ -50,23 +51,23 @@ export function DaemonList() {
         endpoint="/api/server/host-tools/daemons"
         nameOf={(row) => row.name}
         fields={(view) => [
-          { id: 'name', kind: 'technical', initial: '', required: true, label: bi(locale, 'Name', 'الاسم'), hint: bi(locale, 'Lowercase letters, digits and hyphens.', 'أحرف لاتينية صغيرة وأرقام وشرطات.') },
-          { id: 'command', kind: 'lines', initial: '', required: true, label: bi(locale, 'Program and arguments', 'البرنامج ووسائطه'), hint: bi(locale, 'The full path of the program on the first line, then one argument per line.', 'المسار الكامل للبرنامج في السطر الأول، ثم وسيط في كل سطر.') },
-          { id: 'user', kind: 'select', initial: 'root', label: bi(locale, 'Runs as', 'يعمل بالمستخدم'), options: view.users.map(user => ({ value: user, label: user, technical: true })) },
-          { id: 'directory', kind: 'technical', initial: '', label: bi(locale, 'Working folder', 'مجلد العمل') },
+          { id: 'name', kind: 'technical', initial: '', required: true, label: translate(locale, 'xwhmServer.common.name'), hint: translate(locale, 'xwhmServer.common.lowercaseLettersDigitsHyphens') },
+          { id: 'command', kind: 'lines', initial: '', required: true, label: translate(locale, 'xwhmServer.daemonList.programArguments'), hint: translate(locale, 'xwhmServer.daemonList.fullPathProgramFirstLine') },
+          { id: 'user', kind: 'select', initial: 'root', label: translate(locale, 'xwhmServer.daemonList.runs'), options: view.users.map(user => ({ value: user, label: user, technical: true })) },
+          { id: 'directory', kind: 'technical', initial: '', label: translate(locale, 'xwhmServer.daemonList.workingFolder') },
           {
-            id: 'restart', kind: 'select', initial: 'on-failure', label: bi(locale, 'Start again', 'إعادة التشغيل'),
+            id: 'restart', kind: 'select', initial: 'on-failure', label: translate(locale, 'xwhmServer.daemonList.startAgain'),
             options: [
-              { value: 'on-failure', label: bi(locale, 'After a failure', 'بعد الفشل') },
-              { value: 'always', label: bi(locale, 'Every time it ends', 'كلما انتهى') },
+              { value: 'on-failure', label: translate(locale, 'xwhmServer.daemonList.afterFailure') },
+              { value: 'always', label: translate(locale, 'xwhmServer.daemonList.everyTimeEnds') },
             ],
           },
-          { id: 'enabled', kind: 'switch', initial: true, label: bi(locale, 'Start with the server', 'البدء مع الخادم') },
-          { id: 'remark', kind: 'text', initial: '', label: bi(locale, 'Remark', 'ملاحظة') },
+          { id: 'enabled', kind: 'switch', initial: true, label: translate(locale, 'xwhmServer.daemonList.startServer') },
+          { id: 'remark', kind: 'text', initial: '', label: translate(locale, 'xwhmServer.common.remark') },
         ]}
         columns={() => [
           {
-            id: 'name', header: bi(locale, 'Daemon', 'الخدمة الخلفية'), mobileRole: 'primary', sortValue: (row) => row.name,
+            id: 'name', header: translate(locale, 'xwhmServer.daemonList.daemon'), mobileRole: 'primary', sortValue: (row) => row.name,
             cell: (row) => (
               <div>
                 <Bdi className="font-mono font-medium text-text">{row.name}</Bdi>
@@ -74,30 +75,30 @@ export function DaemonList() {
               </div>
             ),
           },
-          { id: 'user', header: bi(locale, 'Runs as', 'يعمل بالمستخدم'), mobileRole: 'secondary', sortValue: (row) => row.user, cell: (row) => <Bdi className="font-mono">{row.user}</Bdi> },
-          { id: 'state', header: bi(locale, 'Status', 'الحالة'), mobileRole: 'metric', cell: (row) => <UnitStatus unit={row.observed} /> },
-          { id: 'started', header: bi(locale, 'Started', 'بدأ في'), cell: (row) => <Bdi>{formatTimestamp(row.observed.startedAt, locale)}</Bdi> },
-          { id: 'restarts', header: bi(locale, 'Restarts', 'مرات الإعادة'), numeric: true, cell: (row) => formatCount(row.observed.restarts, locale) },
+          { id: 'user', header: translate(locale, 'xwhmServer.daemonList.runs'), mobileRole: 'secondary', sortValue: (row) => row.user, cell: (row) => <Bdi className="font-mono">{row.user}</Bdi> },
+          { id: 'state', header: translate(locale, 'common.status'), mobileRole: 'metric', cell: (row) => <UnitStatus unit={row.observed} /> },
+          { id: 'started', header: translate(locale, 'xwhmServer.daemonList.started'), cell: (row) => <Bdi>{formatTimestamp(row.observed.startedAt, locale)}</Bdi> },
+          { id: 'restarts', header: translate(locale, 'xwhmServer.daemonList.restarts'), numeric: true, cell: (row) => formatCount(row.observed.restarts, locale) },
         ]}
         actions={[
-          { id: 'start', label: bi(locale, 'Start', 'تشغيل'), icon: <Play className="size-4" />, done: bi(locale, 'Start requested', 'طُلب التشغيل'), disabled: (row) => row.observed.activeState === 'active' },
-          { id: 'stop', label: bi(locale, 'Stop', 'إيقاف'), icon: <Square className="size-4" />, done: bi(locale, 'Stopped', 'أُوقف'), disabled: (row) => row.observed.activeState === 'inactive' },
-          { id: 'restart', label: bi(locale, 'Restart', 'إعادة تشغيل'), icon: <RotateCw className="size-4" />, done: bi(locale, 'Restart requested', 'طُلبت إعادة التشغيل') },
+          { id: 'start', label: translate(locale, 'xwhmServer.daemonList.start'), icon: <Play className="size-4" />, done: translate(locale, 'xwhmServer.daemonList.startRequested'), disabled: (row) => row.observed.activeState === 'active' },
+          { id: 'stop', label: translate(locale, 'xwhmServer.common.stop'), icon: <Square className="size-4" />, done: translate(locale, 'xwhmServer.daemonList.stoppedDone'), disabled: (row) => row.observed.activeState === 'inactive' },
+          { id: 'restart', label: translate(locale, 'xwhmServer.common.restart'), icon: <RotateCw className="size-4" />, done: translate(locale, 'xwhmServer.daemonList.restartRequested') },
         ]}
         log="read"
-        addLabel={bi(locale, 'Add daemon', 'إضافة خدمة خلفية')}
-        emptyTitle={bi(locale, 'No supervised daemons', 'لا توجد خدمات خلفية مُشرف عليها')}
-        emptyDescription={bi(locale, 'The server keeps a daemon running and starts it again by the rule you choose.', 'يبقي الخادم الخدمة الخلفية عاملة ويعيد تشغيلها حسب القاعدة التي تختارها.')}
-        removeDescription={bi(locale, 'The daemon stops and no longer starts with the server. Its files stay, and you can add it again.', 'تتوقف الخدمة ولا تبدأ مع الخادم بعد الآن. تبقى ملفاتها ويمكنك إضافتها من جديد.')}
+        addLabel={translate(locale, 'xwhmServer.daemonList.addDaemon')}
+        emptyTitle={translate(locale, 'xwhmServer.daemonList.noSupervisedDaemons')}
+        emptyDescription={translate(locale, 'xwhmServer.daemonList.serverKeepsDaemonRunningStarts')}
+        removeDescription={translate(locale, 'xwhmServer.daemonList.daemonStopsNoLongerStarts')}
       />
       <PolicyCard
         endpoint="/api/server/host-tools/daemon-profile"
-        title={bi(locale, 'Restart limits of every daemon', 'حدود إعادة التشغيل لكل خدمة خلفية')}
-        subtitle={bi(locale, 'A daemon that ends too often is left stopped until you start it.', 'تبقى الخدمة التي تنتهي كثيرًا متوقفة حتى تشغّلها.')}
+        title={translate(locale, 'xwhmServer.daemonList.restartLimitsEveryDaemon')}
+        subtitle={translate(locale, 'xwhmServer.daemonList.daemonEndsTooOftenLeft')}
         fields={() => [
-          { id: 'restartSec', kind: 'number', initial: 3, min: 1, max: 600, label: bi(locale, 'Wait before a restart (s)', 'الانتظار قبل الإعادة (ث)') },
-          { id: 'burst', kind: 'number', initial: 5, min: 1, max: 100, label: bi(locale, 'Restarts allowed', 'مرات الإعادة المسموحة') },
-          { id: 'windowSec', kind: 'number', initial: 60, min: 10, max: 86400, label: bi(locale, 'Counted within (s)', 'تُحسب خلال (ث)') },
+          { id: 'restartSec', kind: 'number', initial: 3, min: 1, max: 600, label: translate(locale, 'xwhmServer.daemonList.waitBeforeRestartS') },
+          { id: 'burst', kind: 'number', initial: 5, min: 1, max: 100, label: translate(locale, 'xwhmServer.daemonList.restartsAllowed') },
+          { id: 'windowSec', kind: 'number', initial: 60, min: 10, max: 86400, label: translate(locale, 'xwhmServer.daemonList.countedWithinS') },
         ]}
       />
     </div>

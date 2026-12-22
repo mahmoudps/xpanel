@@ -717,16 +717,6 @@ pub fn validate_username(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-pub fn assert_username_not_web(name: &str, apache_user: &str, nginx_user: &str) -> Result<String> {
-    let clean = validate_username(name)?;
-    if clean == apache_user || clean == nginx_user {
-        return Err(validation_err(format!(
-            "username \"{clean}\" is the web server user"
-        )));
-    }
-    Ok(clean)
-}
-
 fn punycode_digit(b: u8) -> Option<u32> {
     match b {
         b'0'..=b'9' => Some((b - b'0' + 26) as u32),
@@ -1079,10 +1069,6 @@ pub fn validate_email_local_part(input: &str) -> Result<String> {
     Ok(local)
 }
 
-pub fn normalize_mailbox_local(v: &str, what: &str) -> Result<String> {
-    validate_email_local_part(v).map_err(|e| invalid(what, v, &e.message))
-}
-
 pub fn service_login(local: &str, domain: &str) -> Result<String> {
     let l = validate_email_local_part(local)?;
     let d = validate_domain_name(domain)?;
@@ -1337,73 +1323,6 @@ pub fn validate_home(home: &str, username: Option<&str>) -> Result<String> {
     Ok(home.to_string())
 }
 
-pub fn assert_home_base(base: &str) -> Result<String> {
-    let b = assert_abs_path("home base", base)?;
-    const PROTECTED_TOP: &[&str] = &[
-        "bin",
-        "boot",
-        "dev",
-        "etc",
-        "lib",
-        "lib32",
-        "lib64",
-        "libx32",
-        "lost+found",
-        "opt",
-        "proc",
-        "root",
-        "run",
-        "sbin",
-        "snap",
-        "sys",
-        "tmp",
-        "usr",
-        "var",
-    ];
-    let top = b[1..].split('/').next().unwrap_or("");
-    if PROTECTED_TOP.contains(&top) {
-        return Err(validation_err(format!(
-            "home base {b} is inside a system directory"
-        )));
-    }
-    Ok(b.to_string())
-}
-
-pub fn is_default_home_base(base: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^/home[1-9]?[0-9]?$").unwrap())
-        .is_match(base)
-}
-
-pub fn assert_account_home(
-    home: &str,
-    username: &str,
-    bases: Option<&[String]>,
-) -> Result<(String, String)> {
-    let h = assert_abs_path("home", home)?;
-    let cut = h.rfind('/').unwrap_or(0);
-    let base = &h[..cut];
-    if &h[cut + 1..] != username || base.is_empty() {
-        return Err(validation_err("home must be <base>/<username>"));
-    }
-    let allowed = match bases {
-        Some(list) => {
-            let mut valid_bases = Vec::with_capacity(list.len());
-            for item in list {
-                valid_bases.push(assert_home_base(item)?);
-            }
-            valid_bases.iter().any(|b| b == base)
-        }
-        None => is_default_home_base(base),
-    };
-    if !allowed {
-        return Err(validation_err(format!(
-            "home base {base} is not an allowed home base"
-        )));
-    }
-    Ok((h.to_string(), base.to_string()))
-}
-
 pub fn validate_doc_root(home_input: &str, doc_root: &str) -> Result<String> {
     let home = validate_home(home_input, None)?;
     if doc_root.is_empty() || doc_root.len() > 4096 {
@@ -1461,36 +1380,11 @@ pub fn assert_id<'a>(v: &'a str, what: &str) -> Result<&'a str> {
     }
 }
 
-pub fn assert_short_name<'a>(what: &str, v: &'a str) -> Result<&'a str> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    if RE
-        .get_or_init(|| Regex::new(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$").unwrap())
-        .is_match(v)
-    {
-        Ok(v)
-    } else {
-        Err(validation_err(format!(
-            "{what} must be 1-32 chars of a-z, 0-9 and inner dashes"
-        )))
-    }
-}
-
 pub fn assert_account(a: &xpanel_core::Account) -> Result<()> {
     validate_username(&a.username)?;
     assert_account_id("uid", a.uid)?;
     assert_account_id("gid", a.gid)?;
     let h = validate_home(&a.home, Some(&a.username))?;
-    if h != a.home {
-        return Err(invalid("home directory", &a.home, "must be canonical"));
-    }
-    Ok(())
-}
-
-pub fn assert_account_ref(a: &crate::types::AccountRef) -> Result<()> {
-    validate_username(&a.username)?;
-    assert_account_id("uid", a.uid)?;
-    assert_account_id("gid", a.gid)?;
-    let h = validate_home(&a.home, None)?;
     if h != a.home {
         return Err(invalid("home directory", &a.home, "must be canonical"));
     }
@@ -2311,13 +2205,6 @@ pub fn apache_quote(s: &str, what: &str) -> Result<String> {
         ));
     }
     Ok(format!("\"{s}\""))
-}
-
-pub fn sh_quote(s: &str, what: &str) -> Result<String> {
-    if has_ascii_control(s) || has_control(s) {
-        return Err(invalid(what, s, "contains control characters or newlines"));
-    }
-    Ok(format!("'{}'", s.replace('\'', "'\\''")))
 }
 
 pub fn ini_value(v: &str, what: &str) -> Result<String> {
@@ -3329,13 +3216,6 @@ pub fn assert_site_options(site: &SiteOptions) -> Result<SiteOptions> {
         expiry_reminder: site.expiry_reminder.clone(),
         category: site.category.clone(),
     })
-}
-
-pub fn served_doc_root(domain: &Domain) -> String {
-    match domain.site.as_ref().and_then(|s| s.run_directory.as_ref()) {
-        Some(rd) => format!("{}/{}", domain.doc_root, rd),
-        None => domain.doc_root.clone(),
-    }
 }
 
 pub fn assert_domain_belongs(account: &xpanel_core::Account, d: &Domain) -> Result<()> {

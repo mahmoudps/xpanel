@@ -29,12 +29,13 @@ import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
-  bi,
   extractErrorInfo,
   formatCount,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface AccountRef {
   readonly username: string
@@ -128,12 +129,12 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
         { file: selectedArchive }, { signal },
       )
       if (!inspected(res.archive, selectedArchive) || res.archive.integrity !== 'verified' || !Array.isArray(res.entries)) {
-        throw new Error(bi(locale, 'The archive could not be verified.', 'تعذّر التحقق من الأرشيف.'))
+        throw new Error(translate(locale, 'xwhmServer.restoreFiles.archiveCouldNotVerified'))
       }
       return res
     }, err => {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: bi(locale, 'Browse failed', 'تعذر استعراض الأرشيف'), description: info.message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmServer.restoreFiles.browseFailed'), description: info.message, tone: 'bad' })
     })
   }
 
@@ -149,11 +150,11 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
     return {
       ok: ready,
       message: ready
-        ? bi(locale, `${formatCount(res.rows.length, locale)} files reviewed`, `تمت مراجعة ${formatCount(res.rows.length, locale)} من الملفات`)
+        ? translate(locale, 'xwhmServer.restoreFiles.rowscountFilesReviewed', { rowsCount: formatCount(res.rows.length, locale) })
         : res.quota?.fits === false
-          ? bi(locale, 'Not enough disk quota.', 'المساحة المخصصة للحساب لا تكفي.')
+          ? translate(locale, 'xwhmServer.common.notEnoughDiskQuota')
           : refused > 0
-            ? bi(locale, `${formatCount(refused, locale)} paths refused`, `عدد المسارات المرفوضة ${formatCount(refused, locale)}`)
+            ? translate(locale, 'xwhmServer.restoreFiles.refusedPathsRefused', { refused: formatCount(refused, locale) })
             : t('wizard.preflightWarning'),
     }
   }, [listing.data, selectedUser, selectedArchive, selectedPaths, destinationMode, locale, publish, t])
@@ -169,7 +170,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
       if (!restoreVerified(res, preview)) throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
       const restored = formatCount(res.counts.restored, locale)
       const kept = formatCount(res.counts['skipped-exists'], locale)
-      const message = bi(locale, `Restored ${restored}, kept ${kept} existing files.`, `عدد الملفات المستعادة ${restored}، والملفات التي أبقيناها ${kept}.`)
+      const message = translate(locale, 'xwhmServer.restoreFiles.restoredRestoredKeptKeptExisting', { restored, kept })
       pushToast({ title: message, tone: 'ok' })
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -185,7 +186,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   const entryColumns = useMemo<DataTableColumn<ArchiveEntry>[]>(() => [
     {
       id: 'select',
-      header: bi(locale, 'Include', 'تضمين'),
+      header: translate(locale, 'xwhmServer.restoreFiles.include'),
       cell: row => (
         <Switch
           checked={selectedPaths.includes(row.path)}
@@ -199,7 +200,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
     },
     {
       id: 'bytes',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xwhmServer.common.size'),
       cell: row => <span className="tabular-nums">{formatBytes(row.bytes, locale)}</span>,
       sortValue: row => row.bytes,
       numeric: true,
@@ -210,13 +211,13 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   const previewColumns = useMemo<DataTableColumn<PreviewRow>[]>(() => [
     {
       id: 'path',
-      header: bi(locale, 'Source path', 'المسار المصدر'),
+      header: translate(locale, 'xwhmServer.restoreFiles.sourcePath'),
       cell: row => <span className="font-mono text-[13px]"><Bdi>{row.path}</Bdi></span>,
       mobileRole: 'primary',
     },
     {
       id: 'destination',
-      header: bi(locale, 'Destination', 'الوجهة'),
+      header: translate(locale, 'xwhmServer.common.destination'),
       cell: row => <span className="font-mono text-[12px] text-text-2"><Bdi>{row.destination}</Bdi></span>,
       mobileRole: 'secondary',
     },
@@ -227,9 +228,9 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
         const refused = row.action !== 'restore'
         const keeping = !refused && row.exists === 'yes' && destinationMode !== 'replace'
         return <StatusBadge tone={refused ? 'bad' : keeping ? 'neutral' : 'info'} label={
-          refused ? bi(locale, 'Refused', 'مرفوض')
-            : keeping ? bi(locale, 'Keep existing', 'إبقاء الملف الحالي')
-              : row.exists === 'yes' ? bi(locale, 'Replace', 'استبدال') : bi(locale, 'Restore', 'استعادة')
+          refused ? translate(locale, 'xwhmServer.restoreFiles.refused')
+            : keeping ? translate(locale, 'xwhmServer.restoreFiles.keepExisting')
+              : row.exists === 'yes' ? translate(locale, 'xwhmServer.restoreFiles.replace') : translate(locale, 'xwhmServer.common.restore')
         } />
       },
       mobileRole: 'metric',
@@ -239,9 +240,9 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   const steps = useMemo<WizardStep[]>(() => [
     {
       id: 'archive',
-      title: bi(locale, 'Choose account & archive', 'اختيار الحساب والأرشيف'),
+      title: translate(locale, 'xwhmServer.restoreFiles.chooseAccountArchive'),
       blockedReason: entries.length || submitting ? undefined
-        : bi(locale, 'Browse the archive to load its files first.', 'استعرض الأرشيف لتحميل ملفاته أولًا.'),
+        : translate(locale, 'xwhmServer.restoreFiles.browseArchiveLoadFilesFirst'),
       content: (
         <div className="ds-form">
           <Field label={t('auth.usernameLabel')} required>
@@ -255,7 +256,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Backup archive', 'أرشيف النسخ الاحتياطي')} required>
+          <Field label={translate(locale, 'xwhmServer.common.backupArchive')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -266,7 +267,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Restore destination', 'وجهة الاستعادة')}>
+          <Field label={translate(locale, 'xwhmServer.restoreFiles.restoreDestination')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -274,20 +275,20 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
                 disabled={submitting}
                 onValueChange={(val) => setDestinationMode(val as RestoreDestination)}
                 options={[
-                  { value: 'new-folder', label: bi(locale, 'New xpanel-restored folder (safe)', 'مجلد xpanel-restored جديد (آمن)') },
-                  { value: 'in-place', label: bi(locale, 'Original path (keep existing files)', 'المسار الأصلي (الإبقاء على الملفات الموجودة)') },
-                  { value: 'replace', label: bi(locale, 'Original path (replace existing files)', 'المسار الأصلي (استبدال الملفات الموجودة)') },
+                  { value: 'new-folder', label: translate(locale, 'xwhmServer.restoreFiles.newXpanelrestoredFolderSafe') },
+                  { value: 'in-place', label: translate(locale, 'xwhmServer.restoreFiles.originalPathKeepExistingFiles') },
+                  { value: 'replace', label: translate(locale, 'xwhmServer.restoreFiles.originalPathReplaceExistingFiles') },
                 ]}
               />
             )}
           </Field>
           <div>
             <Button variant="secondary" loading={submitting} disabled={!selectedArchive} onClick={() => void browseArchive()}>
-              {bi(locale, 'Browse archive files', 'استعراض ملفات الأرشيف')}
+              {translate(locale, 'xwhmServer.restoreFiles.browseArchiveFiles')}
             </Button>
             {listing.data && (
               <p role="status" className="mt-2 text-[13px] text-text-2">
-                {bi(locale, `Files listed: ${formatCount(entries.length, locale)}`, `عدد الملفات المعروضة: ${formatCount(entries.length, locale)}`)}
+                {translate(locale, 'xwhmServer.restoreFiles.filesListedEntriescount', { entriesCount: formatCount(entries.length, locale) })}
               </p>
             )}
           </div>
@@ -296,8 +297,8 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
     },
     {
       id: 'browse',
-      title: bi(locale, 'Select files', 'اختيار الملفات'),
-      blockedReason: selectedPaths.length ? undefined : bi(locale, 'Select at least one file.', 'حدّد ملفًا واحدًا على الأقل.'),
+      title: translate(locale, 'xwhmServer.restoreFiles.selectFiles'),
+      blockedReason: selectedPaths.length ? undefined : translate(locale, 'xwhmServer.restoreFiles.selectLeastOneFile'),
       content: (
         <DataTable
           rows={entries}
@@ -305,18 +306,18 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
           getRowId={r => r.path}
           getRowLabel={r => r.path}
           searchMatcher={(row, q) => row.path.toLowerCase().includes(q)}
-          emptyTitle={bi(locale, 'No files loaded', 'لم يتم تحميل ملفات')}
-          emptyDescription={bi(locale, 'Click Browse archive files in the previous step.', 'اضغط على استعراض ملفات الأرشيف في الخطوة السابقة.')}
+          emptyTitle={translate(locale, 'xwhmServer.restoreFiles.noFilesLoaded')}
+          emptyDescription={translate(locale, 'xwhmServer.restoreFiles.clickBrowseArchiveFilesPrevious')}
         />
       ),
     },
     {
       id: 'preview',
-      title: bi(locale, 'Dry-run preview & restore', 'المعاينة والاستعادة'),
+      title: translate(locale, 'xwhmServer.restoreFiles.dryrunPreviewRestore'),
       content: (
         <div className="space-y-4">
           {!canRestore && selectedPaths.length > 0 && (
-            <Button onClick={refresh} disabled={submitting}>{bi(locale, 'Refresh preview', 'تحديث المعاينة')}</Button>
+            <Button onClick={refresh} disabled={submitting}>{translate(locale, 'xwhmServer.common.refreshPreview')}</Button>
           )}
           {selectedPaths.length > 0 && <DataTable
             rows={previewRows}
@@ -324,8 +325,8 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
             getRowId={r => r.path}
             getRowLabel={r => r.path}
             searchable={false}
-            emptyTitle={bi(locale, 'No current preview', 'لا توجد معاينة حالية')}
-            emptyDescription={bi(locale, 'Review the selected files before restoring.', 'راجع الملفات المحددة قبل الاستعادة.')}
+            emptyTitle={translate(locale, 'xwhmServer.restoreFiles.noCurrentPreview')}
+            emptyDescription={translate(locale, 'xwhmServer.restoreFiles.reviewSelectedFilesBeforeRestoring')}
           />}
         </div>
       ),
@@ -364,11 +365,11 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
           submitDisabled={!canRestore}
           summaryItems={[
             { label: t('auth.usernameLabel'), value: selectedUser ? <Bdi>{selectedUser}</Bdi> : '—' },
-            { label: bi(locale, 'Selected files', 'الملفات المختارة'), value: formatCount(selectedPaths.length, locale) },
-            { label: bi(locale, 'Mode', 'الوضع'), value: destinationMode },
+            { label: translate(locale, 'xwhmServer.restoreFiles.selectedFiles'), value: formatCount(selectedPaths.length, locale) },
+            { label: translate(locale, 'xwhmServer.restoreFiles.mode'), value: destinationMode },
           ]}
           submitting={submitting}
-          submitLabel={bi(locale, 'Restore selected files', 'استعادة الملفات المحددة')}
+          submitLabel={translate(locale, 'xwhmServer.restoreFiles.restoreSelectedFiles')}
           onSubmit={handleRestore}
         />
       )}

@@ -15,11 +15,10 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { findRouteMatch } from '../../manifests.ts'
 import {
-  bi,
   buildBreadcrumbs,
   computeQuotaPercent,
   extractErrorMessage,
@@ -32,6 +31,7 @@ import {
   type PlanResources,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 interface LiveResourcesSnapshot {
   readonly observedAt: string
@@ -175,11 +175,11 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
     return [
       {
         id: 'cpu',
-        label: bi(locale, 'Processor', 'المعالج'),
+        label: translate(locale, 'xpanelGeneral.resources.processor'),
         value: typeof cpuUsage === 'number' ? formatPercent(cpuUsage, locale, 1) : t('common.unavailable'),
         helper: (
           <span>
-            {bi(locale, 'Cap', 'الحد')}: {formatLimitValue(planResources?.cpuPercent, locale, '%')}
+            {translate(locale, 'xpanelGeneral.common.cap')}: {formatLimitValue(planResources?.cpuPercent, locale, '%')}
           </span>
         ),
         badge: typeof cpuUsage === 'number'
@@ -188,11 +188,11 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       },
       {
         id: 'memory',
-        label: bi(locale, 'Memory', 'الذاكرة'),
+        label: translate(locale, 'xpanelGeneral.common.memory'),
         value: typeof memBytes === 'number' ? formatBytes(memBytes, locale) : t('common.unavailable'),
         helper: (
           <span>
-            {bi(locale, 'Cap', 'الحد')}: {formatMibLimit(planResources?.memoryMb, locale)}
+            {translate(locale, 'xpanelGeneral.common.cap')}: {formatMibLimit(planResources?.memoryMb, locale)}
           </span>
         ),
         badge: typeof memBytes === 'number'
@@ -201,11 +201,11 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       },
       {
         id: 'disk',
-        label: bi(locale, 'Disk usage', 'استخدام القرص'),
+        label: translate(locale, 'xpanelGeneral.resources.diskUsage'),
         value: typeof diskBytes === 'number' ? formatBytes(diskBytes, locale) : t('common.unavailable'),
         helper: (
           <span>
-            {bi(locale, 'Quota', 'الحصة')}: {formatMibLimit(planResources?.diskMb, locale)}
+            {translate(locale, 'xpanelGeneral.resources.quota')}: {formatMibLimit(planResources?.diskMb, locale)}
           </span>
         ),
         badge: typeof diskBytes === 'number'
@@ -214,11 +214,11 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       },
       {
         id: 'processes',
-        label: bi(locale, 'Processes', 'العمليات'),
+        label: translate(locale, 'xpanelGeneral.resources.processes'),
         value: typeof procs === 'number' ? formatNumber(procs, locale) : t('common.unavailable'),
         helper: (
           <span>
-            {bi(locale, 'Max', 'الأقصى')}: {formatLimitValue(planResources?.maxProcesses, locale)}
+            {translate(locale, 'xpanelGeneral.resources.max')}: {formatLimitValue(planResources?.maxProcesses, locale)}
           </span>
         ),
         badge: typeof procs === 'number'
@@ -229,8 +229,8 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
   }, [cpuUsage, locale, missingLabel, planResources, t, usage])
 
   const limitRows = useMemo<ResourceTableRow[]>(() => {
-    const sliceGroup = bi(locale, 'Cgroup & slice limits', 'حدود الشريحة والموارد')
-    const capGroup = bi(locale, 'Account capacities', 'سعات الحساب')
+    const sliceGroup = translate(locale, 'xpanelGeneral.resources.cgroupSliceLimits')
+    const capGroup = translate(locale, 'xpanelGeneral.resources.accountCapacities')
 
     const mState = (measured: boolean) => measured ? 'verified' : missingState
     const bwUsed = usage?.bandwidthMonth?.totalBytes
@@ -239,7 +239,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'disk',
         group: sliceGroup,
-        name: bi(locale, 'Disk space', 'مساحة القرص'),
+        name: translate(locale, 'xpanelGeneral.common.diskSpace'),
         planLimit: formatMibLimit(planResources?.diskMb, locale),
         currentReading: typeof usage?.diskBytes === 'number' ? formatBytes(usage.diskBytes, locale) : t('common.unavailable'),
         readState: mState(typeof usage?.diskBytes === 'number'),
@@ -247,15 +247,15 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'bandwidth',
         group: sliceGroup,
-        name: bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري'),
+        name: translate(locale, 'xpanelGeneral.common.monthlyBandwidth'),
         planLimit: formatMibLimit(planResources?.bandwidthMbMonth, locale),
-        currentReading: typeof bwUsed === 'number' ? formatBytes(bwUsed, locale) : bi(locale, 'Unmeasured', 'غير مقاس'),
+        currentReading: typeof bwUsed === 'number' ? formatBytes(bwUsed, locale) : translate(locale, 'xpanelGeneral.common.unmeasured'),
         readState: mState(typeof bwUsed === 'number'),
       },
       {
         id: 'memory',
         group: sliceGroup,
-        name: bi(locale, 'Memory', 'الذاكرة'),
+        name: translate(locale, 'xpanelGeneral.common.memory'),
         planLimit: formatMibLimit(planResources?.memoryMb, locale),
         currentReading: typeof usage?.memoryBytes === 'number' ? formatBytes(usage.memoryBytes, locale) : t('common.unavailable'),
         readState: mState(typeof usage?.memoryBytes === 'number'),
@@ -263,7 +263,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'processes',
         group: sliceGroup,
-        name: bi(locale, 'Processes', 'العمليات'),
+        name: translate(locale, 'xpanelGeneral.resources.processes'),
         planLimit: formatLimitValue(planResources?.maxProcesses, locale),
         currentReading: typeof usage?.processCount === 'number' ? formatNumber(usage.processCount, locale) : t('common.unavailable'),
         readState: mState(typeof usage?.processCount === 'number'),
@@ -271,7 +271,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'cpu',
         group: sliceGroup,
-        name: bi(locale, 'CPU quota', 'حصة المعالج'),
+        name: translate(locale, 'xpanelGeneral.resources.cpuQuota'),
         planLimit: formatLimitValue(planResources?.cpuPercent, locale, '%'),
         currentReading: typeof cpuUsage === 'number' ? formatPercent(cpuUsage, locale, 1) : t('common.unavailable'),
         readState: mState(typeof cpuUsage === 'number'),
@@ -279,7 +279,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'io-read',
         group: sliceGroup,
-        name: bi(locale, 'Disk read cap', 'حد القراءة من القرص'),
+        name: translate(locale, 'xpanelGeneral.resources.diskReadCap'),
         planLimit: typeof planResources?.ioReadBps === 'number'
           ? formatRate(planResources.ioReadBps, locale)
           : formatLimitValue(planResources?.ioReadBps, locale),
@@ -289,7 +289,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'io-write',
         group: sliceGroup,
-        name: bi(locale, 'Disk write cap', 'حد الكتابة على القرص'),
+        name: translate(locale, 'xpanelGeneral.resources.diskWriteCap'),
         planLimit: typeof planResources?.ioWriteBps === 'number'
           ? formatRate(planResources.ioWriteBps, locale)
           : formatLimitValue(planResources?.ioWriteBps, locale),
@@ -299,7 +299,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'addon-domains',
         group: capGroup,
-        name: bi(locale, 'Addon domains', 'النطاقات الإضافية'),
+        name: translate(locale, 'xpanelGeneral.common.addonDomains'),
         planLimit: formatLimitValue(planCaps?.addonDomains, locale),
         currentReading: formatNumber(addonCount, locale),
         readState: 'verified',
@@ -307,7 +307,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'mailboxes',
         group: capGroup,
-        name: bi(locale, 'Mailboxes', 'صناديق البريد'),
+        name: translate(locale, 'xpanelGeneral.common.mailboxes'),
         planLimit: formatLimitValue(planCaps?.mailboxes, locale),
         currentReading: formatNumber(mailboxCount, locale),
         readState: 'verified',
@@ -315,7 +315,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'databases',
         group: capGroup,
-        name: bi(locale, 'MariaDB databases', 'قواعد بيانات MariaDB'),
+        name: translate(locale, 'xpanelGeneral.resources.mariadbDatabases'),
         planLimit: formatLimitValue(planCaps?.databases, locale),
         currentReading: formatNumber(dbCount, locale),
         readState: 'verified',
@@ -326,7 +326,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
   const limitColumns = useMemo<DataTableColumn<ResourceTableRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Resource', 'المورد'),
+      header: translate(locale, 'xpanelGeneral.resources.resource'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => (
@@ -338,7 +338,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'planLimit',
-      header: bi(locale, 'Plan limit', 'حد الخطة'),
+      header: translate(locale, 'xpanelGeneral.resources.planLimit'),
       sortValue: row => row.planLimit,
       mobileRole: 'secondary',
       cell: row => (
@@ -349,7 +349,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'currentReading',
-      header: bi(locale, 'Current reading', 'القراءة الحالية'),
+      header: translate(locale, 'xpanelGeneral.resources.currentReading'),
       sortValue: row => row.currentReading,
       mobileRole: 'metric',
       cell: row => (
@@ -360,7 +360,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'state',
-      header: bi(locale, 'Reading state', 'حالة القراءة'),
+      header: translate(locale, 'xpanelGeneral.resources.readingState'),
       cell: row => <LiveReadState state={row.readState} />,
     },
   ], [locale])
@@ -368,7 +368,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
   const folderColumns = useMemo<DataTableColumn<FolderUsageRow>[]>(() => [
     {
       id: 'path',
-      header: bi(locale, 'Folder path', 'مسار المجلد'),
+      header: translate(locale, 'xpanelGeneral.resources.folderPath'),
       sortValue: row => row.path,
       mobileRole: 'primary',
       cell: row => (
@@ -379,7 +379,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'items',
-      header: bi(locale, 'Items', 'العناصر'),
+      header: translate(locale, 'xpanelGeneral.resources.items'),
       numeric: true,
       sortValue: row => row.itemCount,
       mobileRole: 'secondary',
@@ -387,7 +387,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'size',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xpanelGeneral.resources.size'),
       numeric: true,
       sortValue: row => row.sizeBytes,
       mobileRole: 'metric',
@@ -395,7 +395,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'share',
-      header: bi(locale, 'Share', 'النسبة'),
+      header: translate(locale, 'xpanelGeneral.resources.share'),
       numeric: true,
       sortValue: row => row.sharePercent,
       cell: row => <Bdi>{formatPercent(row.sharePercent, locale, 1)}</Bdi>,
@@ -412,7 +412,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={!loading && <LiveReadState state={headerCapability} />}
         primaryAction={{
-          label: refreshing ? bi(locale, 'Refreshing...', 'جارٍ التحديث...') : t('common.refresh'),
+          label: refreshing ? translate(locale, 'xpanelGeneral.common.refreshing') : t('common.refresh'),
           icon: <RefreshCw className={refreshing ? 'size-4 motion-safe:animate-spin' : 'size-4'} aria-hidden="true" />,
           disabled: refreshing || loading,
           onClick: () => { void loadResources() },
@@ -445,19 +445,19 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
             items={[
               {
                 value: 'meters',
-                label: bi(locale, 'Live meters & slice', 'المؤشرات الحية والشريحة'),
+                label: translate(locale, 'xpanelGeneral.resources.liveMetersSlice'),
                 content: (
                   // Stacked full-width cards: the meters and the isolation facts differ too much in height to sit side by side.
                   <div className="space-y-6">
                     <Card>
                       <CardHeader
-                        title={bi(locale, 'Quota meters', 'مؤشرات الحصص')}
+                        title={translate(locale, 'xpanelGeneral.resources.quotaMeters')}
                         subtitle={live?.plan?.name ?? home?.plan.name}
                         actions={<LiveReadState state={usage ? 'verified' : missingState} />}
                       />
                       <CardBody className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
                         <QuotaMeter
-                          label={bi(locale, 'Disk space', 'مساحة القرص')}
+                          label={translate(locale, 'xpanelGeneral.common.diskSpace')}
                           usedLabel={typeof usage?.diskBytes === 'number' ? formatBytes(usage.diskBytes, locale) : t('common.unavailable')}
                           limitLabel={formatMibLimit(planResources?.diskMb, locale)}
                           percent={computeQuotaPercent(usage?.diskBytes, diskLimitBytes)}
@@ -465,7 +465,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                           badge={<LiveReadState state={typeof usage?.diskBytes === 'number' ? 'verified' : missingState} />}
                         />
                         <QuotaMeter
-                          label={bi(locale, 'Memory', 'الذاكرة')}
+                          label={translate(locale, 'xpanelGeneral.common.memory')}
                           usedLabel={typeof usage?.memoryBytes === 'number' ? formatBytes(usage.memoryBytes, locale) : t('common.unavailable')}
                           limitLabel={formatMibLimit(planResources?.memoryMb, locale)}
                           percent={computeQuotaPercent(usage?.memoryBytes, memoryLimitBytes)}
@@ -473,15 +473,15 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                           badge={<LiveReadState state={typeof usage?.memoryBytes === 'number' ? 'verified' : missingState} />}
                         />
                         <QuotaMeter
-                          label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
-                          usedLabel={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(usage.bandwidthMonth.totalBytes, locale) : bi(locale, 'Unmeasured', 'غير مقاس')}
+                          label={translate(locale, 'xpanelGeneral.common.monthlyBandwidth')}
+                          usedLabel={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(usage.bandwidthMonth.totalBytes, locale) : translate(locale, 'xpanelGeneral.common.unmeasured')}
                           limitLabel={formatMibLimit(planResources?.bandwidthMbMonth, locale)}
                           percent={computeQuotaPercent(usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
                           locale={locale}
                           badge={<LiveReadState state={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? 'verified' : missingState} />}
                         />
                         <QuotaMeter
-                          label={bi(locale, 'Processes', 'العمليات')}
+                          label={translate(locale, 'xpanelGeneral.resources.processes')}
                           usedLabel={typeof usage?.processCount === 'number' ? formatNumber(usage.processCount, locale) : t('common.unavailable')}
                           limitLabel={formatLimitValue(planResources?.maxProcesses, locale)}
                           percent={computeQuotaPercent(usage?.processCount, planResources?.maxProcesses)}
@@ -489,21 +489,21 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                           badge={<LiveReadState state={typeof usage?.processCount === 'number' ? 'verified' : missingState} />}
                         />
                         <QuotaMeter
-                          label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
+                          label={translate(locale, 'xpanelGeneral.common.addonDomains')}
                           usedLabel={formatNumber(addonCount, locale)}
                           limitLabel={formatLimitValue(planCaps?.addonDomains, locale)}
                           percent={computeQuotaPercent(addonCount, planCaps?.addonDomains)}
                           locale={locale}
                         />
                         <QuotaMeter
-                          label={bi(locale, 'Mailboxes', 'صناديق البريد')}
+                          label={translate(locale, 'xpanelGeneral.common.mailboxes')}
                           usedLabel={formatNumber(mailboxCount, locale)}
                           limitLabel={formatLimitValue(planCaps?.mailboxes, locale)}
                           percent={computeQuotaPercent(mailboxCount, planCaps?.mailboxes)}
                           locale={locale}
                         />
                         <QuotaMeter
-                          label={bi(locale, 'MariaDB databases', 'قواعد بيانات MariaDB')}
+                          label={translate(locale, 'xpanelGeneral.resources.mariadbDatabases')}
                           usedLabel={formatNumber(dbCount, locale)}
                           limitLabel={formatLimitValue(planCaps?.databases, locale)}
                           percent={computeQuotaPercent(dbCount, planCaps?.databases)}
@@ -513,38 +513,38 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                     </Card>
 
                     <Card>
-                      <CardHeader title={bi(locale, 'Isolation & telemetry', 'العزل والقياس')} />
+                      <CardHeader title={translate(locale, 'xpanelGeneral.resources.isolationTelemetry')} />
                       <CardBody>
                         <dl className="grid min-w-0 grid-cols-2 lg:grid-cols-4 gap-4 wrap-anywhere">
                           <div>
-                            <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Configured cgroup slice', 'شريحة cgroup المهيأة')}</dt>
+                            <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.resources.configuredCgroupSlice')}</dt>
                             <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
                               {live?.account.configuredSlice ? <Bdi className="font-mono">{live.account.configuredSlice}</Bdi> : t('common.unavailable')}
                             </dd>
                           </div>
                           <div>
-                            <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Default PHP', 'إصدار PHP الافتراضي')}</dt>
+                            <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.common.defaultPhp')}</dt>
                             <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
                               {usage?.phpVersion ? <Bdi className="font-mono">{usage.phpVersion}</Bdi> : t('common.unavailable')}
                             </dd>
                           </div>
                           <div>
-                            <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'IO cap enforcement', 'فرض حدود الإدخال/الإخراج')}</dt>
+                            <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.resources.ioCapEnforcement')}</dt>
                             <dd className="mt-2">
                               <StatusBadge
                                 tone={ioEnforced === true ? 'ok' : ioEnforced === false ? 'warn' : 'neutral'}
                                 label={
                                   ioEnforced === true
-                                    ? bi(locale, 'Verified', 'موثق')
+                                    ? translate(locale, 'xpanelGeneral.resources.verified')
                                     : ioEnforced === false
-                                      ? bi(locale, 'Mismatch', 'غير متطابق')
+                                      ? translate(locale, 'xpanelGeneral.resources.mismatch')
                                       : t('common.unknown')
                                 }
                               />
                             </dd>
                           </div>
                           <div>
-                            <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Observed at', 'وقت القراءة')}</dt>
+                            <dt className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xpanelGeneral.resources.observed')}</dt>
                             <dd className="mt-2 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
                               {live?.observedAt ? <Bdi>{formatDateTime(live.observedAt, locale)}</Bdi> : '—'}
                             </dd>
@@ -557,7 +557,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
               },
               {
                 value: 'limits',
-                label: bi(locale, 'Plan limits table', 'جدول حدود الخطة'),
+                label: translate(locale, 'xpanelGeneral.resources.planLimitsTable'),
                 content: (
                   <DataTable
                     rows={limitRows}
@@ -565,7 +565,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                     getRowId={row => row.id}
                     getRowLabel={row => row.name}
                     searchable
-                    searchPlaceholder={bi(locale, 'Filter resources...', 'تصفية الموارد...')}
+                    searchPlaceholder={translate(locale, 'xpanelGeneral.resources.filterResources')}
                     searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.group.toLowerCase().includes(q)}
                     pageSize={25}
                   />
@@ -573,7 +573,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
               },
               {
                 value: 'folders',
-                label: bi(locale, 'Disk usage by folder', 'استخدام القرص حسب المجلد'),
+                label: translate(locale, 'xpanelGeneral.resources.diskUsageFolder'),
                 content: (
                   <div className="space-y-4">
                     {foldersLoading || (!folders && !foldersError) ? (
@@ -581,7 +581,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                     ) : foldersError ? (
                       <ErrorState message={foldersError} onRetry={loadFolders} />
                     ) : folders?.state !== 'read' ? (
-                      <ErrorState hostGated message={bi(locale, 'No folder breakdown available', 'لا تتوفر بيانات المجلدات')} />
+                      <ErrorState hostGated message={translate(locale, 'xpanelGeneral.resources.noFolderBreakdownAvailable')} />
                     ) : (
                       <DataTable
                         rows={folders?.folders ?? []}
@@ -589,7 +589,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                         getRowId={row => row.path}
                         getRowLabel={row => row.path}
                         searchable={folders.folders.length > 1}
-                        searchPlaceholder={bi(locale, 'Filter folders...', 'تصفية المجلدات...')}
+                        searchPlaceholder={translate(locale, 'xpanelGeneral.resources.filterFolders')}
                         searchMatcher={(row, q) => row.path.toLowerCase().includes(q)}
                         pageSize={25}
                         toolbarExtra={
@@ -598,7 +598,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                               <StatusBadge tone="warn" label={t('states.partialDataTitle')} />
                             ) : folders.totalBytes !== null && folders.totalBytes !== undefined && (
                               <span className="text-[13px] leading-[20px] text-text-2 tabular-nums">
-                                {bi(locale, 'Total', 'الإجمالي')}: <Bdi>{formatBytes(folders.totalBytes, locale)}</Bdi>
+                                {translate(locale, 'xpanelGeneral.resources.total')}: <Bdi>{formatBytes(folders.totalBytes, locale)}</Bdi>
                               </span>
                             )}
                             <Button
@@ -608,15 +608,15 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                               onClick={() => { void loadFolders() }}
                               disabled={foldersLoading}
                             >
-                              {bi(locale, 'Scan folders', 'فحص المجلدات')}
+                              {translate(locale, 'xpanelGeneral.resources.scanFolders')}
                             </Button>
                             {manager && canAccessPage(manager.page) && <Link to="/files/manager" className="ds-btn ds-btn--ghost ds-btn--sm">
-                              {bi(locale, 'File manager', 'مدير الملفات')}
+                              {translate(locale, 'xpanelGeneral.common.fileManager')}
                             </Link>}
                           </div>
                         }
-                        emptyTitle={bi(locale, 'No folder breakdown available', 'لا تتوفر بيانات المجلدات')}
-                        emptyDescription={bi(locale, 'Run a folder scan to inspect disk usage inside your home directory.', 'شغّل فحص المجلدات لمعرفة توزيع المساحة في مجلدك الرئيسي.')}
+                        emptyTitle={translate(locale, 'xpanelGeneral.resources.noFolderBreakdownAvailable')}
+                        emptyDescription={translate(locale, 'xpanelGeneral.resources.runFolderScanInspectDisk')}
                       />
                     )}
                   </div>

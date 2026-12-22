@@ -39,7 +39,7 @@ import {
 } from '../../../components/index.ts'
 import { ApiError } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { LiveRefreshController } from '../../../lib/live-refresh.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { liveWsClient } from '../../../lib/ws-client.ts'
@@ -48,7 +48,6 @@ import {
   formatMailCount,
   formatMailTimestamp,
   mailFolderLabel,
-  mailText,
   STANDARD_MAIL_FOLDERS,
 } from './i18n-mail.ts'
 import {
@@ -76,6 +75,7 @@ import type {
   MailMessageSummary,
   WorkspacePageProps,
 } from './types.ts'
+import './messages.ts'
 
 type MailListFilter = 'all' | 'unread' | 'starred' | 'attachments' | 'reports'
 
@@ -256,7 +256,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             })
             .catch(() => {
               if (token !== readGenerationRef.current) return
-              setAttachmentsError(mailText(locale, 'attachmentExpired'))
+              setAttachmentsError(translate(locale, 'xmailMail.attachmentExpired'))
             })
             .finally(() => {
               if (token === readGenerationRef.current) setAttachmentsLoading(false)
@@ -303,8 +303,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         const reports = newDisplayReports(res, seenReports.current)
         if (reports > 0) {
           pushToast({
-            title: mailText(locale, 'newDisplayReport'),
-            description: mailText(locale, 'reportCount', { count: reports }),
+            title: translate(locale, 'xmailMail.newDisplayReport'),
+            description: translate(locale, 'xmailMail.reportCount', { count: reports }),
             tone: 'info',
           })
         }
@@ -579,7 +579,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const handleToggleStar = async (msg: MailMessageSummary) => {
     if (actionBusy || uncertainOutcome || !canFlag) return
     if (msg.uidValidityObserved !== true || typeof msg.uidValidity !== 'number') {
-      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
       return
     }
     const nextFlagged = !(msg.flagged === true)
@@ -588,7 +588,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       await updateMessageFlag(msg.uid, activeFolder, msg.uidValidity, nextFlagged)
       setMessages(prev => prev.map(item => (item.uid === msg.uid ? { ...item, flagged: nextFlagged } : item)))
       setActiveMessage(prev => (prev && prev.uid === msg.uid ? { ...prev, flagged: nextFlagged } : prev))
-      pushToast({ title: mailText(locale, 'flagUpdated'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailMail.flagUpdated'), tone: 'ok' })
     } catch (err) {
       if (isUncertainApiError(err)) setUncertainOutcome(true)
       pushToast({
@@ -604,7 +604,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const handleMoveSingle = async (msg: MailMessageSummary, targetFolder: string) => {
     if (actionBusy || uncertainOutcome || !canMove || targetFolder === activeFolder) return
     if (msg.uidValidityObserved !== true || typeof msg.uidValidity !== 'number') {
-      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
       return
     }
     setActionBusy(true)
@@ -621,8 +621,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       const targetLabel = mailFolderLabel(targetFolder, locale)
       await Promise.all([loadMeta(), loadFolder(activeFolder)])
       pushToast({
-        title: mailText(locale, 'moveSuccessTitle'),
-        description: mailText(locale, 'moveSuccessDesc', { folder: targetLabel }),
+        title: translate(locale, 'xmailMail.moveSuccessTitle'),
+        description: translate(locale, 'xmailMail.moveSuccessDesc', { folder: targetLabel }),
         tone: 'ok',
         onUndo:
           res.destinationUidKnown && typeof movedUid === 'number' && typeof movedValidity === 'number'
@@ -647,7 +647,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const handleReportJunkSingle = async (msg: MailMessageSummary) => {
     if (actionBusy || uncertainOutcome) return
     if (msg.uidValidityObserved !== true || typeof msg.uidValidity !== 'number') {
-      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
       return
     }
     const destination: 'Junk' | 'INBOX' = activeFolder === 'Junk' ? 'INBOX' : 'Junk'
@@ -660,7 +660,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       }
       await Promise.all([loadMeta(), loadFolder(activeFolder)])
       pushToast({
-        title: destination === 'Junk' ? mailText(locale, 'reportSuccessJunk') : mailText(locale, 'reportSuccessHam'),
+        title: destination === 'Junk' ? translate(locale, 'xmailMail.reportSuccessJunk') : translate(locale, 'xmailMail.reportSuccessHam'),
         tone: 'ok',
       })
     } catch (err) {
@@ -678,7 +678,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const handleDeleteSingle = async (msg: MailMessageSummary) => {
     if (actionBusy || uncertainOutcome) return
     if (msg.uidValidityObserved !== true || typeof msg.uidValidity !== 'number') {
-      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
       return
     }
     if (activeFolder === 'Trash') {
@@ -686,7 +686,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         kind: 'single',
         uid: msg.uid,
         uidValidity: msg.uidValidity,
-        subject: msg.subject || mailText(locale, 'noSubject'),
+        subject: msg.subject || translate(locale, 'xmailMail.noSubject'),
       })
       return
     }
@@ -699,7 +699,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       .filter(m => selectedUids.has(m.uid) && m.uidValidityObserved && typeof m.uidValidity === 'number')
       .map(m => ({ uid: m.uid, uidValidity: m.uidValidity as number }))
     if (targets.length === 0) {
-      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
       return
     }
     setActionBusy(true)
@@ -710,7 +710,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       setSelectedUids(new Set())
       await Promise.all([loadMeta(), loadFolder(activeFolder)])
       pushToast({
-        title: mailText(locale, 'moveBulkSuccess', {
+        title: translate(locale, 'xmailMail.moveBulkSuccess', {
           count: formatMailCount(targets.length, locale),
           folder: mailFolderLabel(targetFolder, locale),
         }),
@@ -734,7 +734,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       .filter(m => selectedUids.has(m.uid) && m.uidValidityObserved && typeof m.uidValidity === 'number')
       .map(m => ({ uid: m.uid, uidValidity: m.uidValidity as number }))
     if (targets.length === 0) {
-      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
       return
     }
     const destination: 'Junk' | 'INBOX' = activeFolder === 'Junk' ? 'INBOX' : 'Junk'
@@ -746,7 +746,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       setSelectedUids(new Set())
       await Promise.all([loadMeta(), loadFolder(activeFolder)])
       pushToast({
-        title: destination === 'Junk' ? mailText(locale, 'reportSuccessJunk') : mailText(locale, 'reportSuccessHam'),
+        title: destination === 'Junk' ? translate(locale, 'xmailMail.reportSuccessJunk') : translate(locale, 'xmailMail.reportSuccessHam'),
         tone: 'ok',
       })
     } catch (err) {
@@ -766,7 +766,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       .filter(m => selectedUids.has(m.uid) && m.uidValidityObserved && typeof m.uidValidity === 'number')
       .map(m => ({ uid: m.uid, uidValidity: m.uidValidity as number }))
     if (targets.length === 0) {
-      pushToast({ title: mailText(locale, 'identityRequiredError'), tone: 'warn' })
+      pushToast({ title: translate(locale, 'xmailMail.identityRequiredError'), tone: 'warn' })
       return
     }
     if (activeFolder === 'Trash') {
@@ -781,17 +781,17 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     setActionBusy(true)
     try {
       if (confirmPermanentDelete.kind === 'single') {
-        await deleteMessage(confirmPermanentDelete.uid, 'Trash', confirmPermanentDelete.uidValidity, true)
+        await deleteMessage(confirmPermanentDelete.uid, 'Trash', confirmPermanentDelete.uidValidity)
         await Promise.all([loadMeta(), loadFolder(activeFolder)])
-        pushToast({ title: mailText(locale, 'trashBulkSuccess', { count: '1' }), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xmailMail.trashBulkSuccess', { count: '1' }), tone: 'ok' })
       } else if (confirmPermanentDelete.kind === 'bulk') {
         for (const item of confirmPermanentDelete.targets) {
-          await deleteMessage(item.uid, 'Trash', item.uidValidity, true)
+          await deleteMessage(item.uid, 'Trash', item.uidValidity)
         }
         setSelectedUids(new Set())
         await Promise.all([loadMeta(), loadFolder(activeFolder)])
         pushToast({
-          title: mailText(locale, 'trashBulkSuccess', {
+          title: translate(locale, 'xmailMail.trashBulkSuccess', {
             count: formatMailCount(confirmPermanentDelete.targets.length, locale),
           }),
           tone: 'ok',
@@ -801,7 +801,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         setSelectedUids(new Set())
         await Promise.all([loadMeta(), loadFolder(activeFolder)])
         pushToast({
-          title: mailText(locale, 'trashBulkSuccess', { count: formatMailCount(deleted, locale) }),
+          title: translate(locale, 'xmailMail.trashBulkSuccess', { count: formatMailCount(deleted, locale) }),
           tone: 'ok',
         })
       }
@@ -817,7 +817,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     event.preventDefault()
     if (!activeMessage || quickReplySending || uncertainOutcome || !quickReplyText.trim()) return
     const rawSubject = activeMessage.subject.trim()
-    const replySubject = /^re:/i.test(rawSubject) ? rawSubject : `Re: ${rawSubject || mailText(locale, 'noSubject')}`
+    const replySubject = /^re:/i.test(rawSubject) ? rawSubject : `Re: ${rawSubject || translate(locale, 'xmailMail.noSubject')}`
     setQuickReplySending(true)
     try {
       const res = await sendMailMessage({
@@ -829,7 +829,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       })
       setQuickReplyText('')
       pushToast({
-        title: res.savedToSent ? mailText(locale, 'replySentSaved') : mailText(locale, 'replySentNoCopy'),
+        title: res.savedToSent ? translate(locale, 'xmailMail.replySentSaved') : translate(locale, 'xmailMail.replySentNoCopy'),
         tone: 'ok',
       })
     } catch (err) {
@@ -848,18 +848,18 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     const usedMb = contextData?.quotaUsedMb
     const limitMb = contextData?.quotaLimitMb
     if (usedMb === null || usedMb === undefined) {
-      return { text: mailText(locale, 'quotaUnknown'), pct: null }
+      return { text: translate(locale, 'xmailMail.quotaUnknown'), pct: null }
     }
     const usedBytes = contextData?.quotaUsedBytes ?? usedMb * 1024 * 1024
     const usedLabel = formatMailBytes(usedBytes, locale)
     if (limitMb == null) return { text: usedLabel, pct: null }
     if (limitMb === 'unlimited') {
-      return { text: `${usedLabel} · ${mailText(locale, 'quotaUnlimited')}`, pct: null }
+      return { text: `${usedLabel} · ${translate(locale, 'xmailMail.quotaUnlimited')}`, pct: null }
     }
     const limitBytes = limitMb * 1024 * 1024
     const pct = limitBytes > 0 ? Math.min(100, Math.round((usedBytes / limitBytes) * 100)) : 0
     return {
-      text: mailText(locale, 'quotaUsedOf', { used: usedLabel, limit: formatMailBytes(limitBytes, locale) }),
+      text: translate(locale, 'xmailMail.quotaUsedOf', { used: usedLabel, limit: formatMailBytes(limitBytes, locale) }),
       pct,
     }
   }, [contextData, locale])
@@ -875,14 +875,14 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     const items: ActionMenuItem[] = [
       {
         id: 'refresh',
-        label: mailText(locale, 'refresh'),
+        label: translate(locale, 'xmailMail.refresh'),
         icon: <RotateCw className="size-4" />,
         disabled: listLoading || actionBusy || loadingOlder,
         onSelect: () => void refresh(),
       },
       {
         id: 'folders',
-        label: mailText(locale, 'manageFolders'),
+        label: translate(locale, 'xmailMail.manageFolders'),
         icon: <Folder className="size-4" />,
         onSelect: () => {
           void navigate('/mail/folders')
@@ -892,7 +892,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     if (activeFolder === 'Trash' || activeFolder === 'Junk') {
       items.push({
         id: 'empty-special',
-        label: activeFolder === 'Trash' ? mailText(locale, 'emptyTrash') : mailText(locale, 'emptyJunk'),
+        label: activeFolder === 'Trash' ? translate(locale, 'xmailMail.emptyTrash') : translate(locale, 'xmailMail.emptyJunk'),
         icon: <Trash2 className="size-4" />,
         destructive: true,
         disabled: !listReady || uncertainOutcome || actionBusy,
@@ -934,7 +934,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
           ) : undefined
         }
         primaryAction={{
-          label: mailText(locale, 'compose'),
+          label: translate(locale, 'xmailMail.compose'),
           icon: <PenSquare className="size-4" />,
           onClick: () => {
             void navigate('/mail/compose')
@@ -964,7 +964,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         {/* Mobile folder switcher */}
         <div className={`${showFolders ? '@min-[64rem]/mail:hidden' : ''} border-b border-line p-3 bg-subtle flex flex-wrap items-center gap-2`}>
           <label htmlFor="xmail-mobile-folder" className="text-[13px] leading-[20px] font-medium text-text-2">
-            {mailText(locale, 'folders')}
+            {translate(locale, 'xmailMail.folders')}
           </label>
           <select
             id="xmail-mobile-folder"
@@ -986,12 +986,12 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
           : showFolders ? '@min-[64rem]/mail:grid-cols-[13rem_minmax(0,1fr)]' : ''}`}>
           {/* Pane 1: Folders Sidebar */}
           <aside
-            aria-label={mailText(locale, 'folders')}
+            aria-label={translate(locale, 'xmailMail.folders')}
             className={`hidden ${showFolders ? '@min-[64rem]/mail:flex' : ''} flex-col border-e border-line bg-subtle p-3 gap-4 self-stretch`}
           >
             <div>
               <h2 className="px-2 pb-2 text-[12px] leading-[18px] font-semibold text-text-2">
-                {mailText(locale, 'systemFolders')}
+                {translate(locale, 'xmailMail.systemFolders')}
               </h2>
               <ul className="p-0 list-none space-y-1">
                 {folderEntries.systemList.map((item) => {
@@ -1031,7 +1031,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             {folderEntries.customList.length > 0 && (
               <div className="border-t border-line pt-3">
                 <h2 className="px-2 pb-2 text-[12px] leading-[18px] font-semibold text-text-2">
-                  {mailText(locale, 'customFolders')}
+                  {translate(locale, 'xmailMail.customFolders')}
                 </h2>
                 <ul className="p-0 list-none space-y-1">
                   {folderEntries.customList.map((item) => {
@@ -1067,7 +1067,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
             <div className="border-t border-line pt-3 space-y-2 px-2">
               <div className="flex items-center justify-between gap-2 text-[12px] leading-[18px]">
-                <span className="font-semibold text-text-2">{mailText(locale, 'quota')}</span>
+                <span className="font-semibold text-text-2">{translate(locale, 'xmailMail.quota')}</span>
               </div>
               <p className="text-[12px] leading-[18px] text-muted tabular-nums">
                 <Bdi>{quotaInfo.text}</Bdi>
@@ -1076,7 +1076,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 <progress
                   value={quotaInfo.pct}
                   max={100}
-                  aria-label={mailText(locale, 'quota')}
+                  aria-label={translate(locale, 'xmailMail.quota')}
                   className="w-full h-1.5 rounded-pill overflow-hidden accent-accent"
                 />
               )}
@@ -1086,7 +1086,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 className="w-full justify-start px-0"
                 onClick={() => void navigate('/mail/folders')}
               >
-                {mailText(locale, 'manageFolders')}
+                {translate(locale, 'xmailMail.manageFolders')}
               </Button>
             </div>
           </aside>
@@ -1103,7 +1103,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     type="checkbox"
                     checked={allVisibleSelected}
                     onChange={event => toggleSelectAll(event.target.checked)}
-                    aria-label={mailText(locale, 'selectAllMessages')}
+                    aria-label={translate(locale, 'xmailMail.selectAllMessages')}
                     className="size-4 accent-accent cursor-pointer"
                   />
                 </label>
@@ -1127,8 +1127,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       setSearchInput(event.target.value)
                     }
                   }}
-                  placeholder={mailText(locale, 'searchPlaceholder')}
-                  aria-label={mailText(locale, 'searchPlaceholder')}
+                  placeholder={translate(locale, 'xmailMail.searchPlaceholder')}
+                  aria-label={translate(locale, 'xmailMail.searchPlaceholder')}
                   className="ds-input min-w-0 flex-1"
                 />
                 <Button
@@ -1136,8 +1136,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   variant="secondary"
                   size="sm"
                   iconOnly
-                  aria-label={mailText(locale, 'searchSubmit')}
-                  title={mailText(locale, 'searchSubmit')}
+                  aria-label={translate(locale, 'xmailMail.searchSubmit')}
+                  title={translate(locale, 'xmailMail.searchSubmit')}
                   disabled={listLoading || !searchInput.trim()}
                 >
                   <Search className="size-4" aria-hidden="true" />
@@ -1147,8 +1147,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 variant="ghost"
                 size="sm"
                 iconOnly
-                aria-label={mailText(locale, 'refresh')}
-                title={mailText(locale, 'refresh')}
+                aria-label={translate(locale, 'xmailMail.refresh')}
+                title={translate(locale, 'xmailMail.refresh')}
                 disabled={listLoading || actionBusy || loadingOlder}
                 onClick={() => void refresh()}
               >
@@ -1158,11 +1158,11 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
               {listReady && (messages.length > 0 || filtered) && (
                 <div className="grid basis-full min-w-0 grid-cols-6 @min-[27rem]/list:grid-cols-[auto_auto_auto_auto_auto] gap-1 rounded-control bg-subtle p-1" role="group" aria-label={t('common.filter')}>
                   {([
-                    ['all', mailText(locale, 'filterAll')],
-                    ['unread', mailText(locale, 'filterUnread')],
-                    ['starred', mailText(locale, 'filterStarred')],
-                    ['attachments', mailText(locale, 'filterAttachments')],
-                    ['reports', mailText(locale, 'filterReports')],
+                    ['all', translate(locale, 'xmailMail.filterAll')],
+                    ['unread', translate(locale, 'xmailMail.filterUnread')],
+                    ['starred', translate(locale, 'xmailMail.filterStarred')],
+                    ['attachments', translate(locale, 'xmailMail.filterAttachments')],
+                    ['reports', translate(locale, 'xmailMail.filterReports')],
                   ] as const).map(([key, label], index) => (
                     <button
                       key={key}
@@ -1186,19 +1186,19 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             </div>
 
             {listReady && partialAttachments && visibleMessages.length > 0 && (
-              <p role="status" className="p-3 text-sm text-text-2">{mailText(locale, 'attachmentCoverage')}</p>
+              <p role="status" className="p-3 text-sm text-text-2">{translate(locale, 'xmailMail.attachmentCoverage')}</p>
             )}
             {listReady && serverSearchState?.active && (
               <div className="px-3 py-2 bg-info-soft border-b border-info-line flex flex-wrap items-center gap-2 text-[13px] leading-(--ds-lh-13) text-text">
                 <span role="status" className="min-w-0 grow basis-40 wrap-anywhere">
-                  {mailText(locale, 'searchResultsBanner', {
+                  {translate(locale, 'xmailMail.searchResultsBanner', {
                     folder: mailFolderLabel(activeFolder, locale),
                     query: serverSearchState.query,
                     count: formatMailCount(serverSearchState.totalMatches, locale),
                   })}
                 </span>
                 <Button variant="ghost" size="sm" onClick={clearSearch}>
-                  {mailText(locale, 'clearSearch')}
+                  {translate(locale, 'xmailMail.clearSearch')}
                 </Button>
               </div>
             )}
@@ -1237,7 +1237,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       disabled={actionBusy || uncertainOutcome}
                       onClick={() => void handleBulkReportJunk()}
                     >
-                      {activeFolder === 'Junk' ? mailText(locale, 'notJunk') : mailText(locale, 'markJunk')}
+                      {activeFolder === 'Junk' ? translate(locale, 'xmailMail.notJunk') : translate(locale, 'xmailMail.markJunk')}
                     </Button>
                   )}
                   {canMove && (
@@ -1247,7 +1247,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       disabled={actionBusy || uncertainOutcome}
                       onClick={handleBulkDelete}
                     >
-                      {activeFolder === 'Trash' ? mailText(locale, 'deletePermanently') : t('common.delete')}
+                      {activeFolder === 'Trash' ? translate(locale, 'xmailMail.deletePermanently') : t('common.delete')}
                     </Button>
                   )}
                 </div>
@@ -1276,10 +1276,10 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 </div>
               ) : visibleMessages.length === 0 ? (
                 <EmptyState
-                  title={partialAttachments ? mailText(locale, 'attachmentsUnconfirmed') : filtered
-                    ? mailText(locale, 'emptyFilterTitle')
-                    : mailText(locale, 'emptyFolderTitle', { folder: mailFolderLabel(activeFolder, locale) })}
-                  description={mailText(locale, partialAttachments ? 'attachmentCoverage' : filtered ? 'emptyFilterBody' : 'emptyFolderBody')}
+                  title={partialAttachments ? translate(locale, 'xmailMail.attachmentsUnconfirmed') : filtered
+                    ? translate(locale, 'xmailMail.emptyFilterTitle')
+                    : translate(locale, 'xmailMail.emptyFolderTitle', { folder: mailFolderLabel(activeFolder, locale) })}
+                  description={translate(locale, partialAttachments ? 'xmailMail.attachmentCoverage' : filtered ? 'xmailMail.emptyFilterBody' : 'xmailMail.emptyFolderBody')}
                   action={filtered ? (
                     <Button variant="secondary" size="sm" onClick={() => {
                       setFilterMode('all')
@@ -1297,7 +1297,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     const isStarred = msg.flagged === true
                     const hasAttachments = Boolean(msg.attachments && msg.attachments.length > 0)
                     const displayName = msg.fromName || msg.from
-                    const displaySubject = msg.subject || mailText(locale, 'noSubject')
+                    const displaySubject = msg.subject || translate(locale, 'xmailMail.noSubject')
 
                     return (
                       <li
@@ -1313,7 +1313,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                               data-row-select="true"
                               checked={isChecked}
                               onChange={(e) => toggleSelectOne(msg.uid, e.target.checked)}
-                              aria-label={mailText(locale, 'selectMessage', { subject: displaySubject })}
+                              aria-label={translate(locale, 'xmailMail.selectMessage', { subject: displaySubject })}
                               className="size-4 accent-accent cursor-pointer"
                             />
                           </label>
@@ -1322,7 +1322,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                               type="button"
                               disabled={actionBusy || uncertainOutcome || msg.uidValidityObserved !== true}
                               onClick={() => void handleToggleStar(msg)}
-                              aria-label={isStarred ? mailText(locale, 'removeStar') : mailText(locale, 'starMessage')}
+                              aria-label={isStarred ? translate(locale, 'xmailMail.removeStar') : translate(locale, 'xmailMail.starMessage')}
                               aria-pressed={isStarred}
                               className={`inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] rounded-control cursor-pointer disabled:opacity-40 ${
                                 isStarred ? 'text-warn' : 'text-muted hover:text-text'
@@ -1355,7 +1355,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                               {msg.unread && (
                                 <span
                                   className="size-2 rounded-pill bg-accent-fill shrink-0"
-                                  role="img" aria-label={mailText(locale, 'unreadLabel')}
+                                  role="img" aria-label={translate(locale, 'xmailMail.unreadLabel')}
                                 />
                               )}
                               <span
@@ -1368,7 +1368,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                             </span>
                             <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-[12px] leading-[18px] text-muted tabular-nums">
                               {hasAttachments && (
-                                <Paperclip className="size-3.5 shrink-0" aria-label={mailText(locale, 'attachmentClip')} />
+                                <Paperclip className="size-3.5 shrink-0" aria-label={translate(locale, 'xmailMail.attachmentClip')} />
                               )}
                               <span data-ds-ts="true"><Bdi>{formatMailTimestamp(msg.receivedAt, locale, timeZone)}</Bdi></span>
                             </span>
@@ -1384,8 +1384,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           {(msg.readReceipt || msg.receiptCandidate || msg.readReceiptRequested) && (
                             <span className="block truncate text-[12px] leading-[18px] text-text-2">
                               {msg.readReceipt ? (
-                                <>{mailText(locale, 'reportedDisplay')} <Bdi>{msg.readReceipt.recipient}</Bdi></>
-                              ) : mailText(locale, msg.receiptCandidate ? 'reportCandidate' : 'receiptRequested')}
+                                <>{translate(locale, 'xmailMail.reportedDisplay')} <Bdi>{msg.readReceipt.recipient}</Bdi></>
+                              ) : translate(locale, msg.receiptCandidate ? 'xmailMail.reportCandidate' : 'xmailMail.receiptRequested')}
                             </span>
                           )}
                           {msg.preview && (
@@ -1405,14 +1405,14 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
               <div className="px-3 py-2 border-t border-line bg-subtle flex flex-wrap items-center gap-2 text-[13px] leading-(--ds-lh-13) text-text-2">
                 {totalMessages !== null && (
                   <span role="status" className="grow tabular-nums">
-                    {mailText(locale, 'showingRange', {
+                    {translate(locale, 'xmailMail.showingRange', {
                       shown: formatMailCount(visibleMessages.length, locale),
                       total: formatMailCount(totalMessages, locale),
                     })}
                   </span>
                 )}
                 {activeFolderUnread !== null && activeFolderUnread > 0 && (
-                  <StatusBadge tone="info" label={mailText(locale, 'unreadCount', { count: formatMailCount(activeFolderUnread, locale) })} />
+                  <StatusBadge tone="info" label={translate(locale, 'xmailMail.unreadCount', { count: formatMailCount(activeFolderUnread, locale) })} />
                 )}
                 {hasMore && (
                   <Button
@@ -1421,7 +1421,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     loading={loadingOlder}
                     onClick={() => void handleLoadOlder()}
                   >
-                    {mailText(locale, 'loadOlder')}
+                    {translate(locale, 'xmailMail.loadOlder')}
                   </Button>
                 )}
               </div>
@@ -1431,12 +1431,12 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
           {showReader && <article
             ref={readerPane}
             tabIndex={-1}
-            aria-label={readerLoading ? t('common.loading') : activeMessage?.subject || mailText(locale, 'noSubject')}
+            aria-label={readerLoading ? t('common.loading') : activeMessage?.subject || translate(locale, 'xmailMail.noSubject')}
             className="@container/reader min-w-0 scroll-mt-20 border-line border-t @min-[46rem]/mail:border-t-0 @min-[46rem]/mail:border-s wrap-anywhere focus-visible:-outline-offset-2"
           >
             <div className="px-3 pt-2 @min-[46rem]/mail:hidden">
               <Button variant="ghost" size="sm" leadingIcon={<ArrowLeft className="size-4 rtl:-scale-x-100" />} onClick={backToList}>
-                {mailText(locale, 'backToList')}
+                {translate(locale, 'xmailMail.backToList')}
               </Button>
             </div>
             {readerLoading ? (
@@ -1475,7 +1475,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       )
                     }}
                   >
-                    {mailText(locale, 'reply')}
+                    {translate(locale, 'xmailMail.reply')}
                   </Button>
                   <Button
                     variant="secondary"
@@ -1487,7 +1487,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       )
                     }}
                   >
-                    {mailText(locale, 'replyAll')}
+                    {translate(locale, 'xmailMail.replyAll')}
                   </Button>
                   <Button
                     variant="secondary"
@@ -1499,7 +1499,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       )
                     }}
                   >
-                    {mailText(locale, 'forward')}
+                    {translate(locale, 'xmailMail.forward')}
                   </Button>
 
                   {canFlag && (
@@ -1514,13 +1514,13 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       }
                       onClick={() => void handleToggleStar(activeMessage)}
                     >
-                      {activeMessage.flagged ? mailText(locale, 'removeStar') : mailText(locale, 'starMessage')}
+                      {activeMessage.flagged ? translate(locale, 'xmailMail.removeStar') : translate(locale, 'xmailMail.starMessage')}
                     </Button>
                   )}
 
                   {canMove && (
                     <ActionMenu
-                      label={mailText(locale, 'move')}
+                      label={translate(locale, 'xmailMail.move')}
                       trigger={
                         <Button
                           variant="secondary"
@@ -1528,7 +1528,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           leadingIcon={<FolderInput className="size-4" />}
                           disabled={actionBusy || uncertainOutcome || activeMessage.uidValidityObserved !== true}
                         >
-                          {mailText(locale, 'move')}
+                          {translate(locale, 'xmailMail.move')}
                         </Button>
                       }
                       items={folderEntries.allTargetFolders
@@ -1558,7 +1558,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       }
                       onClick={() => void handleReportJunkSingle(activeMessage)}
                     >
-                      {activeFolder === 'Junk' ? mailText(locale, 'notJunk') : mailText(locale, 'markJunk')}
+                      {activeFolder === 'Junk' ? translate(locale, 'xmailMail.notJunk') : translate(locale, 'xmailMail.markJunk')}
                     </Button>
                   )}
 
@@ -1571,7 +1571,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                         leadingIcon={<RotateCcw className="size-4" />}
                         onClick={() => void handleMoveSingle(activeMessage, 'INBOX')}
                       >
-                        {mailText(locale, 'restoreToInbox')}
+                        {translate(locale, 'xmailMail.restoreToInbox')}
                       </Button>
                     )}
                     <Button
@@ -1582,8 +1582,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       onClick={() => void handleDeleteSingle(activeMessage)}
                     >
                       {activeFolder === 'Trash'
-                        ? mailText(locale, 'deletePermanently')
-                        : mailText(locale, 'moveToTrash')}
+                        ? translate(locale, 'xmailMail.deletePermanently')
+                        : translate(locale, 'xmailMail.moveToTrash')}
                     </Button>
                   </div>
                 </div>
@@ -1591,7 +1591,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 {/* Headers */}
                 <header className="p-4 @min-[30rem]/reader:p-6 border-b border-line space-y-4">
                   <h2 dir="auto" className="text-[20px] leading-[26px] font-semibold text-text break-words">
-                    {activeMessage.subject || mailText(locale, 'noSubject')}
+                    {activeMessage.subject || translate(locale, 'xmailMail.noSubject')}
                   </h2>
 
                   <div className="flex flex-wrap items-start gap-3">
@@ -1616,21 +1616,21 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
                       <dl className="grid grid-cols-1 @min-[27rem]/reader:grid-cols-2 gap-4 text-[13px] leading-(--ds-lh-13)">
                         <div className="space-y-2 min-w-0">
-                          <dt className="text-muted">{mailText(locale, 'to')}</dt>
+                          <dt className="text-muted">{translate(locale, 'xmailMail.to')}</dt>
                           <dd className="font-mono text-text-2 break-all">
                             <Bdi>{activeMessage.to || '—'}</Bdi>
                           </dd>
                         </div>
                         {activeMessage.cc && (
                           <div className="space-y-2 min-w-0">
-                            <dt className="text-muted">{mailText(locale, 'cc')}</dt>
+                            <dt className="text-muted">{translate(locale, 'xmailMail.cc')}</dt>
                             <dd className="font-mono text-text-2 break-all">
                               <Bdi>{activeMessage.cc}</Bdi>
                             </dd>
                           </div>
                         )}
                         <div className="space-y-2 min-w-0">
-                          <dt className="text-muted">{mailText(locale, 'received')}</dt>
+                          <dt className="text-muted">{translate(locale, 'xmailMail.received')}</dt>
                           <dd className="text-text-2 tabular-nums">
                             <span data-ds-ts="true">
                               <Bdi>{formatMailTimestamp(activeMessage.receivedAt, locale, timeZone)}</Bdi>
@@ -1638,7 +1638,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           </dd>
                         </div>
                         <div className="space-y-2 min-w-0">
-                          <dt className="text-muted">{mailText(locale, 'size')}</dt>
+                          <dt className="text-muted">{translate(locale, 'xmailMail.size')}</dt>
                           <dd className="text-text-2 tabular-nums">
                             <Bdi>{formatMailBytes(activeMessage.sizeBytes, locale)}</Bdi>
                           </dd>
@@ -1658,7 +1658,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   >
                     <span className="inline-flex items-center gap-2 min-w-0">
                       <ImageIcon className="size-4 text-info shrink-0" aria-hidden="true" />
-                      <span>{mailText(locale, 'remoteImagesBlocked')}</span>
+                      <span>{translate(locale, 'xmailMail.remoteImagesBlocked')}</span>
                     </span>
                     <Button
                       variant="secondary"
@@ -1667,7 +1667,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                         void openMessageByUid(activeMessage.uid, activeFolder, { allowRemoteImages: true })
                       }}
                     >
-                      {mailText(locale, 'loadRemoteImages')}
+                      {translate(locale, 'xmailMail.loadRemoteImages')}
                     </Button>
                   </div>
                 )}
@@ -1689,7 +1689,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
                 {activeMessage.remoteImages && activeMessage.remoteImages.length === 0 && (
                   <p className="mx-4 @min-[30rem]/reader:mx-6 mt-4 text-[13px] leading-[20px] text-muted" role="status">
-                    {mailText(locale, 'noSafeRemoteImages')}
+                    {translate(locale, 'xmailMail.noSafeRemoteImages')}
                   </p>
                 )}
 
@@ -1707,20 +1707,20 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 {((activeMessage.attachments && activeMessage.attachments.length > 0) ||
                   (attachments && attachments.length > 0)) && (
                   <section
-                    aria-label={mailText(locale, 'attachmentsHeading')}
+                    aria-label={translate(locale, 'xmailMail.attachmentsHeading')}
                     className="p-4 @min-[30rem]/reader:p-6 space-y-3 border-t border-line"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                         {attachments
-                          ? mailText(locale, 'attachmentsCountSize', {
+                          ? translate(locale, 'xmailMail.attachmentsCountSize', {
                               count: formatMailCount(attachments.length, locale),
                               size: formatMailBytes(
                                 attachments.reduce((sum, item) => sum + item.sizeBytes, 0),
                                 locale,
                               ),
                             })
-                          : mailText(locale, 'attachmentsHeading')}
+                          : translate(locale, 'xmailMail.attachmentsHeading')}
                       </h3>
                       {activeMessage.uidValidityObserved && activeMessage.uidValidity && (
                         <Button
@@ -1744,7 +1744,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                               })
                           }}
                         >
-                          {mailText(locale, 'readAttachments')}
+                          {translate(locale, 'xmailMail.readAttachments')}
                         </Button>
                       )}
                     </div>
@@ -1764,7 +1764,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                                   onClick={(e) => {
                                     if (Date.parse(item.expiresAt) <= Date.now()) {
                                       e.preventDefault()
-                                      setAttachmentsError(mailText(locale, 'attachmentExpired'))
+                                      setAttachmentsError(translate(locale, 'xmailMail.attachmentExpired'))
                                     }
                                   }}
                                   className="ds-btn ds-btn--secondary w-full justify-between px-3 py-2 text-start no-underline"
@@ -1785,7 +1785,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           })}
                         </ul>
                         <p className="text-[12px] leading-[18px] text-muted">
-                          {mailText(locale, 'attachmentDownloadHint')}
+                          {translate(locale, 'xmailMail.attachmentDownloadHint')}
                         </p>
                       </>
                     ) : (
@@ -1812,7 +1812,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
                 {/* Quick Reply */}
                 <section
-                  aria-label={mailText(locale, 'quickReply')}
+                  aria-label={translate(locale, 'xmailMail.quickReply')}
                   className="p-4 @min-[30rem]/reader:p-6 border-t border-line bg-subtle"
                 >
                   <form onSubmit={(e) => void handleQuickReply(e)} className="space-y-3">
@@ -1820,7 +1820,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       htmlFor="xmail-quick-reply-body"
                       className="block text-[13px] leading-[20px] font-semibold text-text-2"
                     >
-                      {mailText(locale, 'quickReply')}
+                      {translate(locale, 'xmailMail.quickReply')}
                     </label>
                     <textarea
                       id="xmail-quick-reply-body"
@@ -1829,7 +1829,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       dir="auto"
                       value={quickReplyText}
                       onChange={(e) => setQuickReplyText(e.target.value)}
-                      placeholder={mailText(locale, 'quickReplyPlaceholder')}
+                      placeholder={translate(locale, 'xmailMail.quickReplyPlaceholder')}
                       disabled={quickReplySending}
                       className="ds-input min-h-[84px] py-2"
                     />
@@ -1844,7 +1844,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           )
                         }}
                       >
-                        {mailText(locale, 'openFullEditor')}
+                        {translate(locale, 'xmailMail.openFullEditor')}
                       </Button>
                       <Button
                         type="submit"
@@ -1854,7 +1854,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                         disabled={quickReplySending || uncertainOutcome || !quickReplyText.trim()}
                         leadingIcon={<Send className="size-4" />}
                       >
-                        {quickReplySending ? mailText(locale, 'sendingReply') : mailText(locale, 'sendReply')}
+                        {quickReplySending ? translate(locale, 'xmailMail.sendingReply') : translate(locale, 'xmailMail.sendReply')}
                       </Button>
                     </div>
                   </form>
@@ -1874,23 +1874,23 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         }}
         title={
           confirmPermanentDelete?.kind === 'empty'
-            ? mailText(locale, 'emptyFolderConfirmTitle', {
+            ? translate(locale, 'xmailMail.emptyFolderConfirmTitle', {
                 folder: mailFolderLabel(confirmPermanentDelete.folder, locale),
               })
             : confirmPermanentDelete?.kind === 'bulk'
-              ? mailText(locale, 'bulkDeleteConfirmTitle', {
+              ? translate(locale, 'xmailMail.bulkDeleteConfirmTitle', {
                   count: formatMailCount(confirmPermanentDelete.targets.length, locale),
                 })
-              : mailText(locale, 'deletePermanentConfirmTitle')
+              : translate(locale, 'xmailMail.deletePermanentConfirmTitle')
         }
         description={
           confirmPermanentDelete?.kind === 'empty'
-            ? mailText(locale, 'emptyFolderConfirmBody', {
+            ? translate(locale, 'xmailMail.emptyFolderConfirmBody', {
                 folder: mailFolderLabel(confirmPermanentDelete.folder, locale),
               })
             : confirmPermanentDelete?.kind === 'bulk'
-              ? mailText(locale, 'bulkDeleteConfirmBody')
-              : mailText(locale, 'deletePermanentConfirmBody')
+              ? translate(locale, 'xmailMail.bulkDeleteConfirmBody')
+              : translate(locale, 'xmailMail.deletePermanentConfirmBody')
         }
         targetLabel={
           confirmPermanentDelete?.kind === 'single'
@@ -1902,9 +1902,9 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         confirmLabel={
           confirmPermanentDelete?.kind === 'empty'
             ? confirmPermanentDelete.folder === 'Trash'
-              ? mailText(locale, 'emptyTrash')
-              : mailText(locale, 'emptyJunk')
-            : mailText(locale, 'deletePermanently')
+              ? translate(locale, 'xmailMail.emptyTrash')
+              : translate(locale, 'xmailMail.emptyJunk')
+            : translate(locale, 'xmailMail.deletePermanently')
         }
         destructive
         onConfirm={handleConfirmAction}

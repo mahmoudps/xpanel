@@ -1,9 +1,7 @@
 import {
-  Copy,
   KeyRound,
   Plus,
   RefreshCw,
-  Shield,
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
@@ -12,7 +10,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { apiDelete, apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -39,7 +37,6 @@ import {
   FormattedTime,
   OpsPageShell,
   TechnicalCode,
-  tr,
   useOwnedDomains,
   type WorkspacePageProps,
 } from './shared.tsx'
@@ -49,6 +46,7 @@ import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { ApiAccessPanel } from '../../ApiAccess.tsx'
 import { certExpiryTone, useSslStore, type SslCertificateItem, type SslStoreView } from '../../SslStore.tsx'
 import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from '../../SignInSecurity.tsx'
+import './messages.ts'
 
 // ---------------------------------------------------------------------------
 // Shared Certificate & SSL types
@@ -139,7 +137,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
         certificateId: cert.id,
         expectedRevision: data.revision,
       }))
-      pushToast({ title: tr(locale, 'Certificate renewed', 'تم تجديد الشهادة'), description: targetDomain, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelOps.security.certificateRenewed'), description: targetDomain, tone: 'ok' })
       await load()
     } catch (err) {
       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -155,7 +153,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
         expectedRevision: data.revision,
       })
       pushToast({
-        title: enabled ? tr(locale, 'Force HTTPS enabled', 'تم تفعيل فرض HTTPS') : tr(locale, 'Force HTTPS disabled', 'تم إيقاف فرض HTTPS'),
+        title: enabled ? translate(locale, 'xpanelOps.security.forceHttpsEnabled') : translate(locale, 'xpanelOps.security.forceHttpsDisabled'),
         tone: 'ok',
       })
       await load()
@@ -167,7 +165,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<CertificateRow>[]>(() => [
     {
       id: 'names',
-      header: tr(locale, 'Domains covered', 'النطاقات المشمولة'),
+      header: translate(locale, 'xpanelOps.security.domainsCovered'),
       cell: row => (
         <div className="space-y-1">
           <div className="font-medium text-text">
@@ -175,7 +173,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
           </div>
           {row.assignedDomains.length > 0 && (
             <div className="text-[12px] leading-[18px] text-muted">
-              {tr(locale, 'Assigned', 'معيّنة')}: <Bdi>{row.assignedDomains.join(', ')}</Bdi>
+              {translate(locale, 'xpanelOps.security.assigned')}: <Bdi>{row.assignedDomains.join(', ')}</Bdi>
             </div>
           )}
         </div>
@@ -185,14 +183,14 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'source',
-      header: tr(locale, 'Source', 'المصدر'),
+      header: translate(locale, 'xpanelOps.security.source'),
       cell: row => <StatusBadge tone={row.source === 'acme' ? 'ok' : 'info'} label={row.source.toUpperCase()} />,
       sortValue: row => row.source,
       mobileRole: 'secondary',
     },
     {
       id: 'expires',
-      header: tr(locale, 'Expires', 'تنتهي في'),
+      header: translate(locale, 'xpanelOps.security.expires'),
       cell: row => (
         <div className="inline-flex items-center gap-2">
           <StatusBadge tone={certExpiryTone(row.notAfter)} label={formatDateTime(row.notAfter, locale)} />
@@ -212,12 +210,12 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
           <div className="inline-flex flex-wrap items-center justify-end gap-2">
             {row.source === 'acme' && data?.capabilities.renew && (
               <Button variant="secondary" size="sm" onClick={() => { void handleRenew(row) }}>
-                {tr(locale, 'Renew', 'تجديد')}
+                {translate(locale, 'xpanelOps.security.renew')}
               </Button>
             )}
             {domainObj && (
               <Button variant="secondary" size="sm" onClick={() => { void handleForceHttps(domainObj.id, true) }}>
-                {tr(locale, 'Force HTTPS', 'فرض HTTPS')}
+                {translate(locale, 'xpanelOps.security.forceHttps')}
               </Button>
             )}
             {data?.capabilities.remove && (
@@ -247,7 +245,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
       error={error}
       onRetry={load}
       primaryAction={{
-        label: tr(locale, 'Install certificate', 'تثبيت شهادة'),
+        label: translate(locale, 'xpanelOps.security.installCertificate'),
         icon: <Plus className="size-4" />,
         disabled: !data?.capabilities.install,
         onClick: () => {
@@ -258,12 +256,12 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'wizard',
-          label: tr(locale, 'Certificate wizard (AutoSSL)', 'معالج إصدار شهادة (AutoSSL)'),
+          label: translate(locale, 'xpanelOps.security.certificateWizardAutossl'),
           onSelect: () => { void navigate('/security/ssl/issue') },
         },
         {
           id: 'files',
-          label: tr(locale, 'Certificate files & keys', 'ملفات الشهادات والمفاتيح'),
+          label: translate(locale, 'xpanelOps.security.certificateFilesKeys'),
           onSelect: () => { void navigate('/security/ssl/files') },
         },
       ]}
@@ -277,11 +275,11 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
           getRowId={r => r.id}
           getRowLabel={r => r.names.join(', ')}
           searchMatcher={(r, q) => r.names.some(n => n.toLowerCase().includes(q)) || r.fingerprintSha256.toLowerCase().includes(q)}
-          emptyTitle={tr(locale, 'No SSL certificates installed', 'لا توجد شهادات SSL مثبتة')}
-          emptyDescription={tr(locale, 'Issue an automatic certificate or install a custom PEM certificate.', 'أصدر شهادة تلقائية أو ثبّت شهادة PEM مخصصة.')}
+          emptyTitle={translate(locale, 'xpanelOps.security.noSslCertificatesInstalled')}
+          emptyDescription={translate(locale, 'xpanelOps.security.issueAutomaticCertificateInstallCustom')}
           emptyAction={
             <Button variant="primary" size="sm" onClick={() => { void navigate('/security/ssl/issue') }}>
-              {tr(locale, 'Issue certificate', 'إصدار شهادة')}
+              {translate(locale, 'xpanelOps.security.issueCertificate')}
             </Button>
           }
         />
@@ -290,8 +288,8 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
       <Dialog
         open={installOpen}
         onOpenChange={setInstallOpen}
-        title={tr(locale, 'Install SSL/TLS certificate', 'تثبيت شهادة SSL/TLS')}
-        description={tr(locale, 'Bind a certificate and private key to one of your domains.', 'ربط شهادة ومفتاح خاص بأحد نطاقاتك.')}
+        title={translate(locale, 'xpanelOps.security.installSslTlsCertificate')}
+        description={translate(locale, 'xpanelOps.security.bindCertificatePrivateKeyOne')}
       >
         <form
           className="ds-form"
@@ -314,7 +312,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
                     privateKeyPem,
                   }
               await apiPost(`/api/accounts/${encodeURIComponent(username)}/certificates/install`, payload)
-              pushToast({ title: tr(locale, 'Certificate installed', 'تم تثبيت الشهادة'), description: installDomain, tone: 'ok' })
+              pushToast({ title: translate(locale, 'xpanelOps.security.certificateInstalled'), description: installDomain, tone: 'ok' })
               setInstallOpen(false)
               setFullchainPem('')
               setPrivateKeyPem('')
@@ -327,7 +325,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
             }
           }}
         >
-          <Field label={tr(locale, 'Domain', 'النطاق')} required>
+          <Field label={translate(locale, 'xpanelOps.common.domain')} required>
             {({ id }) => (
               <Select
                 id={id}
@@ -344,10 +342,10 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
             items={[
               {
                 value: 'paste',
-                label: tr(locale, 'Paste PEM', 'لصق PEM'),
+                label: translate(locale, 'xpanelOps.security.pastePem'),
                 content: (
                   <div className="ds-form">
-                    <Field label={tr(locale, 'Certificate & CA chain (PEM)', 'سلسلة الشهادة (PEM)')} required>
+                    <Field label={translate(locale, 'xpanelOps.security.certificateCaChainPem')} required>
                       {({ id }) => (
                         <textarea
                           id={id}
@@ -361,7 +359,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={tr(locale, 'Private key (PEM)', 'المفتاح الخاص (PEM)')} required>
+                    <Field label={translate(locale, 'xpanelOps.security.privateKeyPem')} required>
                       {({ id }) => (
                         <textarea
                           id={id}
@@ -369,7 +367,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
                           rows={4}
                           value={privateKeyPem}
                           onChange={(e) => setPrivateKeyPem(e.target.value)}
-                          placeholder={tr(locale, 'Paste PEM private key (PKCS#8 / RSA)', 'الصق المفتاح الخاص بصيغة PEM (PKCS#8 / RSA)')}
+                          placeholder={translate(locale, 'xpanelOps.security.pastePemPrivateKeyPkcs')}
                           className="ds-input font-mono text-[12px]"
                           required
                         />
@@ -380,10 +378,10 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
               },
               {
                 value: 'store',
-                label: tr(locale, 'From SSL storage', 'من مخزن SSL'),
+                label: translate(locale, 'xpanelOps.security.sslStorage'),
                 content: (
                   <div className="ds-form">
-                    <Field label={tr(locale, 'Stored certificate', 'الشهادة المحفوظة')} required>
+                    <Field label={translate(locale, 'xpanelOps.security.storedCertificate')} required>
                       {({ id }) => (
                         <Select
                           id={id}
@@ -393,7 +391,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
                         />
                       )}
                     </Field>
-                    <Field label={tr(locale, 'Optional CA bundle (PEM)', 'حزمة المرجع الاختيارية (PEM)')}>
+                    <Field label={translate(locale, 'xpanelOps.security.optionalCaBundlePem')}>
                       {({ id }) => (
                         <textarea
                           id={id}
@@ -416,7 +414,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
               {t('common.cancel')}
             </Button>
             <Button type="submit" variant="primary" loading={submitting} disabled={!installDomain || (installMode === 'store' && !storeCertId)}>
-              {tr(locale, 'Install certificate', 'تثبيت الشهادة')}
+              {translate(locale, 'xpanelOps.security.installCertificateButton')}
             </Button>
           </div>
         </form>
@@ -426,8 +424,8 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
         reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
-        title={tr(locale, 'Remove certificate', 'إزالة الشهادة')}
-        description={tr(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها.')}
+        title={translate(locale, 'xpanelOps.security.removeCertificate')}
+        description={translate(locale, 'xpanelOps.security.certificateKeyDeletedBrowsersStop')}
         targetLabel={removeTarget?.names.join(', ') ?? ''}
         confirmLabel={t('common.delete')}
         destructive
@@ -436,7 +434,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
           await apiDelete(`/api/accounts/${encodeURIComponent(username)}/certificates/${removeTarget.id}`, {
             expectedRevision: data.revision,
           })
-          pushToast({ title: tr(locale, 'Certificate removed', 'تمت إزالة الشهادة'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xpanelOps.security.certificateRemoved'), tone: 'ok' })
           await load()
         }}
       />
@@ -506,12 +504,12 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
           steps={[
             {
               id: 'target',
-              title: tr(locale, 'Select domain', 'اختيار النطاق'),
-              description: tr(locale, 'Choose the domain to issue or renew an ACME HTTP-01 certificate for.', 'اختر النطاق لإصدار أو تجديد شهادة ACME عبر HTTP-01.'),
+              title: translate(locale, 'xpanelOps.security.selectDomain'),
+              description: translate(locale, 'xpanelOps.security.chooseDomainIssueRenewAcme'),
               validate: () => Boolean(selectedDomain),
               content: (
                 <div className="ds-form">
-                  <Field label={tr(locale, 'Target domain', 'النطاق المستهدف')} required>
+                  <Field label={translate(locale, 'xpanelOps.common.targetDomain')} required>
                     {({ id }) => (
                       <Select
                         id={id}
@@ -526,7 +524,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
                   </Field>
                   {existingCert && (
                     <div className="rounded-control border border-line bg-subtle p-4 text-[13px] leading-[20px] text-text-2">
-                      {tr(locale, 'Current certificate expires', 'تنتهي الشهادة الحالية في')}:{' '}
+                      {translate(locale, 'xpanelOps.security.currentCertificateExpires')}:{' '}
                       <FormattedTime value={existingCert.notAfter} locale={locale} />
                     </div>
                   )}
@@ -536,16 +534,16 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             {
               id: 'review',
               title: t('wizard.summaryTitle'),
-              description: tr(locale, 'Confirm ACME issuance details before submitting.', 'تأكيد تفاصيل إصدار ACME قبل الإرسال.'),
+              description: translate(locale, 'xpanelOps.security.confirmAcmeIssuanceDetailsBefore'),
               content: (
                 <div className="space-y-2 text-[14px] leading-[22px] text-text-2">
                   <p>
-                    {tr(locale, 'Challenge method: HTTP-01 over port 80.', 'طريقة التحقق: HTTP-01 عبر المنفذ 80.')}
+                    {translate(locale, 'xpanelOps.security.challengeMethodHttp01OverPort')}
                   </p>
                   {!data.capabilities.issue && (
                     <ErrorState
                       title={t('states.hostGated')}
-                      message={tr(locale, 'Host ACME issuance agent is not connected on this server.', 'وكيل إصدار الشهادات غير متصل على هذا الخادم.')}
+                      message={translate(locale, 'xpanelOps.security.hostAcmeIssuanceAgentNot')}
                     />
                   )}
                 </div>
@@ -553,18 +551,18 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             },
           ]}
           dryRunPlan={selectedDomain ? [
-            `${tr(locale, 'Issue/renew ACME certificate for', 'إصدار/تجديد شهادة ACME للنطاق')}: ${selectedDomain}`,
-            tr(locale, 'Reconcile NGINX TLS server block', 'تحديث إعدادات NGINX TLS'),
+            `${translate(locale, 'xpanelOps.security.issueRenewAcmeCertificate')}: ${selectedDomain}`,
+            translate(locale, 'xpanelOps.security.reconcileNginxTlsServerBlock'),
           ] : []}
           summaryItems={[
-            { label: tr(locale, 'Domain', 'النطاق'), value: <Bdi>{selectedDomain || '—'}</Bdi> },
-            { label: tr(locale, 'Challenge', 'التحقق'), value: <Bdi>HTTP-01</Bdi> },
+            { label: translate(locale, 'xpanelOps.common.domain'), value: <Bdi>{selectedDomain || '—'}</Bdi> },
+            { label: translate(locale, 'xpanelOps.security.challenge'), value: <Bdi>HTTP-01</Bdi> },
             {
-              label: tr(locale, 'Revision', 'المراجعة'),
+              label: translate(locale, 'xpanelOps.security.revision'),
               value: formatNumber(targetRevision ?? data.revision, locale),
             },
           ]}
-          submitLabel={tr(locale, 'Issue certificate', 'إصدار شهادة')}
+          submitLabel={translate(locale, 'xpanelOps.security.issueCertificate')}
           submitting={submitting}
           onSubmit={async () => {
             if (!selectedDomain || !username || targetRevision === null) return
@@ -577,7 +575,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
                 expectedRevision: targetRevision,
                 ...(existingCert?.source === 'acme' ? { certificateId: existingCert.id } : {}),
               }))
-              pushToast({ title: tr(locale, 'Certificate issued', 'تم إصدار الشهادة'), description: selectedDomain, tone: 'ok' })
+              pushToast({ title: translate(locale, 'xpanelOps.security.certificateIssued'), description: selectedDomain, tone: 'ok' })
               void navigate('/security/ssl')
             } catch (err) {
               setError(formatApiError(err, t('states.errorDefaultBody')))
@@ -663,7 +661,7 @@ export function AccountSecurityPage(props: WorkspacePageProps) {
 
 function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
   const [searchParams] = useSearchParams()
-  const { me, logout, refreshSession } = useAuth()
+  const { me, logout } = useAuth()
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
@@ -692,26 +690,26 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
     return [
       {
         id: 'totp',
-        label: tr(locale, 'Two-factor auth', 'المصادقة الثنائية'),
-        value: totpEnabled ? tr(locale, 'Enabled', 'مفعّلة') : tr(locale, 'Off', 'متوقفة'),
+        label: translate(locale, 'xpanelOps.security.twofactorAuth'),
+        value: totpEnabled ? translate(locale, 'xpanelOps.security.enabled') : translate(locale, 'xpanelOps.security.off'),
         badge: {
           tone: totpEnabled ? 'ok' : mfaMode === 'disabled' ? 'neutral' : 'warn',
-          label: mfaMode === 'disabled' ? tr(locale, 'Dev disabled', 'معطل بالتطوير') : totpEnabled ? t('common.active') : tr(locale, 'Optional', 'اختيارية'),
+          label: mfaMode === 'disabled' ? translate(locale, 'xpanelOps.security.devDisabled') : totpEnabled ? t('common.active') : translate(locale, 'xpanelOps.security.optional'),
         },
       },
       {
         id: 'sessions',
-        label: tr(locale, 'Active sessions', 'الجلسات النشطة'),
+        label: translate(locale, 'xpanelOps.security.activeSessions'),
         value: s?.activeSessions !== null && s?.activeSessions !== undefined ? formatNumber(s.activeSessions, locale) : '—',
       },
       ...(summary?.authPersonal.canReadApiTokens ? [{
         id: 'tokens',
-        label: tr(locale, 'API tokens', 'رموز API'),
+        label: translate(locale, 'xpanelOps.security.apiTokens'),
         value: s?.apiTokens !== null && s?.apiTokens !== undefined ? formatNumber(s.apiTokens, locale) : '—',
       }] : []),
       ...(summary?.authPersonal.canReadSshKeys ? [{
         id: 'ssh',
-        label: tr(locale, 'SSH keys', 'مفاتيح SSH'),
+        label: translate(locale, 'xpanelOps.security.sshKeys'),
         value: s?.sshKeys !== null && s?.sshKeys !== undefined ? formatNumber(s.sshKeys, locale) : '—',
       }] : []),
     ]
@@ -720,12 +718,12 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
   const sessionColumns = useMemo<DataTableColumn<SessionItem>[]>(() => [
     {
       id: 'agent',
-      header: tr(locale, 'Client', 'الجهاز'),
+      header: translate(locale, 'xpanelOps.security.client'),
       cell: r => (
         <div className="space-y-0.5">
           <div className="flex items-center gap-2 font-medium text-text">
-            <span>{r.userAgent ? r.userAgent.slice(0, 64) : tr(locale, 'Browser session', 'جلسة متصفح')}</span>
-            {r.current && <StatusBadge tone="ok" label={tr(locale, 'Current', 'الحالية')} />}
+            <span>{r.userAgent ? r.userAgent.slice(0, 64) : translate(locale, 'xpanelOps.security.browserSession')}</span>
+            {r.current && <StatusBadge tone="ok" label={translate(locale, 'xpanelOps.security.current')} />}
           </div>
           <div className="text-[12px] text-muted"><TechnicalCode>{r.ip ?? '—'}</TechnicalCode></div>
         </div>
@@ -734,14 +732,14 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'lastSeen',
-      header: tr(locale, 'Last active', 'آخر نشاط'),
+      header: translate(locale, 'xpanelOps.security.lastActive'),
       cell: r => <FormattedTime value={r.lastSeenAt} locale={locale} />,
       sortValue: r => r.lastSeenAt,
       mobileRole: 'secondary',
     },
     {
       id: 'expires',
-      header: tr(locale, 'Expires', 'تنتهي'),
+      header: translate(locale, 'xpanelOps.security.expiresHeader'),
       cell: r => <FormattedTime value={r.expiresAt} locale={locale} />,
       mobileRole: 'metric',
     },
@@ -758,14 +756,14 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
           onClick={async () => {
             try {
               await apiDelete(`/api/auth/sessions/${r.id}`)
-              pushToast({ title: tr(locale, 'Session revoked', 'تم إلغاء الجلسة'), tone: 'ok' })
+              pushToast({ title: translate(locale, 'xpanelOps.security.sessionRevoked'), tone: 'ok' })
               await load()
             } catch (err) {
               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
             }
           }}
         >
-          {tr(locale, 'Revoke', 'إلغاء')}
+          {translate(locale, 'xpanelOps.security.revoke')}
         </Button>
       ),
     },
@@ -789,22 +787,22 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
             items={[
               {
                 value: '2fa',
-                label: tr(locale, 'Two-factor auth', 'المصادقة الثنائية'),
+                label: translate(locale, 'xpanelOps.security.twofactorAuth'),
                 content: <TwoFactorPanel onChanged={load} />,
               },
               {
                 value: 'questions',
-                label: tr(locale, 'Security questions', 'أسئلة الأمان'),
+                label: translate(locale, 'xpanelOps.security.securityQuestions'),
                 content: <SecurityQuestionsPanel totpEnabled={totpEnabled} />,
               },
               {
                 value: 'identities',
-                label: tr(locale, 'Linked identities', 'الهويات المرتبطة'),
+                label: translate(locale, 'xpanelOps.security.linkedIdentities'),
                 content: <ExternalIdentitiesPanel />,
               },
               {
                 value: 'sessions',
-                label: tr(locale, 'Active sessions', 'الجلسات النشطة'),
+                label: translate(locale, 'xpanelOps.security.activeSessions'),
                 content: (
                   <DataTable
                     rows={sessions}
@@ -820,14 +818,14 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                           onClick={async () => {
                             try {
                               await apiPost('/api/auth/sessions/revoke-others', {})
-                              pushToast({ title: tr(locale, 'Other sessions revoked', 'تم إلغاء الجلسات الأخرى'), tone: 'ok' })
+                              pushToast({ title: translate(locale, 'xpanelOps.security.otherSessionsRevoked'), tone: 'ok' })
                               await load()
                             } catch (err) {
                               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                             }
                           }}
                         >
-                          {tr(locale, 'Revoke other sessions', 'إلغاء الجلسات الأخرى')}
+                          {translate(locale, 'xpanelOps.security.revokeOtherSessions')}
                         </Button>
                       ) : null
                     }
@@ -843,7 +841,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
               },
               {
                 value: 'password',
-                label: tr(locale, 'Password', 'كلمة المرور'),
+                label: translate(locale, 'xpanelOps.security.password'),
                 content: (
                   <Card>
                     <CardHeader title={t('auth.changePasswordTitle')} />
@@ -952,23 +950,23 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'modsec',
-      label: tr(locale, 'Server ModSecurity', 'جدار ModSecurity'),
+      label: translate(locale, 'xpanelOps.security.serverModsecurity'),
       value: data?.server?.modsecurity ? t('common.enabled') : t('common.disabled'),
       badge: { tone: data?.server?.modsecurity ? 'ok' : 'neutral', label: data?.server?.modsecurity ? t('common.active') : t('common.disabled') },
     },
     {
       id: 'crs',
-      label: tr(locale, 'OWASP CRS version', 'إصدار قواعد OWASP'),
+      label: translate(locale, 'xpanelOps.security.owaspCrsVersion'),
       value: data?.live?.crsVersion ? <Bdi>{toAsciiDigits(data.live.crsVersion)}</Bdi> : '—',
     },
     {
       id: 'rate',
-      label: tr(locale, 'Rate limit (req/s)', 'حد الطلبات/ث'),
+      label: translate(locale, 'xpanelOps.security.rateLimitReqS'),
       value: data?.server ? formatNumber(data.server.requestsPerSecond, locale) : '—',
     },
     {
       id: 'body',
-      label: tr(locale, 'Max request body', 'أقصى حجم للطلب'),
+      label: translate(locale, 'xpanelOps.security.maxRequestBody'),
       value: data?.server ? `${formatNumber(data.server.maxBodyMb, locale)} MiB` : '—',
     },
   ], [data, locale, t])
@@ -976,14 +974,14 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<{ readonly domain: string; readonly modsecurity: boolean }>[]>(() => [
     {
       id: 'domain',
-      header: tr(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xpanelOps.common.domain'),
       cell: r => <TechnicalCode>{r.domain}</TechnicalCode>,
       sortValue: r => r.domain,
       mobileRole: 'primary',
     },
     {
       id: 'status',
-      header: tr(locale, 'WAF protection', 'حماية WAF'),
+      header: translate(locale, 'xpanelOps.security.wafProtection'),
       cell: r => <StatusBadge tone={r.modsecurity ? 'ok' : 'neutral'} label={r.modsecurity ? t('common.enabled') : t('common.disabled')} />,
       mobileRole: 'metric',
     },
@@ -1007,7 +1005,7 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
                 expectedRevision: data.revision,
               })
               await load()
-              pushToast({ title: tr(locale, 'WAF setting updated', 'تم تحديث حماية WAF'), description: r.domain, tone: 'ok' })
+              pushToast({ title: translate(locale, 'xpanelOps.security.wafSettingUpdated'), description: r.domain, tone: 'ok' })
             } catch (err) {
               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
             } finally {
@@ -1076,14 +1074,14 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<IpBlockerView['entries'][number]>[]>(() => [
     {
       id: 'entry',
-      header: tr(locale, 'Blocked rule', 'قاعدة الحظر'),
+      header: translate(locale, 'xpanelOps.security.blockedRule'),
       cell: r => <TechnicalCode>{r.entry}</TechnicalCode>,
       sortValue: r => r.entry,
       mobileRole: 'primary',
     },
     {
       id: 'range',
-      header: tr(locale, 'IP range', 'نطاق العناوين'),
+      header: translate(locale, 'xpanelOps.security.ipRange'),
       cell: r => <TechnicalCode>{r.first === r.last ? r.first : `${r.first} — ${r.last}`}</TechnicalCode>,
       mobileRole: 'secondary',
     },
@@ -1094,7 +1092,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'actions',
       cell: r => (
         <Button variant="danger" size="sm" onClick={() => setRemoveTarget(r.entry)}>
-          {tr(locale, 'Unblock', 'رفع الحظر')}
+          {translate(locale, 'xpanelOps.security.unblock')}
         </Button>
       ),
     },
@@ -1110,7 +1108,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
       error={error}
       onRetry={load}
       primaryAction={{
-        label: tr(locale, 'Block an address', 'حظر عنوان'),
+        label: translate(locale, 'xpanelOps.security.blockAddress'),
         icon: <Plus className="size-4" />,
         onClick: () => {
           setAddRevision(data?.revision ?? null)
@@ -1124,15 +1122,15 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
           columns={columns}
           getRowId={r => r.entry}
           getRowLabel={r => r.entry}
-          emptyTitle={tr(locale, 'No blocked addresses', 'لا توجد عناوين محظورة')}
-          emptyDescription={tr(locale, 'Block an IPv4, IPv6, CIDR block, range, or hostname.', 'احظر عنوان IPv4 أو IPv6 أو نطاق CIDR أو اسم مضيف.')}
+          emptyTitle={translate(locale, 'xpanelOps.security.noBlockedAddresses')}
+          emptyDescription={translate(locale, 'xpanelOps.security.blockIpv4Ipv6CidrBlock')}
         />
       )}
 
       <Dialog
         open={addOpen}
         onOpenChange={setAddOpen}
-        title={tr(locale, 'Block IP address or range', 'حظر عنوان IP أو نطاق')}
+        title={translate(locale, 'xpanelOps.security.blockIpAddressRange')}
       >
         <form
           className="ds-form"
@@ -1148,7 +1146,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
               await load()
               setAddressInput('')
               setAddOpen(false)
-              pushToast({ title: tr(locale, 'Address blocked', 'تم حظر العنوان'), tone: 'ok' })
+              pushToast({ title: translate(locale, 'xpanelOps.security.addressBlocked'), tone: 'ok' })
             } catch (err) {
               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
             } finally {
@@ -1157,8 +1155,8 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
           }}
         >
           <Field
-            label={tr(locale, 'IP address, range, CIDR, or domain', 'عنوان IP أو نطاق أو CIDR أو نطاق')}
-            hint={tr(locale, 'Examples: 203.0.113.5, 203.0.113.0/24, 203.0.113.1-203.0.113.20', 'أمثلة: 203.0.113.5 أو 203.0.113.0/24')}
+            label={translate(locale, 'xpanelOps.security.ipAddressRangeCidrDomain')}
+            hint={translate(locale, 'xpanelOps.security.examples20301135')}
             required
           >
             {({ id }) => (
@@ -1167,7 +1165,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
           </Field>
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
-            <Button type="submit" variant="primary" loading={submitting}>{tr(locale, 'Block address', 'حظر')}</Button>
+            <Button type="submit" variant="primary" loading={submitting}>{translate(locale, 'xpanelOps.security.blockAddressButton')}</Button>
           </div>
         </form>
       </Dialog>
@@ -1176,10 +1174,10 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
         reversible
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
-        title={tr(locale, 'Unblock address', 'رفع الحظر')}
-        description={tr(locale, 'This address can open your sites again. You can block it again at any time.', 'يمكن لهذا العنوان فتح مواقعك من جديد. يمكنك حظره مرة أخرى في أي وقت.')}
+        title={translate(locale, 'xpanelOps.security.unblockAddress')}
+        description={translate(locale, 'xpanelOps.security.addressOpenSitesAgainBlock')}
         targetLabel={removeTarget ?? ''}
-        confirmLabel={tr(locale, 'Unblock', 'رفع الحظر')}
+        confirmLabel={translate(locale, 'xpanelOps.security.unblock')}
         destructive
         onConfirm={async () => {
           if (!removeTarget || !data) return
@@ -1188,7 +1186,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
             remove: removeTarget,
           })
           await load()
-          pushToast({ title: tr(locale, 'Address unblocked', 'تم رفع الحظر'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xpanelOps.security.addressUnblocked'), tone: 'ok' })
         }}
       />
     </OpsPageShell>
@@ -1276,16 +1274,16 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
       {view && (
         <Card>
           <CardHeader
-            title={tr(locale, 'Hotlink policy', 'سياسة حماية الروابط')}
+            title={translate(locale, 'xpanelOps.security.hotlinkPolicy')}
             subtitle={view.capabilities.canSave
-              ? `${tr(locale, 'Domain', 'النطاق')}: ${view.context.domainName}`
-              : tr(locale, 'Apache .htaccess hotlink directives are unavailable for this domain engine.', 'توجيهات .htaccess غير متاحة لمحرك هذا النطاق.')}
+              ? `${translate(locale, 'xpanelOps.common.domain')}: ${view.context.domainName}`
+              : translate(locale, 'xpanelOps.security.apacheHtaccessHotlinkDirectivesUnavailable')}
             actions={
               domains.length > 0 ? (
                 <div className="min-w-[200px]">
                   <Select
                     value={domainId}
-                    ariaLabel={tr(locale, 'Domain', 'النطاق')}
+                    ariaLabel={translate(locale, 'xpanelOps.common.domain')}
                     options={domains.map(d => ({ value: d.id, label: d.name }))}
                     onValueChange={selectDomain}
                   />
@@ -1315,7 +1313,7 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
                   })
                   policyForm.markSaved()
                   await loadDirective()
-                  pushToast({ title: tr(locale, 'Hotlink protection saved', 'تم حفظ حماية الروابط'), tone: 'ok' })
+                  pushToast({ title: translate(locale, 'xpanelOps.security.hotlinkProtectionSaved'), tone: 'ok' })
                 } catch (err) {
                   pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                 } finally {
@@ -1328,9 +1326,9 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
                 checked={enabled}
                 onCheckedChange={setEnabled}
                 disabled={!view.capabilities.canSave}
-                label={tr(locale, 'Enable hotlink protection', 'تفعيل حماية الروابط المباشرة')}
+                label={translate(locale, 'xpanelOps.security.enableHotlinkProtection')}
               />
-              <Field label={tr(locale, 'Allowed referrer domains (one per line)', 'النطاقات المسموح لها (سطر لكل نطاق)')} required={enabled}>
+              <Field label={translate(locale, 'xpanelOps.security.allowedReferrerDomainsOnePer')} required={enabled}>
                 {({ id }) => (
                   <textarea
                     id={id}
@@ -1343,7 +1341,7 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
                   />
                 )}
               </Field>
-              <Field label={tr(locale, 'Protected extensions (comma-separated)', 'الامتدادات المحمية (مفصولة بفاصلة)')} required={enabled}>
+              <Field label={translate(locale, 'xpanelOps.security.protectedExtensionsCommaseparated')} required={enabled}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -1358,9 +1356,9 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
                 checked={allowEmpty}
                 onCheckedChange={setAllowEmpty}
                 disabled={!view.capabilities.canSave}
-                label={tr(locale, 'Allow direct requests (empty Referer)', 'السماح بالطلبات المباشرة (بدون Referer)')}
+                label={translate(locale, 'xpanelOps.security.allowDirectRequestsEmptyReferer')}
               />
-              <Field label={tr(locale, 'Redirect blocked requests to URL (optional)', 'تحويل الطلبات المحظورة إلى رابط (اختياري)')}>
+              <Field label={translate(locale, 'xpanelOps.security.redirectBlockedRequestsUrlOptional')}>
                 {({ id }) => (
                   <Input
                     id={id}
@@ -1432,23 +1430,23 @@ export function LeechProtectionSection() {
   const canSave = data?.capabilities.canSave === true && data.state !== 'invalid'
   const stateLabel = useCallback((state: LeechFolderStatus['state']): { label: string; tone: 'ok' | 'warn' | 'bad' | 'info' } => {
     switch (state) {
-      case 'applied': return { label: tr(locale, 'Active', 'مفعّلة'), tone: 'ok' }
-      case 'pending': return { label: tr(locale, 'Pending', 'قيد التطبيق'), tone: 'info' }
-      case 'not_protected': return { label: tr(locale, 'Folder not password-protected', 'المجلد غير محمي بكلمة مرور'), tone: 'warn' }
-      case 'outside_document_root': return { label: tr(locale, 'Outside the website folders', 'خارج مجلدات الموقع'), tone: 'warn' }
-      default: return { label: tr(locale, 'Conflicting .htaccess rules', 'قواعد ‎.htaccess‎ متعارضة'), tone: 'bad' }
+      case 'applied': return { label: translate(locale, 'xpanelOps.security.active'), tone: 'ok' }
+      case 'pending': return { label: translate(locale, 'xpanelOps.security.pending'), tone: 'info' }
+      case 'not_protected': return { label: translate(locale, 'xpanelOps.security.folderNotPasswordprotected'), tone: 'warn' }
+      case 'outside_document_root': return { label: translate(locale, 'xpanelOps.security.outsideWebsiteFolders'), tone: 'warn' }
+      default: return { label: translate(locale, 'xpanelOps.security.conflictingHtaccessRules'), tone: 'bad' }
     }
   }, [locale])
 
   const columns = useMemo<DataTableColumn<LeechFolderStatus>[]>(() => [
     {
       id: 'path',
-      header: tr(locale, 'Folder', 'المجلد'),
+      header: translate(locale, 'xpanelOps.security.folder'),
       cell: r => (
         <div className="flex min-w-0 flex-col gap-0.5">
           <TechnicalCode>{r.path}</TechnicalCode>
           <span className="text-[12px] text-muted">
-            {tr(locale, 'Up to {count} sign-in addresses in 2 hours', 'حتى {count} عناوين دخول خلال ساعتين').replace('{count}', toAsciiDigits(formatNumber(r.maxLogins, locale)))}
+            {translate(locale, 'xpanelOps.security.upCountSigninAddresses2').replace('{count}', toAsciiDigits(formatNumber(r.maxLogins, locale)))}
           </span>
         </div>
       ),
@@ -1457,7 +1455,7 @@ export function LeechProtectionSection() {
     },
     {
       id: 'flagged',
-      header: tr(locale, 'Users over the limit', 'مستخدمون تجاوزوا الحد'),
+      header: translate(locale, 'xpanelOps.security.usersOverLimit'),
       numeric: true,
       cell: r => <span className="tabular-nums text-text-2">{toAsciiDigits(formatNumber(r.flagged.length, locale))}</span>,
       sortValue: r => r.flagged.length,
@@ -1465,7 +1463,7 @@ export function LeechProtectionSection() {
     },
     {
       id: 'state',
-      header: tr(locale, 'Status', 'الحالة'),
+      header: translate(locale, 'common.status'),
       cell: r => {
         const s = stateLabel(r.state)
         return <StatusBadge tone={s.tone} label={s.label} />
@@ -1483,7 +1481,7 @@ export function LeechProtectionSection() {
             variant="secondary"
             size="sm"
             disabled={!canSave}
-            aria-label={tr(locale, 'Edit {path}', 'تعديل {path}').replace('{path}', r.path)}
+            aria-label={translate(locale, 'xpanelOps.security.editPath').replace('{path}', r.path)}
             onClick={() => setEditing({ folder: { path: r.path, maxLogins: r.maxLogins, redirectUrl: r.redirectUrl, alertEmail: r.alertEmail, disableUsers: r.disableUsers }, isNew: false, revision: data?.revision ?? '' })}
           >
             {t('common.edit')}
@@ -1492,10 +1490,10 @@ export function LeechProtectionSection() {
             variant="danger"
             size="sm"
             disabled={!canSave}
-            aria-label={tr(locale, 'Remove protection from {path}', 'إزالة الحماية عن {path}').replace('{path}', r.path)}
+            aria-label={translate(locale, 'xpanelOps.security.removeProtectionPath').replace('{path}', r.path)}
             onClick={() => setRemoveTarget(r.path)}
           >
-            {tr(locale, 'Remove', 'إزالة')}
+            {translate(locale, 'xpanelOps.security.remove')}
           </Button>
         </div>
       ),
@@ -1516,7 +1514,7 @@ export function LeechProtectionSection() {
       await apiPost<LeechProtectionView>('/api/account/leech-protection', { expectedRevision: editing.revision, folder })
       await load()
       setEditing(null)
-      pushToast({ title: tr(locale, 'Leech protection saved', 'تم حفظ الحماية من مشاركة الحسابات'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelOps.security.leechProtectionSaved'), tone: 'ok' })
     } catch (err) {
       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
     } finally {
@@ -1528,8 +1526,8 @@ export function LeechProtectionSection() {
   return (
     <Card>
       <CardHeader
-        title={tr(locale, 'Leech protection', 'الحماية من مشاركة الحسابات')}
-        subtitle={tr(locale, 'Redirect users of a protected folder who sign in from too many addresses in two hours.', 'تحويل مستخدمي المجلد المحمي الذين يسجّلون الدخول من عناوين كثيرة خلال ساعتين.')}
+        title={translate(locale, 'xpanelOps.security.leechProtection')}
+        subtitle={translate(locale, 'xpanelOps.security.redirectUsersProtectedFolderWho')}
         actions={
           <Button
             variant="secondary"
@@ -1537,7 +1535,7 @@ export function LeechProtectionSection() {
             leadingIcon={<Plus className="size-4" aria-hidden="true" />}
             onClick={() => setEditing({ folder: emptyLeechFolder, isNew: true, revision: data?.revision ?? '' })}
           >
-            {tr(locale, 'Protect a folder', 'حماية مجلد')}
+            {translate(locale, 'xpanelOps.security.protectFolder')}
           </Button>
         }
       />
@@ -1546,14 +1544,14 @@ export function LeechProtectionSection() {
       {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={load} />}
       {data && !data.capabilities.canSave && (
         <EmptyState
-          title={tr(locale, 'Leech protection is unavailable on this server', 'الحماية من مشاركة الحسابات غير متاحة على هذا الخادم')}
+          title={translate(locale, 'xpanelOps.security.leechProtectionUnavailableServer')}
           description={reason === 'engine'
-            ? tr(locale, 'It needs the Apache web server, which reads the folder .htaccess files.', 'تتطلب خادم الويب Apache الذي يقرأ ملفات ‎.htaccess‎ في المجلدات.')
-            : tr(locale, 'The sign-in monitor is not running on this server.', 'مراقب تسجيل الدخول لا يعمل على هذا الخادم.')}
+            ? translate(locale, 'xpanelOps.security.needsApacheWebServerWhich')
+            : translate(locale, 'xpanelOps.security.signinMonitorNotRunningServer')}
         />
       )}
       {data?.state === 'invalid' && (
-        <ErrorState message={tr(locale, 'The saved leech protection settings need review by the server administrator before they can change.', 'تحتاج إعدادات الحماية المحفوظة إلى مراجعة مدير الخادم قبل تعديلها.')} />
+        <ErrorState message={translate(locale, 'xpanelOps.security.savedLeechProtectionSettingsNeed')} />
       )}
       {data && (data.capabilities.canSave || data.folders.length > 0) && (
         <DataTable
@@ -1561,22 +1559,22 @@ export function LeechProtectionSection() {
           columns={columns}
           getRowId={r => r.path}
           getRowLabel={r => r.path}
-          emptyTitle={tr(locale, 'No folders under leech protection', 'لا توجد مجلدات محمية من مشاركة الحسابات')}
-          emptyDescription={tr(locale, 'Protect a password-protected folder so that a user who signs in from too many addresses is redirected.', 'احمِ مجلدًا محميًا بكلمة مرور ليُحوَّل المستخدم الذي يدخل من عناوين كثيرة.')}
+          emptyTitle={translate(locale, 'xpanelOps.security.noFoldersUnderLeechProtection')}
+          emptyDescription={translate(locale, 'xpanelOps.security.protectPasswordprotectedFolderUserWho')}
         />
       )}
 
       <Dialog
         open={editing !== null}
         onOpenChange={(open) => { if (!open) setEditing(null) }}
-        title={editing?.isNew ? tr(locale, 'Protect a folder', 'حماية مجلد') : tr(locale, 'Edit leech protection', 'تعديل الحماية من مشاركة الحسابات')}
-        description={tr(locale, 'The folder must already be password-protected in Directory privacy.', 'يجب أن يكون المجلد محميًا بكلمة مرور في خصوصية المجلدات.')}
+        title={editing?.isNew ? translate(locale, 'xpanelOps.security.protectFolder') : translate(locale, 'xpanelOps.security.editLeechProtection')}
+        description={translate(locale, 'xpanelOps.security.folderMustAlreadyPasswordprotectedDirectory')}
       >
         {editing && (
           <form className="ds-form" onSubmit={(e) => { void save(e) }}>
             <FolderPathField
-              label={tr(locale, 'Folder', 'المجلد')}
-              hint={tr(locale, 'Relative to your home folder, for example public_html/members', 'نسبةً إلى مجلدك الرئيسي، مثل public_html/members')}
+              label={translate(locale, 'xpanelOps.security.folder')}
+              hint={translate(locale, 'xpanelOps.security.relativeHomeFolderExamplePublic')}
               value={editing.folder.path}
               onChange={path => setEditing({ ...editing, folder: { ...editing.folder, path } })}
               disabled={!editing.isNew}
@@ -1584,8 +1582,8 @@ export function LeechProtectionSection() {
               required
             />
             <Field
-              label={tr(locale, 'Sign-in addresses allowed in 2 hours', 'عدد عناوين الدخول المسموح بها خلال ساعتين')}
-              hint={tr(locale, 'From 1 to 1000 different IP addresses per user', 'من 1 إلى 1000 عنوان IP مختلف لكل مستخدم')}
+              label={translate(locale, 'xpanelOps.security.signinAddressesAllowed2Hours')}
+              hint={translate(locale, 'xpanelOps.security.11000DifferentIpAddresses')}
               required
             >
               {({ id }) => (
@@ -1602,7 +1600,7 @@ export function LeechProtectionSection() {
                 />
               )}
             </Field>
-            <Field label={tr(locale, 'Redirect URL', 'رابط التحويل')} required>
+            <Field label={translate(locale, 'xpanelOps.security.redirectUrl')} required>
               {({ id }) => (
                 <Input
                   id={id}
@@ -1615,7 +1613,7 @@ export function LeechProtectionSection() {
                 />
               )}
             </Field>
-            <Field label={tr(locale, 'Alert email (optional)', 'بريد التنبيه (اختياري)')}>
+            <Field label={translate(locale, 'xpanelOps.security.alertEmailOptional')}>
               {({ id }) => (
                 <Input
                   id={id}
@@ -1629,7 +1627,7 @@ export function LeechProtectionSection() {
             <Switch
               checked={editing.folder.disableUsers}
               onCheckedChange={(checked) => setEditing({ ...editing, folder: { ...editing.folder, disableUsers: checked } })}
-              label={tr(locale, 'Disable users who pass the limit', 'تعطيل المستخدمين الذين يتجاوزون الحد')}
+              label={translate(locale, 'xpanelOps.security.disableUsersWhoPassLimit')}
             />
             <div className="flex justify-end gap-3 pt-2">
               <Button variant="secondary" onClick={() => setEditing(null)} disabled={submitting}>{t('common.cancel')}</Button>
@@ -1643,16 +1641,16 @@ export function LeechProtectionSection() {
         reversible
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
-        title={tr(locale, 'Remove leech protection', 'إزالة الحماية من مشاركة الحسابات')}
-        description={tr(locale, 'Users of this folder are no longer redirected for signing in from many addresses. The folder keeps its password. You can turn the protection on again.', 'لن يُحوَّل مستخدمو هذا المجلد عند الدخول من عناوين كثيرة. يبقى المجلد محميًا بكلمة المرور، ويمكنك تشغيل الحماية من جديد.')}
+        title={translate(locale, 'xpanelOps.security.removeLeechProtection')}
+        description={translate(locale, 'xpanelOps.security.usersFolderNoLongerRedirected')}
         targetLabel={removeTarget ?? ''}
-        confirmLabel={tr(locale, 'Remove', 'إزالة')}
+        confirmLabel={translate(locale, 'xpanelOps.security.remove')}
         destructive
         onConfirm={async () => {
           if (!removeTarget || !data) return
           await apiPost<LeechProtectionView>('/api/account/leech-protection', { expectedRevision: data.revision, remove: removeTarget })
           await load()
-          pushToast({ title: tr(locale, 'Leech protection removed', 'تمت إزالة الحماية من مشاركة الحسابات'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xpanelOps.security.leechProtectionRemoved'), tone: 'ok' })
         }}
       />
       </CardBody>
@@ -1699,23 +1697,23 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'shell',
-      label: tr(locale, 'SSH shell', 'طرفية SSH'),
-      value: data?.login.enabled ? tr(locale, 'Jailed', 'معزولة') : t('common.disabled'),
+      label: translate(locale, 'xpanelOps.security.sshShell'),
+      value: data?.login.enabled ? translate(locale, 'xpanelOps.common.jailed') : t('common.disabled'),
       badge: { tone: data?.login.enabled ? 'ok' : 'neutral', label: data?.login.accountShell ? stateLabel(locale, data.login.accountShell) : '—' },
     },
     {
       id: 'port',
-      label: tr(locale, 'SSH port', 'منفذ SSH'),
+      label: translate(locale, 'xpanelOps.security.sshPort'),
       value: data?.login.port ? formatNumber(data.login.port, locale) : '—',
     },
     {
       id: 'keys',
-      label: tr(locale, 'Authorized keys', 'المفاتيح المصرح بها'),
+      label: translate(locale, 'xpanelOps.security.authorizedKeys'),
       value: data ? `${formatNumber(data.capacity.used, locale)} / ${formatNumber(data.capacity.maxKeys, locale)}` : '0',
     },
     {
       id: 'sessions',
-      label: tr(locale, 'Open SSH sessions', 'جلسات SSH المفتوحة'),
+      label: translate(locale, 'xpanelOps.security.openSshSessions'),
       value: data?.openSessions?.state === 'read' && data.openSessions.count !== null
         ? formatNumber(data.openSessions.count, locale)
         : '—',
@@ -1725,10 +1723,10 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<AccountSshView['keys'][number]>[]>(() => [
     {
       id: 'comment',
-      header: tr(locale, 'Key / Comment', 'المفتاح / التعليق'),
+      header: translate(locale, 'xpanelOps.security.keyComment'),
       cell: r => (
         <div>
-          <div className="font-medium text-text">{r.comment || tr(locale, 'Unnamed key', 'مفتاح بلا اسم')}</div>
+          <div className="font-medium text-text">{r.comment || translate(locale, 'xpanelOps.security.unnamedKey')}</div>
           <div className="text-[12px] text-muted"><TechnicalCode>{r.fingerprint}</TechnicalCode></div>
         </div>
       ),
@@ -1737,14 +1735,14 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'type',
-      header: tr(locale, 'Type', 'النوع'),
+      header: translate(locale, 'xpanelOps.security.type'),
       cell: r => <TechnicalCode>{r.type}</TechnicalCode>,
       sortValue: r => r.type,
       mobileRole: 'secondary',
     },
     {
       id: 'bits',
-      header: tr(locale, 'Bits', 'البتات'),
+      header: translate(locale, 'xpanelOps.security.bits'),
       cell: r => r.bits ? formatNumber(r.bits, locale) : '—',
       numeric: true,
       mobileRole: 'metric',
@@ -1771,7 +1769,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
       error={error}
       onRetry={load}
       primaryAction={{
-        label: tr(locale, 'Add SSH key', 'إضافة مفتاح SSH'),
+        label: translate(locale, 'xpanelOps.security.addSshKey'),
         icon: <KeyRound className="size-4" />,
         disabled: !data?.capabilities.canAdd,
         onClick: () => {
@@ -1782,7 +1780,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
       secondaryActions={[
         {
           id: 'terminal',
-          label: tr(locale, 'Open web terminal', 'فتح الطرفية'),
+          label: translate(locale, 'xpanelOps.security.openWebTerminal'),
           onSelect: () => { void navigate('/advanced/terminal') },
         },
       ]}
@@ -1794,14 +1792,14 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
             columns={columns}
             getRowId={r => `${r.line}-${r.fingerprint}`}
             getRowLabel={r => r.comment || r.fingerprint}
-            emptyTitle={tr(locale, 'No authorized SSH keys', 'لا توجد مفاتيح SSH مصرح بها')}
-            emptyDescription={tr(locale, 'Add an Ed25519, ECDSA, or RSA (>= 3072-bit) public key.', 'أضف مفتاحًا عامًا من نوع Ed25519 أو ECDSA أو RSA (>= 3072 بت).')}
+            emptyTitle={translate(locale, 'xpanelOps.security.noAuthorizedSshKeys')}
+            emptyDescription={translate(locale, 'xpanelOps.security.addEd25519EcdsaRsa3072bit')}
           />
           <StatStrip items={stats} />
         </div>
       )}
 
-      <Dialog open={addOpen} onOpenChange={setAddOpen} title={tr(locale, 'Authorize SSH public key', 'تصريح مفتاح SSH عام')}>
+      <Dialog open={addOpen} onOpenChange={setAddOpen} title={translate(locale, 'xpanelOps.security.authorizeSshPublicKey')}>
         <form
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
@@ -1816,7 +1814,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
               await load()
               setKeyInput('')
               setAddOpen(false)
-              pushToast({ title: tr(locale, 'SSH key added', 'تمت إضافة مفتاح SSH'), tone: 'ok' })
+              pushToast({ title: translate(locale, 'xpanelOps.security.sshKeyAdded'), tone: 'ok' })
             } catch (err) {
               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
             } finally {
@@ -1825,8 +1823,8 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
           }}
         >
           <Field
-            label={tr(locale, 'Public key line', 'سطر المفتاح العام')}
-            hint={tr(locale, 'Paste one OpenSSH public key line (ssh-ed25519, ecdsa-sha2-*, or ssh-rsa).', 'ألصق سطر مفتاح OpenSSH عام واحد.')}
+            label={translate(locale, 'xpanelOps.security.publicKeyLine')}
+            hint={translate(locale, 'xpanelOps.security.pasteOneOpensshPublicKey')}
             required
           >
             {({ id }) => (
@@ -1853,8 +1851,8 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
         reversible={false}
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
-        title={tr(locale, 'Remove SSH key', 'حذف مفتاح SSH')}
-        description={tr(locale, 'Whoever uses this key can no longer sign in. This cannot be undone, but you can add the key again.', 'لن يتمكن من يستخدم هذا المفتاح من الدخول. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.')}
+        title={translate(locale, 'xpanelOps.security.removeSshKey')}
+        description={translate(locale, 'xpanelOps.security.whoeverUsesKeyNoLonger')}
         targetLabel={removeTarget ?? ''}
         confirmLabel={t('common.delete')}
         destructive
@@ -1865,7 +1863,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
             fingerprint: removeTarget,
           })
           await load()
-          pushToast({ title: tr(locale, 'SSH key removed', 'تمت إزالة مفتاح SSH'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xpanelOps.security.sshKeyRemoved'), tone: 'ok' })
         }}
       />
     </OpsPageShell>
@@ -1927,7 +1925,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
     return [
       {
         id: 'engine',
-        label: tr(locale, 'ClamAV engine', 'محرك ClamAV'),
+        label: translate(locale, 'xpanelOps.security.clamavEngine'),
         value: eng?.state === 'read' ? (eng.version ? <Bdi>{toAsciiDigits(eng.version)}</Bdi> : t('common.active')) : t('common.unavailable'),
         badge: eng ? {
           tone: eng.state === 'read' ? 'ok' : 'warn',
@@ -1938,18 +1936,18 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
       },
       {
         id: 'defs',
-        label: tr(locale, 'Definitions DB', 'قاعدة التعريفات'),
+        label: translate(locale, 'xpanelOps.security.definitionsDb'),
         value: eng?.signatureVersion ? formatNumber(eng.signatureVersion, locale) : '—',
         helper: eng?.signatureDate ? <Bdi>{toAsciiDigits(eng.signatureDate)}</Bdi> : undefined,
       },
       {
         id: 'cooldown',
-        label: tr(locale, 'Cooldown window', 'فترة الانتظار'),
+        label: translate(locale, 'xpanelOps.security.cooldownWindow'),
         value: data ? formatDuration(data.limits.cooldownMinutes * 60, locale) : '—',
       },
       {
         id: 'scans',
-        label: tr(locale, 'Recent scans', 'الفحوصات الأخيرة'),
+        label: translate(locale, 'xpanelOps.security.recentScans'),
         value: data ? formatNumber(data.scans.length, locale) : '0',
       },
     ]
@@ -1958,14 +1956,14 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
   const columns = useMemo<DataTableColumn<AccountScanRow>[]>(() => [
     {
       id: 'created',
-      header: tr(locale, 'Started', 'بدأ في'),
+      header: translate(locale, 'xpanelOps.security.started'),
       cell: r => <FormattedTime value={r.createdAt} locale={locale} />,
       sortValue: r => r.createdAt,
       mobileRole: 'primary',
     },
     {
       id: 'result',
-      header: tr(locale, 'Result', 'النتيجة'),
+      header: translate(locale, 'xpanelOps.common.result'),
       cell: r => {
         const tone = r.result === 'clean' ? 'ok' : r.result === 'infected' ? 'bad' : r.result === 'pending' ? 'info' : 'warn'
         return <StatusBadge tone={tone} label={stateLabel(locale, r.result)} />
@@ -1975,7 +1973,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
     },
     {
       id: 'files',
-      header: tr(locale, 'Files scanned', 'الملفات المفحوصة'),
+      header: translate(locale, 'xpanelOps.security.filesScanned'),
       cell: r => r.summary?.scannedFiles !== null && r.summary?.scannedFiles !== undefined
         ? formatNumber(r.summary.scannedFiles, locale)
         : '—',
@@ -1984,7 +1982,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
     },
     {
       id: 'infected',
-      header: tr(locale, 'Detections', 'الاكتشافات'),
+      header: translate(locale, 'xpanelOps.security.detections'),
       cell: r => formatNumber(r.infected.length, locale),
       numeric: true,
     },
@@ -2000,7 +1998,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
           disabled={r.infected.length === 0}
           onClick={() => setFindingsTarget(r)}
         >
-          {tr(locale, 'View findings', 'عرض النتائج')}
+          {translate(locale, 'xpanelOps.security.viewFindings')}
         </Button>
       ),
     },
@@ -2016,7 +2014,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
       error={error}
       onRetry={load}
       primaryAction={{
-        label: tr(locale, 'Start scan', 'بدء الفحص'),
+        label: translate(locale, 'xpanelOps.security.startScan'),
         icon: <ShieldCheck className="size-4" />,
         disabled: !data?.start.allowed || starting,
         onClick: async () => {
@@ -2024,7 +2022,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
           try {
             await apiPost<AccountVirusScanView>('/api/account/virus-scan', {})
             await load()
-            pushToast({ title: tr(locale, 'Virus scan started', 'تم بدء الفحص الأمني'), tone: 'ok' })
+            pushToast({ title: translate(locale, 'xpanelOps.security.virusScanStarted'), tone: 'ok' })
           } catch (err) {
             pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
           } finally {
@@ -2045,8 +2043,8 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
                 {t('common.refresh')}
               </Button>
             }
-            emptyTitle={tr(locale, 'No scan history yet', 'لا يوجد سجل فحص بعد')}
-            emptyDescription={tr(locale, 'Run a scan of your home directory to inspect files with ClamAV.', 'شغّل فحصًا لمجلدك الرئيسي عبر ClamAV.')}
+            emptyTitle={translate(locale, 'xpanelOps.security.noScanHistoryYet')}
+            emptyDescription={translate(locale, 'xpanelOps.security.runScanHomeDirectoryInspect')}
           />
           <StatStrip items={stats} />
         </div>
@@ -2055,7 +2053,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
       <Dialog
         open={findingsTarget !== null}
         onOpenChange={(open) => { if (!open) setFindingsTarget(null) }}
-        title={tr(locale, 'Scan findings', 'نتائج الفحص')}
+        title={translate(locale, 'xpanelOps.security.scanFindings')}
       >
         {findingsTarget && (
           <div className="space-y-3">

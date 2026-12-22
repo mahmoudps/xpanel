@@ -2,9 +2,10 @@ import { ArrowUpCircle, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { ActionMenu, Bdi, Button, ConfirmDialog, DataTable, Dialog, Drawer, ErrorState, Field, Input, Skeleton, StatusBadge, Switch, useToast } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { bi, extractErrorInfo } from '../server/shared.tsx'
+import { extractErrorInfo } from '../server/shared.tsx'
+import './messages.ts'
 
 interface Vendor {
   readonly id: string
@@ -58,7 +59,7 @@ export function WafVendors() {
   const packaged: Vendor = {
     id: PACKAGED,
     name: 'OWASP CRS',
-    description: bi(locale, 'Installed with ModSecurity from the system packages.', 'مثبّتة مع ModSecurity من حزم النظام.'),
+    description: translate(locale, 'xwhmSecurity.wafVendors.installedModsecuritySystemPackages'),
     docsUrl: null,
     metadataUrl: '',
     version: '—',
@@ -77,7 +78,7 @@ export function WafVendors() {
         : { ...data.policy, vendors: data.policy.vendors.map(vendor => (vendor.id === id ? { ...vendor, ...next } : vendor)) }
       await apiPut(BASE, { policy, expectedRevision: data.revision })
     } catch (err) {
-      pushToast({ tone: 'bad', title: bi(locale, 'The rule set was not changed', 'لم تتغيّر مجموعة القواعد'), description: extractErrorInfo(err, locale).message })
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSecurity.wafVendors.ruleSetNotChanged'), description: extractErrorInfo(err, locale).message })
     } finally {
       setBusy(false)
     }
@@ -103,7 +104,7 @@ export function WafVendors() {
     try {
       await apiPost(`${BASE}/install`, { url: preview.url, expectedRevision: preview.revision })
       setUrl(null)
-      pushToast({ tone: 'ok', title: bi(locale, 'Rule set installed', 'ثُبّتت مجموعة القواعد'), description: preview.vendor.name })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmSecurity.wafVendors.ruleSetInstalled'), description: preview.vendor.name })
       await reload()
     } catch (err) {
       setRefused(extractErrorInfo(err, locale).message)
@@ -120,7 +121,7 @@ export function WafVendors() {
   }
 
   const shown = sets.find(vendor => vendor.id === filesOf)
-  const add = <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => open('')}>{bi(locale, 'Add vendor', 'إضافة مزوّد')}</Button>
+  const add = <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => open('')}>{translate(locale, 'xwhmSecurity.wafVendors.addVendor')}</Button>
   return (
     <>
       <DataTable
@@ -129,12 +130,12 @@ export function WafVendors() {
         getRowLabel={(row) => row.name}
         searchable
         toolbarExtra={sets.length > 0 ? add : null}
-        emptyTitle={bi(locale, 'No rule vendors', 'لا يوجد مزوّدو قواعد')}
-        emptyDescription={bi(locale, 'Add a vendor by the address of its metadata file.', 'أضف مزوّدًا بعنوان ملف بياناته.')}
+        emptyTitle={translate(locale, 'xwhmSecurity.wafVendors.noRuleVendors')}
+        emptyDescription={translate(locale, 'xwhmSecurity.wafVendors.addVendorAddressMetadataFile')}
         emptyAction={add}
         columns={[
           {
-            id: 'name', header: bi(locale, 'Rule set', 'مجموعة القواعد'), mobileRole: 'primary', sortValue: (row) => row.name,
+            id: 'name', header: translate(locale, 'xwhmSecurity.wafVendors.ruleSet'), mobileRole: 'primary', sortValue: (row) => row.name,
             cell: (row) => (
               <div>
                 <div className="font-medium text-text">{row.name}</div>
@@ -142,20 +143,20 @@ export function WafVendors() {
               </div>
             ),
           },
-          { id: 'version', header: bi(locale, 'Version', 'الإصدار'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono">{row.version}</Bdi> },
+          { id: 'version', header: translate(locale, 'xwhmSecurity.wafVendors.version'), mobileRole: 'secondary', cell: (row) => <Bdi className="font-mono">{row.version}</Bdi> },
           {
-            id: 'files', header: bi(locale, 'Rule files', 'ملفات القواعد'), numeric: true,
+            id: 'files', header: translate(locale, 'xwhmSecurity.wafVendors.ruleFiles'), numeric: true,
             cell: (row) => {
               const count = filesIn(row.id).length
               return <Bdi>{count - row.disabledFiles.length} / {count}</Bdi>
             },
           },
           {
-            id: 'state', header: bi(locale, 'Status', 'الحالة'), mobileRole: 'metric',
+            id: 'state', header: translate(locale, 'common.status'), mobileRole: 'metric',
             cell: (row) => (
               <div className="flex flex-wrap gap-2">
                 <StatusBadge tone={row.enabled ? 'ok' : 'neutral'} label={row.enabled ? t('common.enabled') : t('common.disabled')} />
-                {row.autoUpdate && <StatusBadge tone="info" label={bi(locale, 'Updates nightly', 'يتحدث كل ليلة')} />}
+                {row.autoUpdate && <StatusBadge tone="info" label={translate(locale, 'xwhmSecurity.wafVendors.updatesNightly')} />}
               </div>
             ),
           },
@@ -165,8 +166,8 @@ export function WafVendors() {
               <ActionMenu
                 label={`${t('common.actions')}: ${row.name}`}
                 items={[
-                  { id: 'files', label: bi(locale, 'Settings and rule files', 'الإعدادات وملفات القواعد'), onSelect: () => setFilesOf(row.id) },
-                  { id: 'update', label: bi(locale, 'Check for an update', 'البحث عن تحديث'), icon: <ArrowUpCircle className="size-4" />, disabled: !row.metadataUrl, onSelect: () => open(row.metadataUrl) },
+                  { id: 'files', label: translate(locale, 'xwhmSecurity.wafVendors.settingsRuleFiles'), onSelect: () => setFilesOf(row.id) },
+                  { id: 'update', label: translate(locale, 'xwhmSecurity.wafVendors.checkUpdate'), icon: <ArrowUpCircle className="size-4" />, disabled: !row.metadataUrl, onSelect: () => open(row.metadataUrl) },
                   ...(row.id === PACKAGED ? [] : [{ id: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" />, destructive: true, onSelect: () => setRemoving(row) }]),
                 ]}
               />
@@ -178,20 +179,20 @@ export function WafVendors() {
       <Dialog
         open={url !== null}
         onOpenChange={(next) => { if (!next) setUrl(null) }}
-        title={bi(locale, 'Install a rule set', 'تثبيت مجموعة قواعد')}
-        description={bi(locale, 'The server downloads the files, checks the published digest and tests the web server before it uses them.', 'ينزّل الخادم الملفات ويتحقق من البصمة المنشورة ويختبر خادم الويب قبل استخدامها.')}
+        title={translate(locale, 'xwhmSecurity.wafVendors.installRuleSet')}
+        description={translate(locale, 'xwhmSecurity.wafVendors.serverDownloadsFilesChecksPublished')}
         footer={
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={() => setUrl(null)}>{t('common.cancel')}</Button>
             {preview
-              ? <Button variant="primary" loading={busy} onClick={() => void install()}>{preview.installedVersion ? bi(locale, 'Install this version', 'تثبيت هذا الإصدار') : bi(locale, 'Install', 'تثبيت')}</Button>
-              : <Button variant="primary" loading={busy} disabled={!url?.trim()} onClick={() => void ask(url ?? '')}>{bi(locale, 'Review', 'مراجعة')}</Button>}
+              ? <Button variant="primary" loading={busy} onClick={() => void install()}>{preview.installedVersion ? translate(locale, 'xwhmSecurity.wafVendors.installVersion') : translate(locale, 'xwhmSecurity.common.install')}</Button>
+              : <Button variant="primary" loading={busy} disabled={!url?.trim()} onClick={() => void ask(url ?? '')}>{translate(locale, 'xwhmSecurity.wafVendors.review')}</Button>}
           </div>
         }
       >
         <div className="ds-form">
           {refused && <ErrorState message={refused} />}
-          <Field label={bi(locale, 'Address of the vendor metadata', 'عنوان بيانات المزوّد')} hint={bi(locale, 'An https address that ends in .yaml (cPanel format) or .json.', 'عنوان https ينتهي بـ ‎.yaml (صيغة cPanel) أو ‎.json.')} required>
+          <Field label={translate(locale, 'xwhmSecurity.wafVendors.addressVendorMetadata')} hint={translate(locale, 'xwhmSecurity.wafVendors.httpsAddressEndsYamlCpanel')} required>
             {({ id, describedBy }) => (
               <Input id={id} aria-describedby={describedBy} technicalLtr value={url ?? ''} onChange={(event) => { setUrl(event.target.value); setPreview(null) }} />
             )}
@@ -200,9 +201,9 @@ export function WafVendors() {
             <div className="grid gap-2 text-[14px]">
               <div className="font-medium text-text">{preview.vendor.name} <Bdi className="font-mono">{preview.vendor.version}</Bdi></div>
               <p className="text-text-2">{preview.vendor.description}</p>
-              {preview.installedVersion && <p>{bi(locale, 'Installed now:', 'المثبّت الآن:')} <Bdi className="font-mono">{preview.installedVersion}</Bdi></p>}
+              {preview.installedVersion && <p>{translate(locale, 'xwhmSecurity.wafVendors.installedNow')} <Bdi className="font-mono">{preview.installedVersion}</Bdi></p>}
               <details>
-                <summary className="cursor-pointer py-2 text-accent">{bi(locale, `${preview.files.length} rule files`, `${preview.files.length} ملفات قواعد`)}</summary>
+                <summary className="cursor-pointer py-2 text-accent">{translate(locale, 'xwhmSecurity.wafVendors.filescountRuleFiles', { filesCount: preview.files.length })}</summary>
                 <ul dir="ltr" className="font-mono text-[12px]">{preview.files.map(file => <li key={file}>{file}</li>)}</ul>
               </details>
             </div>
@@ -218,8 +219,8 @@ export function WafVendors() {
       >
         {shown && (
           <div className="ds-form">
-            <Switch checked={shown.enabled} disabled={busy} onCheckedChange={(enabled) => void change(shown.id, { enabled })} label={bi(locale, 'Use this rule set', 'استخدام مجموعة القواعد هذه')} />
-            {shown.id !== PACKAGED && <Switch checked={shown.autoUpdate} disabled={busy} onCheckedChange={(autoUpdate) => void change(shown.id, { autoUpdate })} label={bi(locale, 'Update it every night', 'تحديثها كل ليلة')} />}
+            <Switch checked={shown.enabled} disabled={busy} onCheckedChange={(enabled) => void change(shown.id, { enabled })} label={translate(locale, 'xwhmSecurity.wafVendors.useRuleSet')} />
+            {shown.id !== PACKAGED && <Switch checked={shown.autoUpdate} disabled={busy} onCheckedChange={(autoUpdate) => void change(shown.id, { autoUpdate })} label={translate(locale, 'xwhmSecurity.wafVendors.updateEveryNight')} />}
             {filesIn(shown.id).map(file => (
               <Switch
                 key={file}
@@ -239,8 +240,8 @@ export function WafVendors() {
         reversible={false}
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
-        title={bi(locale, 'Remove this rule set?', 'إزالة مجموعة القواعد هذه؟')}
-        description={bi(locale, 'Sites lose the protection of its rules and its files are deleted. This cannot be undone, but you can add the set again.', 'تفقد المواقع حماية قواعدها وتُحذف ملفاتها. لا يمكن التراجع، لكن يمكنك إضافة المجموعة من جديد.')}
+        title={translate(locale, 'xwhmSecurity.wafVendors.removeRuleSet')}
+        description={translate(locale, 'xwhmSecurity.wafVendors.sitesLoseProtectionRulesFiles')}
         targetLabel={removing?.name ?? ''}
         confirmLabel={t('common.delete')}
         destructive

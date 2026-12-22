@@ -19,10 +19,9 @@ import { Switch } from '../../../components/Switch.tsx'
 import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
@@ -30,6 +29,7 @@ import {
 } from './shared.tsx'
 import { ProviderRecords } from './ProviderRecords.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 interface ProviderAccount {
   readonly id: string
@@ -151,7 +151,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         return await apiGet<AutoDnsResponse>('/api/server/sec/auto-dns', { signal })
       } catch (err) {
         if (!signal.aborted) {
-          pushToast({ title: bi(locale, 'Auto-DNS unavailable', 'تعذر تحميل Auto-DNS'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
+          pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.autodnsUnavailable'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
         }
         throw err
       }
@@ -200,7 +200,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       setConnectOpen(false)
       setLabel('')
       setToken('')
-      pushToast({ title: bi(locale, 'Cloudflare account connected', 'تم ربط حساب Cloudflare'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.cloudflareAccountConnected'), tone: 'ok' })
       await loadProviders()
     } catch (err) {
       setConnectError(extractErrorMessage(err, locale).message)
@@ -219,10 +219,10 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         expectedRevision: linkRevision,
       })
       setLinkOpen(false)
-      pushToast({ title: bi(locale, 'Domain linked to Cloudflare', 'تم ربط النطاق بـ Cloudflare'), description: linkDomain, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.domainLinkedCloudflare'), description: linkDomain, tone: 'ok' })
       await loadProviders()
     } catch (err) {
-      pushToast({ title: bi(locale, 'Link failed', 'فشل الربط'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.linkFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setLinking(false)
     }
@@ -247,10 +247,10 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
   const handlePurgeCache = async (domainName: string) => {
     try {
       await apiPost('/api/server/sec/dns-providers/purge', { domain: domainName })
-      pushToast({ title: bi(locale, 'Cloudflare cache purged', 'تم مسح ذاكرة التخزين المؤقت في Cloudflare'), description: domainName, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.cloudflareCachePurged'), description: domainName, tone: 'ok' })
     } catch (err) {
       const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Purge failed', 'فشل مسح التخزين المؤقت'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.purgeFailed'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     }
   }
 
@@ -267,10 +267,10 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         },
       })
       autoDnsForm.markSaved()
-      pushToast({ title: bi(locale, 'Auto-DNS policy saved', 'تم حفظ سياسة Auto-DNS'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.autodnsPolicySaved'), tone: 'ok' })
       await autoDnsResource.reload()
     } catch (err) {
-      pushToast({ title: bi(locale, 'Failed to save Auto-DNS', 'فشل حفظ سياسة Auto-DNS'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.failedSaveAutodns'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
       setSavingAutoDns(false)
     }
@@ -279,26 +279,26 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
   const linkColumns = useMemo<DataTableColumn<ProviderLink>[]>(() => [
     {
       id: 'domain',
-      header: bi(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xwhmMail.common.domain'),
       cell: r => <Bdi className="font-mono font-medium text-text">{r.domain}</Bdi>,
       sortValue: r => r.domain,
       mobileRole: 'primary',
     },
     {
       id: 'account',
-      header: bi(locale, 'Provider account', 'حساب المزود'),
+      header: translate(locale, 'xwhmMail.dnsProviders.providerAccount'),
       cell: r => <span className="text-text-2">{accountMap.get(r.accountId) ?? r.accountId}</span>,
       sortValue: r => accountMap.get(r.accountId) ?? '',
       mobileRole: 'secondary',
     },
     {
       id: 'zoneId',
-      header: bi(locale, 'Zone ID', 'معرّف المنطقة'),
+      header: translate(locale, 'xwhmMail.dnsProviders.zoneId'),
       cell: r => <Bdi className="font-mono text-[12px] text-muted">{r.zoneId}</Bdi>,
     },
     {
       id: 'linkedAt',
-      header: bi(locale, 'Linked', 'تاريخ الربط'),
+      header: translate(locale, 'xwhmMail.dnsProviders.linked'),
       cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.linkedAt, locale)}</Bdi>,
       mobileRole: 'metric',
     },
@@ -310,12 +310,12 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       cell: r => (
         <div className="inline-flex items-center justify-end gap-2">
           <Button variant="secondary" size="sm" onClick={() => void handleInspectZone(r.domain)}>
-            {bi(locale, 'Inspect', 'فحص')}
+            {translate(locale, 'xwhmMail.dnsProviders.inspect')}
           </Button>
           <Button variant="secondary" size="sm" onClick={() => void handlePurgeCache(r.domain)}>
-            {bi(locale, 'Purge cache', 'مسح الكاش')}
+            {translate(locale, 'xwhmMail.dnsProviders.purgeCache')}
           </Button>
-          <Button variant="ghost" size="sm" iconOnly aria-label={bi(locale, `Unlink ${r.domain}`, `فك ربط ${r.domain}`)} onClick={() => setUnlinkDomain(r)}>
+          <Button variant="ghost" size="sm" iconOnly aria-label={translate(locale, 'xwhmMail.dnsProviders.unlinkDomain', { domain: r.domain })} onClick={() => setUnlinkDomain(r)}>
             <Trash2 className="size-4 text-bad" aria-hidden="true" />
           </Button>
         </div>
@@ -326,25 +326,25 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
   const accountColumns = useMemo<DataTableColumn<ProviderAccount>[]>(() => [
     {
       id: 'label',
-      header: bi(locale, 'Label', 'التسمية'),
+      header: translate(locale, 'xwhmMail.dnsProviders.label'),
       cell: r => <span className="font-medium text-text">{r.label}</span>,
       sortValue: r => r.label,
       mobileRole: 'primary',
     },
     {
       id: 'provider',
-      header: bi(locale, 'Provider', 'المزود'),
+      header: translate(locale, 'xwhmMail.dnsProviders.provider'),
       cell: r => <StatusBadge tone="info" label={r.provider} />,
       mobileRole: 'secondary',
     },
     {
       id: 'tokenId',
-      header: bi(locale, 'Token ID', 'معرّف الرمز'),
+      header: translate(locale, 'xwhmMail.dnsProviders.tokenId'),
       cell: r => <Bdi className="font-mono text-[12px] text-muted">{r.tokenId}</Bdi>,
     },
     {
       id: 'verifiedAt',
-      header: bi(locale, 'Verified', 'تاريخ التحقق'),
+      header: translate(locale, 'xwhmMail.dnsProviders.verified'),
       cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.verifiedAt, locale)}</Bdi>,
       mobileRole: 'metric',
     },
@@ -372,16 +372,16 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       getRowId={r => r.domain}
       getRowLabel={r => r.domain}
       searchable
-      emptyTitle={bi(locale, 'No domains linked to Cloudflare', 'لا توجد نطاقات مرتبطة بـ Cloudflare')}
-      emptyDescription={bi(locale, 'Connect a Cloudflare API token first, then link a hosted domain to compare records and purge cache.', 'اربط رمز Cloudflare API أولاً، ثم اربط نطاقاً مستضافاً لمقارنة السجلات.')}
+      emptyTitle={translate(locale, 'xwhmMail.dnsProviders.noDomainsLinkedCloudflare')}
+      emptyDescription={translate(locale, 'xwhmMail.dnsProviders.connectCloudflareApiTokenFirst')}
       emptyAction={
         data && data.accounts.length > 0 ? (
           <Button variant="primary" size="sm" leadingIcon={<Link2 className="size-4" />} onClick={() => setLinkOpen(true)}>
-            {bi(locale, 'Link domain', 'ربط نطاق')}
+            {translate(locale, 'xwhmMail.dnsProviders.linkDomain')}
           </Button>
         ) : (
           <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={() => setConnectOpen(true)}>
-            {bi(locale, 'Connect provider', 'ربط مزود')}
+            {translate(locale, 'xwhmMail.dnsProviders.connectProvider')}
           </Button>
         )
       }
@@ -393,7 +393,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
           disabled={!data || data.accounts.length === 0}
           onClick={() => setLinkOpen(true)}
         >
-          {bi(locale, 'Link domain', 'ربط نطاق')}
+          {translate(locale, 'xwhmMail.dnsProviders.linkDomain')}
         </Button>
       }
     />
@@ -406,11 +406,11 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       getRowId={r => r.id}
       getRowLabel={r => r.label}
       searchable
-      emptyTitle={bi(locale, 'No provider accounts connected', 'لا توجد حسابات مزود متصلة')}
-      emptyDescription={bi(locale, 'Only Cloudflare API tokens are supported.', 'يتم دعم رموز Cloudflare API فقط حالياً.')}
+      emptyTitle={translate(locale, 'xwhmMail.dnsProviders.noProviderAccountsConnected')}
+      emptyDescription={translate(locale, 'xwhmMail.dnsProviders.onlyCloudflareApiTokensSupported')}
       emptyAction={
         <Button variant="primary" size="sm" leadingIcon={<Plus className="size-4" />} onClick={() => setConnectOpen(true)}>
-          {bi(locale, 'Connect provider', 'ربط مزود')}
+          {translate(locale, 'xwhmMail.dnsProviders.connectProvider')}
         </Button>
       }
     />
@@ -420,16 +420,16 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     <div className="space-y-6">
       <Card>
         <CardHeader
-          title={bi(locale, 'Cloudflare zone comparison', 'مقارنة منطقة Cloudflare')}
-          subtitle={bi(locale, 'Compare local saved DNS records with live Cloudflare zone records.', 'مقارنة سجلات DNS المحفوظة محلياً مع سجلات Cloudflare الحية.')}
+          title={translate(locale, 'xwhmMail.dnsProviders.cloudflareZoneComparison')}
+          subtitle={translate(locale, 'xwhmMail.dnsProviders.compareLocalSavedDnsRecords')}
           actions={
             <div className="flex items-center gap-2">
               <Select
                 value={inspectDomain}
                 onValueChange={val => void handleInspectZone(val)}
-                ariaLabel={bi(locale, 'Linked domain', 'النطاق المرتبط')}
+                ariaLabel={translate(locale, 'xwhmMail.common.linkedDomain')}
                 className="w-52"
-                placeholder={bi(locale, 'Select a linked domain', 'اختر نطاقاً مرتبطاً')}
+                placeholder={translate(locale, 'xwhmMail.dnsProviders.selectLinkedDomain')}
                 options={(data?.links ?? []).map(l => ({ value: l.domain, label: l.domain }))}
               />
               <Button variant="secondary" size="sm" loading={zoneLoading} disabled={!inspectDomain} onClick={() => void handleInspectZone(inspectDomain)}>
@@ -453,9 +453,9 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
                 getRowLabel={r => `${r.name} ${r.type}`}
                 searchable
                 columns={[
-                  { id: 'name', header: bi(locale, 'Name', 'الاسم'), cell: r => <Bdi className="font-mono text-[13px]">{r.name}</Bdi>, mobileRole: 'primary' },
-                  { id: 'type', header: bi(locale, 'Type', 'النوع'), cell: r => <StatusBadge tone="neutral" label={r.type} />, mobileRole: 'secondary' },
-                  { id: 'local', header: bi(locale, 'This server', 'هذا الخادم'), cell: r => <Bdi className="font-mono text-[12px]">{r.local.join('; ') || '—'}</Bdi> },
+                  { id: 'name', header: translate(locale, 'xwhmMail.common.name'), cell: r => <Bdi className="font-mono text-[13px]">{r.name}</Bdi>, mobileRole: 'primary' },
+                  { id: 'type', header: translate(locale, 'xwhmMail.common.type'), cell: r => <StatusBadge tone="neutral" label={r.type} />, mobileRole: 'secondary' },
+                  { id: 'local', header: translate(locale, 'xwhmMail.dnsProviders.server'), cell: r => <Bdi className="font-mono text-[12px]">{r.local.join('; ') || '—'}</Bdi> },
                   { id: 'cf', header: 'Cloudflare', cell: r => <Bdi className="font-mono text-[12px]">{r.cloudflare.join('; ') || '—'}</Bdi> },
                   {
                     id: 'state',
@@ -473,7 +473,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
             </div>
           ) : (
             <p className="text-[13px] text-muted">
-              {bi(locale, 'Select a linked domain to inspect its Cloudflare zone and DNS records.', 'اختر نطاقاً مرتبطاً لفحص منطقة Cloudflare وسجلاتها.')}
+              {translate(locale, 'xwhmMail.dnsProviders.selectLinkedDomainInspectCloudflare')}
             </p>
           )}
         </CardBody>
@@ -484,13 +484,13 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
   const autoDnsTab = (
     <Card>
       <CardHeader
-        title={bi(locale, 'Automatic DNS publishing', 'نشر DNS التلقائي')}
-        subtitle={bi(locale, 'Automatically publish an A record to linked Cloudflare zones when a new site is created.', 'نشر سجل A تلقائياً في مناطق Cloudflare المرتبطة عند إنشاء موقع جديد.')}
+        title={translate(locale, 'xwhmMail.dnsProviders.automaticDnsPublishing')}
+        subtitle={translate(locale, 'xwhmMail.dnsProviders.automaticallyPublishRecordLinkedCloudflare')}
       />
       <CardBody>
         {!autoDns ? (
           <Button variant="secondary" onClick={() => void loadAutoDns()}>
-            {bi(locale, 'Load Auto-DNS settings', 'تحميل إعدادات Auto-DNS')}
+            {translate(locale, 'xwhmMail.dnsProviders.loadAutodnsSettings')}
           </Button>
         ) : (
           <div className="ds-form">
@@ -498,14 +498,14 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
             <Switch
               checked={autoEnabled}
               onCheckedChange={setAutoEnabled}
-              label={bi(locale, 'Enable automatic DNS record publishing', 'تفعيل النشر التلقائي لسجلات DNS')}
+              label={translate(locale, 'xwhmMail.dnsProviders.enableAutomaticDnsRecordPublishing')}
             />
             <Switch
               checked={autoProxied}
               onCheckedChange={setAutoProxied}
-              label={bi(locale, 'Proxy new records through Cloudflare', 'تمرير السجلات الجديدة عبر وكيل Cloudflare')}
+              label={translate(locale, 'xwhmMail.dnsProviders.proxyNewRecordsThroughCloudflare')}
             />
-            <Field label={bi(locale, 'Default TTL (1 = Automatic, or 60–86400)', 'TTL الافتراضي (1 = تلقائي، أو 60–86400)')}>
+            <Field label={translate(locale, 'xwhmMail.dnsProviders.defaultTtl1Automatic60')}>
               {({ id, describedBy, invalid }) => (
                 <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="number" min={1} max={86400} technicalLtr value={autoTtl} onChange={e => setAutoTtl(e.target.value)} />
               )}
@@ -524,11 +524,11 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
   )
 
   const tabItems: TabItem[] = [
-    { value: 'links', label: bi(locale, 'Linked domains', 'النطاقات المرتبطة'), content: linksTab },
-    { value: 'accounts', label: bi(locale, 'Provider accounts', 'حسابات المزود'), content: accountsTab },
-    { value: 'inspect', label: bi(locale, 'Zone inspector', 'فاحص المنطقة'), content: inspectTab },
-    { value: 'records', label: bi(locale, 'Provider records', 'سجلات المزود'), content: <ProviderRecords domains={(data?.links ?? []).map(link => link.domain)} /> },
-    { value: 'autodns', label: bi(locale, 'Auto-DNS', 'DNS التلقائي (Auto-DNS)'), content: autoDnsTab },
+    { value: 'links', label: translate(locale, 'xwhmMail.dnsProviders.linkedDomains'), content: linksTab },
+    { value: 'accounts', label: translate(locale, 'xwhmMail.dnsProviders.providerAccounts'), content: accountsTab },
+    { value: 'inspect', label: translate(locale, 'xwhmMail.dnsProviders.zoneInspector'), content: inspectTab },
+    { value: 'records', label: translate(locale, 'xwhmMail.dnsProviders.providerRecords'), content: <ProviderRecords domains={(data?.links ?? []).map(link => link.domain)} /> },
+    { value: 'autodns', label: translate(locale, 'xwhmMail.dnsProviders.autodns'), content: autoDnsTab },
   ]
 
   return (
@@ -538,7 +538,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={data && data.accounts.length > 0 ? 'verified' : (page.disposition ?? 'unavailable')} />}
         primaryAction={{
-          label: bi(locale, 'Connect provider', 'ربط مزود'),
+          label: translate(locale, 'xwhmMail.dnsProviders.connectProvider'),
           icon: <Cloud className="size-4" />,
           onClick: () => setConnectOpen(true),
         }}
@@ -566,22 +566,22 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       <Dialog
         open={connectOpen}
         onOpenChange={setConnectOpen}
-        title={bi(locale, 'Connect Cloudflare account', 'ربط حساب Cloudflare')}
-        description={bi(locale, 'Use a user API token from your Cloudflare profile. Cloudflare confirms it before it is saved.', 'استخدم رمز API لمستخدم من ملفك الشخصي في Cloudflare، ويؤكده Cloudflare قبل الحفظ.')}
+        title={translate(locale, 'xwhmMail.dnsProviders.connectCloudflareAccount')}
+        description={translate(locale, 'xwhmMail.dnsProviders.useUserApiTokenCloudflare')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setConnectOpen(false)} disabled={connecting}>{t('common.cancel')}</Button>
-            <Button variant="primary" loading={connecting} onClick={() => void handleConnectProvider()}>{bi(locale, 'Connect', 'ربط')}</Button>
+            <Button variant="primary" loading={connecting} onClick={() => void handleConnectProvider()}>{translate(locale, 'xwhmMail.dnsProviders.connect')}</Button>
           </>
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Account label', 'اسم الحساب')} required>
+          <Field label={translate(locale, 'xwhmMail.dnsProviders.accountLabel')} required>
             {({ id, describedBy, invalid }) => (
-              <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={label} onChange={e => setLabel(e.target.value)} placeholder={bi(locale, 'Production Cloudflare', 'Cloudflare الإنتاج')} />
+              <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={label} onChange={e => setLabel(e.target.value)} placeholder={translate(locale, 'xwhmMail.dnsProviders.productionCloudflare')} />
             )}
           </Field>
-          <Field label={bi(locale, 'Cloudflare API token', 'رمز Cloudflare API')} required>
+          <Field label={translate(locale, 'xwhmMail.dnsProviders.cloudflareApiToken')} required>
             {({ id, describedBy, invalid }) => (
               <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} type="password" allowPasswordToggle technicalLtr value={token} onChange={e => setToken(e.target.value)} />
             )}
@@ -593,16 +593,16 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
       <Dialog
         open={linkOpen}
         onOpenChange={setLinkOpen}
-        title={bi(locale, 'Link domain to Cloudflare', 'ربط نطاق بـ Cloudflare')}
+        title={translate(locale, 'xwhmMail.dnsProviders.linkDomainCloudflare')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setLinkOpen(false)} disabled={linking}>{t('common.cancel')}</Button>
-            <Button variant="primary" loading={linking} disabled={!linkDomain || !linkAccountId} onClick={() => void handleLinkDomain()}>{bi(locale, 'Link', 'ربط')}</Button>
+            <Button variant="primary" loading={linking} disabled={!linkDomain || !linkAccountId} onClick={() => void handleLinkDomain()}>{translate(locale, 'xwhmMail.dnsProviders.link')}</Button>
           </>
         }
       >
         <div className="ds-form">
-          <Field label={bi(locale, 'Hosted domain', 'النطاق المستضاف')} required>
+          <Field label={translate(locale, 'xwhmMail.common.hostedDomain')} required>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -614,7 +614,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
               />
             )}
           </Field>
-          <Field label={bi(locale, 'Provider account', 'حساب المزود')} required>
+          <Field label={translate(locale, 'xwhmMail.dnsProviders.providerAccount')} required>
             {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
@@ -635,8 +635,8 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         onOpenChange={(open) => {
           if (!open) setRemoveAccount(null)
         }}
-        title={bi(locale, 'Remove provider account', 'إزالة حساب المزود')}
-        description={bi(locale, 'The account and its saved token are deleted and all its domains are unlinked. Records at the provider stay.', 'يُحذف الحساب ورمزه المحفوظ ويُفك ارتباط جميع نطاقاته، وتبقى السجلات لدى المزود.')}
+        title={translate(locale, 'xwhmMail.dnsProviders.removeProviderAccount')}
+        description={translate(locale, 'xwhmMail.dnsProviders.accountSavedTokenDeletedAll')}
         targetLabel={removeAccount?.label ?? ''}
         destructive
         confirmLabel={t('common.delete')}
@@ -646,7 +646,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
             accountId: removeAccount.id,
             expectedRevision: data.revision,
           })
-          pushToast({ title: bi(locale, 'Provider account removed', 'تمت إزالة حساب المزود'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.providerAccountRemoved'), tone: 'ok' })
           await loadProviders()
         }}
       />
@@ -657,18 +657,18 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         onOpenChange={(open) => {
           if (!open) setUnlinkDomain(null)
         }}
-        title={bi(locale, 'Unlink domain', 'فك ربط النطاق')}
-        description={bi(locale, 'The panel no longer updates this domain at Cloudflare. Its records there stay, and you can link it again.', 'لن تُحدّث اللوحة هذا النطاق لدى Cloudflare. تبقى سجلاته هناك ويمكنك ربطه من جديد.')}
+        title={translate(locale, 'xwhmMail.dnsProviders.unlinkDomainTitle')}
+        description={translate(locale, 'xwhmMail.dnsProviders.panelNoLongerUpdatesDomain')}
         targetLabel={unlinkDomain?.domain ?? ''}
         destructive
-        confirmLabel={bi(locale, 'Unlink', 'فك الربط')}
+        confirmLabel={translate(locale, 'xwhmMail.dnsProviders.unlink')}
         onConfirm={async () => {
           if (!unlinkDomain || !data) return
           await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/links/remove', {
             domain: unlinkDomain.domain,
             expectedRevision: data.revision,
           })
-          pushToast({ title: bi(locale, 'Domain unlinked', 'تم فك ربط النطاق'), tone: 'ok' })
+          pushToast({ title: translate(locale, 'xwhmMail.dnsProviders.domainUnlinked'), tone: 'ok' })
           await loadProviders()
         }}
       />

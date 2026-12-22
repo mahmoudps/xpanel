@@ -19,6 +19,7 @@ import type { CapabilityState } from '../../../lib/types.ts'
 import { getDefaultHomeRoute } from '../../manifests.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 export interface SecurityPageShellProps extends WorkspacePageProps {
   readonly statusPill?: ReactNode
@@ -47,7 +48,7 @@ export function SecurityPageShell({
   onRetry,
   children,
 }: SecurityPageShellProps) {
-  const { locale, tPage, tSection, text } = useSecurityText()
+  const { locale, tPage, tSection, t } = useSecurityText()
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
   const homeRoute = getDefaultHomeRoute(surface)
@@ -75,8 +76,8 @@ export function SecurityPageShell({
           <ErrorState
             title={
               errorDetail.unknownOutcome
-                ? text('Outcome verification required', 'مطلوب التحقق من النتيجة')
-                : text('Could not load workspace data', 'تعذر تحميل بيانات المساحة')
+                ? t('xwhmSecurity.shared.outcomeVerificationRequired')
+                : t('xwhmSecurity.shared.couldNotLoadWorkspaceData')
             }
             message={errorDetail.message}
             unknownOutcome={Boolean(errorDetail.unknownOutcome)}
@@ -158,7 +159,7 @@ export function HostNoticeCard({
   readonly tone?: StatusTone
   readonly onRefresh?: () => void
 }) {
-  const { text } = useSecurityText()
+  const { t } = useSecurityText()
   return (
     <Card>
       <CardHeader
@@ -169,10 +170,10 @@ export function HostNoticeCard({
               tone={tone}
               label={
                 tone === 'warn'
-                  ? text('Host-gated', 'مقيد بالمضيف')
+                  ? t('xwhmSecurity.common.hostgated')
                   : tone === 'bad'
-                    ? text('Verification required', 'يتطلب التحقق')
-                    : text('Unavailable', 'غير متاح')
+                    ? t('xwhmSecurity.shared.verificationRequired')
+                    : t('common.unavailable')
               }
             />
             {onRefresh && (
@@ -182,7 +183,7 @@ export function HostNoticeCard({
                 leadingIcon={<RefreshCw className="size-3.5" aria-hidden="true" />}
                 onClick={onRefresh}
               >
-                {text('Refresh', 'تحديث')}
+                {t('common.refresh')}
               </Button>
             )}
           </div>

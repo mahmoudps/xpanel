@@ -37,7 +37,6 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   FilesCardLoading,
   FilesLoadError,
   FilesTableLoading,
@@ -47,6 +46,8 @@ import {
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 /** `full` and `differential` come from an incremental schedule; a differential restores over its full. */
 interface ArchiveChain {
@@ -172,7 +173,7 @@ function ArchiveChainNote({ archive, locale }: { readonly archive: ArchiveChain;
       {archive.base ? (
         <>
           {' · '}
-          {bi(locale, 'restores over', 'تُستعاد فوق')} <Bdi className="font-mono">{archive.base}</Bdi>
+          {translate(locale, 'xpanelFiles.backupWizard.restoresOver')} <Bdi className="font-mono">{archive.base}</Bdi>
         </>
       ) : null}
     </span>
@@ -319,7 +320,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       setRestorePreview(null)
       setRestoreResult(null)
       pushToast({
-        title: bi(locale, 'Archive opened', 'تم فتح الأرشيف'),
+        title: translate(locale, 'xpanelFiles.backupWizard.archiveOpened'),
         description: file,
         tone: res.archive.integrity === 'verified' ? 'ok' : 'bad',
       })
@@ -362,12 +363,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       }))
       setRestoreResult(res)
       pushToast({
-        title: bi(locale, 'Partial restore completed', 'اكتملت الاستعادة الجزئية'),
-        description: bi(
-          locale,
-          `${formatNumber(res.counts.restored, locale)} restored, ${formatNumber(res.counts['skipped-exists'], locale)} skipped`,
-          `تمت استعادة ${formatNumber(res.counts.restored, locale)} وتخطي ${formatNumber(res.counts['skipped-exists'], locale)}`,
-        ),
+        title: translate(locale, 'xpanelFiles.backupWizard.partialRestoreCompleted'),
+        description: translate(locale, 'xpanelFiles.backupWizard.restoredRestoredCountsSkipped', { restored: formatNumber(res.counts.restored, locale), counts: formatNumber(res.counts['skipped-exists'], locale) }),
         tone: res.counts.failed > 0 || res.verificationRequired ? 'warn' : 'ok',
       })
     } catch (err) {
@@ -401,7 +398,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       const res = await backupJob.follow<{ backup: AccountBackupArchive }>(apiPost<JobStarted>('/api/account/backups', {}))
       await loadAccountArchives()
       pushToast({
-        title: bi(locale, 'Backup archive created', 'تم إنشاء نسخة احتياطية'),
+        title: translate(locale, 'xpanelFiles.backupWizard.backupArchiveCreated'),
         description: `${res.backup.file} (${formatBytes(res.backup.bytes, locale)})`,
         tone: 'ok',
       })
@@ -435,15 +432,14 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     // A refusal before the restore starts stays in the dialog; the restore itself runs as a job.
     const started = apiPost<JobStarted>(`/api/account/backups/${encodeURIComponent(fullRestoreTarget.file)}/restore`, {
       expectedRevision: fullRestoreTarget.revision,
-      confirmation: username,
     })
     await started
     setDiffDrawerArchive(null)
     void restoreJob.follow(started).then(async () => {
       await loadAccountArchives()
       pushToast({
-        title: bi(locale, 'Home files restored', 'تمت استعادة ملفات الحساب'),
-        description: bi(locale, 'A separate recovery archive was retained before replacement.', 'تم حفظ نسخة استرداد منفصلة قبل الاستبدال.'),
+        title: translate(locale, 'xpanelFiles.backupWizard.homeFilesRestored'),
+        description: translate(locale, 'xpanelFiles.backupWizard.separateRecoveryArchiveRetainedBefore'),
         tone: 'ok',
       })
     }, (err: unknown) => {
@@ -464,7 +460,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       }
       scheduleForm.markSaved()
       await loadWebsiteAndSchedule()
-      pushToast({ title: bi(locale, 'Backup schedule saved', 'تم حفظ جدول النسخ الاحتياطي'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelFiles.backupWizard.backupScheduleSaved'), tone: 'ok' })
     } catch (err) {
       setScheduleError(formatApiError(err, locale).message)
     } finally {
@@ -475,11 +471,11 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const wizardSteps = useMemo<WizardStep[]>(() => [
     {
       id: 'archive',
-      title: bi(locale, 'Select backup', 'اختيار النسخة'),
-      description: bi(locale, 'Choose a server backup archive to browse and restore specific files or folders.', 'اختر أرشيف نسخ احتياطي لاستعراض واستعادة ملفات أو مجلدات محددة.'),
+      title: translate(locale, 'xpanelFiles.backupWizard.selectBackup'),
+      description: translate(locale, 'xpanelFiles.backupWizard.chooseServerBackupArchiveBrowse'),
       validate: () => {
         if (!openedArchive || openedArchive.archive.integrity !== 'verified') {
-          setWizardError(bi(locale, 'Open a verified backup archive before continuing.', 'افتح أرشيف نسخ احتياطي موثق قبل المتابعة.'))
+          setWizardError(translate(locale, 'xpanelFiles.backupWizard.openVerifiedBackupArchiveBefore'))
           return false
         }
         return true
@@ -496,7 +492,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
               columns={[
                 {
                   id: 'file',
-                  header: bi(locale, 'Archive', 'الأرشيف'),
+                  header: translate(locale, 'xpanelFiles.backupWizard.archive'),
                   sortValue: row => row.file,
                   mobileRole: 'primary',
                   cell: row => (
@@ -511,7 +507,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 },
                 {
                   id: 'bytes',
-                  header: bi(locale, 'Size', 'الحجم'),
+                  header: translate(locale, 'xpanelFiles.common.size'),
                   sortValue: row => row.bytes,
                   align: 'end',
                   numeric: true,
@@ -526,10 +522,10 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                       tone={openedArchive?.archive.file === row.file ? 'ok' : row.integrity === 'rejected' ? 'bad' : 'info'}
                       label={
                         openedArchive?.archive.file === row.file
-                          ? bi(locale, 'Opened', 'مفتوح')
+                          ? translate(locale, 'xpanelFiles.backupWizard.opened')
                           : row.integrity === 'rejected'
-                            ? bi(locale, 'Rejected', 'مرفوض')
-                            : bi(locale, 'Ready to open', 'جاهز للفتح')
+                            ? translate(locale, 'xpanelFiles.backupWizard.rejected')
+                            : translate(locale, 'xpanelFiles.backupWizard.readyOpen')
                       }
                     />
                   ),
@@ -549,7 +545,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                         void handleOpenArchiveForBrowse(row.file)
                       }}
                     >
-                      {bi(locale, 'Open archive', 'فتح الأرشيف')}
+                      {translate(locale, 'xpanelFiles.backupWizard.openArchive')}
                     </Button>
                   ),
                 },
@@ -558,8 +554,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
               getRowLabel={row => row.file}
               searchable={false}
               pageSize={10}
-              emptyTitle={bi(locale, 'No server backup archives found', 'لا توجد نسخ احتياطية على الخادم')}
-              emptyDescription={bi(locale, 'Create an account archive from the Account archives tab or wait for scheduled backups.', 'أنشئ نسخة من تبويب أرشيف الحساب أو انتظر النسخ المجدول.')}
+              emptyTitle={translate(locale, 'xpanelFiles.backupWizard.noServerBackupArchivesFound')}
+              emptyDescription={translate(locale, 'xpanelFiles.backupWizard.createAccountArchiveAccountArchives')}
             />
           )}
           {wizardError && <ErrorState message={wizardError} />}
@@ -568,11 +564,11 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     },
     {
       id: 'files',
-      title: bi(locale, 'Select files', 'تحديد الملفات'),
-      description: bi(locale, 'Browse inside the verified archive and select up to 500 files or folders to restore.', 'تصفح داخل الأرشيف وحدد حتى 500 ملف أو مجلد للاستعادة.'),
+      title: translate(locale, 'xpanelFiles.backupWizard.selectFiles'),
+      description: translate(locale, 'xpanelFiles.backupWizard.browseInsideVerifiedArchiveSelect'),
       validate: () => {
         if (selectedPaths.size === 0) {
-          setWizardError(bi(locale, 'Select at least one file or folder.', 'حدد ملفاً أو مجلداً واحداً على الأقل.'))
+          setWizardError(translate(locale, 'xpanelFiles.backupWizard.selectLeastOneFileFolder'))
           return false
         }
         return true
@@ -591,12 +587,12 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   setBrowseDir(idx < 0 ? '' : browseDir.slice(0, idx))
                 }}
               >
-                {bi(locale, 'Up', 'أعلى')}
+                {translate(locale, 'xpanelFiles.common.up')}
               </Button>
               <Bdi className="font-mono text-[13px] text-text-2">{`/${browseDir}`}</Bdi>
             </div>
             <span className="text-[12px] text-muted tabular-nums">
-              {bi(locale, `${formatNumber(selectedPaths.size, locale)} / 500 selected`, `${formatNumber(selectedPaths.size, locale)} / 500 محدد`)}
+              {translate(locale, 'xpanelFiles.backupWizard.selectedpathscount500Selected', { selectedPathsCount: formatNumber(selectedPaths.size, locale) })}
             </span>
           </div>
 
@@ -604,9 +600,9 @@ export function BackupWizardPage(props: WorkspacePageProps) {
             <table className="ds-table">
               <thead>
                 <tr>
-                  <th scope="col" className="w-12">{bi(locale, 'Pick', 'تحديد')}</th>
-                  <th scope="col">{bi(locale, 'Entry', 'العنصر')}</th>
-                  <th scope="col" className="text-end">{bi(locale, 'Size', 'الحجم')}</th>
+                  <th scope="col" className="w-12">{translate(locale, 'xpanelFiles.backupWizard.pick')}</th>
+                  <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.entry')}</th>
+                  <th scope="col" className="text-end">{translate(locale, 'xpanelFiles.common.size')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -659,7 +655,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 {visibleArchiveEntries.length === 0 && (
                   <tr>
                     <td colSpan={3} className="text-center text-[13px] text-muted py-6">
-                      {bi(locale, 'No entries in this folder.', 'لا توجد عناصر في هذا المجلد.')}
+                      {translate(locale, 'xpanelFiles.backupWizard.noEntriesFolder')}
                     </td>
                   </tr>
                 )}
@@ -667,7 +663,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
             </table>
           </div>
 
-          <Field label={bi(locale, 'Restore destination', 'وجهة الاستعادة')}>
+          <Field label={translate(locale, 'xpanelFiles.backupWizard.restoreDestination')}>
             {({ id }) => (
               <Select
                 id={id}
@@ -677,9 +673,9 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   setRestorePreview(null)
                 }}
                 options={[
-                  { value: 'new-folder', label: bi(locale, 'Extract into a new xpanel-restored folder (safest)', 'استخراج إلى مجلد جديد xpanel-restored (الأكثر أماناً)') },
-                  { value: 'in-place', label: bi(locale, 'Original location (skip existing files)', 'الموقع الأصلي (تخطي الملفات الموجودة)') },
-                  { value: 'replace', label: bi(locale, 'Original location (replace existing files)', 'الموقع الأصلي (استبدال الملفات الموجودة)') },
+                  { value: 'new-folder', label: translate(locale, 'xpanelFiles.backupWizard.extractNewXpanelrestoredFolderSafest') },
+                  { value: 'in-place', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationSkipExistingFiles') },
+                  { value: 'replace', label: translate(locale, 'xpanelFiles.backupWizard.originalLocationReplaceExistingFiles') },
                 ]}
               />
             )}
@@ -691,8 +687,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     },
     {
       id: 'review',
-      title: bi(locale, 'Review plan', 'مراجعة الخطة'),
-      description: bi(locale, 'Verify quota fit and planned file actions before restoring.', 'تحقق من ملاءمة المساحة والإجراءات المخططة قبل الاستعادة.'),
+      title: translate(locale, 'xpanelFiles.backupWizard.reviewPlan'),
+      description: translate(locale, 'xpanelFiles.backupWizard.verifyQuotaFitPlannedFile'),
       content: (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -704,17 +700,17 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 void handlePreviewPartialRestore()
               }}
             >
-              {bi(locale, 'Compute restore preview', 'حساب معاينة الاستعادة')}
+              {translate(locale, 'xpanelFiles.backupWizard.computeRestorePreview')}
             </Button>
             {restorePreview && (
               <StatusBadge
                 tone={restorePreview.quota.fits && restorePreview.writer === 'available' ? 'ok' : 'bad'}
                 label={
                   !restorePreview.quota.fits
-                    ? bi(locale, 'Exceeds disk quota', 'يتجاوز حصة القرص')
+                    ? translate(locale, 'xpanelFiles.backupWizard.exceedsDiskQuota')
                     : restorePreview.writer !== 'available'
-                      ? bi(locale, 'Writer unavailable', 'أداة الكتابة غير متاحة')
-                      : bi(locale, `${formatNumber(restorePreview.counts.restore, locale)} ready to restore`, `${formatNumber(restorePreview.counts.restore, locale)} جاهز للاستعادة`)
+                      ? translate(locale, 'xpanelFiles.backupWizard.writerUnavailable')
+                      : translate(locale, 'xpanelFiles.backupWizard.restoreReadyRestore', { restore: formatNumber(restorePreview.counts.restore, locale) })
                 }
               />
             )}
@@ -726,9 +722,9 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 <table className="ds-table">
                   <thead>
                     <tr>
-                      <th scope="col">{bi(locale, 'Source', 'المصدر')}</th>
-                      <th scope="col">{bi(locale, 'Destination', 'الوجهة')}</th>
-                      <th scope="col">{bi(locale, 'Action', 'الإجراء')}</th>
+                      <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.source')}</th>
+                      <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.destination')}</th>
+                      <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.action')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -739,7 +735,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                         <td>
                           <StatusBadge
                             tone={row.action === 'refuse' ? 'bad' : row.exists === 'yes' ? 'warn' : 'ok'}
-                            label={row.action === 'refuse' ? (row.reason ?? 'refused') : row.exists === 'yes' ? bi(locale, 'Existing', 'موجود') : bi(locale, 'Restore', 'استعادة')}
+                            label={row.action === 'refuse' ? (row.reason ?? 'refused') : row.exists === 'yes' ? translate(locale, 'xpanelFiles.backupWizard.existing') : translate(locale, 'xpanelFiles.common.restore')}
                           />
                         </td>
                       </tr>
@@ -750,11 +746,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
 
               {restoreDestMode === 'replace' && (
                 <p className="text-[13px] leading-[20px] text-warn">
-                  {bi(
-                    locale,
-                    'The existing files are replaced by the copies in the archive. This cannot be undone.',
-                    'تحل النسخ الموجودة في الأرشيف محل الملفات الحالية، ولا يمكن التراجع.',
-                  )}
+                  {translate(locale, 'xpanelFiles.backupWizard.existingFilesReplacedCopiesArchive')}
                 </p>
               )}
             </>
@@ -765,16 +757,12 @@ export function BackupWizardPage(props: WorkspacePageProps) {
               <div className="flex items-center gap-2 font-semibold text-ok text-[14px]">
                 <CheckCircle2 className="size-4" aria-hidden="true" />
                 <span>
-                  {bi(
-                    locale,
-                    `${formatNumber(restoreResult.counts.restored, locale)} restored · ${formatNumber(restoreResult.counts['skipped-exists'], locale)} skipped · ${formatNumber(restoreResult.counts.failed, locale)} failed`,
-                    `تمت استعادة ${formatNumber(restoreResult.counts.restored, locale)} · تخطي ${formatNumber(restoreResult.counts['skipped-exists'], locale)} · فشل ${formatNumber(restoreResult.counts.failed, locale)}`,
-                  )}
+                  {translate(locale, 'xpanelFiles.backupWizard.restoredRestoredCountsSkippedFailed', { restored: formatNumber(restoreResult.counts.restored, locale), counts: formatNumber(restoreResult.counts['skipped-exists'], locale), failed: formatNumber(restoreResult.counts.failed, locale) })}
                 </span>
               </div>
               {restoreResult.counts['not-attempted'] > 0 && (
                 <Button variant="primary" size="sm" onClick={() => { void handleExecutePartialRestore() }}>
-                  {bi(locale, 'Continue remaining files', 'متابعة الملفات المتبقية')}
+                  {translate(locale, 'xpanelFiles.backupWizard.continueRemainingFiles')}
                 </Button>
               )}
             </div>
@@ -805,7 +793,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
   const archiveColumns = useMemo<DataTableColumn<AccountBackupArchive>[]>(() => [
     {
       id: 'file',
-      header: bi(locale, 'Archive file', 'ملف النسخة'),
+      header: translate(locale, 'xpanelFiles.backupWizard.archiveFile'),
       sortValue: row => row.file,
       mobileRole: 'primary',
       cell: row => {
@@ -825,7 +813,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     },
     {
       id: 'bytes',
-      header: bi(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xpanelFiles.common.size'),
       sortValue: row => row.bytes,
       align: 'end',
       numeric: true,
@@ -845,7 +833,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
             className="ds-btn ds-btn--secondary ds-btn--sm"
           >
             <Download className="size-3.5" aria-hidden="true" />
-            <span>{bi(locale, 'Download', 'تنزيل')}</span>
+            <span>{translate(locale, 'xpanelFiles.common.download')}</span>
           </a>
           {canRestoreAccount && <Button
             variant="ghost"
@@ -855,7 +843,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
               void handleOpenArchiveDiff(row.file)
             }}
           >
-            {bi(locale, 'Compare & restore', 'مقارنة واستعادة')}
+            {translate(locale, 'xpanelFiles.backupWizard.compareRestore')}
           </Button>}
         </div>
       ),
@@ -869,7 +857,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: creatingBackup ? bi(locale, 'Backing up…', 'جارٍ النسخ…') : bi(locale, 'Back up now', 'نسخ احتياطي الآن'),
+          label: creatingBackup ? translate(locale, 'xpanelFiles.backupWizard.backingUp') : translate(locale, 'xpanelFiles.backupWizard.backUpNow'),
           icon: <Plus className="size-4" />,
           disabled: creatingBackup,
           onClick: () => { void handleCreateAccountBackup() },
@@ -898,38 +886,38 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'partial-restore',
-            label: bi(locale, 'Partial restore wizard', 'معالج الاستعادة الجزئية'),
+            label: translate(locale, 'xpanelFiles.backupWizard.partialRestoreWizard'),
             content: (
               <Wizard
                 steps={wizardSteps}
                 summaryItems={[
                   {
-                    label: bi(locale, 'Selected archive', 'الأرشيف المحدد'),
+                    label: translate(locale, 'xpanelFiles.backupWizard.selectedArchive'),
                     value: openedArchive ? <Bdi className="font-mono text-[12px]">{openedArchive.archive.file}</Bdi> : '—',
                   },
                   {
-                    label: bi(locale, 'Selected paths', 'المسارات المحددة'),
+                    label: translate(locale, 'xpanelFiles.backupWizard.selectedPaths'),
                     value: <Bdi className="tabular-nums">{formatNumber(selectedPaths.size, locale)}</Bdi>,
                   },
                   {
-                    label: bi(locale, 'Destination mode', 'وجهة الاستعادة'),
+                    label: translate(locale, 'xpanelFiles.backupWizard.destinationMode'),
                     value: restoreDestMode,
                   },
                   {
-                    label: bi(locale, 'Mailbox & settings', 'البريد والإعدادات'),
-                    value: <StatusBadge tone="ok" label={bi(locale, 'Preserved separately', 'محفوظة بشكل منفصل')} />,
+                    label: translate(locale, 'xpanelFiles.backupWizard.mailboxSettings'),
+                    value: <StatusBadge tone="ok" label={translate(locale, 'xpanelFiles.backupWizard.preservedSeparately')} />,
                   },
                 ]}
                 dryRunPlan={
                   restorePreview
                     ? [
-                        bi(locale, `Files to restore: ${formatNumber(restorePreview.counts.restore, locale)}`, `الملفات للاستعادة: ${formatNumber(restorePreview.counts.restore, locale)}`),
-                        bi(locale, `Already present: ${formatNumber(restorePreview.counts.present, locale)}`, `موجودة مسبقاً: ${formatNumber(restorePreview.counts.present, locale)}`),
-                        bi(locale, `Planned size: ${formatBytes(restorePreview.quota.plannedBytes, locale)}`, `الحجم المخطط: ${formatBytes(restorePreview.quota.plannedBytes, locale)}`),
+                        translate(locale, 'xpanelFiles.backupWizard.filesRestoreRestore', { restore: formatNumber(restorePreview.counts.restore, locale) }),
+                        translate(locale, 'xpanelFiles.backupWizard.alreadyPresentPresent', { present: formatNumber(restorePreview.counts.present, locale) }),
+                        translate(locale, 'xpanelFiles.backupWizard.plannedSizePlannedbytes', { plannedBytes: formatBytes(restorePreview.quota.plannedBytes, locale) }),
                       ]
                     : undefined
                 }
-                submitLabel={bi(locale, 'Restore selected files', 'استعادة الملفات المحددة')}
+                submitLabel={translate(locale, 'xpanelFiles.backupWizard.restoreSelectedFiles')}
                 submitting={wizardBusy}
                 onSubmit={() => {
                   if (!restorePreview) {
@@ -942,7 +930,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
           },
           {
             value: 'archives',
-            label: bi(locale, 'Account archives', 'أرشيف الحساب'),
+            label: translate(locale, 'xpanelFiles.backupWizard.accountArchives'),
             content: loadingArchives ? (
               <FilesTableLoading rows={4} columns={3} />
             ) : archivesError ? (
@@ -954,14 +942,14 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 getRowId={row => row.file}
                 getRowLabel={row => row.file}
                 searchable
-                searchPlaceholder={bi(locale, 'Filter archives...', 'تصفية الأرشيف...')}
+                searchPlaceholder={translate(locale, 'xpanelFiles.backupWizard.filterArchives')}
                 searchMatcher={(row, q) => row.file.toLowerCase().includes(q)}
                 pageSize={25}
-                emptyTitle={bi(locale, 'No account backup archives yet', 'لا توجد نسخ احتياطية للحساب بعد')}
-                emptyDescription={bi(locale, 'Create a full home-file archive up to 2 GiB to download or restore.', 'أنشئ أرشيفاً كاملاً لملفات الحساب حتى 2 GiB لتنزيله أو استعادته.')}
+                emptyTitle={translate(locale, 'xpanelFiles.backupWizard.noAccountBackupArchivesYet')}
+                emptyDescription={translate(locale, 'xpanelFiles.backupWizard.createFullHomefileArchiveUp')}
                 emptyAction={
                   <Button variant="primary" size="sm" loading={creatingBackup} onClick={() => { void handleCreateAccountBackup() }}>
-                    {bi(locale, 'Back up now', 'نسخ احتياطي الآن')}
+                    {translate(locale, 'xpanelFiles.backupWizard.backUpNow')}
                   </Button>
                 }
               />
@@ -970,19 +958,19 @@ export function BackupWizardPage(props: WorkspacePageProps) {
           {
             value: 'schedule',
             label: canBackUpSites && canSchedule
-              ? bi(locale, 'Website backups & schedule', 'نسخ المواقع والجدولة')
-              : canSchedule ? bi(locale, 'Backup schedule', 'جدول النسخ الاحتياطي') : bi(locale, 'Website backups', 'النسخ الاحتياطية للمواقع'),
+              ? translate(locale, 'xpanelFiles.backupWizard.websiteBackupsSchedule')
+              : canSchedule ? translate(locale, 'xpanelFiles.backupWizard.backupSchedule') : translate(locale, 'xpanelFiles.backupWizard.websiteBackups'),
             content: loadingWebsite ? (
               <FilesCardLoading lines={5} />
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                 {canSchedule && <Card className={canBackUpSites ? "lg:col-span-6" : "lg:col-span-12"}>
                   <CardHeader
-                    title={bi(locale, 'Backup schedule', 'جدول النسخ الاحتياطي')}
-                    subtitle={bi(locale, 'Create an account archive on a schedule, as Create backup does.', 'أنشئ أرشيفاً للحساب وفق جدول، كما يفعل زر إنشاء نسخة.')}
+                    title={translate(locale, 'xpanelFiles.backupWizard.backupSchedule')}
+                    subtitle={translate(locale, 'xpanelFiles.backupWizard.createAccountArchiveScheduleCreate')}
                     actions={
                       existingBackupCron ? (
-                        <StatusBadge tone="ok" label={bi(locale, 'Scheduled', 'مجدول')} icon={<CalendarClock className="size-3.5" />} />
+                        <StatusBadge tone="ok" label={translate(locale, 'xpanelFiles.backupWizard.scheduled')} icon={<CalendarClock className="size-3.5" />} />
                       ) : undefined
                     }
                   />
@@ -1007,7 +995,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                               void handleSaveBackupSchedule()
                             }}
                           >
-                            {bi(locale, 'Save schedule', 'حفظ الجدول')}
+                            {translate(locale, 'xpanelFiles.backupWizard.saveSchedule')}
                           </Button>
                         </div>
                       </>
@@ -1017,25 +1005,21 @@ export function BackupWizardPage(props: WorkspacePageProps) {
 
                 {canBackUpSites && <Card className={canSchedule ? "lg:col-span-6" : "lg:col-span-12"}>
                   <CardHeader
-                    title={bi(locale, 'Per-website snapshots', 'لقطات المواقع الفردية')}
-                    subtitle={bi(locale, 'Site-scoped file and database snapshots.', 'نسخ احتياطية مخصصة لكل موقع وقواعد بياناته.')}
+                    title={translate(locale, 'xpanelFiles.backupWizard.perwebsiteSnapshots')}
+                    subtitle={translate(locale, 'xpanelFiles.backupWizard.sitescopedFileDatabaseSnapshots')}
                   />
                   <CardBody className="space-y-4">
                     {websiteError && <FilesLoadError error={websiteError} onRetry={loadWebsiteAndSchedule} />}
                     {websiteView && !websiteView.available && (
                       <p className="text-[13px] text-muted">
-                        {bi(
-                          locale,
-                          'Per-site snapshots are not available on this server. Create an account archive instead.',
-                          'لقطات المواقع الفردية غير متاحة على هذا الخادم. أنشئ أرشيفاً للحساب بدلاً منها.',
-                        )}
+                        {translate(locale, 'xpanelFiles.backupWizard.persiteSnapshotsNotAvailableServer')}
                       </p>
                     )}
                     {websiteView && websiteView.domains.length > 0 ? (
                       <>
                         <div className="flex flex-wrap items-end gap-3">
                           <div className="flex-1 min-w-[200px]">
-                            <Field label={bi(locale, 'Domain', 'النطاق')}>
+                            <Field label={translate(locale, 'xpanelFiles.common.domain')}>
                               {({ id }) => (
                                 <Select
                                   id={id}
@@ -1063,7 +1047,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                               }).finally(() => void loadWebsiteAndSchedule())
                             }}
                           >
-                            {bi(locale, 'Snapshot site', 'لقطة للموقع')}
+                            {translate(locale, 'xpanelFiles.backupWizard.snapshotSite')}
                           </Button>
                         </div>
 
@@ -1088,7 +1072,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                                   className="ds-btn ds-btn--secondary ds-btn--sm"
                                 >
                                   <Download className="size-3.5" aria-hidden="true" />
-                                  <span>{bi(locale, 'Download', 'تنزيل')}</span>
+                                  <span>{translate(locale, 'xpanelFiles.common.download')}</span>
                                 </a>
                                 <Button
                                   variant="secondary"
@@ -1107,7 +1091,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                                     }).finally(() => void loadWebsiteAndSchedule())
                                   }}
                                 >
-                                  {bi(locale, 'Extract', 'استخراج')}
+                                  {translate(locale, 'xpanelFiles.backupWizard.extract')}
                                 </Button>
                                 <Button
                                   variant="ghost"
@@ -1116,21 +1100,21 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                                   disabled={Boolean(websiteView.job)}
                                   onClick={() => setWebsiteDeleteId(snap.id)}
                                 >
-                                  {bi(locale, 'Delete', 'حذف')}
+                                  {translate(locale, 'common.delete')}
                                 </Button>
                               </div>
                             </div>
                           ))}
                           {(websiteView.selected?.backups ?? []).length === 0 && (
                             <p className="text-[13px] text-muted">
-                              {bi(locale, 'No snapshots recorded for this site yet.', 'لا توجد لقطات مسجلة لهذا الموقع بعد.')}
+                              {translate(locale, 'xpanelFiles.backupWizard.noSnapshotsRecordedSiteYet')}
                             </p>
                           )}
                         </div>
                       </>
                     ) : !websiteError && (
                       <p className="text-[13px] text-muted">
-                        {bi(locale, 'No site snapshots available for this account.', 'لا توجد لقطات مواقع متاحة لهذا الحساب.')}
+                        {translate(locale, 'xpanelFiles.backupWizard.noSiteSnapshotsAvailableAccount')}
                       </p>
                     )}
                   </CardBody>
@@ -1148,20 +1132,16 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setWebsiteDeleteId(null)
         }}
-        title={bi(locale, 'Delete this website snapshot?', 'حذف لقطة الموقع هذه؟')}
-        description={bi(
-          locale,
-          'The snapshot files and database dumps are deleted from the server. The live site does not change.',
-          'تُحذف ملفات اللقطة ونسخ قواعد البيانات من الخادم، ولا يتغير الموقع الحالي.',
-        )}
+        title={translate(locale, 'xpanelFiles.backupWizard.deleteWebsiteSnapshot')}
+        description={translate(locale, 'xpanelFiles.backupWizard.snapshotFilesDatabaseDumpsDeleted')}
         targetLabel={websiteDeleteId ?? ''}
-        confirmLabel={bi(locale, 'Delete snapshot', 'حذف اللقطة')}
+        confirmLabel={translate(locale, 'xpanelFiles.backupWizard.deleteSnapshot')}
         destructive
         onConfirm={async () => {
           if (!websiteDeleteId) return
           try {
             await apiPost('/api/account/website-backups', { op: 'delete', domainId: websiteDomainId, ids: [websiteDeleteId] })
-            pushToast({ title: bi(locale, 'Snapshot deleted', 'حُذفت اللقطة'), tone: 'ok' })
+            pushToast({ title: translate(locale, 'xpanelFiles.backupWizard.snapshotDeleted'), tone: 'ok' })
             setWebsiteDeleteId(null)
             void loadWebsiteAndSchedule()
           } catch (err) {
@@ -1177,7 +1157,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
           if (!open) setDiffDrawerArchive(null)
         }}
         title={diffDrawerArchive ?? ''}
-        description={bi(locale, 'Compare archive contents with your current home directory before restoring.', 'قارن محتويات الأرشيف مع المجلد الحالي قبل الاستعادة.')}
+        description={translate(locale, 'xpanelFiles.backupWizard.compareArchiveContentsCurrentHome')}
         footer={
           diffPreview ? (
             <>
@@ -1186,14 +1166,14 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 className="ds-btn ds-btn--secondary"
               >
                 <Download className="size-4" aria-hidden="true" />
-                <span>{bi(locale, 'Download CSV diff', 'تنزيل الفروقات CSV')}</span>
+                <span>{translate(locale, 'xpanelFiles.backupWizard.downloadCsvDiff')}</span>
               </a>
               <Button
                 variant="danger"
                 disabled={diffPreview.counts.add + diffPreview.counts.replace === 0}
                 onClick={() => setFullRestoreTarget(diffPreview)}
               >
-                {bi(locale, 'Restore home files', 'استعادة ملفات الحساب')}
+                {translate(locale, 'xpanelFiles.backupWizard.restoreHomeFiles')}
               </Button>
             </>
           ) : (
@@ -1211,11 +1191,11 @@ export function BackupWizardPage(props: WorkspacePageProps) {
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-control border border-line bg-subtle p-3">
-                <div className="text-[12px] text-muted">{bi(locale, 'Added', 'مضاف')}</div>
+                <div className="text-[12px] text-muted">{translate(locale, 'xpanelFiles.backupWizard.added')}</div>
                 <div className="text-[18px] font-bold tabular-nums">{formatNumber(diffPreview.counts.add, locale)}</div>
               </div>
               <div className="rounded-control border border-line bg-subtle p-3">
-                <div className="text-[12px] text-muted">{bi(locale, 'Replaced', 'مستبدل')}</div>
+                <div className="text-[12px] text-muted">{translate(locale, 'xpanelFiles.backupWizard.replaced')}</div>
                 <div className="text-[18px] font-bold tabular-nums">{formatNumber(diffPreview.counts.replace, locale)}</div>
               </div>
             </div>
@@ -1223,8 +1203,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
               <table className="ds-table">
                 <thead>
                   <tr>
-                    <th scope="col">{bi(locale, 'Path', 'المسار')}</th>
-                    <th scope="col">{bi(locale, 'Change', 'التغيير')}</th>
+                    <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.path')}</th>
+                    <th scope="col">{translate(locale, 'xpanelFiles.backupWizard.change')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1246,7 +1226,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         ) : (
           <div className="flex items-center gap-2 text-muted text-[13px]">
             <Archive className="size-4" aria-hidden="true" />
-            <span>{bi(locale, 'Select an archive to compare.', 'اختر أرشيفاً للمقارنة.')}</span>
+            <span>{translate(locale, 'xpanelFiles.backupWizard.selectArchiveCompare')}</span>
           </div>
         )}
       </Drawer>
@@ -1257,14 +1237,10 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setFullRestoreTarget(null)
         }}
-        title={bi(locale, 'Restore home files from archive?', 'استعادة ملفات الحساب من الأرشيف؟')}
-        description={bi(
-          locale,
-          'The files in the archive replace your current home files. An archive of the current files is made first, and you can restore it to go back.',
-          'تحل ملفات الأرشيف محل ملفات حسابك الحالية. تُحفظ نسخة من الملفات الحالية أولًا، ويمكنك استعادتها للرجوع.',
-        )}
+        title={translate(locale, 'xpanelFiles.backupWizard.restoreHomeFilesArchive')}
+        description={translate(locale, 'xpanelFiles.backupWizard.filesArchiveReplaceCurrentHome')}
         targetLabel={username}
-        confirmLabel={bi(locale, 'Restore home files', 'استعادة الملفات')}
+        confirmLabel={translate(locale, 'xpanelFiles.backupWizard.restoreHomeFilesConfirmlabel')}
         destructive
         onConfirm={handleConfirmFullRestore}
       />

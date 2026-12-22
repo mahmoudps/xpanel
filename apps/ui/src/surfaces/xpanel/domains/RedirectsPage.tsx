@@ -24,7 +24,6 @@ import { ApiError, apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DomainItem,
@@ -33,6 +32,7 @@ import type {
   WebDirectiveRedirectsResponse,
   WorkspacePageProps,
 } from './types.ts'
+import './messages.ts'
 
 const PATH_RE = /^\/(?:[A-Za-z0-9._~!*+,;=:@-]+(?:\/[A-Za-z0-9._~!*+,;=:@-]+)*\/?)?$/
 
@@ -47,8 +47,7 @@ function isValidHttpUrl(raw: string): boolean {
 
 export function RedirectsPage(props: WorkspacePageProps) {
   const { page } = props
-  const { t } = useI18n()
-  const { locale, copy } = useDomainCopy()
+  const { locale, t } = useI18n()
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
@@ -132,11 +131,11 @@ export function RedirectsPage(props: WorkspacePageProps) {
     const pathTrimmed = rulePath.trim()
     const targetTrimmed = ruleTarget.trim()
     if (!PATH_RE.test(pathTrimmed) || pathTrimmed.split('/').some(seg => seg === '.' || seg === '..')) {
-      setRuleFormError(copy.redirects.rulePathInvalid)
+      setRuleFormError(t('xpanelDomains.redirects.rulePathInvalid'))
       return
     }
     if (!isValidHttpUrl(targetTrimmed)) {
-      setRuleFormError(copy.redirects.ruleUrlInvalid)
+      setRuleFormError(t('xpanelDomains.redirects.ruleUrlInvalid'))
       return
     }
 
@@ -159,9 +158,9 @@ export function RedirectsPage(props: WorkspacePageProps) {
       )
       await loadPathRedirects()
       setRuleDrawerOpen(false)
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      const parsed = parseApiError(err, copy.common.saveFailed)
+      const parsed = parseApiError(err, t('xpanelDomains.common.saveFailed'))
       setRuleFormError(parsed.message)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
     } finally {
@@ -180,7 +179,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
       },
     )
     await loadPathRedirects()
-    pushToast({ title: copy.common.deleted, description: deleteTarget.path, tone: 'ok' })
+    pushToast({ title: t('xpanelDomains.common.deleted'), description: deleteTarget.path, tone: 'ok' })
   }
 
   const openDomainRedirectDrawer = useCallback((domain: DomainItem) => {
@@ -196,11 +195,11 @@ export function RedirectsPage(props: WorkspacePageProps) {
     if (!domainEditTarget) return
     const trimmed = clear ? '' : domainToUrl.trim()
     if (!clear && trimmed && !isValidHttpUrl(trimmed)) {
-      setDomainEditError(copy.redirects.ruleUrlInvalid)
+      setDomainEditError(t('xpanelDomains.redirects.ruleUrlInvalid'))
       return
     }
     if (!clear && trimmed && domainKeepPath && /[?#%$]/.test(trimmed)) {
-      setDomainEditError(copy.redirects.keepPathUrlInvalid)
+      setDomainEditError(t('xpanelDomains.redirects.keepPathUrlInvalid'))
       return
     }
     setSavingDomainRedirect(true)
@@ -212,9 +211,9 @@ export function RedirectsPage(props: WorkspacePageProps) {
       })
       await loadDomains()
       setDomainEditTarget(null)
-      pushToast({ title: copy.common.saved, tone: 'ok' })
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
     } catch (err) {
-      setDomainEditError(parseApiError(err, copy.common.saveFailed).message)
+      setDomainEditError(parseApiError(err, t('xpanelDomains.common.saveFailed')).message)
     } finally {
       setSavingDomainRedirect(false)
     }
@@ -223,33 +222,33 @@ export function RedirectsPage(props: WorkspacePageProps) {
   const ruleColumns = useMemo<DataTableColumn<RedirectRuleEntry>[]>(() => [
     {
       id: 'path',
-      header: copy.redirects.fromPath,
+      header: t('xpanelDomains.redirects.fromPath'),
       sortValue: row => row.path,
       mobileRole: 'primary',
       cell: row => <span className="font-mono font-medium text-text"><Bdi>{row.path}</Bdi></span>,
     },
     {
       id: 'status',
-      header: copy.redirects.statusCode,
+      header: t('xpanelDomains.redirects.statusCode'),
       sortValue: row => row.status,
       mobileRole: 'metric',
       cell: row => (
         <StatusBadge
           tone={row.status === 301 ? 'info' : 'warn'}
-          label={row.status === 301 ? copy.redirects.permanent301 : copy.redirects.temporary302}
+          label={row.status === 301 ? t('xpanelDomains.redirects.permanent301') : t('xpanelDomains.redirects.temporary302')}
         />
       ),
     },
     {
       id: 'target',
-      header: copy.redirects.toUrl,
+      header: t('xpanelDomains.redirects.toUrl'),
       sortValue: row => row.target,
       mobileRole: 'secondary',
       cell: row => <span className="font-mono text-[13px] text-text-2 break-all"><Bdi>{row.target}</Bdi></span>,
     },
     {
       id: 'actions',
-      header: copy.common.actions,
+      header: t('xpanelDomains.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
@@ -277,35 +276,35 @@ export function RedirectsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [copy.redirects, copy.common.actions, t, directiveView?.capabilities.canSave, openEditRuleDrawer])
+  ], [t, directiveView?.capabilities.canSave, openEditRuleDrawer])
 
   const domainColumns = useMemo<DataTableColumn<DomainItem>[]>(() => [
     {
       id: 'domain',
-      header: copy.common.domain,
+      header: t('xpanelDomains.common.domain'),
       sortValue: row => row.name,
       mobileRole: 'primary',
       cell: row => <span className="font-semibold text-text"><Bdi>{row.name}</Bdi></span>,
     },
     {
       id: 'code',
-      header: copy.redirects.statusCode,
+      header: t('xpanelDomains.redirects.statusCode'),
       sortValue: row => row.redirect?.code ?? 0,
       mobileRole: 'metric',
       cell: row => (
         row.redirect ? (
           <StatusBadge
             tone={row.redirect.code === 301 ? 'info' : 'warn'}
-            label={row.redirect.code === 301 ? copy.redirects.permanent301 : copy.redirects.temporary302}
+            label={row.redirect.code === 301 ? t('xpanelDomains.redirects.permanent301') : t('xpanelDomains.redirects.temporary302')}
           />
         ) : (
-          <StatusBadge tone="neutral" label={copy.common.none} />
+          <StatusBadge tone="neutral" label={t('xpanelDomains.common.none')} />
         )
       ),
     },
     {
       id: 'target',
-      header: copy.redirects.toUrl,
+      header: t('xpanelDomains.redirects.toUrl'),
       sortValue: row => row.redirect?.to ?? '',
       mobileRole: 'secondary',
       cell: row => (
@@ -314,18 +313,18 @@ export function RedirectsPage(props: WorkspacePageProps) {
               <span className="flex flex-col gap-1">
                 <span className="font-mono text-[13px] text-text-2 break-all"><Bdi>{row.redirect.to}</Bdi></span>
                 <span className="text-[12px] text-muted">
-                  {row.redirect.keepPath ? copy.redirects.keepsPath : copy.redirects.dropsPath}
+                  {row.redirect.keepPath ? t('xpanelDomains.redirects.keepsPath') : t('xpanelDomains.redirects.dropsPath')}
                 </span>
               </span>
             )
           : row.kind === 'alias'
-            ? <span className="text-[13px] text-muted">{copy.redirects.inheritedAlias}</span>
+            ? <span className="text-[13px] text-muted">{t('xpanelDomains.redirects.inheritedAlias')}</span>
             : <span className="text-muted">—</span>
       ),
     },
     {
       id: 'actions',
-      header: copy.common.actions,
+      header: t('xpanelDomains.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
@@ -338,14 +337,14 @@ export function RedirectsPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [copy, t, openDomainRedirectDrawer])
+  ], [t, openDomainRedirectDrawer])
 
   const canSaveRules = directiveView?.capabilities.canSave ?? false
 
   const tabItems = useMemo<TabItem[]>(() => [
     {
       value: 'path-rules',
-      label: copy.redirects.tabPathRules,
+      label: t('xpanelDomains.redirects.tabPathRules'),
       content: (
         <div className="space-y-4">
           {rulesError ? (
@@ -363,13 +362,13 @@ export function RedirectsPage(props: WorkspacePageProps) {
               getRowId={r => r.path}
               getRowLabel={r => r.path}
               searchable
-              searchPlaceholder={copy.redirects.searchPlaceholder}
+              searchPlaceholder={t('xpanelDomains.redirects.searchPlaceholder')}
               searchMatcher={(r, q) => r.path.toLowerCase().includes(q) || r.target.toLowerCase().includes(q)}
               toolbarExtra={
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="min-w-[200px]">
                     <Select
-                      ariaLabel={copy.common.selectDomain}
+                      ariaLabel={t('xpanelDomains.common.selectDomain')}
                       value={selectedDomainId}
                       onValueChange={setSelectedDomainId}
                       options={nonAliasDomains.map(d => ({ value: d.id, label: d.name }))}
@@ -378,7 +377,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
                   {directiveView && directiveView.document.unmanagedLines > 0 && (
                     <StatusBadge
                       tone="neutral"
-                      label={`${copy.redirects.unmanagedLinesLabel}: ${formatNumber(directiveView.document.unmanagedLines, locale)}`}
+                      label={`${t('xpanelDomains.redirects.unmanagedLinesLabel')}: ${formatNumber(directiveView.document.unmanagedLines, locale)}`}
                     />
                   )}
                 </div>
@@ -392,7 +391,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
     },
     {
       value: 'domain-redirects',
-      label: copy.redirects.tabDomainRedirects,
+      label: t('xpanelDomains.redirects.tabDomainRedirects'),
       content: (
         <DataTable
           rows={workspace?.domains ?? []}
@@ -400,14 +399,13 @@ export function RedirectsPage(props: WorkspacePageProps) {
           getRowId={d => d.id}
           getRowLabel={d => d.name}
           searchable
-          searchPlaceholder={copy.redirects.searchPlaceholder}
+          searchPlaceholder={t('xpanelDomains.redirects.searchPlaceholder')}
           searchMatcher={(d, q) => d.name.toLowerCase().includes(q) || (d.redirect?.to.toLowerCase().includes(q) ?? false)}
         />
       ),
     },
   ], [
-    copy.redirects,
-    copy.common.selectDomain,
+    t,
     rulesError,
     rulesLoadError,
     rulesLoading,
@@ -416,7 +414,6 @@ export function RedirectsPage(props: WorkspacePageProps) {
     selectedDomainId,
     nonAliasDomains,
     locale,
-    t,
     workspace?.domains,
     domainColumns,
     loadPathRedirects,
@@ -430,11 +427,11 @@ export function RedirectsPage(props: WorkspacePageProps) {
         statusPill={
           <LiveReadState
             state={directiveView && !canSaveRules ? 'host-gated' : (page.disposition ?? 'verified')}
-            detail={directiveView && !canSaveRules ? (directiveView.context.engine !== 'apache' ? copy.redirects.engineBlocked : undefined) : undefined}
+            detail={directiveView && !canSaveRules ? (directiveView.context.engine !== 'apache' ? t('xpanelDomains.redirects.engineBlocked') : undefined) : undefined}
           />
         }
         primaryAction={{
-          label: copy.redirects.addRedirect,
+          label: t('xpanelDomains.redirects.addRedirect'),
           icon: <Plus className="size-4" />,
           disabled: activeTab === 'path-rules' ? !canSaveRules : nonAliasDomains.length === 0,
           onClick: () => {
@@ -475,7 +472,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open && !savingRule) setRuleDrawerOpen(false)
         }}
-        title={editingPath ? copy.redirects.editRedirect : copy.redirects.addRedirect}
+        title={editingPath ? t('xpanelDomains.redirects.editRedirect') : t('xpanelDomains.redirects.addRedirect')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setRuleDrawerOpen(false)} disabled={savingRule}>
@@ -495,20 +492,20 @@ export function RedirectsPage(props: WorkspacePageProps) {
       >
         <div className="ds-form">
           {ruleFormError && <ErrorState message={ruleFormError} />}
-          <Field label={copy.redirects.statusCode} required>
+          <Field label={t('xpanelDomains.redirects.statusCode')} required>
             {({ id }) => (
               <Select
                 id={id}
                 value={ruleStatus}
                 onValueChange={v => setRuleStatus(v as '301' | '302')}
                 options={[
-                  { value: '301', label: copy.redirects.permanent301 },
-                  { value: '302', label: copy.redirects.temporary302 },
+                  { value: '301', label: t('xpanelDomains.redirects.permanent301') },
+                  { value: '302', label: t('xpanelDomains.redirects.temporary302') },
                 ]}
               />
             )}
           </Field>
-          <Field label={copy.redirects.fromPath} required hint={copy.redirects.fromPathHint}>
+          <Field label={t('xpanelDomains.redirects.fromPath')} required hint={t('xpanelDomains.redirects.fromPathHint')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -520,7 +517,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={copy.redirects.toUrl} required hint={copy.redirects.toUrlHint}>
+          <Field label={t('xpanelDomains.redirects.toUrl')} required hint={t('xpanelDomains.redirects.toUrlHint')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -541,7 +538,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open && !savingDomainRedirect) setDomainEditTarget(null)
         }}
-        title={domainEditTarget ? domainEditTarget.name : copy.redirects.tabDomainRedirects}
+        title={domainEditTarget ? domainEditTarget.name : t('xpanelDomains.redirects.tabDomainRedirects')}
         footer={
           <>
             <Button
@@ -551,7 +548,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
                 void handleSaveDomainRedirect(true)
               }}
             >
-              {copy.redirects.clearRedirect}
+              {t('xpanelDomains.redirects.clearRedirect')}
             </Button>
             <Button
               variant="primary"
@@ -560,27 +557,27 @@ export function RedirectsPage(props: WorkspacePageProps) {
                 void handleSaveDomainRedirect(false)
               }}
             >
-              {copy.redirects.saveDomainRedirect}
+              {t('xpanelDomains.redirects.saveDomainRedirect')}
             </Button>
           </>
         }
       >
         <div className="ds-form">
           {domainEditError && <ErrorState message={domainEditError} />}
-          <Field label={copy.redirects.statusCode}>
+          <Field label={t('xpanelDomains.redirects.statusCode')}>
             {({ id }) => (
               <Select
                 id={id}
                 value={domainCode}
                 onValueChange={v => setDomainCode(v as '301' | '302')}
                 options={[
-                  { value: '301', label: copy.redirects.permanent301 },
-                  { value: '302', label: copy.redirects.temporary302 },
+                  { value: '301', label: t('xpanelDomains.redirects.permanent301') },
+                  { value: '302', label: t('xpanelDomains.redirects.temporary302') },
                 ]}
               />
             )}
           </Field>
-          <Field label={copy.redirects.domainTargetLabel} hint={copy.redirects.toUrlHint}>
+          <Field label={t('xpanelDomains.redirects.domainTargetLabel')} hint={t('xpanelDomains.redirects.toUrlHint')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
@@ -596,8 +593,8 @@ export function RedirectsPage(props: WorkspacePageProps) {
           <Switch
             checked={domainKeepPath}
             onCheckedChange={setDomainKeepPath}
-            label={copy.redirects.keepPathLabel}
-            description={copy.redirects.keepPathHint}
+            label={t('xpanelDomains.redirects.keepPathLabel')}
+            description={t('xpanelDomains.redirects.keepPathHint')}
           />
         </div>
       </Drawer>
@@ -608,8 +605,8 @@ export function RedirectsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={copy.redirects.deleteTitle}
-        description={copy.redirects.deleteDesc}
+        title={t('xpanelDomains.redirects.deleteTitle')}
+        description={t('xpanelDomains.redirects.deleteDesc')}
         targetLabel={deleteTarget?.path ?? ''}
         destructive
         confirmLabel={t('common.delete')}

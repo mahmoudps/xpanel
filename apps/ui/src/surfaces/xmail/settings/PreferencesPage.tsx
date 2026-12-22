@@ -17,13 +17,14 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import type { DensityMode, LocaleCode, ThemeMode } from '../../../lib/types.ts'
 import {
-  bi,
   formatApiError,
   SettingsLoadError,
   SettingsLoadingCard,
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { DEFAULT_OFFERED_LOCALES, translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type PageSizeOption = 25 | 50 | 100
 type DateFormatOption = 'utc' | 'local'
@@ -137,15 +138,15 @@ export function PreferencesPage(props: WorkspacePageProps) {
     setNotifyError(null)
     const normalized = newNotifyAddress.trim().toLowerCase()
     if (!NOTIFY_EMAIL_RE.test(normalized)) {
-      setNotifyError(bi(locale, 'Enter a valid notification email address.', 'أدخل عنوان بريد إلكتروني صالحًا للإشعارات.'))
+      setNotifyError(translate(locale, 'xmailSettings.preferences.enterValidNotificationEmailAddress'))
       return
     }
     if (notifyAddresses.includes(normalized)) {
-      setNotifyError(bi(locale, 'This notification address is already listed.', 'عنوان الإشعار هذا مضاف بالفعل.'))
+      setNotifyError(translate(locale, 'xmailSettings.preferences.notificationAddressAlreadyListed'))
       return
     }
     if (notifyAddresses.length >= 5) {
-      setNotifyError(bi(locale, 'At most 5 notification addresses are allowed.', 'الحد الأقصى هو 5 عناوين إشعارات.'))
+      setNotifyError(translate(locale, 'xmailSettings.preferences.most5NotificationAddressesAllowed'))
       return
     }
     setNotifyAddresses(prev => [...prev, normalized])
@@ -156,7 +157,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
     e?.preventDefault()
     if (saving || !prefsView || stale || prefsForm.changedUnderneath) return
     if (newNotifyAddress.trim()) {
-      setNotifyError(bi(locale, 'Add or clear the address before saving.', 'أضف العنوان أو امسحه قبل الحفظ.'))
+      setNotifyError(translate(locale, 'xmailSettings.preferences.addClearAddressBeforeSaving'))
       document.getElementById('mail-notification-address')?.focus()
       return
     }
@@ -186,7 +187,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
       if (selectedLocale !== locale) setLanguage(selectedLocale)
       if (selectedDensity !== density) setDensity(selectedDensity)
 
-      pushToast({ title: bi(locale, 'Preferences saved', 'تم حفظ التفضيلات'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xmailSettings.preferences.preferencesSaved'), tone: 'ok' })
     } catch (err) {
       setSaveError(formatApiError(err, locale))
     } finally {
@@ -201,7 +202,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={
           prefsView && !stale && !loading && !loadError ? (
-            <StatusBadge tone="ok" label={bi(locale, 'Applies immediately', 'يُطبّق فورًا')} />
+            <StatusBadge tone="ok" label={translate(locale, 'xmailSettings.preferences.appliesImmediately')} />
           ) : undefined
         }
         primaryAction={{
@@ -226,12 +227,12 @@ export function PreferencesPage(props: WorkspacePageProps) {
 
           <Card>
             <CardHeader
-              title={bi(locale, 'Interface & reading preferences', 'تفضيلات الواجهة والقراءة')}
-              subtitle={bi(locale, 'Appearance, density, pagination, and default reply identity.', 'المظهر والكثافة والترقيم وهوية الرد الافتراضية.')}
+              title={translate(locale, 'xmailSettings.preferences.interfaceReadingPreferences')}
+              subtitle={translate(locale, 'xmailSettings.preferences.appearanceDensityPaginationDefaultReply')}
             />
             <CardBody>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <Field label={bi(locale, 'Theme', 'المظهر')}>
+                <Field label={translate(locale, 'xmailSettings.preferences.theme')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -246,22 +247,19 @@ export function PreferencesPage(props: WorkspacePageProps) {
                   )}
                 </Field>
 
-                <Field label={bi(locale, 'Language', 'اللغة')}>
+                <Field label={translate(locale, 'xmailSettings.preferences.language')}>
                   {({ id }) => (
                     <Select
                       id={id}
                       value={selectedLocale}
                       onValueChange={val => setSelectedLocale(val as LocaleCode)}
                       disabled={saving}
-                      options={[
-                        { value: 'en', label: 'English' },
-                        { value: 'ar', label: 'العربية' },
-                      ]}
+                      options={DEFAULT_OFFERED_LOCALES.map(item => ({ value: item.tag, label: item.nativeName }))}
                     />
                   )}
                 </Field>
 
-                <Field label={bi(locale, 'Layout density', 'كثافة العرض')}>
+                <Field label={translate(locale, 'xmailSettings.preferences.layoutDensity')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -276,7 +274,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
                   )}
                 </Field>
 
-                <Field label={bi(locale, 'Messages per page', 'الرسائل في الصفحة')}>
+                <Field label={translate(locale, 'xmailSettings.preferences.messagesPerPage')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -292,7 +290,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
                   )}
                 </Field>
 
-                <Field label={bi(locale, 'Timestamp display', 'عرض الوقت والتاريخ')}>
+                <Field label={translate(locale, 'xmailSettings.preferences.timestampDisplay')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -300,14 +298,14 @@ export function PreferencesPage(props: WorkspacePageProps) {
                       onValueChange={val => setDateFormat(val as DateFormatOption)}
                       disabled={saving}
                       options={[
-                        { value: 'local', label: bi(locale, 'Browser local time', 'التوقيت المحلي للمتصفح') },
+                        { value: 'local', label: translate(locale, 'xmailSettings.preferences.browserLocalTime') },
                         { value: 'utc', label: 'UTC' },
                       ]}
                     />
                   )}
                 </Field>
 
-                <Field label={bi(locale, 'Default reply identity', 'هوية الرد الافتراضية')}>
+                <Field label={translate(locale, 'xmailSettings.preferences.defaultReplyIdentity')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -315,7 +313,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
                       onValueChange={setReplyIdentityId}
                       disabled={saving}
                       options={[
-                        { value: 'none', label: bi(locale, 'Mailbox default', 'الافتراضي للصندوق') },
+                        { value: 'none', label: translate(locale, 'xmailSettings.preferences.mailboxDefault') },
                         ...prefsView.identities.map(ident => ({
                           value: ident.id,
                           label: `${ident.displayName} <${ident.email}>`,
@@ -341,18 +339,14 @@ export function PreferencesPage(props: WorkspacePageProps) {
           {settingsView && (
             <Card>
               <CardHeader
-                title={bi(locale, 'Plus addressing & sign-in alerts', 'العنونة الفرعية (+) وتنبيهات الدخول')}
+                title={translate(locale, 'xmailSettings.preferences.plusAddressingSigninAlerts')}
                 actions={
                   <StatusBadge
                     tone={prefsView.plusAddressing.state === 'supported' ? 'ok' : 'neutral'}
                     label={
                       prefsView.plusAddressing.state === 'supported'
-                        ? bi(
-                            locale,
-                            `Delimiter: ${prefsView.plusAddressing.delimiter ?? '+'}`,
-                            `الفاصل: ${prefsView.plusAddressing.delimiter ?? '+'}`,
-                          )
-                        : bi(locale, 'Delimiter unavailable', 'الفاصل غير متاح')
+                        ? translate(locale, 'xmailSettings.preferences.delimiterDelimiter', { delimiter: prefsView.plusAddressing.delimiter ?? '+' })
+                        : translate(locale, 'xmailSettings.preferences.delimiterUnavailable')
                     }
                   />
                 }
@@ -360,12 +354,8 @@ export function PreferencesPage(props: WorkspacePageProps) {
               <CardBody>
                 <div className="ds-form">
                   <Field
-                    label={bi(locale, 'Plus-addressed folder routing', 'توجيه مجلدات العنونة الفرعية (+)')}
-                    hint={bi(
-                      locale,
-                      'Controls how messages sent to user+folder@domain are filed.',
-                      'يتحكم في فرز الرسائل المرسلة إلى user+folder@domain.',
-                    )}
+                    label={translate(locale, 'xmailSettings.preferences.plusaddressedFolderRouting')}
+                    hint={translate(locale, 'xmailSettings.preferences.controlsHowMessagesSentUser')}
                   >
                     {({ id }) => (
                       <Select
@@ -374,9 +364,9 @@ export function PreferencesPage(props: WorkspacePageProps) {
                         onValueChange={val => setPlusFolders(val as PlusFolderMode)}
                         disabled={saving}
                         options={[
-                          { value: 'off', label: bi(locale, 'Deliver to Inbox (off)', 'التسليم إلى الوارد (معطّل)') },
-                          { value: 'existing', label: bi(locale, 'File into existing folder only', 'النقل لمجلد موجود فقط') },
-                          { value: 'create', label: bi(locale, 'Automatically create folder if missing', 'إنشاء المجلد تلقائيًا عند الحاجة') },
+                          { value: 'off', label: translate(locale, 'xmailSettings.preferences.deliverInboxOff') },
+                          { value: 'existing', label: translate(locale, 'xmailSettings.preferences.fileExistingFolderOnly') },
+                          { value: 'create', label: translate(locale, 'xmailSettings.preferences.automaticallyCreateFolderMissing') },
                         ]}
                       />
                     )}
@@ -384,18 +374,14 @@ export function PreferencesPage(props: WorkspacePageProps) {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <Switch
-                      label={bi(locale, 'Send sign-in alerts', 'إرسال تنبيهات تسجيل الدخول')}
-                      description={bi(
-                        locale,
-                        'Notify listed email addresses when a new IP signs into this mailbox.',
-                        'إشعار العناوين المسجلة عند تسجيل الدخول من عنوان IP جديد.',
-                      )}
+                      label={translate(locale, 'xmailSettings.preferences.sendSigninAlerts')}
+                      description={translate(locale, 'xmailSettings.preferences.notifyListedEmailAddressesWhen')}
                       checked={loginAlerts}
                       onCheckedChange={setLoginAlerts}
                       disabled={saving}
                     />
                     <Switch
-                      label={bi(locale, 'Alert on known network ranges too', 'التنبيه ضمن نطاقات الشبكة المعروفة أيضًا')}
+                      label={translate(locale, 'xmailSettings.preferences.alertKnownNetworkRangesToo')}
                       checked={alertKnownRanges}
                       onCheckedChange={setAlertKnownRanges}
                       disabled={saving || !loginAlerts}
@@ -406,7 +392,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
                     <div className="flex flex-wrap items-end gap-2">
                       <div className="min-w-0 grow basis-56">
                         <Field id="mail-notification-address" error={notifyError ?? undefined}
-                          label={bi(locale, 'Notification email addresses (up to 5)', 'عناوين إشعارات الدخول (حتى 5)')}>
+                          label={translate(locale, 'xmailSettings.preferences.notificationEmailAddressesUp5')}>
                           {({ id, invalid, describedBy }) => (
                             <Input
                               id={id}

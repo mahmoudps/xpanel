@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url'
 import { injectTestScript, recordCspViolations } from '../tests/browser/csp-violations.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const TOKENS_JSON_PATH = resolve(ROOT, 'apps/ui/src/tokens/tokens.json')
 
 const RATCHET_LIMITS = {
   notReadMax: 0,
@@ -25,7 +24,6 @@ const CSS_IDENT_RE = /(?:--|\.)([a-zA-Z_-][a-zA-Z0-9_-]*)/g
 const DATA_ATTR_RE = /\bdata-([a-zA-Z0-9_-]+)/g
 const CLASSNAME_ATTR_RE = /\bclassName\s*=\s*(?:"([^"]*)"|'([^']*)')/g
 const HEX_COLOR_RE = /(?<!&)#[0-9a-fA-F]{3,8}\b/g
-const FORBIDDEN_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot (?:read|observed)\b/gi
 const NOT_READ_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot read\b/gi
 const NOT_OBSERVED_PLACEHOLDER_RE = /(?<!\b(?:could|can|were|was|are|is|have|has|had|did|do|does|may|might|will|would|should|must)\s+)\bNot observed\b/gi
 const FORBIDDEN_NAMING_RE = /(?:^|[_-])(smart|legacy|hero|magic|super|classic|signature|v[0-9]+)(?:$|[_-])/i

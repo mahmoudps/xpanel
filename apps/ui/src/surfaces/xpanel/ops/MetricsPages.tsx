@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -22,10 +22,10 @@ import {
   FormattedTime,
   OpsPageShell,
   TechnicalCode,
-  tr,
   useOwnedDomains,
   type WorkspacePageProps,
 } from './shared.tsx'
+import './messages.ts'
 
 // ---------------------------------------------------------------------------
 // 1. Traffic & bandwidth (/metrics/traffic)
@@ -99,7 +99,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     setBlocking(ip)
     try {
       await apiPost('/api/account/traffic-monitor/block-ip', { expectedRevision: data.ipBlocker.revision, ip })
-      pushToast({ title: tr(locale, 'IP address blocked', 'تم حظر عنوان IP'), description: ip, tone: 'ok' })
+      pushToast({ title: translate(locale, 'xpanelOps.metrics.ipAddressBlocked'), description: ip, tone: 'ok' })
       await load()
     } catch (err) {
       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -115,28 +115,28 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     return [
       {
         id: 'requests',
-        label: tr(locale, 'Total requests', 'إجمالي الطلبات'),
+        label: translate(locale, 'xpanelOps.metrics.totalRequests'),
         value: summary ? formatNumber(summary.totalRequests, locale) : '0',
         sparkline: dailyReqs.length > 0 ? dailyReqs : undefined,
       },
       {
         id: 'visitors',
-        label: tr(locale, 'Unique visitors', 'الزوار الفريدون'),
+        label: translate(locale, 'xpanelOps.metrics.uniqueVisitors'),
         value: summary?.uniqueVisitors == null ? '—' : formatNumber(summary.uniqueVisitors, locale),
         sparkline: dailyUnique.length > 0 ? dailyUnique : undefined,
       },
       {
         id: 'bytes',
-        label: tr(locale, 'Bandwidth', 'نقل البيانات'),
+        label: translate(locale, 'xpanelOps.metrics.bandwidth'),
         value: summary ? formatBytes(summary.totalBytes, locale, 'iec') : '0 B',
       },
       {
         id: 'errors',
-        label: tr(locale, '5xx errors', 'أخطاء 5xx'),
+        label: translate(locale, 'xpanelOps.metrics.5xxErrors'),
         value: summary ? formatNumber(summary.error5xx, locale) : '0',
         badge: !summary?.fileExists ? undefined : {
           tone: summary.error5xx > 0 ? 'bad' : 'ok',
-          label: summary.error5xx > 0 ? tr(locale, 'Attention', 'تتبع') : tr(locale, 'Healthy', 'سليم'),
+          label: summary.error5xx > 0 ? translate(locale, 'xpanelOps.metrics.attention') : translate(locale, 'xpanelOps.metrics.healthy'),
         },
       },
     ]
@@ -145,14 +145,14 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
   const requestColumns = useMemo<DataTableColumn<TrafficMonitorView['recentRequests'][number]>[]>(() => [
     {
       id: 'time',
-      header: tr(locale, 'Time', 'الوقت'),
+      header: translate(locale, 'xpanelOps.metrics.time'),
       cell: row => <FormattedTime value={row.time} locale={locale} />,
       sortValue: row => row.time,
       mobileRole: 'secondary',
     },
     {
       id: 'method',
-      header: tr(locale, 'Request', 'الطلب'),
+      header: translate(locale, 'xpanelOps.metrics.request'),
       cell: row => (
         <span className="inline-flex items-center gap-2 min-w-0">
           <StatusBadge tone="neutral" label={row.method} />
@@ -164,20 +164,20 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'status',
-      header: tr(locale, 'Status', 'الحالة'),
+      header: translate(locale, 'common.status'),
       cell: row => <StatusBadge tone={statusTone(row.status)} label={formatNumber(row.status, locale)} />,
       sortValue: row => row.status,
       mobileRole: 'metric',
     },
     {
       id: 'ip',
-      header: tr(locale, 'Client IP', 'عنوان العميل'),
+      header: translate(locale, 'xpanelOps.metrics.clientIp'),
       cell: row => <TechnicalCode>{row.ip}</TechnicalCode>,
       sortValue: row => row.ip,
     },
     {
       id: 'bytes',
-      header: tr(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xpanelOps.common.size'),
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
@@ -187,14 +187,14 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
   const ipColumns = useMemo<DataTableColumn<TrafficMonitorView['topClientIps'][number]>[]>(() => [
     {
       id: 'ip',
-      header: tr(locale, 'IP address', 'عنوان IP'),
+      header: translate(locale, 'xpanelOps.metrics.ipAddress'),
       cell: row => <TechnicalCode>{row.ip}</TechnicalCode>,
       sortValue: row => row.ip,
       mobileRole: 'primary',
     },
     {
       id: 'requests',
-      header: tr(locale, 'Requests', 'الطلبات'),
+      header: translate(locale, 'xpanelOps.metrics.requests'),
       cell: row => formatNumber(row.requests, locale),
       sortValue: row => row.requests,
       numeric: true,
@@ -202,14 +202,14 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'bytes',
-      header: tr(locale, 'Bandwidth', 'نقل البيانات'),
+      header: translate(locale, 'xpanelOps.metrics.bandwidth'),
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
     },
     {
       id: 'errors',
-      header: tr(locale, 'Errors', 'الأخطاء'),
+      header: translate(locale, 'xpanelOps.metrics.errors'),
       cell: row => formatNumber(row.errors, locale),
       sortValue: row => row.errors,
       numeric: true,
@@ -217,10 +217,10 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'blocked',
-      header: tr(locale, 'Policy', 'السياسة'),
+      header: translate(locale, 'xpanelOps.metrics.policy'),
       cell: row => row.blocked
-        ? <StatusBadge tone="bad" label={tr(locale, 'Blocked', 'محظور')} />
-        : <StatusBadge tone="ok" label={tr(locale, 'Allowed', 'مسموح')} />,
+        ? <StatusBadge tone="bad" label={translate(locale, 'xpanelOps.metrics.blocked')} />
+        : <StatusBadge tone="ok" label={translate(locale, 'xpanelOps.metrics.allowed')} />,
     },
     {
       id: 'actions',
@@ -236,7 +236,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
           leadingIcon={<Ban className="size-3.5" />}
           onClick={() => { void blockIp(row.ip) }}
         >
-          {tr(locale, 'Block IP', 'حظر IP')}
+          {translate(locale, 'xpanelOps.metrics.blockIp')}
         </Button>
       ),
     },
@@ -245,14 +245,14 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
   const agentColumns = useMemo<DataTableColumn<TrafficMonitorView['topUserAgents'][number]>[]>(() => [
     {
       id: 'agent',
-      header: tr(locale, 'User agent', 'وكيل المستخدم'),
+      header: translate(locale, 'xpanelOps.metrics.userAgent'),
       cell: row => <TechnicalCode className="break-all">{row.agent}</TechnicalCode>,
       sortValue: row => row.agent,
       mobileRole: 'primary',
     },
     {
       id: 'requests',
-      header: tr(locale, 'Requests', 'الطلبات'),
+      header: translate(locale, 'xpanelOps.metrics.requests'),
       cell: row => formatNumber(row.requests, locale),
       sortValue: row => row.requests,
       numeric: true,
@@ -260,7 +260,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'bytes',
-      header: tr(locale, 'Bandwidth', 'نقل البيانات'),
+      header: translate(locale, 'xpanelOps.metrics.bandwidth'),
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
@@ -271,14 +271,14 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
   const dailyColumns = useMemo<DataTableColumn<TrafficMonitorView['dailyVisitors'][number]>[]>(() => [
     {
       id: 'date',
-      header: tr(locale, 'Date', 'التاريخ'),
+      header: translate(locale, 'xpanelOps.metrics.date'),
       cell: row => <Bdi>{toAsciiDigits(row.date)}</Bdi>,
       sortValue: row => row.date,
       mobileRole: 'primary',
     },
     {
       id: 'uniqueVisitors',
-      header: tr(locale, 'Unique visitors', 'الزوار الفريدون'),
+      header: translate(locale, 'xpanelOps.metrics.uniqueVisitors'),
       cell: row => row.uniqueVisitors === null ? '—' : formatNumber(row.uniqueVisitors, locale),
       sortValue: row => row.uniqueVisitors ?? -1,
       numeric: true,
@@ -286,7 +286,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'requests',
-      header: tr(locale, 'Requests', 'الطلبات'),
+      header: translate(locale, 'xpanelOps.metrics.requests'),
       cell: row => formatNumber(row.requests, locale),
       sortValue: row => row.requests,
       numeric: true,
@@ -294,7 +294,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'bytes',
-      header: tr(locale, 'Bandwidth', 'نقل البيانات'),
+      header: translate(locale, 'xpanelOps.metrics.bandwidth'),
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
@@ -310,7 +310,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     <div className="min-w-[200px]">
       <Select
         value={selectedDomain || (data?.context.domain ?? '')}
-        ariaLabel={tr(locale, 'Select domain', 'اختر النطاق')}
+        ariaLabel={translate(locale, 'xpanelOps.metrics.selectDomain')}
         options={domainOptions}
         onValueChange={setSelectedDomain}
       />
@@ -335,8 +335,8 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
         <Card>
           <EmptyState
             icon={<Globe className="size-5" />}
-            title={tr(locale, 'No domains configured', 'لا توجد نطاقات مضافة')}
-            description={tr(locale, 'Add a domain to collect traffic and bandwidth telemetry.', 'أضف نطاقًا لجمع إحصاءات الزيارات ونقل البيانات.')}
+            title={translate(locale, 'xpanelOps.metrics.noDomainsConfigured')}
+            description={translate(locale, 'xpanelOps.metrics.addDomainCollectTrafficBandwidth')}
           />
         </Card>
       ) : data && (
@@ -345,8 +345,8 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
           {data.summary && (!data.summary.fileExists || data.summary.truncated) && (
             <p className="text-[14px] text-text-2">
               {data.summary.fileExists
-                ? tr(locale, 'This site is busy: only the newest part of its log is counted here.', 'هذا الموقع نشط: يُحسب هنا أحدث جزء من سجله فقط.')
-                : tr(locale, 'This site has no access log yet.', 'لا يوجد سجل زيارات لهذا الموقع بعد.')}
+                ? translate(locale, 'xpanelOps.metrics.siteBusyOnlyNewestPart')
+                : translate(locale, 'xpanelOps.metrics.siteHasNoAccessLog')}
             </p>
           )}
 
@@ -355,7 +355,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
             items={[
               {
                 value: 'recent',
-                label: tr(locale, 'Recent requests', 'الطلبات الأخيرة'),
+                label: translate(locale, 'xpanelOps.metrics.recentRequests'),
                 content: (
                   <DataTable
                     rows={data.recentRequests}
@@ -370,7 +370,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
               },
               {
                 value: 'ips',
-                label: tr(locale, 'Top client IPs', 'أكثر عناوين IP'),
+                label: translate(locale, 'xpanelOps.metrics.topClientIps'),
                 content: (
                   <DataTable
                     rows={data.topClientIps}
@@ -384,7 +384,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
               },
               {
                 value: 'agents',
-                label: tr(locale, 'User agents', 'وكلاء المستخدم'),
+                label: translate(locale, 'xpanelOps.metrics.userAgents'),
                 content: (
                   <DataTable
                     rows={data.topUserAgents}
@@ -398,7 +398,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
               },
               {
                 value: 'daily',
-                label: tr(locale, 'Daily breakdown', 'التفصيل اليومي'),
+                label: translate(locale, 'xpanelOps.metrics.dailyBreakdown'),
                 content: (
                   <DataTable
                     rows={[...data.dailyVisitors].reverse()}
@@ -542,14 +542,14 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
   const accessColumns = useMemo<DataTableColumn<AccessLogEntry & { readonly _idx: number }>[]>(() => [
     {
       id: 'time',
-      header: tr(locale, 'Time', 'الوقت'),
+      header: translate(locale, 'xpanelOps.metrics.time'),
       cell: row => <FormattedTime value={row.time} locale={locale} />,
       sortValue: row => row.time,
       mobileRole: 'secondary',
     },
     {
       id: 'request',
-      header: tr(locale, 'Request', 'الطلب'),
+      header: translate(locale, 'xpanelOps.metrics.request'),
       cell: row => (
         <span className="inline-flex items-center gap-2">
           <StatusBadge tone="neutral" label={row.method} />
@@ -561,20 +561,20 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'status',
-      header: tr(locale, 'Status', 'الحالة'),
+      header: translate(locale, 'common.status'),
       cell: row => <StatusBadge tone={statusTone(row.status)} label={formatNumber(row.status, locale)} />,
       sortValue: row => row.status,
       mobileRole: 'metric',
     },
     {
       id: 'ip',
-      header: tr(locale, 'IP', 'IP'),
+      header: 'IP',
       cell: row => <TechnicalCode>{row.ip}</TechnicalCode>,
       sortValue: row => row.ip,
     },
     {
       id: 'bytes',
-      header: tr(locale, 'Bytes', 'الحجم'),
+      header: translate(locale, 'xpanelOps.metrics.bytes'),
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
@@ -584,13 +584,13 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
   const errorColumns = useMemo<DataTableColumn<ErrorLogEntry & { readonly _idx: number }>[]>(() => [
     {
       id: 'time',
-      header: tr(locale, 'Time', 'الوقت'),
+      header: translate(locale, 'xpanelOps.metrics.time'),
       cell: row => row.time ? <Bdi>{toAsciiDigits(row.time)}</Bdi> : <span>—</span>,
       mobileRole: 'secondary',
     },
     {
       id: 'level',
-      header: tr(locale, 'Level', 'المستوى'),
+      header: translate(locale, 'xpanelOps.metrics.level'),
       cell: row => {
         const lvl = row.level ?? 'info'
         const tone = lvl === 'error' || lvl === 'crit' || lvl === 'alert' || lvl === 'emerg' ? 'bad' : lvl === 'warn' ? 'warn' : 'info'
@@ -600,7 +600,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     },
     {
       id: 'message',
-      header: tr(locale, 'Message', 'الرسالة'),
+      header: translate(locale, 'xpanelOps.metrics.message'),
       cell: row => <TechnicalCode className="break-all">{row.message}</TechnicalCode>,
       mobileRole: 'primary',
     },
@@ -609,21 +609,21 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
   const archiveColumns = useMemo<DataTableColumn<LogArchivesView['archives'][number]>[]>(() => [
     {
       id: 'name',
-      header: tr(locale, 'Archive file', 'ملف الأرشيف'),
+      header: translate(locale, 'xpanelOps.metrics.archiveFile'),
       cell: row => <TechnicalCode>{row.name}</TechnicalCode>,
       sortValue: row => row.name,
       mobileRole: 'primary',
     },
     {
       id: 'day',
-      header: tr(locale, 'Date', 'التاريخ'),
+      header: translate(locale, 'xpanelOps.metrics.date'),
       cell: row => <Bdi>{toAsciiDigits(row.day)}</Bdi>,
       sortValue: row => row.day,
       mobileRole: 'secondary',
     },
     {
       id: 'size',
-      header: tr(locale, 'Size', 'الحجم'),
+      header: translate(locale, 'xpanelOps.common.size'),
       cell: row => formatBytes(row.sizeBytes, locale, 'iec'),
       sortValue: row => row.sizeBytes,
       numeric: true,
@@ -641,7 +641,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
           className="ds-btn ds-btn--secondary ds-btn--sm no-underline"
         >
           <Download className="size-3.5" aria-hidden="true" />
-          <span>{tr(locale, 'Download', 'تنزيل')}</span>
+          <span>{translate(locale, 'xpanelOps.metrics.download')}</span>
         </a>
       ),
     },
@@ -653,7 +653,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
         <div className="min-w-[200px]">
           <Select
             value={domainId}
-            ariaLabel={tr(locale, 'Domain', 'النطاق')}
+            ariaLabel={translate(locale, 'xpanelOps.common.domain')}
             options={domains.map(d => ({ value: d.id, label: d.name }))}
             onValueChange={setDomainId}
           />
@@ -663,7 +663,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
         <Switch
           checked={autoRefresh}
           onCheckedChange={setAutoRefresh}
-          label={tr(locale, 'Live tail (10s)', 'تحديث تلقائي (10ث)')}
+          label={translate(locale, 'xpanelOps.metrics.liveTail10s')}
         />
       )}
       {activeTab === 'access' && domainId && (
@@ -672,7 +672,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
           className="ds-btn ds-btn--secondary ds-btn--sm no-underline"
         >
           <Download className="size-3.5" aria-hidden="true" />
-          <span>{tr(locale, 'Download .gz', 'تنزيل .gz')}</span>
+          <span>{translate(locale, 'xpanelOps.metrics.downloadGz')}</span>
         </a>
       )}
     </div>
@@ -699,7 +699,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
         items={[
           {
             value: 'access',
-            label: tr(locale, 'Access log', 'سجل الوصول'),
+            label: translate(locale, 'xpanelOps.metrics.accessLog'),
             content: loading && !logView ? (
               <Card><p className="text-muted">{t('common.loading')}</p></Card>
             ) : (
@@ -710,14 +710,14 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                 getRowLabel={r => `${r.method} ${r.uri}`}
                 searchMatcher={(r, q) => r.uri.toLowerCase().includes(q) || r.ip.toLowerCase().includes(q) || String(r.status).includes(q)}
                 toolbarExtra={toolbarExtra}
-                emptyTitle={tr(locale, 'No access log lines yet', 'لا توجد سطور في سجل الوصول بعد')}
-                emptyDescription={tr(locale, 'Requests served for this domain will appear here.', 'ستظهر الطلبات المخدومة لهذا النطاق هنا.')}
+                emptyTitle={translate(locale, 'xpanelOps.metrics.noAccessLogLinesYet')}
+                emptyDescription={translate(locale, 'xpanelOps.metrics.requestsServedDomainAppearHere')}
               />
             ),
           },
           {
             value: 'error',
-            label: tr(locale, 'Error log', 'سجل الأخطاء'),
+            label: translate(locale, 'xpanelOps.metrics.errorLog'),
             content: (
               <DataTable
                 rows={errorRows}
@@ -726,51 +726,51 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                 getRowLabel={r => r.message}
                 searchMatcher={(r, q) => r.message.toLowerCase().includes(q) || (r.level ?? '').toLowerCase().includes(q)}
                 toolbarExtra={toolbarExtra}
-                emptyTitle={tr(locale, 'No error entries', 'لا توجد أخطاء مسجلة')}
-                emptyDescription={tr(locale, 'Web server errors for this domain appear here.', 'ستظهر أخطاء خادم الويب لهذا النطاق هنا.')}
+                emptyTitle={translate(locale, 'xpanelOps.metrics.noErrorEntries')}
+                emptyDescription={translate(locale, 'xpanelOps.metrics.webServerErrorsDomainAppear')}
               />
             ),
           },
           {
             value: 'archives',
-            label: tr(locale, 'Archives', 'الأرشيف'),
+            label: translate(locale, 'xpanelOps.metrics.archives'),
             content: (
               <DataTable
                 rows={archives?.archives ?? []}
                 columns={archiveColumns}
                 getRowId={r => r.name}
                 getRowLabel={r => r.name}
-                emptyTitle={tr(locale, 'No log archives yet', 'لا توجد ملفات أرشيف بعد')}
+                emptyTitle={translate(locale, 'xpanelOps.metrics.noLogArchivesYet')}
                 emptyDescription={archives?.available === false
-                  ? tr(locale, 'Log archives are unavailable on this host.', 'أرشيف السجلات غير متاح على هذا الخادم.')
-                  : tr(locale, 'Rotated daily access logs appear here.', 'تظهر ملفات السجل المؤرشفة يوميًا هنا.')}
+                  ? translate(locale, 'xpanelOps.metrics.logArchivesUnavailableHost')
+                  : translate(locale, 'xpanelOps.metrics.rotatedDailyAccessLogsAppear')}
               />
             ),
           },
           {
             value: 'settings',
-            label: tr(locale, 'Retention', 'الاحتفاظ بالسجلات'),
+            label: translate(locale, 'xpanelOps.metrics.retention'),
             content: (
               <Card>
                 <CardHeader
-                  title={tr(locale, 'Raw log archive preferences', 'تفضيلات أرشفة السجلات')}
+                  title={translate(locale, 'xpanelOps.metrics.rawLogArchivePreferences')}
                   subtitle={logSettings?.source === 'account'
-                    ? tr(locale, 'Using account override settings.', 'تُستخدم إعدادات مخصصة للحساب.')
-                    : tr(locale, 'Using server default settings.', 'تُستخدم الإعدادات الافتراضية للخادم.')}
+                    ? translate(locale, 'xpanelOps.metrics.usingAccountOverrideSettings')
+                    : translate(locale, 'xpanelOps.metrics.usingServerDefaultSettings')}
                 />
                 <CardBody className="ds-form">
                   <LiveFormNotice form={settingsForm} />
                   <Switch
                     checked={archiveEnabled}
                     onCheckedChange={setArchiveEnabled}
-                    label={tr(locale, 'Archive raw access logs daily', 'أرشفة سجلات الوصول يوميًا')}
-                    description={tr(locale, 'Save compressed .gz access logs in your home directory.', 'حفظ سجلات الوصول المضغوطة بصيغة .gz داخل مجلدك.')}
+                    label={translate(locale, 'xpanelOps.metrics.archiveRawAccessLogsDaily')}
+                    description={translate(locale, 'xpanelOps.metrics.saveCompressedGzAccessLogs')}
                   />
                   <Switch
                     checked={removePrev}
                     onCheckedChange={setRemovePrev}
-                    label={tr(locale, 'Prune previous month archives', 'حذف أرشيف الشهر السابق تلقائيًا')}
-                    description={tr(locale, 'Remove archived logs older than the current month.', 'إزالة السجلات المؤرشفة الأقدم من الشهر الحالي.')}
+                    label={translate(locale, 'xpanelOps.metrics.prunePreviousMonthArchives')}
+                    description={translate(locale, 'xpanelOps.metrics.removeArchivedLogsOlderCurrent')}
                   />
                   <div className="flex flex-wrap gap-3 pt-2">
                     <Button
@@ -784,7 +784,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                           })
                           settingsForm.markSaved()
                           await loadTab()
-                          pushToast({ title: tr(locale, 'Log settings saved', 'تم حفظ إعدادات السجلات'), tone: 'ok' })
+                          pushToast({ title: translate(locale, 'xpanelOps.metrics.logSettingsSaved'), tone: 'ok' })
                         } catch (err) {
                           pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                         } finally {
@@ -803,7 +803,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                           const res = await apiPut<LogSettingsView>('/api/account/logs/settings', { settings: null })
                           settingsForm.setValues(extractLogSettings(res))
                           await loadTab()
-                          pushToast({ title: tr(locale, 'Reset to server defaults', 'تمت الاستعادة للإعدادات الافتراضية'), tone: 'ok' })
+                          pushToast({ title: translate(locale, 'xpanelOps.metrics.resetServerDefaults'), tone: 'ok' })
                         } catch (err) {
                           pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                         } finally {
@@ -936,23 +936,23 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
     return [
       {
         id: 'visits',
-        label: tr(locale, 'Visits', 'الزيارات'),
+        label: translate(locale, 'xpanelOps.metrics.visits'),
         value: active ? formatNumber(active.visits, locale) : '—',
         sparkline: dayVisits.length > 0 ? dayVisits : undefined,
       },
       {
         id: 'unique',
-        label: tr(locale, 'Unique visitors', 'الزوار الفريدون'),
+        label: translate(locale, 'xpanelOps.metrics.uniqueVisitors'),
         value: active ? formatNumber(active.unique, locale) : '—',
       },
       {
         id: 'pages',
-        label: tr(locale, 'Pages viewed', 'الصفحات المشاهدة'),
+        label: translate(locale, 'xpanelOps.metrics.pagesViewed'),
         value: active ? formatNumber(active.pages, locale) : '—',
       },
       {
         id: 'bytes',
-        label: tr(locale, 'Bandwidth', 'نقل البيانات'),
+        label: translate(locale, 'xpanelOps.metrics.bandwidth'),
         value: active ? formatBytes(active.bytes, locale, 'iec') : '—',
       },
     ]
@@ -961,14 +961,14 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
   const monthColumns = useMemo<DataTableColumn<WebStatsView['months'][number]>[]>(() => [
     {
       id: 'month',
-      header: tr(locale, 'Month', 'الشهر'),
+      header: translate(locale, 'xpanelOps.metrics.month'),
       cell: row => <Bdi>{toAsciiDigits(row.month)}</Bdi>,
       sortValue: row => row.month,
       mobileRole: 'primary',
     },
     {
       id: 'visits',
-      header: tr(locale, 'Visits', 'الزيارات'),
+      header: translate(locale, 'xpanelOps.metrics.visits'),
       cell: row => formatNumber(row.visits, locale),
       sortValue: row => row.visits,
       numeric: true,
@@ -976,14 +976,14 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'unique',
-      header: tr(locale, 'Unique', 'فريدون'),
+      header: translate(locale, 'xpanelOps.metrics.unique'),
       cell: row => formatNumber(row.unique, locale),
       sortValue: row => row.unique,
       numeric: true,
     },
     {
       id: 'hits',
-      header: tr(locale, 'Hits', 'الضربات'),
+      header: translate(locale, 'xpanelOps.metrics.hits'),
       cell: row => formatNumber(row.hits, locale),
       sortValue: row => row.hits,
       numeric: true,
@@ -991,7 +991,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'bytes',
-      header: tr(locale, 'Bandwidth', 'نقل البيانات'),
+      header: translate(locale, 'xpanelOps.metrics.bandwidth'),
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
@@ -1001,14 +1001,14 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
   const urlColumns = useMemo<DataTableColumn<{ readonly url: string; readonly hits: number; readonly bytes: number }>[]>(() => [
     {
       id: 'url',
-      header: tr(locale, 'URL', 'المسار'),
+      header: translate(locale, 'xpanelOps.metrics.url'),
       cell: row => <TechnicalCode className="break-all">{row.url}</TechnicalCode>,
       sortValue: row => row.url,
       mobileRole: 'primary',
     },
     {
       id: 'hits',
-      header: tr(locale, 'Hits', 'الضربات'),
+      header: translate(locale, 'xpanelOps.metrics.hits'),
       cell: row => formatNumber(row.hits, locale),
       sortValue: row => row.hits,
       numeric: true,
@@ -1016,7 +1016,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
     },
     {
       id: 'bytes',
-      header: tr(locale, 'Bandwidth', 'نقل البيانات'),
+      header: translate(locale, 'xpanelOps.metrics.bandwidth'),
       cell: row => formatBytes(row.bytes, locale, 'iec'),
       sortValue: row => row.bytes,
       numeric: true,
@@ -1048,7 +1048,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
         <div className="min-w-[180px]">
           <Select
             value={activeSite}
-            ariaLabel={tr(locale, 'Site', 'الموقع')}
+            ariaLabel={translate(locale, 'xpanelOps.metrics.site')}
             options={data.sites.map(s => ({ value: s.site, label: s.site }))}
             onValueChange={setSite}
           />
@@ -1057,7 +1057,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       <div className="min-w-[110px]">
         <Select
           value={scheme}
-          ariaLabel={tr(locale, 'Protocol', 'البروتوكول')}
+          ariaLabel={translate(locale, 'xpanelOps.metrics.protocol')}
           options={[
             { value: 'https', label: 'HTTPS' },
             { value: 'http', label: 'HTTP' },
@@ -1072,7 +1072,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
         <div className="min-w-[130px]">
           <Select
             value={month || data.months[0]!.month}
-            ariaLabel={tr(locale, 'Month', 'الشهر')}
+            ariaLabel={translate(locale, 'xpanelOps.metrics.month')}
             options={data.months.map(m => ({ value: m.month, label: toAsciiDigits(m.month) }))}
             onValueChange={(next) => {
               setSite(activeSite)
@@ -1089,7 +1089,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
           className="ds-btn ds-btn--secondary ds-btn--sm no-underline"
         >
           <FileText className="size-3.5" aria-hidden="true" />
-          <span>{tr(locale, 'Webalizer snapshot', 'تقرير Webalizer')}</span>
+          <span>{translate(locale, 'xpanelOps.metrics.webalizerSnapshot')}</span>
         </a>
       )}
     </div>
@@ -1118,7 +1118,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
             items={[
               {
                 value: 'overview',
-                label: data.engines.awstats.entitled ? tr(locale, 'Monthly summary', 'الملخص الشهري') : 'Webalizer',
+                label: data.engines.awstats.entitled ? translate(locale, 'xpanelOps.metrics.monthlySummary') : 'Webalizer',
                 content: data.engines.awstats.entitled ? (
                   <DataTable
                     rows={data.months}
@@ -1127,16 +1127,16 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                     getRowLabel={r => r.month}
                     toolbarExtra={toolbarExtra}
                     searchable={false}
-                    emptyTitle={tr(locale, 'No statistics snapshots yet', 'لا توجد إحصاءات مسجلة بعد')}
-                    emptyDescription={tr(locale, 'Reports appear after AWStats runs.', 'تظهر التقارير بعد تشغيل AWStats.')}
+                    emptyTitle={translate(locale, 'xpanelOps.metrics.noStatisticsSnapshotsYet')}
+                    emptyDescription={translate(locale, 'xpanelOps.metrics.reportsAppearAfterAwstatsRuns')}
                   />
                 ) : data.engines.webalizer.installed ? toolbarExtra : (
-                  <EmptyState title={tr(locale, 'Webalizer is not installed', 'لم يُثبّت Webalizer على الخادم')} />
+                  <EmptyState title={translate(locale, 'xpanelOps.metrics.webalizerNotInstalled')} />
                 ),
               },
               {
                 value: 'urls',
-                label: tr(locale, 'Top URLs', 'أكثر المسارات'),
+                label: translate(locale, 'xpanelOps.metrics.topUrls'),
                 content: (
                   <DataTable
                     rows={urlRows}
@@ -1144,20 +1144,20 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                     getRowId={r => r.url}
                     getRowLabel={r => r.url}
                     toolbarExtra={toolbarExtra}
-                    emptyTitle={tr(locale, 'No URL data in this report', 'لا توجد مسارات في هذا التقرير')}
+                    emptyTitle={translate(locale, 'xpanelOps.metrics.noUrlDataReport')}
                   />
                 ),
               },
               {
                 value: 'engines',
-                label: tr(locale, 'Metrics editor', 'محرر المقاييس'),
+                label: translate(locale, 'xpanelOps.metrics.metricsEditor'),
                 content: (
                   <Card>
                     <CardHeader
-                      title={tr(locale, 'Statistics engines per site', 'محركات الإحصاء لكل موقع')}
+                      title={translate(locale, 'xpanelOps.metrics.statisticsEnginesPerSite')}
                       subtitle={data.schedule.lastRunAt
-                        ? `${tr(locale, 'Last run', 'آخر تشغيل')}: ${formatDateTime(data.schedule.lastRunAt, locale)}`
-                        : tr(locale, 'Choose which engines run for each site.', 'اختر المحركات المفعّلة لكل موقع.')}
+                        ? `${translate(locale, 'xpanelOps.metrics.lastRun')}: ${formatDateTime(data.schedule.lastRunAt, locale)}`
+                        : translate(locale, 'xpanelOps.metrics.chooseWhichEnginesRunEach')}
                       actions={
                         <Button
                           variant="primary"
@@ -1174,7 +1174,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                                 sites: siteChoices,
                               })
                               choicesForm.markSaved()
-                              pushToast({ title: tr(locale, 'Statistics settings saved', 'تم حفظ إعدادات الإحصاءات'), tone: 'ok' })
+                              pushToast({ title: translate(locale, 'xpanelOps.metrics.statisticsSettingsSaved'), tone: 'ok' })
                               await load()
                             } catch (err) {
                               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1192,7 +1192,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                       {data.sites.length === 0 ? (
                         <EmptyState
                           icon={<Activity className="size-5" />}
-                          title={tr(locale, 'No sites available', 'لا توجد مواقع متاحة')}
+                          title={translate(locale, 'xpanelOps.metrics.noSitesAvailable')}
                         />
                       ) : (
                         <div className="space-y-4">
@@ -1203,7 +1203,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                                   <Bdi>{item.site}</Bdi>
                                 </span>
                                 <span className="text-[12px] leading-[18px] text-muted">
-                                  {tr(locale, 'Pending', 'معلق')}: {formatBytes(item.schemes.https.pendingBytes + item.schemes.http.pendingBytes, locale)}
+                                  {translate(locale, 'xpanelOps.metrics.pending')}: {formatBytes(item.schemes.https.pendingBytes + item.schemes.http.pendingBytes, locale)}
                                 </span>
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1229,7 +1229,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                         <div className="flex items-center gap-2 text-[13px] leading-[20px] text-muted">
                           <ShieldAlert className="size-4 shrink-0" aria-hidden="true" />
                           <span>
-                            {tr(locale, 'Not installed on this server:', 'غير مثبت على هذا الخادم:')}
+                            {translate(locale, 'xpanelOps.metrics.notInstalledServer')}
                             {' '}
                             <Bdi>{engines.missing.map(eng => WEB_STATS_ENGINE_NAMES[eng]).join(', ')}</Bdi>
                           </span>
@@ -1238,7 +1238,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                       {!data.geoip.installed && (
                         <div className="flex items-center gap-2 text-[13px] leading-[20px] text-muted">
                           <ShieldAlert className="size-4 shrink-0" aria-hidden="true" />
-                          <span>{tr(locale, 'GeoIP database is not installed on this server.', 'قاعدة بيانات GeoIP غير مثبتة على هذا الخادم.')}</span>
+                          <span>{translate(locale, 'xpanelOps.metrics.geoipDatabaseNotInstalledServer')}</span>
                         </div>
                       )}
                     </CardBody>

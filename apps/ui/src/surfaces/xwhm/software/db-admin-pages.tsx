@@ -34,8 +34,9 @@ import {
   type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { bi, biTpl } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface WebClientPayload {
   readonly client: 'phpmyadmin'
@@ -149,8 +150,8 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
         form.remove()
       }
       pushToast({
-        title: bi(locale, 'phpMyAdmin opened in a new tab.', 'تم فتح phpMyAdmin في تبويب جديد.'),
-        description: biTpl(locale, 'Single-use link expires in {sec}.', 'ينتهي الرابط أحادي الاستخدام خلال {sec}.', {
+        title: translate(locale, 'xwhmSoftware.dbAdmin.phpmyadminOpenedNewTab'),
+        description: translate(locale, 'xwhmSoftware.dbAdmin.singleuseLinkExpiresSec', {
           sec: formatDuration(webClient?.ticketSeconds ?? 60, locale),
         }),
         tone: 'ok',
@@ -185,8 +186,8 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
       pushToast({
         title:
           updated.application?.status === 'failed'
-            ? bi(locale, 'Saved, but host apply reported an error.', 'تم الحفظ، لكن تطبيق الإعدادات على الخادم أبلغ عن خطأ.')
-            : bi(locale, 'phpMyAdmin access settings applied.', 'تم حفظ وتطبيق إعدادات الوصول إلى phpMyAdmin.'),
+            ? translate(locale, 'xwhmSoftware.dbAdmin.savedButHostApplyReported')
+            : translate(locale, 'xwhmSoftware.dbAdmin.phpmyadminAccessSettingsApplied'),
         tone: updated.application?.status === 'failed' ? 'warn' : 'ok',
       })
     } catch (err) {
@@ -201,13 +202,13 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
   const checks = useMemo(() => {
     const reason = webClient?.signon.reason ?? null
     const items = [
-      { keys: ['packages-unread', 'package-missing'], label: bi(locale, 'phpMyAdmin package installed', 'حزمة phpMyAdmin مثبتة') },
-      { keys: ['local-only'], label: bi(locale, 'Public access enabled', 'الوصول العام مفعّل') },
-      { keys: ['config-missing', 'config-invalid'], label: bi(locale, 'Sign-on configuration valid', 'إعدادات الدخول الموحد صالحة') },
-      { keys: ['bridge-missing', 'bridge-modified'], label: bi(locale, 'Reviewed sign-on bridge installed', 'جسر الدخول الموحد مثبت') },
-      { keys: ['phpmyadmin-config-missing', 'phpmyadmin-config-modified'], label: bi(locale, 'phpMyAdmin sign-on config installed', 'ملف ربط phpMyAdmin مثبت') },
-      { keys: ['ticket-directory-unsafe'], label: bi(locale, 'Ticket directory permissions verified', 'صلاحيات مجلد التذاكر سليمة') },
-      { keys: ['database-admin-unavailable'], label: bi(locale, 'MariaDB administration connected', 'إدارة MariaDB متصلة') },
+      { keys: ['packages-unread', 'package-missing'], label: translate(locale, 'xwhmSoftware.dbAdmin.phpmyadminPackageInstalled') },
+      { keys: ['local-only'], label: translate(locale, 'xwhmSoftware.dbAdmin.publicAccessEnabled') },
+      { keys: ['config-missing', 'config-invalid'], label: translate(locale, 'xwhmSoftware.dbAdmin.signonConfigurationValid') },
+      { keys: ['bridge-missing', 'bridge-modified'], label: translate(locale, 'xwhmSoftware.dbAdmin.reviewedSignonBridgeInstalled') },
+      { keys: ['phpmyadmin-config-missing', 'phpmyadmin-config-modified'], label: translate(locale, 'xwhmSoftware.dbAdmin.phpmyadminSignonConfigInstalled') },
+      { keys: ['ticket-directory-unsafe'], label: translate(locale, 'xwhmSoftware.dbAdmin.ticketDirectoryPermissionsVerified') },
+      { keys: ['database-admin-unavailable'], label: translate(locale, 'xwhmSoftware.dbAdmin.mariadbAdministrationConnected') },
     ]
     const failIdx = reason === null ? items.length : items.findIndex(item => item.keys.includes(reason))
     return items.map((item, idx) => ({
@@ -227,7 +228,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: bi(locale, 'Open phpMyAdmin', 'فتح phpMyAdmin'),
+          label: translate(locale, 'xwhmSoftware.dbAdmin.openPhpmyadmin'),
           icon: <ExternalLink className="size-4" />,
           disabled: loading || busy || !ssoReady,
           onClick: () => void openPhpMyAdmin(),
@@ -235,7 +236,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'refresh',
-            label: bi(locale, 'Refresh', 'تحديث'),
+            label: translate(locale, 'common.refresh'),
             icon: <RefreshCw className="size-4" />,
             onSelect: () => void load(),
           },
@@ -261,35 +262,35 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
         <div className="space-y-6">
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             <Card className="xl:col-span-7">
-              <CardHeader title={bi(locale, 'Single sign-on status', 'حالة الدخول الموحد')} />
+              <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.singleSignonStatus')} />
               <CardBody className="space-y-4">
                 <FactGrid
                   columns={2}
                   items={[
                     {
                       id: 'installed',
-                      label: bi(locale, 'phpMyAdmin package', 'حزمة phpMyAdmin'),
-                      value: webClient?.installed ? bi(locale, 'Installed', 'مثبتة') : bi(locale, 'Not installed', 'غير مثبتة'),
+                      label: translate(locale, 'xwhmSoftware.dbAdmin.phpmyadminPackage'),
+                      value: webClient?.installed ? translate(locale, 'xwhmSoftware.dbAdmin.installed') : translate(locale, 'xwhmSoftware.dbAdmin.notInstalled'),
                     },
                     {
                       id: 'signon',
-                      label: bi(locale, 'Sign-on state', 'حالة الجلسة'),
+                      label: translate(locale, 'xwhmSoftware.dbAdmin.signonState'),
                       value: <ServiceStateBadge state={webClient?.signon.state ?? 'unavailable'} locale={locale} />,
                     },
                     {
                       id: 'session',
-                      label: bi(locale, 'Session length', 'مدة الجلسة'),
+                      label: translate(locale, 'xwhmSoftware.dbAdmin.sessionLength'),
                       value: formatDuration(webClient?.sessionSeconds ?? 1800, locale),
                     },
                     {
                       id: 'ticket',
-                      label: bi(locale, 'Link validity', 'صلاحية الرابط'),
+                      label: translate(locale, 'xwhmSoftware.dbAdmin.linkValidity'),
                       value: formatDuration(webClient?.ticketSeconds ?? 60, locale),
                     },
                     {
                       id: 'pga',
                       label: 'phpPgAdmin',
-                      value: webClient?.phppgadmin ? bi(locale, 'Installed (account-scoped)', 'مثبت (على مستوى الحساب)') : bi(locale, 'Not installed', 'غير مثبت'),
+                      value: webClient?.phppgadmin ? translate(locale, 'xwhmSoftware.dbAdmin.installedAccountscoped') : translate(locale, 'xwhmSoftware.common.notInstalled'),
                     },
                   ]}
                 />
@@ -298,16 +299,16 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
 
             <aside className="xl:col-span-5">
               <Card>
-                <CardHeader title={bi(locale, 'Sign-on prerequisites', 'متطلبات الدخول الموحد')} />
+                <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.signonPrerequisites')} />
                 <CardBody>
                   <ol className="p-0 list-none space-y-3">
                     {checks.map(item => (
                       <li key={item.label} className="flex items-center justify-between gap-3 py-1 border-b border-line last:border-b-0">
                         <span className="text-[14px] leading-[22px] text-text">{item.label}</span>
                         {item.status === 'ok' ? (
-                          <CheckCircle2 className="size-4 text-ok shrink-0" aria-label={bi(locale, 'Passed', 'ناجح')} />
+                          <CheckCircle2 className="size-4 text-ok shrink-0" aria-label={translate(locale, 'xwhmSoftware.dbAdmin.passed')} />
                         ) : item.status === 'bad' ? (
-                          <XCircle className="size-4 text-bad shrink-0" aria-label={bi(locale, 'Failed', 'فشل')} />
+                          <XCircle className="size-4 text-bad shrink-0" aria-label={translate(locale, 'common.failed')} />
                         ) : (
                           <span className="text-[12px] text-muted">—</span>
                         )}
@@ -321,12 +322,8 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
 
           <Card>
             <CardHeader
-              title={bi(locale, 'Public listener & basic auth', 'الوصول العام والمصادقة الأساسية')}
-              subtitle={bi(
-                locale,
-                'Keep public access off to restrict phpMyAdmin to panel single sign-on.',
-                'اترك الوصول العام معطلاً لقصر phpMyAdmin على الدخول الموحد عبر اللوحة.',
-              )}
+              title={translate(locale, 'xwhmSoftware.dbAdmin.publicListenerBasicAuth')}
+              subtitle={translate(locale, 'xwhmSoftware.dbAdmin.keepPublicAccessOffRestrict')}
             />
             <CardBody className="space-y-4">
               <LiveFormNotice form={accessForm} />
@@ -334,10 +331,10 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                 checked={publicAccess}
                 onCheckedChange={setPublicAccess}
                 disabled={busy || !access?.host?.installed || !access?.actions.save}
-                label={bi(locale, 'Enable public phpMyAdmin listener', 'تفعيل منفذ الوصول العام لـ phpMyAdmin')}
+                label={translate(locale, 'xwhmSoftware.dbAdmin.enablePublicPhpmyadminListener')}
               />
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <Field label={bi(locale, 'HTTPS port', 'منفذ HTTPS')}>
+                <Field label={translate(locale, 'xwhmSoftware.dbAdmin.httpsPort')}>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -349,7 +346,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'HTTP port (optional)', 'منفذ HTTP (اختياري)')}>
+                <Field label={translate(locale, 'xwhmSoftware.dbAdmin.httpPortOptional')}>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -361,7 +358,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'PHP-FPM version', 'إصدار PHP-FPM')}>
+                <Field label={translate(locale, 'xwhmSoftware.dbAdmin.phpfpmVersion')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -369,7 +366,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                       onValueChange={setPhpVersion}
                       disabled={busy || !access?.host?.installed || !access?.actions.save}
                       options={[
-                        { value: '', label: bi(locale, 'Newest available', 'الأحدث المتاح') },
+                        { value: '', label: translate(locale, 'xwhmSoftware.dbAdmin.newestAvailable') },
                         ...(access?.host?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
                       ]}
                     />
@@ -377,7 +374,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                 </Field>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label={bi(locale, 'Basic auth username (optional)', 'اسم مستخدم المصادقة الأساسية (اختياري)')}>
+                <Field label={translate(locale, 'xwhmSoftware.dbAdmin.basicAuthUsernameOptional')}>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -388,7 +385,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                     />
                   )}
                 </Field>
-                <Field label={bi(locale, 'Basic auth password', 'كلمة مرور المصادقة الأساسية')}>
+                <Field label={translate(locale, 'xwhmSoftware.dbAdmin.basicAuthPassword')}>
                   {({ id }) => (
                     <Input
                       id={id}
@@ -406,11 +403,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
               </div>
               {access && !access.actions.save && (
                 <p role="note" className="text-sm text-muted">
-                  {bi(
-                    locale,
-                    'xPanel does not publish phpMyAdmin on this server, so these settings are shown only.',
-                    'لا ينشر xPanel أداة phpMyAdmin على هذا الخادم، لذا تُعرض هذه الإعدادات للاطلاع فقط.',
-                  )}
+                  {translate(locale, 'xwhmSoftware.dbAdmin.xpanelDoesNotPublishPhpmyadmin')}
                 </p>
               )}
               <Button
@@ -419,7 +412,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                 disabled={busy || !access || !access.host?.installed || !access.actions.save}
                 onClick={() => void saveAccess()}
               >
-                {bi(locale, 'Save access settings', 'حفظ إعدادات الوصول')}
+                {translate(locale, 'xwhmSoftware.dbAdmin.saveAccessSettings')}
               </Button>
             </CardBody>
           </Card>
@@ -555,7 +548,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
         expectedRevision: tuningForm.values.revision,
       })
       tuningForm.markSaved()
-      pushToast({ title: bi(locale, 'Tuning drop-in applied and verified.', 'تم تطبيق إعدادات الضبط والتحقق منها.'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.tuningDropinAppliedVerified'), tone: 'ok' })
       setDiffText(null)
       await load()
     } catch (err) {
@@ -573,7 +566,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
       await apiPost('/api/server/databases/tuning/rollback', {
         expectedRevision: view.dropIn.revision,
       })
-      pushToast({ title: bi(locale, 'Tuning drop-in rolled back.', 'تم التراجع عن ملف الضبط.'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.tuningDropinRolledBack'), tone: 'ok' })
       setDiffText(null)
       await load()
     } catch (err) {
@@ -595,14 +588,14 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
   const kvColumns: DataTableColumn<{ name: string; value: string }>[] = useMemo(() => [
     {
       id: 'name',
-      header: bi(locale, 'Metric / setting', 'المقياس / الإعداد'),
+      header: translate(locale, 'xwhmSoftware.dbAdmin.metricSetting'),
       cell: r => <Tech>{r.name}</Tech>,
       sortValue: r => r.name,
       mobileRole: 'primary',
     },
     {
       id: 'value',
-      header: bi(locale, 'Observed value', 'القيمة المرصودة'),
+      header: translate(locale, 'xwhmSoftware.dbAdmin.observedValue'),
       numeric: true,
       cell: r => <Bdi className="font-mono tabular-nums">{r.value}</Bdi>,
       mobileRole: 'metric',
@@ -620,27 +613,27 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: bi(locale, 'Review & apply', 'مراجعة وتطبيق'),
+          label: translate(locale, 'xwhmSoftware.dbAdmin.reviewApply'),
           disabled: loading || busy || !view?.capabilities.apply,
           onClick: () => setConfirmMode('apply'),
         }}
         secondaryActions={[
           {
             id: 'preview',
-            label: bi(locale, 'Preview drop-in', 'معاينة الملف'),
+            label: translate(locale, 'xwhmSoftware.dbAdmin.previewDropin'),
             disabled: loading || busy || !view?.capabilities.apply,
             onSelect: () => void runPreview(),
           },
           {
             id: 'rollback',
-            label: bi(locale, 'Roll back', 'تراجع'),
+            label: translate(locale, 'xwhmSoftware.dbAdmin.rollBack'),
             icon: <RotateCcw className="size-4" />,
             disabled: loading || busy || !view?.dropIn.rollbackAvailable,
             onSelect: () => setConfirmMode('rollback'),
           },
           {
             id: 'refresh',
-            label: bi(locale, 'Refresh', 'تحديث'),
+            label: translate(locale, 'common.refresh'),
             icon: <RefreshCw className="size-4" />,
             onSelect: () => void load(),
           },
@@ -658,7 +651,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'editor',
-              label: bi(locale, 'Drop-in tuning', 'ضبط الإعدادات'),
+              label: translate(locale, 'xwhmSoftware.dbAdmin.dropinTuning'),
               content: (
                 <div className="space-y-6">
                   <Card>
@@ -666,13 +659,13 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                       <FactGrid
                         columns={4}
                         items={[
-                          { id: 'version', label: bi(locale, 'MariaDB version', 'إصدار MariaDB'), value: view?.version ?? '—', technical: Boolean(view?.version) },
-                          { id: 'observedAt', label: bi(locale, 'Observed at', 'وقت الرصد'), value: <TimestampCell value={view?.observedAt} locale={locale} /> },
-                          { id: 'dropIn', label: bi(locale, 'Drop-in path', 'مسار الملف'), value: view?.dropIn.path ?? '—', technical: true },
+                          { id: 'version', label: translate(locale, 'xwhmSoftware.dbAdmin.mariadbVersion'), value: view?.version ?? '—', technical: Boolean(view?.version) },
+                          { id: 'observedAt', label: translate(locale, 'xwhmSoftware.common.observed'), value: <TimestampCell value={view?.observedAt} locale={locale} /> },
+                          { id: 'dropIn', label: translate(locale, 'xwhmSoftware.dbAdmin.dropinPath'), value: view?.dropIn.path ?? '—', technical: true },
                           {
                             id: 'rollback',
-                            label: bi(locale, 'Rollback snapshot', 'نسخة التراجع'),
-                            value: view?.dropIn.rollbackAvailable ? bi(locale, 'Available', 'متاحة') : bi(locale, 'None', 'لا يوجد'),
+                            label: translate(locale, 'xwhmSoftware.dbAdmin.rollbackSnapshot'),
+                            value: view?.dropIn.rollbackAvailable ? translate(locale, 'xwhmSoftware.dbAdmin.available') : translate(locale, 'xwhmSoftware.dbAdmin.none'),
                           },
                         ]}
                       />
@@ -681,12 +674,8 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
 
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'MariaDB parameters (95-xpanel-tuning.cnf)', 'معاملات MariaDB (95-xpanel-tuning.cnf)')}
-                      subtitle={bi(
-                        locale,
-                        'Validated with mariadbd before reload and automatically reverted if MariaDB fails to answer SELECT 1.',
-                        'يتم التحقق عبر mariadbd قبل إعادة التحميل مع التراجع التلقائي إذا تعذرت استجابة MariaDB.',
-                      )}
+                      title={translate(locale, 'xwhmSoftware.dbAdmin.mariadbParameters95xpaneltuningCnf')}
+                      subtitle={translate(locale, 'xwhmSoftware.dbAdmin.validatedMariadbdBeforeReloadAutomatically')}
                     />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={tuningForm} />
@@ -701,9 +690,9 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                                   onValueChange={val => setInputs(prev => ({ ...prev, [key]: val }))}
                                   disabled={busy || !view?.capabilities.apply}
                                   options={[
-                                    { value: '0', label: bi(locale, 'Off (0)', 'معطل (0)') },
-                                    { value: '1', label: bi(locale, 'On (1)', 'مفعل (1)') },
-                                    { value: '2', label: bi(locale, 'Demand (2)', 'عند الطلب (2)') },
+                                    { value: '0', label: translate(locale, 'xwhmSoftware.dbAdmin.off0') },
+                                    { value: '1', label: translate(locale, 'xwhmSoftware.dbAdmin.1') },
+                                    { value: '2', label: translate(locale, 'xwhmSoftware.dbAdmin.demand2') },
                                   ]}
                                 />
                               ) : key === 'slow_query_log' ? (
@@ -713,8 +702,8 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                                   onValueChange={val => setInputs(prev => ({ ...prev, [key]: val }))}
                                   disabled={busy || !view?.capabilities.apply}
                                   options={[
-                                    { value: '0', label: bi(locale, 'Off (0)', 'معطل (0)') },
-                                    { value: '1', label: bi(locale, 'On (1)', 'مفعل (1)') },
+                                    { value: '0', label: translate(locale, 'xwhmSoftware.dbAdmin.off0') },
+                                    { value: '1', label: translate(locale, 'xwhmSoftware.dbAdmin.1') },
                                   ]}
                                 />
                               ) : (
@@ -735,20 +724,20 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
 
                       <div className="flex flex-wrap gap-2">
                         <Button size="sm" variant="secondary" disabled={busy || !view?.capabilities.apply} onClick={() => void runPreview()}>
-                          {bi(locale, 'Preview drop-in', 'معاينة التعديلات')}
+                          {translate(locale, 'xwhmSoftware.dbAdmin.previewDropinButton')}
                         </Button>
                         <Button size="sm" variant="primary" disabled={busy || !view?.capabilities.apply} onClick={() => setConfirmMode('apply')}>
-                          {bi(locale, 'Apply tuning', 'تطبيق الضبط')}
+                          {translate(locale, 'xwhmSoftware.dbAdmin.applyTuning')}
                         </Button>
                         <Button size="sm" variant="ghost" disabled={busy || !view?.dropIn.rollbackAvailable} onClick={() => setConfirmMode('rollback')}>
-                          {bi(locale, 'Roll back', 'تراجع')}
+                          {translate(locale, 'xwhmSoftware.dbAdmin.rollBack')}
                         </Button>
                       </div>
 
                       {diffText ? (
-                        <CodeBlock title={bi(locale, 'Drop-in preview', 'معاينة الملف')} language="Diff" code={diffText} copyable={false} />
+                        <CodeBlock title={translate(locale, 'xwhmSoftware.common.dropinPreview')} language="Diff" code={diffText} copyable={false} />
                       ) : diffText === '' ? (
-                        <p role="status" className="text-[13px] text-text-2">{bi(locale, 'No changes against current drop-in.', 'لا توجد تغييرات مقارنة بالملف الحالي.')}</p>
+                        <p role="status" className="text-[13px] text-text-2">{translate(locale, 'xwhmSoftware.dbAdmin.noChangesAgainstCurrentDropin')}</p>
                       ) : null}
                     </CardBody>
                   </Card>
@@ -757,7 +746,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
             },
             {
               value: 'advisory',
-              label: bi(locale, 'Advisory checks', 'فحوصات إرشادية'),
+              label: translate(locale, 'xwhmSoftware.dbAdmin.advisoryChecks'),
               content: (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {(view?.plan.checks ?? []).map(check => (
@@ -784,7 +773,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
             },
             {
               value: 'variables',
-              label: bi(locale, 'Variables & counters', 'المتغيرات والعدادات'),
+              label: translate(locale, 'xwhmSoftware.dbAdmin.variablesCounters'),
               content: (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <DataTable rows={varRows} columns={kvColumns} getRowId={r => r.name} getRowLabel={r => r.name} />
@@ -805,16 +794,12 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
         }}
         title={
           confirmMode === 'rollback'
-            ? bi(locale, 'Roll back MariaDB tuning?', 'التراجع عن ضبط MariaDB؟')
-            : bi(locale, 'Apply MariaDB tuning drop-in?', 'تطبيق ملف ضبط MariaDB؟')
+            ? translate(locale, 'xwhmSoftware.dbAdmin.rollBackMariadbTuning')
+            : translate(locale, 'xwhmSoftware.dbAdmin.applyMariadbTuningDropin')
         }
-        description={bi(
-          locale,
-          'MariaDB may restart, and sites then lose their database for a moment. The previous configuration returns by itself if the check fails.',
-          'قد يُعاد تشغيل MariaDB فتفقد المواقع قاعدة بياناتها للحظات. تعود الإعدادات السابقة تلقائيًا إذا فشل التحقق.',
-        )}
+        description={translate(locale, 'xwhmSoftware.dbAdmin.mariadbMayRestartSitesLose')}
         destructive={confirmMode === 'rollback'}
-        confirmLabel={confirmMode === 'rollback' ? bi(locale, 'Roll back', 'تراجع') : bi(locale, 'Apply tuning', 'تطبيق الضبط')}
+        confirmLabel={confirmMode === 'rollback' ? translate(locale, 'xwhmSoftware.dbAdmin.rollBack') : translate(locale, 'xwhmSoftware.dbAdmin.applyTuning')}
         onConfirm={confirmMode === 'rollback' ? runRollback : runApply}
       />
     </div>
@@ -1001,7 +986,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
       setProfPass('')
       setProfDesc('')
       setProfCa('')
-      pushToast({ title: bi(locale, 'Server profile saved.', 'تم حفظ ملف الخادم.'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.serverProfileSaved'), tone: 'ok' })
     } catch (err) {
       setError(parseApiFailure(err, locale))
     } finally {
@@ -1012,39 +997,39 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
   const profileColumns = useMemo<DataTableColumn<DbProfileRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Profile', 'الملف'),
+      header: translate(locale, 'xwhmSoftware.dbAdmin.profile'),
       cell: row => <Tech>{row.name}</Tech>,
       sortValue: row => row.name,
       mobileRole: 'primary',
     },
     {
       id: 'endpoint',
-      header: bi(locale, 'Server', 'الخادم'),
+      header: translate(locale, 'xwhmSoftware.dbAdmin.server'),
       cell: row => <Tech>{`${row.host}:${row.port}`}</Tech>,
       mobileRole: 'secondary',
     },
     {
       id: 'user',
-      header: bi(locale, 'User', 'المستخدم'),
+      header: translate(locale, 'xwhmSoftware.common.user'),
       cell: row => <Tech>{row.user}</Tech>,
     },
     {
       id: 'state',
-      header: bi(locale, 'State', 'الحالة'),
+      header: translate(locale, 'xwhmSoftware.common.state'),
       cell: row =>
         profiles?.active === row.name ? (
-          <StatusBadge tone="ok" label={bi(locale, 'Active', 'نشط')} />
+          <StatusBadge tone="ok" label={translate(locale, 'common.active')} />
         ) : (
-          <StatusBadge tone="neutral" label={bi(locale, 'Saved', 'محفوظ')} />
+          <StatusBadge tone="neutral" label={translate(locale, 'xwhmSoftware.dbAdmin.saved')} />
         ),
       mobileRole: 'metric',
     },
     {
       id: 'validation',
-      header: bi(locale, 'Validation', 'التحقق'),
+      header: translate(locale, 'xwhmSoftware.dbAdmin.validation'),
       cell: row =>
         !row.validation ? (
-          <span className="text-muted">{bi(locale, 'Not validated', 'لم يتم التحقق')}</span>
+          <span className="text-muted">{translate(locale, 'xwhmSoftware.dbAdmin.notValidated')}</span>
         ) : (
           <StatusBadge
             tone={stateTone(row.validation.state)}
@@ -1054,7 +1039,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: row => {
@@ -1076,7 +1061,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                       {},
                     )
                     await reload()
-                    pushToast({ title: bi(locale, 'Profile validated.', 'تم التحقق من الملف.'), tone: 'ok' })
+                    pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileValidated'), tone: 'ok' })
                   } catch (err) {
                     setError(parseApiFailure(err, locale))
                   } finally {
@@ -1084,7 +1069,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   }
                 }}
               >
-                {bi(locale, 'Validate', 'تحقق')}
+                {translate(locale, 'xwhmSoftware.dbAdmin.validate')}
               </Button>
             )}
             <Button
@@ -1100,19 +1085,15 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   const previous = profiles?.active
                   await activate(row.name)
                   pushToast({
-                    title: bi(locale, 'Active profile updated.', 'تم تحديث الملف النشط.'),
-                    description: bi(
-                      locale,
-                      'New databases are created on this server. Existing databases stay where they are.',
-                      'تُنشأ قواعد البيانات الجديدة على هذا الخادم، وتبقى القواعد الحالية في مكانها.',
-                    ),
+                    title: translate(locale, 'xwhmSoftware.dbAdmin.activeProfileUpdated'),
+                    description: translate(locale, 'xwhmSoftware.dbAdmin.newDatabasesCreatedServerExisting'),
                     tone: 'ok',
                     onUndo: previous ? () => activate(previous) : undefined,
                   })
                 })
               }
             >
-              {bi(locale, 'Activate', 'تفعيل')}
+              {translate(locale, 'xwhmSoftware.dbAdmin.activate')}
             </Button>
             {!isLocal && (
               <>
@@ -1131,7 +1112,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                     setProfCa('')
                   }}
                 >
-                  {bi(locale, 'Edit', 'تعديل')}
+                  {translate(locale, 'common.edit')}
                 </Button>
                 <Button
                   size="sm"
@@ -1139,8 +1120,8 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   disabled={busy || isActive}
                   onClick={() =>
                     setConfirmAction({
-                      title: biTpl(locale, 'Delete profile {name}?', 'حذف الملف {name}؟', { name: row.name }),
-                      description: bi(locale, 'The saved address and password are deleted. Databases on that server stay.', 'يُحذف العنوان وكلمة المرور المحفوظان، وتبقى قواعد البيانات على ذلك الخادم.'),
+                      title: translate(locale, 'xwhmSoftware.dbAdmin.deleteProfileName', { name: row.name }),
+                      description: translate(locale, 'xwhmSoftware.dbAdmin.savedAddressPasswordDeletedDatabases'),
                       targetLabel: row.name,
                       reversible: false,
                       destructive: true,
@@ -1149,12 +1130,12 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                           `/api/server/db-profiles/${encodeURIComponent(row.name)}`,
                         )
                         await reload()
-                        pushToast({ title: bi(locale, 'Profile deleted.', 'تم حذف الملف.'), tone: 'ok' })
+                        pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.profileDeleted'), tone: 'ok' })
                       },
                     })
                   }
                 >
-                  {bi(locale, 'Delete', 'حذف')}
+                  {translate(locale, 'common.delete')}
                 </Button>
               </>
             )}
@@ -1171,7 +1152,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
       host: 'localhost',
       port: 3306,
       user: 'root',
-      description: bi(locale, 'This server', 'هذا الخادم'),
+      description: translate(locale, 'xwhmSoftware.dbAdmin.serverDescription'),
       validation: null,
     }
     return [localRow, ...profiles.profiles]
@@ -1190,7 +1171,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading || busy,
           onClick: () => void load(),
@@ -1217,7 +1198,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'profiles',
-              label: bi(locale, 'Server profiles', 'ملفات الخوادم'),
+              label: translate(locale, 'xwhmSoftware.dbAdmin.serverProfiles'),
               content: (
                 <div className="space-y-6">
                   <DataTable
@@ -1230,17 +1211,17 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
 
                   {engine && (
                     <Card>
-                      <CardHeader title={bi(locale, 'Active MariaDB server', 'خادم MariaDB النشط')} />
+                      <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.activeMariadbServer')} />
                       <CardBody>
                         <FactGrid
                           columns={4}
                           items={[
-                            { id: 'svc', label: bi(locale, 'Service', 'الخدمة'), value: <ServiceStateBadge state={engine.service?.state} locale={locale} /> },
-                            { id: 'ver', label: bi(locale, 'Version', 'الإصدار'), value: engine.observed.version ?? '—', technical: Boolean(engine.observed.version) },
-                            { id: 'saved', label: bi(locale, 'Saved databases', 'القواعد المحفوظة'), value: formatNumber(engine.savedDatabases, locale) },
+                            { id: 'svc', label: translate(locale, 'xwhmSoftware.common.service'), value: <ServiceStateBadge state={engine.service?.state} locale={locale} /> },
+                            { id: 'ver', label: translate(locale, 'xwhmSoftware.common.version'), value: engine.observed.version ?? '—', technical: Boolean(engine.observed.version) },
+                            { id: 'saved', label: translate(locale, 'xwhmSoftware.dbAdmin.savedDatabases'), value: formatNumber(engine.savedDatabases, locale) },
                             {
                               id: 'endpoint',
-                              label: bi(locale, 'Bind & port', 'الاستماع والمنفذ'),
+                              label: translate(locale, 'xwhmSoftware.dbAdmin.bindPort'),
                               value: engine.observed.variables
                                 ? `${engine.observed.variables.bind_address}:${engine.observed.variables.port}`
                                 : '—',
@@ -1256,39 +1237,39 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                     <CardHeader
                       title={
                         editingProfile
-                          ? biTpl(locale, 'Edit profile {name}', 'تعديل الملف {name}', { name: editingProfile })
-                          : bi(locale, 'Add remote MariaDB profile', 'إضافة ملف MariaDB بعيد')
+                          ? translate(locale, 'xwhmSoftware.dbAdmin.editProfileName', { name: editingProfile })
+                          : translate(locale, 'xwhmSoftware.dbAdmin.addRemoteMariadbProfile')
                       }
                       actions={
                         editingProfile ? (
                           <Button size="sm" variant="ghost" onClick={() => { setEditingProfile(null); setProfName('') }}>
-                            {bi(locale, 'Cancel edit', 'إلغاء التعديل')}
+                            {translate(locale, 'xwhmSoftware.dbAdmin.cancelEdit')}
                           </Button>
                         ) : null
                       }
                     />
                     <CardBody className="space-y-4">
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                        <Field label={bi(locale, 'Profile name', 'اسم الملف')}>
+                        <Field label={translate(locale, 'xwhmSoftware.dbAdmin.profileName')}>
                           {({ id }) => <Input id={id} technicalLtr value={profName} onChange={e => setProfName(e.target.value)} disabled={busy || Boolean(editingProfile)} />}
                         </Field>
-                        <Field label={bi(locale, 'Server host', 'عنوان الخادم')}>
+                        <Field label={translate(locale, 'xwhmSoftware.dbAdmin.serverHost')}>
                           {({ id }) => <Input id={id} technicalLtr value={profHost} onChange={e => setProfHost(e.target.value)} disabled={busy} />}
                         </Field>
-                        <Field label={bi(locale, 'Port', 'المنفذ')}>
+                        <Field label={translate(locale, 'xwhmSoftware.common.port')}>
                           {({ id }) => <Input id={id} type="number" technicalLtr value={profPort} onChange={e => setProfPort(e.target.value)} disabled={busy} />}
                         </Field>
-                        <Field label={bi(locale, 'Admin user', 'المستخدم الإداري')}>
+                        <Field label={translate(locale, 'xwhmSoftware.common.adminUser')}>
                           {({ id }) => <Input id={id} technicalLtr value={profUser} onChange={e => setProfUser(e.target.value)} disabled={busy} />}
                         </Field>
-                        <Field label={bi(locale, 'Password', 'كلمة المرور')}>
+                        <Field label={translate(locale, 'xwhmSoftware.common.password')}>
                           {({ id }) => <Input id={id} type="password" allowPasswordToggle technicalLtr value={profPass} onChange={e => setProfPass(e.target.value)} disabled={busy} autoComplete="new-password" />}
                         </Field>
-                        <Field label={bi(locale, 'Description', 'الوصف')}>
+                        <Field label={translate(locale, 'xwhmSoftware.common.description')}>
                           {({ id }) => <Input id={id} value={profDesc} onChange={e => setProfDesc(e.target.value)} disabled={busy} />}
                         </Field>
                       </div>
-                      <Field label={bi(locale, 'TLS CA certificate (PEM)', 'شهادة CA للاتصال المشفر (PEM)')}>
+                      <Field label={translate(locale, 'xwhmSoftware.dbAdmin.tlsCaCertificatePem')}>
                         {({ id }) => (
                           <textarea
                             id={id}
@@ -1302,7 +1283,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                         )}
                       </Field>
                       <Button size="sm" variant="primary" disabled={busy || !profName.trim() || !profHost.trim() || !profUser.trim()} onClick={() => void saveProfile()}>
-                        {bi(locale, 'Save profile', 'حفظ الملف')}
+                        {translate(locale, 'xwhmSoftware.dbAdmin.saveProfile')}
                       </Button>
                     </CardBody>
                   </Card>
@@ -1311,24 +1292,24 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
             },
             {
               value: 'mariadb-tools',
-              label: bi(locale, 'MariaDB setup & root password', 'إعداد MariaDB وكلمة مرور الجذر'),
+              label: translate(locale, 'xwhmSoftware.dbAdmin.mariadbSetupRootPassword'),
               content: (
                 <div className="space-y-6">
                   <Card>
-                    <CardHeader title={bi(locale, 'MariaDB tweak settings', 'إعدادات تحسين MariaDB')} />
+                    <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.mariadbTweakSettings')} />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={dbSettingsForm} />
                       <Switch
                         checked={autotuneLimits}
                         onCheckedChange={setAutotuneLimits}
                         disabled={busy || !dbSettings}
-                        label={bi(locale, 'Set open_files_limit and max_allowed_packet', 'ضبط open_files_limit وmax_allowed_packet')}
+                        label={translate(locale, 'xwhmSoftware.dbAdmin.setOpenFilesLimitMax')}
                       />
                       <Switch
                         checked={innodbByRam}
                         onCheckedChange={setInnodbByRam}
                         disabled={busy || !dbSettings}
-                        label={bi(locale, 'Size InnoDB buffer pool from server memory', 'تقدير حجم مخزن InnoDB تلقائياً من ذاكرة الخادم')}
+                        label={translate(locale, 'xwhmSoftware.dbAdmin.sizeInnodbBufferPoolServer')}
                       />
                       <Button
                         size="sm"
@@ -1336,8 +1317,8 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                         disabled={busy || !dbSettings}
                         onClick={() =>
                           setConfirmAction({
-                            title: bi(locale, 'Apply MariaDB settings?', 'تطبيق إعدادات MariaDB؟'),
-                            description: bi(locale, 'If the configuration changed, MariaDB restarts and sites lose their database for a moment. You can change the settings back.', 'إذا تغيّرت الإعدادات يُعاد تشغيل MariaDB وتفقد المواقع قاعدة بياناتها للحظات. يمكنك إعادة الإعدادات السابقة.'),
+                            title: translate(locale, 'xwhmSoftware.dbAdmin.applyMariadbSettings'),
+                            description: translate(locale, 'xwhmSoftware.dbAdmin.configurationChangedMariadbRestartsSites'),
                             targetLabel: 'MariaDB',
                             reversible: true,
                             onConfirm: async () => {
@@ -1349,19 +1330,19 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                               })
                               dbSettingsForm.markSaved()
                               await reload()
-                              pushToast({ title: bi(locale, 'Database settings saved.', 'تم حفظ إعدادات قاعدة البيانات.'), tone: 'ok' })
+                              pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.databaseSettingsSaved'), tone: 'ok' })
                             },
                           })
                         }
                       >
-                        {bi(locale, 'Save settings', 'حفظ الإعدادات')}
+                        {translate(locale, 'xwhmSoftware.common.saveSettings')}
                       </Button>
                     </CardBody>
                   </Card>
 
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'MariaDB root password', 'كلمة مرور جذر MariaDB')}
+                      title={translate(locale, 'xwhmSoftware.dbAdmin.mariadbRootPassword')}
                       actions={
                         rootPwdState ? (
                           <StatusBadge
@@ -1373,7 +1354,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                     />
                     <CardBody className="space-y-4">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={bi(locale, 'New password', 'كلمة المرور الجديدة')}>
+                        <Field label={translate(locale, 'xwhmSoftware.common.newPassword')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -1391,7 +1372,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={bi(locale, 'Confirm password', 'تأكيد كلمة المرور')}>
+                        <Field label={translate(locale, 'xwhmSoftware.dbAdmin.confirmPassword')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -1416,12 +1397,12 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                             await apiPost('/api/server/databases/root-password', { password: rootNewPwd })
                             setRootNewPwd('')
                             setRootConfirmPwd('')
-                            pushToast({ title: bi(locale, 'MariaDB root password updated.', 'تم تحديث كلمة مرور جذر MariaDB.'), tone: 'ok' })
+                            pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.mariadbRootPasswordUpdated'), tone: 'ok' })
                             await load()
                           })
                         }
                       >
-                        {bi(locale, 'Change root password', 'تغيير كلمة مرور الجذر')}
+                        {translate(locale, 'xwhmSoftware.dbAdmin.changeRootPassword')}
                       </Button>
                     </CardBody>
                   </Card>
@@ -1437,20 +1418,20 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                 <div className="space-y-6">
                   {pgTools && (
                     <Card>
-                      <CardHeader title={bi(locale, 'PostgreSQL account provisioning & admin password', 'تهيئة حسابات PostgreSQL وكلمة مرور المدير')} />
+                      <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.postgresqlAccountProvisioningAdminPassword')} />
                       <CardBody className="space-y-4">
                         <FactGrid
                           columns={3}
                           items={[
                             {
                               id: 'pg-state',
-                              label: bi(locale, 'Service', 'الخدمة'),
+                              label: translate(locale, 'xwhmSoftware.common.service'),
                               value: <ServiceStateBadge state={pgTools.installed ? (pgTools.running ? 'running' : 'stopped') : 'not-installed'} locale={locale} />,
                             },
-                            { id: 'pg-ver', label: bi(locale, 'Version', 'الإصدار'), value: pgTools.version ?? '—', technical: Boolean(pgTools.version) },
+                            { id: 'pg-ver', label: translate(locale, 'xwhmSoftware.common.version'), value: pgTools.version ?? '—', technical: Boolean(pgTools.version) },
                             {
                               id: 'pg-missing',
-                              label: bi(locale, 'Accounts without role', 'حسابات بدون دور'),
+                              label: translate(locale, 'xwhmSoftware.dbAdmin.accountsWithoutRole'),
                               value: formatNumber(pgTools.accountsWithoutRole.length, locale),
                             },
                           ]}
@@ -1469,7 +1450,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                                   {},
                                 )
                                 pushToast({
-                                  title: biTpl(locale, 'Created {n} roles', 'تم إنشاء {n} أدوار', { n: res.created.length }),
+                                  title: translate(locale, 'xwhmSoftware.dbAdmin.createdNRoles', { n: res.created.length }),
                                   tone: res.failed.length ? 'warn' : 'ok',
                                 })
                                 await load()
@@ -1480,12 +1461,12 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                               }
                             }}
                           >
-                            {bi(locale, 'Create missing roles', 'إنشاء الأدوار الناقصة')}
+                            {translate(locale, 'xwhmSoftware.dbAdmin.createMissingRoles')}
                           </Button>
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                          <Field label={bi(locale, 'New postgres admin password', 'كلمة مرور مدير postgres الجديدة')}>
+                          <Field label={translate(locale, 'xwhmSoftware.dbAdmin.newPostgresAdminPassword')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -1503,7 +1484,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                               />
                             )}
                           </Field>
-                          <Field label={bi(locale, 'Confirm password', 'تأكيد كلمة المرور')}>
+                          <Field label={translate(locale, 'xwhmSoftware.dbAdmin.confirmPassword')}>
                             {({ id }) => (
                               <Input
                                 id={id}
@@ -1529,11 +1510,11 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                               })
                               setPgRolePassword('')
                               setPgRoleConfirm('')
-                              pushToast({ title: bi(locale, 'PostgreSQL password updated.', 'تم تحديث كلمة مرور PostgreSQL.'), tone: 'ok' })
+                              pushToast({ title: translate(locale, 'xwhmSoftware.dbAdmin.postgresqlPasswordUpdated'), tone: 'ok' })
                             })
                           }
                         >
-                          {bi(locale, 'Change postgres password', 'تغيير كلمة مرور postgres')}
+                          {translate(locale, 'xwhmSoftware.dbAdmin.changePostgresPassword')}
                         </Button>
                       </CardBody>
                     </Card>

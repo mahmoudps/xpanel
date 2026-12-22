@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { apiPost } from '../../../lib/api-client.ts'
 import { useSecurityText } from './i18n.ts'
+import './messages.ts'
 
 export interface PendingChange {
   readonly kind: 'rules' | 'flood'
@@ -28,7 +29,7 @@ export async function confirmChange(change: PendingChange, kind: PendingChange['
 }
 
 export function useConfirmationWindow(change: PendingChange | null | undefined, kind: PendingChange['kind'], reload: () => Promise<void>) {
-  const { text } = useSecurityText()
+  const { t } = useSecurityText()
   const id = change?.id
   const deadline = Date.parse(change?.deadline ?? '')
   const [expiredId, setExpiredId] = useState<string>()
@@ -50,7 +51,7 @@ export function useConfirmationWindow(change: PendingChange | null | undefined, 
   const expired = id === expiredId || deadline <= Date.now()
   const canConfirm = Boolean(change && !expired && allowed(change, kind))
   const notice = expired
-    ? text('The confirmation window has closed. Check the current settings.', 'انتهت مهلة التأكيد. راجع الإعدادات الحالية.')
-    : text('Only the xWHM session that applied this change can confirm it.', 'يمكن تأكيد التغيير من جلسة xWHM التي طبّقته فقط.')
+    ? t('xwhmSecurity.firewallConfirmation.confirmationWindowHasClosedCheck')
+    : t('xwhmSecurity.firewallConfirmation.onlyXwhmSessionAppliedChange')
   return { canConfirm, notice }
 }

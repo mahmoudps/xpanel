@@ -24,7 +24,6 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import {
-  bi,
   extractErrorInfo,
   formatReconcileSummary,
   parseCommaOrLineList,
@@ -32,6 +31,8 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { HostsFileList, RamDiskList, SwapCard, TimeZoneCard } from './LinuxTools.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface ServerSettingsPayload {
   readonly hostname: string
@@ -139,7 +140,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
       })
       settingsForm.markSaved()
       pushToast({
-        title: bi(locale, 'Server settings saved', 'تم حفظ إعدادات الخادم'),
+        title: translate(locale, 'xwhmServer.setupServer.serverSettingsSaved'),
         description: formatReconcileSummary(res.reconcile, locale) ?? undefined,
         tone: 'ok',
       })
@@ -160,10 +161,10 @@ export default function SetupServerPage(props: WorkspacePageProps) {
         application: { nativeApplied: boolean; kernelHostname: string | null }
       }>('/api/server/hostname', { hostname: hostname.trim() })
       pushToast({
-        title: bi(locale, 'Hostname updated', 'تم تحديث اسم المضيف'),
+        title: translate(locale, 'xwhmServer.setupServer.hostnameUpdated'),
         description: res.application.nativeApplied
-          ? bi(locale, `Kernel hostname: ${res.application.kernelHostname}`, `اسم مضيف النواة: ${res.application.kernelHostname}`)
-          : bi(locale, 'Saved in configuration; host kernel sync pending.', 'تم الحفظ في الإعدادات؛ بانتظار المزامنة مع الخادم.'),
+          ? translate(locale, 'xwhmServer.setupServer.kernelHostnameKernelhostname', { kernelHostname: res.application.kernelHostname ?? '' })
+          : translate(locale, 'xwhmServer.setupServer.savedConfigurationHostKernelSync'),
         tone: res.application.nativeApplied ? 'ok' : 'warn',
       })
       await loadAll()
@@ -187,8 +188,8 @@ export default function SetupServerPage(props: WorkspacePageProps) {
       )
       resolversForm.markSaved()
       pushToast({
-        title: bi(locale, 'DNS resolvers saved', 'تم حفظ محللات DNS'),
-        description: res.refused ?? (res.applied ? bi(locale, 'Applied to host', 'تم التطبيق على الخادم') : undefined),
+        title: translate(locale, 'xwhmServer.setupServer.dnsResolversSaved'),
+        description: res.refused ?? (res.applied ? translate(locale, 'xwhmServer.setupServer.appliedHost') : undefined),
         tone: res.refused ? 'warn' : 'ok',
       })
       await loadAll()
@@ -204,7 +205,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
     setInitQuotasPending(true)
     try {
       await apiPost('/api/server/quotas/init', { filesystem: '/home' })
-      pushToast({ title: bi(locale, 'Quota check completed', 'اكتمل فحص الحصص'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmServer.setupServer.quotaCheckCompleted'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -221,7 +222,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Review & apply', 'مراجعة وتطبيق'),
+          label: translate(locale, 'xwhmServer.setupServer.reviewApply'),
           icon: <Save className="size-4" />,
           disabled: loading || savingSettings || !settings,
           onClick: () => {
@@ -253,25 +254,25 @@ export default function SetupServerPage(props: WorkspacePageProps) {
             items={[
               {
                 id: 'setup-complete',
-                label: bi(locale, 'Setup status', 'حالة الإعداد'),
-                value: !wizardInfo ? t('states.unavailable') : wizardInfo.setupComplete ? bi(locale, 'Completed', 'مكتمل') : bi(locale, 'Pending', 'معلق'),
+                label: translate(locale, 'xwhmServer.setupServer.setupStatus'),
+                value: !wizardInfo ? t('states.unavailable') : wizardInfo.setupComplete ? translate(locale, 'xwhmServer.setupServer.completed') : translate(locale, 'xwhmServer.setupServer.pending'),
                 badge: wizardInfo
-                  ? { tone: wizardInfo.setupComplete ? 'ok' : 'warn', label: wizardInfo.setupComplete ? bi(locale, 'Ready', 'جاهز') : bi(locale, 'Setup', 'الإعداد') }
+                  ? { tone: wizardInfo.setupComplete ? 'ok' : 'warn', label: wizardInfo.setupComplete ? translate(locale, 'xwhmServer.common.ready') : translate(locale, 'xwhmServer.setupServer.setup') }
                   : undefined,
               },
               {
                 id: 'hostname',
-                label: bi(locale, 'Hostname', 'اسم المضيف'),
+                label: translate(locale, 'xwhmServer.common.hostname'),
                 value: <Bdi>{settings?.hostname ?? '—'}</Bdi>,
               },
               {
                 id: 'engine',
-                label: bi(locale, 'Web engine', 'محرك الويب'),
+                label: translate(locale, 'xwhmServer.setupServer.webEngine'),
                 value: <Bdi>{settings?.engine ?? '—'}</Bdi>,
               },
               {
                 id: 'quotas',
-                label: bi(locale, 'Filesystem quotas', 'حصص القرص'),
+                label: translate(locale, 'xwhmServer.setupServer.filesystemQuotas'),
                 value: !wizardInfo ? t('states.unavailable') : wizardInfo.quotaInitialized ? t('states.verified') : t('states.hostGated'),
                 badge: wizardInfo
                   ? {
@@ -286,27 +287,27 @@ export default function SetupServerPage(props: WorkspacePageProps) {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <Card className="lg:col-span-7">
               <CardHeader
-                title={bi(locale, 'Hostname, nameservers & contact', 'اسم المضيف وخوادم الأسماء والبريد')}
+                title={translate(locale, 'xwhmServer.setupServer.hostnameNameserversContact')}
               />
               <CardBody className="ds-form">
                 <LiveFormNotice form={settingsForm} />
-                <Field label={bi(locale, 'Server hostname (FQDN)', 'اسم مضيف الخادم (FQDN)')} required>
+                <Field label={translate(locale, 'xwhmServer.setupServer.serverHostnameFqdn')} required>
                   {({ id }) => (
                     <div className="flex flex-wrap gap-2">
                       <Input id={id} className="flex-1 min-w-[200px]" technicalLtr value={hostname} onChange={(e) => setHostname(e.target.value)} />
                       <Button variant="secondary" loading={savingHostname} onClick={() => void handleApplyHostname()}>
-                        {bi(locale, 'Set hostname', 'تعيين الاسم')}
+                        {translate(locale, 'xwhmServer.setupServer.setHostname')}
                       </Button>
                     </div>
                   )}
                 </Field>
 
-                <Field label={bi(locale, 'Administrator email', 'بريد المسؤول')} required>
+                <Field label={translate(locale, 'xwhmServer.setupServer.administratorEmail')} required>
                   {({ id }) => <Input id={id} type="email" technicalLtr value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} />}
                 </Field>
 
                 <Field
-                  label={bi(locale, 'Default nameservers (one per line)', 'خوادم الأسماء الافتراضية (واحد لكل سطر)')}
+                  label={translate(locale, 'xwhmServer.setupServer.defaultNameserversOnePerLine')}
                   required
                 >
                   {({ id }) => (
@@ -321,7 +322,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                   )}
                 </Field>
 
-                <Field label={bi(locale, 'Web backend engine', 'محرك الويب الخلفي')}>
+                <Field label={translate(locale, 'xwhmServer.setupServer.webBackendEngine')}>
                   {({ id }) => (
                     <Select
                       id={id}
@@ -337,14 +338,14 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               </CardBody>
               <CardFooter>
                 <Button variant="primary" loading={savingSettings} onClick={() => void handleSaveSettings()}>
-                  {bi(locale, 'Save server settings', 'حفظ إعدادات الخادم')}
+                  {translate(locale, 'xwhmServer.setupServer.saveServerSettings')}
                 </Button>
               </CardFooter>
             </Card>
 
             <div className="lg:col-span-5 space-y-6">
               <Card>
-                <CardHeader title={bi(locale, 'DNS resolvers (/etc/resolv.conf)', 'محللات DNS')} />
+                <CardHeader title={translate(locale, 'xwhmServer.setupServer.dnsResolversEtcResolvConf')} />
                 <CardBody className="ds-form">
                   <LiveFormNotice form={resolversForm} />
                   {hostResolversError && (
@@ -357,9 +358,9 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                     />
                   )}
                   <Field
-                    label={bi(locale, 'Resolver IP addresses (one per line)', 'عناوين IP للمحللات (واحد لكل سطر)')}
+                    label={translate(locale, 'xwhmServer.setupServer.resolverIpAddressesOnePer')}
                     hint={data && data.resolvers.resolvers === null && data.hostResolvers
-                      ? bi(locale, 'In use on this server now. xPanel manages them once you save.', 'المستخدمة على الخادم حاليًا. يديرها xPanel بعد الحفظ.')
+                      ? translate(locale, 'xwhmServer.setupServer.useServerNowXpanelManages')
                       : undefined}
                   >
                     {({ id }) => (
@@ -376,13 +377,13 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                 </CardBody>
                 <CardFooter>
                   <Button variant="primary" loading={savingResolvers} onClick={() => void handleSaveResolvers()}>
-                    {bi(locale, 'Save resolvers', 'حفظ المحللات')}
+                    {translate(locale, 'xwhmServer.setupServer.saveResolvers')}
                   </Button>
                 </CardFooter>
               </Card>
 
               <Card>
-                <CardHeader title={bi(locale, 'Filesystem quotas', 'حصص نظام الملفات')} />
+                <CardHeader title={translate(locale, 'xwhmServer.setupServer.filesystemQuotasTitle')} />
                 <CardBody className="space-y-3">
                   {wizardError ? (
                     <ErrorState
@@ -395,19 +396,19 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                   ) : (
                     <>
                       <div className="flex items-center justify-between text-[14px]">
-                        <span className="text-text-2">{bi(locale, 'Mount point', 'نقطة التحميل')}</span>
+                        <span className="text-text-2">{translate(locale, 'xwhmServer.setupServer.mountPoint')}</span>
                         <span className="font-mono"><Bdi>{wizardInfo?.quotaInitialization?.filesystem ?? '/home'}</Bdi></span>
                       </div>
                       <StatusBadge
                         tone={wizardInfo?.quotaInitialized ? 'ok' : 'warn'}
-                        label={wizardInfo?.quotaInitialized ? bi(locale, 'Quotas enforced', 'الحصص مفعلة') : reasonLabel(locale, wizardInfo?.quotaInitialization?.reason) ?? bi(locale, 'Needs initialization', 'يتطلب تهيئة')}
+                        label={wizardInfo?.quotaInitialized ? translate(locale, 'xwhmServer.setupServer.quotasEnforced') : reasonLabel(locale, wizardInfo?.quotaInitialization?.reason) ?? translate(locale, 'xwhmServer.setupServer.needsInitialization')}
                       />
                     </>
                   )}
                 </CardBody>
                 <CardFooter>
                   <Button variant="secondary" leadingIcon={<CheckCircle2 className="size-4" />} loading={initQuotasPending} onClick={() => void handleInitQuotas()}>
-                    {bi(locale, 'Initialize quotas', 'تهيئة الحصص')}
+                    {translate(locale, 'xwhmServer.setupServer.initializeQuotas')}
                   </Button>
                 </CardFooter>
               </Card>
@@ -420,8 +421,8 @@ export default function SetupServerPage(props: WorkspacePageProps) {
           <Tabs
             defaultValue="hosts-file"
             items={[
-              { value: 'hosts-file', label: bi(locale, 'Hosts file', 'ملف المضيفين'), content: <HostsFileList /> },
-              { value: 'ram-disks', label: bi(locale, 'RAM disks', 'أقراص الذاكرة'), content: <RamDiskList /> },
+              { value: 'hosts-file', label: translate(locale, 'xwhmServer.setupServer.hostsFile'), content: <HostsFileList /> },
+              { value: 'ram-disks', label: translate(locale, 'xwhmServer.setupServer.ramDisks'), content: <RamDiskList /> },
             ]}
           />
         </div>

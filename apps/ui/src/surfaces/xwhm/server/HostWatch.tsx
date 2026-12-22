@@ -19,9 +19,10 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { bi, extractErrorInfo } from './shared.tsx'
+import { extractErrorInfo } from './shared.tsx'
+import './messages.ts'
 
 interface WatchEvent {
   readonly at: string
@@ -55,29 +56,29 @@ interface GuardianView {
   readonly revision: string
 }
 
-const EVENTS: Record<string, readonly [string, string]> = {
-  failure: ['Stopped answering', 'توقف عن الاستجابة'],
-  recovered: ['Answers again', 'عاد للاستجابة'],
-  restart: ['Restarted', 'أُعيد تشغيله'],
-  restart_failed: ['Restart failed', 'فشلت إعادة التشغيل'],
-  config_test_failed: ['Not restarted: its configuration test failed', 'لم يُعد تشغيله: فشل فحص إعداداته'],
-  alert: ['Root was alerted', 'أُرسل تنبيه إلى الجذر'],
+const EVENTS: Record<string, string> = {
+  failure: 'xwhmServer.hostWatch.events.failure',
+  recovered: 'xwhmServer.hostWatch.events.recovered',
+  restart: 'xwhmServer.hostWatch.events.restart',
+  restart_failed: 'xwhmServer.hostWatch.events.restartFailed',
+  config_test_failed: 'xwhmServer.hostWatch.events.configTestFailed',
+  alert: 'xwhmServer.hostWatch.events.alert',
 }
 
 function EventLog({ events }: { readonly events: readonly WatchEvent[] }) {
   const { locale } = useI18n()
   const columns: readonly DataTableColumn<WatchEvent>[] = [
-    { id: 'target', header: bi(locale, 'Target', 'الهدف'), mobileRole: 'primary', cell: row => <Bdi className="font-mono text-[13px]">{row.target}</Bdi> },
-    { id: 'kind', header: bi(locale, 'Event', 'الحدث'), mobileRole: 'metric', cell: row => EVENTS[row.kind] ? bi(locale, ...EVENTS[row.kind]!) : row.kind },
-    { id: 'at', header: bi(locale, 'Time', 'الوقت'), mobileRole: 'secondary', cell: row => <Bdi>{formatDateTime(row.at, locale)}</Bdi> },
+    { id: 'target', header: translate(locale, 'xwhmServer.hostWatch.target'), mobileRole: 'primary', cell: row => <Bdi className="font-mono text-[13px]">{row.target}</Bdi> },
+    { id: 'kind', header: translate(locale, 'xwhmServer.common.event'), mobileRole: 'metric', cell: row => EVENTS[row.kind] ? translate(locale, EVENTS[row.kind]!) : row.kind },
+    { id: 'at', header: translate(locale, 'xwhmServer.common.time'), mobileRole: 'secondary', cell: row => <Bdi>{formatDateTime(row.at, locale)}</Bdi> },
   ]
   return (
     <DataTable
       rows={events}
       columns={columns}
       getRowId={row => `${row.at} ${row.target} ${row.kind}`}
-      emptyTitle={bi(locale, 'No events recorded', 'لا توجد أحداث مسجلة')}
-      emptyDescription={bi(locale, 'Failures, restarts and alerts appear here.', 'تظهر هنا الأعطال وعمليات إعادة التشغيل والتنبيهات.')}
+      emptyTitle={translate(locale, 'xwhmServer.hostWatch.noEventsRecorded')}
+      emptyDescription={translate(locale, 'xwhmServer.hostWatch.failuresRestartsAlertsAppearHere')}
     />
   )
 }
@@ -112,7 +113,7 @@ export function ServiceWatchdog() {
       })
       form.markSaved()
       await reload()
-      pushToast({ tone: 'ok', title: bi(locale, 'Watchdog saved', 'حُفظت المراقبة') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.hostWatch.watchdogSaved') })
     } catch (err) {
       pushToast({ tone: 'bad', title: extractErrorInfo(err, locale).message })
     } finally {
@@ -124,7 +125,7 @@ export function ServiceWatchdog() {
     <div className="space-y-6">
       <form onSubmit={event => void save(event)}>
         <Card>
-          <CardHeader title={bi(locale, 'Service watchdog', 'مراقبة الخدمات')} subtitle={bi(locale, 'Root gets an email when a service stays down.', 'يصل بريد إلى الجذر عند بقاء خدمة متوقفة.')} />
+          <CardHeader title={translate(locale, 'xwhmServer.hostWatch.serviceWatchdog')} subtitle={translate(locale, 'xwhmServer.hostWatch.rootGetsEmailWhenService')} />
           <CardBody className="space-y-4">
             <LiveFormNotice form={form} />
             <ul className="divide-y divide-line">
@@ -135,14 +136,14 @@ export function ServiceWatchdog() {
                   <li key={row.id} className="grid grid-cols-2 items-end gap-x-6 gap-y-4 py-4 first:pt-0 lg:grid-cols-[minmax(0,1.2fr)_1fr_1fr_160px]">
                     <div className="col-span-2 flex flex-wrap items-center gap-2 self-center lg:col-span-1">
                       <Bdi className="font-mono font-medium text-text">{row.id}:{row.port}</Bdi>
-                      {!row.installed && <StatusBadge tone="neutral" label={bi(locale, 'Not installed', 'غير مثبّتة')} />}
+                      {!row.installed && <StatusBadge tone="neutral" label={translate(locale, 'xwhmServer.hostWatch.notInstalled')} />}
                       {row.installed && row.enabled && row.failing !== null && (
-                        <StatusBadge tone={row.failing ? 'bad' : 'ok'} label={row.failing ? bi(locale, 'Not answering', 'لا تستجيب') : bi(locale, 'Answering', 'تستجيب')} />
+                        <StatusBadge tone={row.failing ? 'bad' : 'ok'} label={row.failing ? translate(locale, 'xwhmServer.hostWatch.notAnswering') : translate(locale, 'xwhmServer.hostWatch.answering')} />
                       )}
                     </div>
-                    <Switch checked={value.enabled} onCheckedChange={enabled => change(row.id, { enabled })} label={bi(locale, 'Watch', 'مراقبة')} />
-                    <Switch checked={value.autoRestart} disabled={!value.enabled} onCheckedChange={autoRestart => change(row.id, { autoRestart })} label={bi(locale, 'Restart', 'إعادة تشغيل')} />
-                    <Field label={bi(locale, 'Every (seconds)', 'كل (ثانية)')}>
+                    <Switch checked={value.enabled} onCheckedChange={enabled => change(row.id, { enabled })} label={translate(locale, 'xwhmServer.hostWatch.watch')} />
+                    <Switch checked={value.autoRestart} disabled={!value.enabled} onCheckedChange={autoRestart => change(row.id, { autoRestart })} label={translate(locale, 'xwhmServer.common.restart')} />
+                    <Field label={translate(locale, 'xwhmServer.hostWatch.everySeconds')}>
                       {({ id }) => <Input id={id} type="number" technicalLtr min={60} max={3600} disabled={!value.enabled} value={value.intervalSec} onChange={event => change(row.id, { intervalSec: event.target.value })} />}
                     </Field>
                   </li>
@@ -150,7 +151,7 @@ export function ServiceWatchdog() {
               })}
             </ul>
             <div className="max-w-xs">
-              <Field label={bi(locale, 'Restarts per service per hour (1-12)', 'مرات إعادة التشغيل لكل خدمة في الساعة (1-12)')}>
+              <Field label={translate(locale, 'xwhmServer.hostWatch.restartsPerServicePerHour')}>
                 {({ id }) => <Input id={id} type="number" technicalLtr min={1} max={12} value={form.values.budget} onChange={event => form.set('budget', event.target.value)} />}
               </Field>
             </div>
@@ -186,7 +187,7 @@ export function PhpGuardian() {
       await apiPut(route, { enabled, intervalSec: Number(interval), timeoutSec: Number(timeout), expectedRevision: data.revision })
       form.markSaved()
       await reload()
-      pushToast({ tone: 'ok', title: bi(locale, 'Worker guardian saved', 'حُفظ حارس العمليات') })
+      pushToast({ tone: 'ok', title: translate(locale, 'xwhmServer.hostWatch.workerGuardianSaved') })
     } catch (err) {
       pushToast({ tone: 'bad', title: extractErrorInfo(err, locale).message })
     } finally {
@@ -198,15 +199,15 @@ export function PhpGuardian() {
     <div className="space-y-6">
       <form onSubmit={event => void save(event)}>
         <Card>
-          <CardHeader title={bi(locale, 'PHP worker guardian', 'حارس عمليات PHP')} subtitle={bi(locale, 'Restarts a PHP-FPM pool that stops answering.', 'يعيد تشغيل مجموعة PHP-FPM التي تتوقف عن الاستجابة.')} />
+          <CardHeader title={translate(locale, 'xwhmServer.hostWatch.phpWorkerGuardian')} subtitle={translate(locale, 'xwhmServer.hostWatch.restartsPhpfpmPoolStopsAnswering')} />
           <CardBody className="space-y-4">
             <LiveFormNotice form={form} />
-            <Switch checked={enabled} onCheckedChange={value => form.set('enabled', value)} label={bi(locale, 'Watch the pools of active sites', 'مراقبة مجموعات المواقع النشطة')} />
+            <Switch checked={enabled} onCheckedChange={value => form.set('enabled', value)} label={translate(locale, 'xwhmServer.hostWatch.watchPoolsActiveSites')} />
             <div className="grid grid-cols-2 gap-4">
-              <Field label={bi(locale, 'Check every (60-3600 seconds)', 'الفحص كل (60-3600 ثانية)')}>
+              <Field label={translate(locale, 'xwhmServer.hostWatch.checkEvery603600Seconds')}>
                 {({ id }) => <Input id={id} type="number" technicalLtr min={60} max={3600} value={interval} onChange={event => form.set('interval', event.target.value)} />}
               </Field>
-              <Field label={bi(locale, 'Wait for an answer (1-30 seconds)', 'انتظار الرد (1-30 ثانية)')}>
+              <Field label={translate(locale, 'xwhmServer.hostWatch.waitAnswer130Seconds')}>
                 {({ id }) => <Input id={id} type="number" technicalLtr min={1} max={30} value={timeout} onChange={event => form.set('timeout', event.target.value)} />}
               </Field>
             </div>

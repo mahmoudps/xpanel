@@ -11,12 +11,12 @@ import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, formatRate } from '../../../lib/formatters.ts'
-import { useI18n } from '../../../lib/i18n.tsx'
+import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
-import { pick } from './i18n.ts'
 import type { MonitoringHistoryRingResponse, TrafficReport, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 export default function TrafficMonitorPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -65,33 +65,33 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
     return [
       {
         id: 'rx',
-        label: pick(locale, 'Inbound throughput', 'معدل الاستقبال'),
+        label: translate(locale, 'xwhmMonitoring.trafficMonitor.inboundThroughput'),
         value: totalRx !== null ? formatRate(totalRx, locale) : '—',
-        helper: report ? pick(locale, '{n} interfaces', '{n} واجهة').replace('{n}', formatNumber(report.interfaces.items.length, locale)) : undefined,
+        helper: report ? translate(locale, 'xwhmMonitoring.trafficMonitor.nInterfaces').replace('{n}', formatNumber(report.interfaces.items.length, locale)) : undefined,
         sparkline: rxSeries,
       },
       {
         id: 'tx',
-        label: pick(locale, 'Outbound throughput', 'معدل الإرسال'),
+        label: translate(locale, 'xwhmMonitoring.trafficMonitor.outboundThroughput'),
         value: totalTx !== null ? formatRate(totalTx, locale) : '—',
         sparkline: txSeries,
       },
       {
         id: 'http-requests',
-        label: pick(locale, 'HTTP requests this month', 'طلبات HTTP هذا الشهر'),
+        label: translate(locale, 'xwhmMonitoring.trafficMonitor.httpRequestsMonth'),
         value: httpRead ? formatNumber(totalRequests, locale) : '—',
         helper: report && httpRead
-          ? pick(locale, '{n} sites read', 'قُرئ {n} موقعًا').replace('{n}', formatNumber(report.http.readSites, locale))
+          ? translate(locale, 'xwhmMonitoring.trafficMonitor.nSitesRead').replace('{n}', formatNumber(report.http.readSites, locale))
           : report ? stateLabel(locale, report.http.state) : undefined,
       },
       {
         id: 'http-errors',
-        label: pick(locale, 'HTTP 4xx/5xx errors', 'أخطاء HTTP 4xx/5xx'),
+        label: translate(locale, 'xwhmMonitoring.trafficMonitor.http4xx5xxErrors'),
         value: httpRead ? formatNumber(totalErrors, locale) : '—',
         badge: httpRead
           ? {
               tone: totalErrors > 0 ? 'warn' : 'ok',
-              label: totalErrors > 0 ? pick(locale, 'Errors seen', 'أخطاء مرصودة') : pick(locale, 'Clean', 'سليم'),
+              label: totalErrors > 0 ? translate(locale, 'xwhmMonitoring.trafficMonitor.errorsSeen') : translate(locale, 'xwhmMonitoring.trafficMonitor.clean'),
             }
           : undefined,
       },
@@ -101,7 +101,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
   const ifColumns = useMemo<DataTableColumn<TrafficReport['interfaces']['items'][number]>[]>(() => [
     {
       id: 'name',
-      header: pick(locale, 'Interface', 'الواجهة'),
+      header: translate(locale, 'xwhmMonitoring.trafficMonitor.interface'),
       cell: (row) => <span className="font-mono font-semibold text-text"><Bdi>{row.name}</Bdi></span>,
       sortValue: (row) => row.name,
       mobileRole: 'primary',
@@ -112,14 +112,14 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
       cell: (row) => (
         <StatusBadge
           tone={row.state === 'read' ? 'ok' : 'warn'}
-          label={row.state === 'read' ? t('states.verified') : pick(locale, 'Counter reset', 'إعادة ضبط العداد')}
+          label={row.state === 'read' ? t('states.verified') : translate(locale, 'xwhmMonitoring.trafficMonitor.counterReset')}
         />
       ),
       mobileRole: 'metric',
     },
     {
       id: 'rx',
-      header: pick(locale, 'Receive rate', 'سرعة الاستقبال'),
+      header: translate(locale, 'xwhmMonitoring.trafficMonitor.receiveRate'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums text-text">
@@ -131,7 +131,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'tx',
-      header: pick(locale, 'Transmit rate', 'سرعة الإرسال'),
+      header: translate(locale, 'xwhmMonitoring.trafficMonitor.transmitRate'),
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums text-text">
@@ -145,7 +145,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
   const siteColumns = useMemo<DataTableColumn<TrafficReport['http']['rows'][number]>[]>(() => [
     {
       id: 'domain',
-      header: pick(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xwhmMonitoring.trafficMonitor.domain'),
       cell: (row) => (
         <div>
           <div className="font-mono font-semibold text-text"><Bdi>{row.domain}</Bdi></div>
@@ -157,7 +157,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'requests',
-      header: pick(locale, 'Requests', 'الطلبات'),
+      header: translate(locale, 'xwhmMonitoring.trafficMonitor.requests'),
       numeric: true,
       cell: (row) => <span className="tabular-nums">{formatNumber(row.requests, locale)}</span>,
       sortValue: (row) => row.requests,
@@ -165,7 +165,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'sent',
-      header: pick(locale, 'Sent', 'المرسل'),
+      header: translate(locale, 'xwhmMonitoring.trafficMonitor.sent'),
       numeric: true,
       cell: (row) => <span className="tabular-nums">{formatBytes(row.sentBytes, locale)}</span>,
       sortValue: (row) => row.sentBytes,
@@ -173,14 +173,14 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'received',
-      header: pick(locale, 'Received', 'المستقبل'),
+      header: translate(locale, 'xwhmMonitoring.trafficMonitor.received'),
       numeric: true,
       cell: (row) => <span className="tabular-nums">{formatBytes(row.receivedBytes, locale)}</span>,
       sortValue: (row) => row.receivedBytes,
     },
     {
       id: 'errors',
-      header: pick(locale, 'Errors', 'الأخطاء'),
+      header: translate(locale, 'xwhmMonitoring.common.errors'),
       numeric: true,
       cell: (row) => (
         <StatusBadge tone={row.errors > 0 ? 'warn' : 'neutral'} label={formatNumber(row.errors, locale)} />
@@ -192,14 +192,14 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
   const accountColumns = useMemo<DataTableColumn<TrafficReport['http']['accounts'][number]>[]>(() => [
     {
       id: 'account',
-      header: pick(locale, 'Account', 'الحساب'),
+      header: translate(locale, 'xwhmMonitoring.common.account'),
       cell: (row) => <span className="font-mono font-semibold text-text"><Bdi>{row.account}</Bdi></span>,
       sortValue: (row) => row.account,
       mobileRole: 'primary',
     },
     {
       id: 'requests',
-      header: pick(locale, 'Requests', 'الطلبات'),
+      header: translate(locale, 'xwhmMonitoring.trafficMonitor.requests'),
       numeric: true,
       cell: (row) => <span className="tabular-nums">{formatNumber(row.requests, locale)}</span>,
       sortValue: (row) => row.requests,
@@ -207,7 +207,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'sent',
-      header: pick(locale, 'Sent', 'المرسل'),
+      header: translate(locale, 'xwhmMonitoring.trafficMonitor.sent'),
       numeric: true,
       cell: (row) => <span className="tabular-nums">{formatBytes(row.sentBytes, locale)}</span>,
       sortValue: (row) => row.sentBytes,
@@ -215,7 +215,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
     },
     {
       id: 'errors',
-      header: pick(locale, 'Errors', 'الأخطاء'),
+      header: translate(locale, 'xwhmMonitoring.common.errors'),
       numeric: true,
       cell: (row) => <span className="tabular-nums">{formatNumber(row.errors, locale)}</span>,
       sortValue: (row) => row.errors,
@@ -279,7 +279,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
             <Switch
               checked={autoRefresh}
               onCheckedChange={setAutoRefresh}
-              label={pick(locale, 'Auto-refresh (10s)', 'تحديث تلقائي (10 ث)')}
+              label={translate(locale, 'xwhmMonitoring.trafficMonitor.autorefresh10s')}
             />
           </div>
 
@@ -287,7 +287,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'interfaces',
-                label: pick(locale, 'Network interfaces', 'واجهات الشبكة'),
+                label: translate(locale, 'xwhmMonitoring.trafficMonitor.networkInterfaces'),
                 content: (
                   <DataTable
                     rows={report?.interfaces.items ?? []}
@@ -300,7 +300,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
               },
               {
                 value: 'sites',
-                label: pick(locale, 'Top domains', 'أعلى النطاقات'),
+                label: translate(locale, 'xwhmMonitoring.trafficMonitor.topDomains'),
                 content: (
                   <DataTable
                     rows={report?.http.rows ?? []}
@@ -313,7 +313,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
               },
               {
                 value: 'accounts',
-                label: pick(locale, 'By account', 'حسب الحساب'),
+                label: translate(locale, 'xwhmMonitoring.common.accountLabel'),
                 content: (
                   <DataTable
                     rows={report?.http.accounts ?? []}

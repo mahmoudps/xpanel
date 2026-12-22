@@ -37,7 +37,8 @@ import {
   type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
-import { bi, biTpl } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 type AddonServiceId = 'memcached' | 'rabbitmq' | 'elasticsearch' | 'opensearch'
 
@@ -176,7 +177,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
       })
       setJobReceipt(res.job)
       pushToast({
-        title: biTpl(locale, 'Submitted {action} for {unit}', 'تم إرسال {action} لـ {unit}', {
+        title: translate(locale, 'xwhmSoftware.addonUpdates.submittedActionUnit', {
           action,
           unit: row.unit,
         }),
@@ -187,8 +188,8 @@ export function AddonServicesPage(props: WorkspacePageProps) {
 
     if (action === 'stop' || action === 'restart') {
       setConfirmAction({
-        title: biTpl(locale, '{action} {unit}?', '{action} {unit}؟', { action, unit: row.unit }),
-        description: bi(locale, 'Clients of this service lose their connection. You can start it again.', 'يفقد عملاء هذه الخدمة اتصالهم. يمكنك تشغيلها من جديد.'),
+        title: translate(locale, 'xwhmSoftware.addonUpdates.actionUnit', { action, unit: row.unit }),
+        description: translate(locale, 'xwhmSoftware.addonUpdates.clientsServiceLoseTheirConnection'),
         targetLabel: row.unit,
         reversible: action === 'stop',
         destructive: action === 'stop',
@@ -206,7 +207,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<AddonServiceRow>[]>(() => [
     {
       id: 'id',
-      header: bi(locale, 'Service', 'الخدمة'),
+      header: translate(locale, 'xwhmSoftware.common.service'),
       cell: r => (
         <div className="space-y-0.5">
           <div className="font-medium text-text capitalize">{r.id}</div>
@@ -218,13 +219,13 @@ export function AddonServicesPage(props: WorkspacePageProps) {
     },
     {
       id: 'load',
-      header: bi(locale, 'Unit state', 'حالة الوحدة'),
+      header: translate(locale, 'xwhmSoftware.addonUpdates.unitState'),
       cell: r => (r.load ? <Tech>{r.load}</Tech> : <span className="text-muted">—</span>),
       mobileRole: 'secondary',
     },
     {
       id: 'active',
-      header: bi(locale, 'Runtime', 'التشغيل'),
+      header: translate(locale, 'xwhmSoftware.addonUpdates.runtime'),
       cell: r => (
         <ServiceStateBadge
           state={r.load === 'not-found' ? 'not-installed' : (r.active ?? r.state)}
@@ -235,12 +236,12 @@ export function AddonServicesPage(props: WorkspacePageProps) {
     },
     {
       id: 'boot',
-      header: bi(locale, 'Boot state', 'الإقلاع'),
+      header: translate(locale, 'xwhmSoftware.addonUpdates.bootState'),
       cell: r => (r.boot ? <Tech>{r.boot}</Tech> : <span className="text-muted">—</span>),
     },
     {
       id: 'actions',
-      header: bi(locale, 'Actions', 'الإجراءات'),
+      header: translate(locale, 'xwhmSoftware.common.actions'),
       align: 'end',
       mobileRole: 'actions',
       cell: r => {
@@ -249,13 +250,13 @@ export function AddonServicesPage(props: WorkspacePageProps) {
         return (
           <div className="flex flex-wrap justify-end gap-2">
             <Button size="sm" variant="secondary" leadingIcon={<Play className="size-3.5" />} disabled={busy || !canCtrl} onClick={() => sendServiceAction(r, 'start')}>
-              {bi(locale, 'Start', 'تشغيل')}
+              {translate(locale, 'xwhmSoftware.common.start')}
             </Button>
             <Button size="sm" variant="secondary" leadingIcon={<RotateCw className="size-3.5" />} disabled={busy || !canCtrl} onClick={() => sendServiceAction(r, 'restart')}>
-              {bi(locale, 'Restart', 'إعادة تشغيل')}
+              {translate(locale, 'xwhmSoftware.common.restart')}
             </Button>
             <Button size="sm" variant="danger" leadingIcon={<Square className="size-3.5" />} disabled={busy || !canCtrl} onClick={() => sendServiceAction(r, 'stop')}>
-              {bi(locale, 'Stop', 'إيقاف')}
+              {translate(locale, 'xwhmSoftware.common.stop')}
             </Button>
           </div>
         )
@@ -281,7 +282,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
       if (mode === 'apply') {
         cfgForm.markSaved()
         setCfgPreview(null)
-        pushToast({ title: bi(locale, 'Add-on drop-in applied.', 'تم تطبيق إعدادات الخدمة الإضافية.'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xwhmSoftware.addonUpdates.addonDropinApplied'), tone: 'ok' })
         await load()
       }
     } catch (err) {
@@ -300,7 +301,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
           <LiveReadState state={view?.state === 'read' ? 'verified' : 'host-gated'} />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
+          label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,
           disabled: loading || busy,
           onClick: () => void load(),
@@ -308,7 +309,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'catalog',
-            label: bi(locale, 'Software center', 'مركز البرمجيات'),
+            label: translate(locale, 'xwhmSoftware.common.softwareCenter'),
             onSelect: () => {
               window.location.assign('/whm/software/catalog')
             },
@@ -326,7 +327,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'services',
-              label: bi(locale, 'Service units', 'وحدات الخدمات'),
+              label: translate(locale, 'xwhmSoftware.addonUpdates.serviceUnits'),
               content: (
                 <DataTable
                   rows={view?.services ?? []}
@@ -339,11 +340,11 @@ export function AddonServicesPage(props: WorkspacePageProps) {
             },
             {
               value: 'config',
-              label: bi(locale, 'Resource limits & bind', 'حدود الموارد والاستماع'),
+              label: translate(locale, 'xwhmSoftware.addonUpdates.resourceLimitsBind'),
               content: (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                   <Card className="lg:col-span-6">
-                    <CardHeader title={bi(locale, 'Systemd drop-in configuration', 'إعدادات systemd المخصصة')} />
+                    <CardHeader title={translate(locale, 'xwhmSoftware.addonUpdates.systemdDropinConfiguration')} />
                     <CardBody className="space-y-4">
                       {configError && (
                         <ErrorState
@@ -355,7 +356,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                         />
                       )}
                       <LiveFormNotice form={cfgForm} />
-                      <Field label={bi(locale, 'Service', 'الخدمة')}>
+                      <Field label={translate(locale, 'xwhmSoftware.common.service')}>
                         {({ id }) => (
                           <Select
                             id={id}
@@ -375,10 +376,10 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                         )}
                       </Field>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={bi(locale, 'Memory limit (MiB)', 'حد الذاكرة (MiB)')} hint={cfgUnset.memory ? t('states.notSetOnServer') : undefined}>
+                        <Field label={translate(locale, 'xwhmSoftware.addonUpdates.memoryLimitMib')} hint={cfgUnset.memory ? t('states.notSetOnServer') : undefined}>
                           {({ id }) => <Input id={id} type="number" technicalLtr value={cfgMem} onChange={e => setCfgMem(e.target.value)} disabled={busy} />}
                         </Field>
-                        <Field label={bi(locale, 'Bind address', 'عنوان الاستماع')} hint={cfgUnset.bind ? t('states.notSetOnServer') : undefined}>
+                        <Field label={translate(locale, 'xwhmSoftware.common.bindAddress')} hint={cfgUnset.bind ? t('states.notSetOnServer') : undefined}>
                           {({ id }) => (
                             <Select
                               id={id}
@@ -395,16 +396,16 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                         </Field>
                       </div>
                       {cfgService === 'memcached' && (
-                        <Field label={bi(locale, 'Max connections', 'أقصى عدد اتصالات')} hint={cfgUnset.maxConn ? t('states.notSetOnServer') : undefined}>
+                        <Field label={translate(locale, 'xwhmSoftware.addonUpdates.maxConnections')} hint={cfgUnset.maxConn ? t('states.notSetOnServer') : undefined}>
                           {({ id }) => <Input id={id} type="number" technicalLtr value={cfgMaxConn} onChange={e => setCfgMaxConn(e.target.value)} disabled={busy} />}
                         </Field>
                       )}
                       <div className="flex flex-wrap gap-2">
                         <Button size="sm" variant="secondary" disabled={busy || !configData} onClick={() => void submitDropIn('preview')}>
-                          {bi(locale, 'Preview drop-in', 'معاينة الإعدادات')}
+                          {translate(locale, 'xwhmSoftware.common.previewDropin')}
                         </Button>
                         <Button size="sm" variant="primary" disabled={busy || !configData} onClick={() => void submitDropIn('apply')}>
-                          {bi(locale, 'Apply drop-in', 'تطبيق الإعدادات')}
+                          {translate(locale, 'xwhmSoftware.addonUpdates.applyDropin')}
                         </Button>
                       </div>
                     </CardBody>
@@ -412,7 +413,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
 
                   <div className="min-w-0 lg:col-span-6">
                     <CodeBlock
-                      title={bi(locale, 'Drop-in preview', 'معاينة الملف')}
+                      title={translate(locale, 'xwhmSoftware.common.dropinPreview')}
                       language="systemd"
                       code={cfgPreview}
                       copyable={previewText !== null}
@@ -519,35 +520,35 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
     return [
       {
         id: 'total',
-        label: bi(locale, 'Pending updates', 'التحديثات المعلقة'),
+        label: translate(locale, 'xwhmSoftware.addonUpdates.pendingUpdates'),
         value: counts ? formatNumber(counts.total, locale) : '—',
         helper: data?.plan.source ? <Tech>{data.plan.source}</Tech> : undefined,
       },
       {
         id: 'security',
-        label: bi(locale, 'Security updates', 'تحديثات الأمان'),
+        label: translate(locale, 'xwhmSoftware.addonUpdates.securityUpdates'),
         value: counts ? formatNumber(counts.security, locale) : '—',
         badge: counts
           ? {
               tone: counts.security > 0 ? 'warn' : 'ok',
-              label: counts.security > 0 ? bi(locale, 'Action recommended', 'يوصى بالتحديث') : bi(locale, 'Clean', 'محدث'),
+              label: counts.security > 0 ? translate(locale, 'xwhmSoftware.addonUpdates.actionRecommended') : translate(locale, 'xwhmSoftware.addonUpdates.clean'),
             }
           : undefined,
       },
       {
         id: 'kernel',
-        label: bi(locale, 'Kernel / held', 'النواة / المحتجزة'),
+        label: translate(locale, 'xwhmSoftware.addonUpdates.kernelHeld'),
         value: counts ? `${formatNumber(counts.kernel, locale)} / ${counts.held === null ? '—' : formatNumber(counts.held, locale)}` : '—',
         helper:
           data?.plan.rebootRequired === true
-            ? bi(locale, 'Reboot required', 'يلزم إعادة تشغيل')
+            ? translate(locale, 'xwhmSoftware.addonUpdates.rebootRequired')
             : data?.plan.rebootRequired === false
-              ? bi(locale, 'No reboot required', 'لا يلزم إعادة تشغيل')
+              ? translate(locale, 'xwhmSoftware.addonUpdates.noRebootRequired')
               : undefined,
       },
       {
         id: 'db',
-        label: bi(locale, 'Package database', 'قاعدة الحزم'),
+        label: translate(locale, 'xwhmSoftware.addonUpdates.packageDatabase'),
         value: <StatusBadge tone={stateTone(data?.safety.database)} label={data?.safety.database ? stateLabel(locale, data.safety.database) : '—'} />,
         helper: data?.plan.observedAt ? <TimestampCell value={data.plan.observedAt} locale={locale} /> : undefined,
       },
@@ -557,38 +558,38 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
   const columns = useMemo<DataTableColumn<UpdatePackageRow>[]>(() => [
     {
       id: 'name',
-      header: bi(locale, 'Package', 'الحزمة'),
+      header: translate(locale, 'xwhmSoftware.common.package'),
       cell: r => <Tech>{r.name}</Tech>,
       sortValue: r => r.name,
       mobileRole: 'primary',
     },
     {
       id: 'current',
-      header: bi(locale, 'Installed', 'المثبت'),
-      cell: r => (r.current ? <Tech>{r.current}</Tech> : <span className="text-muted">{bi(locale, 'New', 'جديد')}</span>),
+      header: translate(locale, 'xwhmSoftware.common.installed'),
+      cell: r => (r.current ? <Tech>{r.current}</Tech> : <span className="text-muted">{translate(locale, 'xwhmSoftware.addonUpdates.new')}</span>),
       mobileRole: 'secondary',
     },
     {
       id: 'candidate',
-      header: bi(locale, 'Candidate', 'المرشح'),
+      header: translate(locale, 'xwhmSoftware.addonUpdates.candidate'),
       cell: r => <Tech>{r.candidate}</Tech>,
       mobileRole: 'metric',
     },
     {
       id: 'origin',
-      header: bi(locale, 'Origin', 'المصدر'),
+      header: translate(locale, 'xwhmSoftware.common.origin'),
       cell: r => (r.origin ? stateLabel(locale, r.origin) : '—'),
     },
     {
       id: 'kind',
-      header: bi(locale, 'Classification', 'التصنيف'),
+      header: translate(locale, 'xwhmSoftware.addonUpdates.classification'),
       cell: r => (
         <div className="flex flex-wrap gap-1.5">
-          {r.security && <StatusBadge tone="warn" label={bi(locale, 'Security', 'أمني')} />}
-          {r.kernel && <StatusBadge tone="info" label={bi(locale, 'Kernel', 'النواة')} />}
-          {r.held && <StatusBadge tone="neutral" label={bi(locale, 'Held', 'محتجز')} />}
+          {r.security && <StatusBadge tone="warn" label={translate(locale, 'xwhmSoftware.common.security')} />}
+          {r.kernel && <StatusBadge tone="info" label={translate(locale, 'xwhmSoftware.addonUpdates.kernel')} />}
+          {r.held && <StatusBadge tone="neutral" label={translate(locale, 'xwhmSoftware.addonUpdates.held')} />}
           {!r.security && !r.kernel && !r.held && (
-            <span className="text-[13px] text-text-2">{bi(locale, 'Regular', 'عادي')}</span>
+            <span className="text-[13px] text-text-2">{translate(locale, 'xwhmSoftware.common.regular')}</span>
           )}
         </div>
       ),
@@ -598,14 +599,14 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
   const bulkActions = useMemo<DataTableBulkAction<UpdatePackageRow>[]>(() => [
     {
       id: 'apply-selected',
-      label: bi(locale, 'Apply selected updates', 'تطبيق التحديثات المحددة'),
+      label: translate(locale, 'xwhmSoftware.addonUpdates.applySelectedUpdates'),
       onAction: rows => {
         const selectable = rows
           .filter(r => !r.held && !r.newInstall && !(excludeKernel && r.kernel))
           .map(r => r.name)
         if (selectable.length === 0) {
           pushToast({
-            title: bi(locale, 'No eligible packages selected.', 'لم يتم تحديد حزم مؤهلة.'),
+            title: translate(locale, 'xwhmSoftware.addonUpdates.noEligiblePackagesSelected'),
             tone: 'warn',
           })
           return
@@ -621,7 +622,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
     try {
       const res = await apiPost<{ job: { id: string } }>('/api/server/updates/refresh', {})
       setJobReceipt(res.job)
-      pushToast({ title: bi(locale, 'Repository list refresh submitted.', 'تم إرسال مهمة تحديث قوائم المستودعات.'), tone: 'ok' })
+      pushToast({ title: translate(locale, 'xwhmSoftware.addonUpdates.repositoryListRefreshSubmitted'), tone: 'ok' })
     } catch (err) {
       setError(parseApiFailure(err, locale))
     } finally {
@@ -642,7 +643,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
           ...(excludeKernel ? { excludeKernel: true } : {}),
         })
         setJobReceipt(res.job)
-        pushToast({ title: bi(locale, 'System update job submitted.', 'تم إرسال مهمة تحديث النظام.'), tone: 'ok' })
+        pushToast({ title: translate(locale, 'xwhmSoftware.addonUpdates.systemUpdateJobSubmitted'), tone: 'ok' })
       }
     } catch (err) {
       setError(parseApiFailure(err, locale))
@@ -657,11 +658,11 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
   const warning = cmds ? (
     <IsolatedText
       tokens={[cmds]}
-      text={biTpl(locale, 'Another package manager is active ({cmds}). Updates are paused.', 'مدير حزم آخر قيد التشغيل ({cmds}). التحديثات متوقفة مؤقتاً.', { cmds })}
+      text={translate(locale, 'xwhmSoftware.addonUpdates.anotherPackageManagerActiveCmds', { cmds })}
     />
-  ) : needsRepair ? bi(locale, 'Package database requires repair before updates can be applied.', 'قاعدة الحزم تحتاج إلى إصلاح قبل تطبيق التحديثات.')
+  ) : needsRepair ? translate(locale, 'xwhmSoftware.addonUpdates.packageDatabaseRequiresRepairBefore')
     : safety && (safety.state !== 'read' || safety.database === 'not-read')
-      ? <>{bi(locale, 'Package database', 'قاعدة الحزم')} · {t('common.unavailable')}</>
+      ? <>{translate(locale, 'xwhmSoftware.addonUpdates.packageDatabase')} · {t('common.unavailable')}</>
       : null
   const canApply = !loading && !busy && !stale && !!data?.actions.apply
 
@@ -676,13 +677,13 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
             <span className="min-w-0 wrap-anywhere">{warning}</span>
             {needsRepair && (
               <Link to="/whm/monitoring/repair" className="ds-link">
-                {bi(locale, 'Open repair center', 'فتح مركز الإصلاح')}
+                {translate(locale, 'xwhmSoftware.addonUpdates.openRepairCenter')}
               </Link>
             )}
           </span>
         )}
         primaryAction={{
-          label: bi(locale, 'Update security', 'تحديثات الأمان'),
+          label: translate(locale, 'xwhmSoftware.addonUpdates.updateSecurity'),
           icon: <ShieldCheck className="size-4" />,
           disabled: !canApply || (data?.plan.counts.security ?? 0) === 0,
           onClick: () => setConfirmApply({ mode: 'security' }),
@@ -690,19 +691,19 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
         secondaryActions={[
           {
             id: 'apply-all',
-            label: bi(locale, 'Apply all updates', 'تطبيق كل التحديثات'),
+            label: translate(locale, 'xwhmSoftware.addonUpdates.applyAllUpdates'),
             disabled: !canApply || (data?.plan.counts.total ?? 0) === 0,
             onSelect: () => setConfirmApply({ mode: 'all' }),
           },
           {
             id: 'refresh-lists',
-            label: bi(locale, 'Refresh package lists', 'تحديث قوائم الحزم'),
+            label: translate(locale, 'xwhmSoftware.addonUpdates.refreshPackageLists'),
             disabled: loading || busy || stale || !data?.actions.refresh,
             onSelect: () => void refreshLists(),
           },
           {
             id: 'reload',
-            label: bi(locale, 'Reload plan', 'إعادة قراءة الخطة'),
+            label: translate(locale, 'xwhmSoftware.addonUpdates.reloadPlan'),
             icon: <RefreshCw className="size-4" />,
             onSelect: () => void load(),
           },
@@ -730,8 +731,8 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
             searchMatcher={(r, q) =>
               r.name.toLowerCase().includes(q) || r.origin.toLowerCase().includes(q)
             }
-            emptyTitle={bi(locale, 'No pending updates', 'لا توجد تحديثات معلقة')}
-            emptyDescription={bi(locale, 'All monitored packages match configured repositories.', 'جميع الحزم المراقبة مطابقة للمستودعات المهيأة.')}
+            emptyTitle={translate(locale, 'xwhmSoftware.addonUpdates.noPendingUpdates')}
+            emptyDescription={translate(locale, 'xwhmSoftware.addonUpdates.allMonitoredPackagesMatchConfigured')}
             toolbarExtra={
               <Switch
                 checked={excludeKernel}
@@ -740,7 +741,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
                   setExcludeKernel(checked)
                 }}
                 disabled={busy}
-                label={bi(locale, 'Exclude kernel packages', 'استبعاد حزم النواة')}
+                label={translate(locale, 'xwhmSoftware.addonUpdates.excludeKernelPackages')}
               />
             }
           />
@@ -754,20 +755,16 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setConfirmApply(null)
         }}
-        title={bi(locale, 'Apply system updates?', 'تطبيق تحديثات النظام؟')}
-        description={bi(
-          locale,
-          'The packages are upgraded and a package may restart its own service. Kernel updates need a server reboot.',
-          'تُرقّى الحزم وقد تعيد حزمة تشغيل خدمتها. تحتاج تحديثات النواة إلى إعادة تشغيل الخادم.',
-        )}
+        title={translate(locale, 'xwhmSoftware.addonUpdates.applySystemUpdates')}
+        description={translate(locale, 'xwhmSoftware.addonUpdates.packagesUpgradedPackageMayRestart')}
         targetLabel={
           confirmApply?.mode === 'security'
-            ? bi(locale, 'Security updates', 'تحديثات الأمان')
+            ? translate(locale, 'xwhmSoftware.addonUpdates.securityUpdates')
             : confirmApply?.mode === 'all'
-              ? bi(locale, 'All updates', 'كل التحديثات')
+              ? translate(locale, 'xwhmSoftware.addonUpdates.allUpdates')
               : confirmApply?.packages?.join(', ') ?? ''
         }
-        confirmLabel={bi(locale, 'Apply updates', 'تطبيق التحديثات')}
+        confirmLabel={translate(locale, 'xwhmSoftware.addonUpdates.applyUpdates')}
         onConfirm={executeUpdateJob}
       />
     </div>

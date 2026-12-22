@@ -24,8 +24,10 @@ import {
 import { apiDelete, apiGet, apiPost, apiPut } from '../lib/api-client.ts'
 import { formatDateTime, toAsciiDigits } from '../lib/formatters.ts'
 import { useAuth } from '../lib/auth-context.tsx'
-import { useI18n } from '../lib/i18n.tsx'
+import { loadNamespace, useI18n } from '../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../lib/live-resource.ts'
+
+await loadNamespace('signInSecurity')
 
 interface VerifiedAddress {
   readonly address: string
@@ -58,18 +60,17 @@ export function questionRows(view: Pick<SecurityQuestionsView, 'questions' | 'li
 
 function useText() {
   const { locale, t } = useI18n()
-  const text = useCallback((en: string, ar: string) => toAsciiDigits(locale === 'ar' ? ar : en), [locale])
   const { pushToast } = useToast()
   const failed = useCallback(
     (err: unknown) =>
       pushToast({
         tone: 'bad',
-        title: text('Could not save', 'تعذّر الحفظ'),
+        title: t('signInSecurity.couldNotSave'),
         description: err instanceof Error ? toAsciiDigits(err.message) : t('states.errorDefaultBody'),
       }),
-    [pushToast, t, text],
+    [pushToast, t],
   )
-  return { locale, t, text, pushToast, failed }
+  return { locale, t, pushToast, failed }
 }
 
 interface TotpSetup {
@@ -80,7 +81,7 @@ interface TotpSetup {
 
 /** The signed-in user's own authenticator app: set up, confirm with a first code, switch off. */
 export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promise<unknown> }) {
-  const { t, text, pushToast, failed } = useText()
+  const { t, pushToast, failed } = useText()
   const { me, refreshSession } = useAuth()
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
@@ -113,7 +114,7 @@ export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promi
   }
   const enable = async () => {
     await apiPost('/api/auth/2fa/enable', { code: code.trim() })
-    await changed(text('Two-factor enabled', 'تم تفعيل المصادقة الثنائية'))
+    await changed(t('signInSecurity.twofactorEnabled'))
   }
   const disable = async () => {
     const entered = code.trim()
@@ -122,7 +123,7 @@ export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promi
       { password, ...(/^\d{6}$/.test(entered) ? { code: entered } : { recoveryCode: entered }) },
       { silentAuth: true },
     )
-    await changed(text('Two-factor disabled', 'تم إيقاف المصادقة الثنائية'))
+    await changed(t('signInSecurity.twofactorDisabled'))
   }
 
   const passwordField = (
@@ -135,7 +136,7 @@ export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promi
   const codeField = (
     <Field
       label={t('auth.totpLabel')}
-      hint={enabled ? text('A saved recovery code also works.', 'يمكن أيضًا إدخال رمز استرداد محفوظ.') : undefined}
+      hint={enabled ? t('signInSecurity.savedRecoveryCodeAlsoWorks') : undefined}
       required
     >
       {({ id }) => (
@@ -146,29 +147,26 @@ export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promi
   return (
     <Card>
       <CardHeader
-        title={text('Authenticator app (TOTP)', 'تطبيق المصادقة (TOTP)')}
+        title={t('signInSecurity.authenticatorAppTotp')}
         actions={
           <StatusBadge
             tone={enabled ? 'ok' : 'neutral'}
-            label={enabled ? t('common.active') : unavailable ? t('common.disabled') : text('Optional', 'اختيارية')}
+            label={enabled ? t('common.active') : unavailable ? t('common.disabled') : t('signInSecurity.optional')}
           />
         }
       />
       <CardBody className="space-y-4">
         {unavailable ? (
           <EmptyState
-            title={text('Two-factor enrollment disabled in development mode', 'تفعيل المصادقة الثنائية معطل في وضع التطوير')}
-            description={text(
-              'Enable optional MFA in production configuration to enroll authenticator apps.',
-              'فعّل وضع المصادقة الاختياري في إعدادات الإنتاج لتسجيل تطبيقات المصادقة.',
-            )}
+            title={t('signInSecurity.twofactorEnrollmentDisabledDevelopmentMode')}
+            description={t('signInSecurity.enableOptionalMfaProductionConfiguration')}
           />
         ) : enabled ? (
           <form className="ds-form max-w-md" onSubmit={e => void send(e, disable)}>
             {passwordField}
             {codeField}
             <div>
-              <Button type="submit" variant="danger" loading={busy}>{text('Disable two-factor', 'إيقاف المصادقة الثنائية')}</Button>
+              <Button type="submit" variant="danger" loading={busy}>{t('signInSecurity.disableTwofactor')}</Button>
             </div>
           </form>
         ) : setup ? (
@@ -176,21 +174,21 @@ export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promi
             {setup.qrCodeSvg && (
               <img
                 src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(setup.qrCodeSvg)}`}
-                alt={text('Authenticator QR code', 'رمز الاستجابة السريعة للمصادقة')}
+                alt={t('signInSecurity.authenticatorQrCode')}
                 className="size-44 rounded-control border border-line"
               />
             )}
             <div className="min-w-0 flex-1 basis-60 space-y-4">
-              <CodeBlock title={text('Manual key', 'المفتاح اليدوي')} language="text" code={setup.secret} />
+              <CodeBlock title={t('signInSecurity.manualKey')} language="text" code={setup.secret} />
               <CodeBlock
-                title={text('Recovery codes (save securely)', 'رموز الاسترداد (احفظها بأمان)')}
+                title={t('signInSecurity.recoveryCodesSaveSecurely')}
                 language="text"
                 code={setup.recoveryCodes.join('\n')}
               />
               <form className="ds-form max-w-sm" onSubmit={e => void send(e, enable)}>
                 {codeField}
                 <div className="flex flex-wrap gap-2">
-                  <Button type="submit" variant="primary" loading={busy}>{text('Verify & enable', 'تحقق وتفعيل')}</Button>
+                  <Button type="submit" variant="primary" loading={busy}>{t('signInSecurity.verifyEnable')}</Button>
                   <Button variant="secondary" onClick={() => setSetup(null)}>{t('common.cancel')}</Button>
                 </div>
               </form>
@@ -200,7 +198,7 @@ export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promi
           <form className="ds-form max-w-md" onSubmit={e => void send(e, start)}>
             {passwordField}
             <div>
-              <Button type="submit" variant="primary" loading={busy}>{text('Set up two-factor', 'إعداد المصادقة الثنائية')}</Button>
+              <Button type="submit" variant="primary" loading={busy}>{t('signInSecurity.setUpTwofactor')}</Button>
             </div>
           </form>
         )}
@@ -211,7 +209,7 @@ export function TwoFactorPanel({ onChanged }: { readonly onChanged?: () => Promi
 
 /** The signed-in user's own security questions and the addresses that are not asked them. */
 export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: boolean }) {
-  const { locale, t, text, pushToast, failed } = useText()
+  const { locale, t, pushToast, failed } = useText()
   const { data, loading, error, reload } = useLiveResource(signal => apiGet<SecurityQuestionsView>(ROUTE, { signal }))
   const saved = useMemo(() => (data ? questionRows(data) : null), [data])
   const form = useLiveForm<Answered[]>(saved, [NOTHING, NOTHING])
@@ -229,8 +227,8 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
       pushToast({
         tone: 'ok',
         title: questions.length
-          ? text('Security questions saved', 'تم حفظ أسئلة الأمان')
-          : text('Security questions removed', 'تمت إزالة أسئلة الأمان'),
+          ? t('signInSecurity.securityQuestionsSaved')
+          : t('signInSecurity.securityQuestionsRemoved'),
       })
       await reload()
     } catch (err) {
@@ -248,7 +246,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
         if (action === 'add') setAddress('')
         pushToast({
           tone: 'ok',
-          title: action === 'add' ? text('Address added', 'تمت إضافة العنوان') : text('Address removed', 'تمت إزالة العنوان'),
+          title: action === 'add' ? t('signInSecurity.addressAdded') : t('signInSecurity.addressRemoved'),
         })
         await reload()
       } catch (err) {
@@ -257,27 +255,27 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
         setBusy(false)
       }
     },
-    [failed, pushToast, reload, text],
+    [failed, pushToast, reload, t],
   )
 
   const columns = useMemo<DataTableColumn<VerifiedAddress>[]>(
     () => [
       {
         id: 'address',
-        header: text('Address', 'العنوان'),
+        header: t('signInSecurity.address'),
         sortValue: row => row.address,
         mobileRole: 'primary',
         cell: row => <Bdi className="font-mono">{row.address}</Bdi>,
       },
       {
         id: 'source',
-        header: text('Verified by', 'طريقة التوثيق'),
+        header: t('signInSecurity.verified'),
         mobileRole: 'secondary',
-        cell: row => (row.source === 'answered' ? text('Answering the questions', 'الإجابة عن الأسئلة') : text('You added it', 'أضفته بنفسك')),
+        cell: row => (row.source === 'answered' ? t('signInSecurity.answeringQuestions') : t('signInSecurity.added')),
       },
       {
         id: 'createdAt',
-        header: text('Added on', 'تاريخ الإضافة'),
+        header: t('signInSecurity.addedHeader'),
         sortValue: row => row.createdAt,
         mobileRole: 'metric',
         cell: row => <Bdi>{formatDateTime(row.createdAt, locale)}</Bdi>,
@@ -292,7 +290,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
             variant="ghost"
             size="sm"
             disabled={busy}
-            aria-label={text(`Remove ${row.address}`, `إزالة ${row.address}`)}
+            aria-label={t('signInSecurity.removeAddress', { address: row.address })}
             onClick={() => void changeAddress('remove', row.address)}
           >
             <Trash2 className="size-4" aria-hidden="true" />
@@ -300,7 +298,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
         ),
       },
     ],
-    [busy, changeAddress, locale, t, text],
+    [busy, changeAddress, locale, t],
   )
 
   if (loading && !data) return <Skeleton heightClass="h-56" />
@@ -322,31 +320,25 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
     <div className="grid min-w-0 grid-cols-1 items-start gap-6 xl:grid-cols-2">
       <Card>
         <CardHeader
-          title={text('Security questions', 'أسئلة الأمان')}
+          title={t('signInSecurity.securityQuestions')}
           subtitle={
             !enforced
-              ? text(
-                  'Sign-in does not ask them on this server yet. You can save them now.',
-                  'لا يطلبها تسجيل الدخول على هذا الخادم حاليًا. يمكنك حفظها الآن.',
-                )
+              ? t('signInSecurity.signinDoesNotAskThem')
               : totpEnabled
-                ? text('Your authenticator app replaces them at sign-in.', 'يغني عنها تطبيق المصادقة لديك عند تسجيل الدخول.')
-                : text(
-                    'Asked after your password when you sign in from an address that is not verified.',
-                    'تُطلب بعد كلمة المرور عند تسجيل الدخول من عنوان غير موثّق.',
-                  )
+                ? t('signInSecurity.authenticatorAppReplacesThemSignin')
+                : t('signInSecurity.askedAfterPasswordWhenSign')
           }
           actions={
             <StatusBadge
               tone={data.questions.length ? 'ok' : 'neutral'}
-              label={data.questions.length ? text('Saved', 'محفوظة') : text('Not set', 'غير محددة')}
+              label={data.questions.length ? t('signInSecurity.saved') : t('signInSecurity.notSet')}
             />
           }
         />
         <CardBody>
           <form
             className="ds-form"
-            aria-label={text('Security questions', 'أسئلة الأمان')}
+            aria-label={t('signInSecurity.securityQuestions')}
             onSubmit={(event: FormEvent) => {
               event.preventDefault()
               void save(form.values)
@@ -355,13 +347,13 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
             <LiveFormNotice form={form} />
             {form.values.map((row, index) => (
               <div key={index} className="grid min-w-0 gap-4 sm:grid-cols-2">
-                <Field label={text(`Question ${index + 1}`, `السؤال ${index + 1}`)} required>
+                <Field label={t('signInSecurity.questionIndex', { index: index + 1 })} required>
                   {({ id }) => (
                     <Input id={id} value={row.question} maxLength={200} required
                       onChange={event => edit(index, { question: event.target.value })} />
                   )}
                 </Field>
-                <Field label={text(`Answer ${index + 1}`, `الإجابة ${index + 1}`)} required>
+                <Field label={t('signInSecurity.answerIndex', { index: index + 1 })} required>
                   {({ id }) => (
                     <Input id={id} type="password" value={row.answer} maxLength={200} autoComplete="off" allowPasswordToggle required
                       onChange={event => edit(index, { answer: event.target.value })} />
@@ -377,7 +369,7 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
                 disabled={busy || form.values.length >= data.limits.maxQuestions}
                 onClick={() => form.setValues(rows => [...rows, NOTHING])}
               >
-                {text('Add question', 'إضافة سؤال')}
+                {t('signInSecurity.addQuestion')}
               </Button>
               <Button
                 variant="ghost"
@@ -385,15 +377,12 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
                 disabled={busy || form.values.length <= data.limits.minQuestions}
                 onClick={() => form.setValues(rows => rows.slice(0, -1))}
               >
-                {text('Remove last question', 'إزالة السؤال الأخير')}
+                {t('signInSecurity.removeLastQuestion')}
               </Button>
             </div>
             <Field
               label={t('auth.currentPasswordLabel')}
-              hint={text(
-                'Saved answers are never shown. Enter every answer again to change the set.',
-                'لا تُعرض الإجابات المحفوظة. أدخل جميع الإجابات من جديد لتغييرها.',
-              )}
+              hint={t('signInSecurity.savedAnswersNeverShownEnter')}
               required
             >
               {({ id, describedBy }) => (
@@ -403,11 +392,11 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
             </Field>
             <div className="flex flex-wrap gap-2">
               <Button type="submit" variant="primary" loading={busy} disabled={!password || !complete}>
-                {text('Save questions', 'حفظ الأسئلة')}
+                {t('signInSecurity.saveQuestions')}
               </Button>
               {data.questions.length > 0 && (
                 <Button variant="danger" disabled={busy || !password} onClick={() => void save([])}>
-                  {text('Remove all questions', 'إزالة جميع الأسئلة')}
+                  {t('signInSecurity.removeAllQuestions')}
                 </Button>
               )}
             </div>
@@ -418,15 +407,15 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
       <div className="min-w-0 space-y-4">
         <Card>
           <CardHeader
-            title={text('Verified addresses', 'العناوين الموثّقة')}
+            title={t('signInSecurity.verifiedAddresses')}
             subtitle={
               data.client.address && (
                 <>
-                  {text('This device signs in from', 'يسجّل هذا الجهاز الدخول من')} <Bdi>{data.client.address}</Bdi>
+                  {t('signInSecurity.deviceSigns')} <Bdi>{data.client.address}</Bdi>
                 </>
               )
             }
-            actions={data.client.verified && <StatusBadge tone="ok" label={text('Verified', 'موثّق')} />}
+            actions={data.client.verified && <StatusBadge tone="ok" label={t('signInSecurity.verifiedLabel')} />}
           />
           <CardBody>
             <form
@@ -437,8 +426,8 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
               }}
             >
               <Field
-                label={text('Address', 'العنوان')}
-                hint={text('An IPv4 or IPv6 address. An IPv4 address may end in *.', 'عنوان IPv4 أو IPv6. يمكن أن ينتهي عنوان IPv4 بالرمز *.')}
+                label={t('signInSecurity.address')}
+                hint={t('signInSecurity.ipv4Ipv6AddressIpv4Address')}
                 required
               >
                 {({ id, describedBy }) => (
@@ -448,11 +437,11 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
               </Field>
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" variant="secondary" disabled={busy || !address.trim()}>
-                  {text('Add address', 'إضافة عنوان')}
+                  {t('signInSecurity.addAddress')}
                 </Button>
                 {data.client.address && !data.client.verified && (
                   <Button variant="ghost" disabled={busy} onClick={() => void changeAddress('add', data.client.address ?? '')}>
-                    {text('Add this device', 'إضافة هذا الجهاز')}
+                    {t('signInSecurity.addDevice')}
                   </Button>
                 )}
               </div>
@@ -464,12 +453,9 @@ export function SecurityQuestionsPanel({ totpEnabled }: { readonly totpEnabled: 
           columns={columns}
           getRowId={row => row.address}
           searchable={false}
-          scrollRegionLabel={text('Verified addresses', 'العناوين الموثّقة')}
-          emptyTitle={text('No verified addresses', 'لا توجد عناوين موثّقة')}
-          emptyDescription={text(
-            'An address is added here when you answer your questions from it.',
-            'يُضاف العنوان هنا عندما تجيب عن أسئلتك منه.',
-          )}
+          scrollRegionLabel={t('signInSecurity.verifiedAddresses')}
+          emptyTitle={t('signInSecurity.noVerifiedAddresses')}
+          emptyDescription={t('signInSecurity.addressAddedHereWhenAnswer')}
         />
       </div>
     </div>
@@ -495,7 +481,7 @@ const IDENTITIES = '/api/auth/external-identities'
 
 /** The identities of other services that may sign this user in, and the way to link another. */
 export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { readonly hideWhenUnavailable?: boolean }) {
-  const { locale, t, text, pushToast } = useText()
+  const { locale, t, pushToast } = useText()
   const [searchParams] = useSearchParams()
   const { data, loading, error, reload } = useLiveResource(signal => apiGet<IdentitiesView>(IDENTITIES, { signal }))
   const [target, setTarget] = useState<IdentitiesView['providers'][number] | null>(null)
@@ -536,16 +522,16 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
   return (
     <Card>
       <CardHeader
-        title={text('Linked identities', 'الهويات المرتبطة')}
-        subtitle={text('Sign in with an account you already have elsewhere.', 'سجّل الدخول بحساب تملكه في خدمة أخرى.')}
+        title={t('signInSecurity.linkedIdentities')}
+        subtitle={t('signInSecurity.signAccountAlreadyHaveElsewhere')}
       />
       <CardBody className="space-y-4">
         {outcome === 'failed' && (
-          <ErrorState message={text('The identity was not linked. Try again.', 'لم تُربط الهوية. حاول مجددًا.')} />
+          <ErrorState message={t('signInSecurity.identityNotLinkedTryAgain')} />
         )}
         {outcome === 'linked' && (
           <p role="status">
-            <StatusBadge tone="ok" label={text('The identity is linked. You can sign in with it.', 'رُبطت الهوية، ويمكنك تسجيل الدخول بها.')} />
+            <StatusBadge tone="ok" label={t('signInSecurity.identityLinkedSign')} />
           </p>
         )}
         {data.identities.length > 0 ? (
@@ -558,22 +544,22 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
                     {data.providers.find(p => p.id === identity.providerId)?.label ?? <Bdi>{identity.issuer}</Bdi>}
                     {' · '}
                     {identity.lastUsedAt
-                      ? <>{text('Last used', 'آخر استخدام')} <Bdi>{formatDateTime(identity.lastUsedAt, locale)}</Bdi></>
-                      : text('Never used', 'لم تُستخدم بعد')}
+                      ? <>{t('signInSecurity.lastUsed')} <Bdi>{formatDateTime(identity.lastUsedAt, locale)}</Bdi></>
+                      : t('signInSecurity.neverUsed')}
                   </div>
                 </div>
-                <Button variant="ghost" size="sm" aria-label={text(`Unlink ${name(identity)}`, `فك ارتباط ${name(identity)}`)} onClick={() => setUnlink(identity)}>
-                  {text('Unlink', 'فك الارتباط')}
+                <Button variant="ghost" size="sm" aria-label={t('signInSecurity.unlinkName', { name: name(identity) })} onClick={() => setUnlink(identity)}>
+                  {t('signInSecurity.unlink')}
                 </Button>
               </li>
             ))}
           </ul>
         ) : data.providers.length > 0 ? (
-          <p className="text-[14px] leading-(--ds-lh-14) text-muted">{text('No identity is linked yet.', 'لا توجد هوية مرتبطة بعد.')}</p>
+          <p className="text-[14px] leading-(--ds-lh-14) text-muted">{t('signInSecurity.noIdentityLinkedYet')}</p>
         ) : (
           <EmptyState
-            title={text('No identity providers', 'لا يوجد مزودو هوية')}
-            description={text('The server administrator has not opened this sign-in.', 'لم يُتح مدير الخادم طريقة الدخول هذه.')}
+            title={t('signInSecurity.noIdentityProviders')}
+            description={t('signInSecurity.serverAdministratorHasNotOpened')}
           />
         )}
         {data.providers.length > 0 && (
@@ -589,7 +575,7 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
                   setTarget(provider)
                 }}
               >
-                {text(`Link ${provider.label}`, `ربط ${provider.label}`)}
+                {t('signInSecurity.linkLabel', { label: provider.label })}
               </Button>
             ))}
           </div>
@@ -600,16 +586,13 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
         open={target !== null}
         onOpenChange={(open) => { if (!open) setTarget(null) }}
         busy={busy}
-        title={text(`Link ${target?.label ?? ''}`, `ربط ${target?.label ?? ''}`)}
-        description={text(
-          'Confirm your password. You then sign in at the provider and come back here.',
-          'أكّد كلمة مرورك، ثم سجّل الدخول لدى المزود لتعود إلى هنا.',
-        )}
+        title={t('signInSecurity.linkLabel', { label: target?.label ?? '' })}
+        description={t('signInSecurity.confirmPasswordSignProviderCome')}
         footer={
           <>
             <Button variant="secondary" disabled={busy} onClick={() => setTarget(null)}>{t('common.cancel')}</Button>
             <Button variant="primary" loading={busy} disabled={!password} onClick={() => void start()}>
-              {text('Continue', 'متابعة')}
+              {t('signInSecurity.continue')}
             </Button>
           </>
         }
@@ -628,15 +611,15 @@ export function ExternalIdentitiesPanel({ hideWhenUnavailable = false }: { reado
         reversible
         open={unlink !== null}
         onOpenChange={(open) => { if (!open) setUnlink(null) }}
-        title={text('Unlink identity', 'فك ارتباط الهوية')}
-        description={text('This identity can no longer sign you in. Your password keeps working, and you can link the identity again.', 'لن تتمكن من الدخول بهذه الهوية. تبقى كلمة مرورك صالحة ويمكنك ربط الهوية من جديد.')}
+        title={t('signInSecurity.unlinkIdentity')}
+        description={t('signInSecurity.identityNoLongerSignPassword')}
         targetLabel={unlink ? name(unlink) : ''}
         destructive
-        confirmLabel={text('Unlink', 'فك الارتباط')}
+        confirmLabel={t('signInSecurity.unlink')}
         onConfirm={async () => {
           if (!unlink) return
           await apiDelete(`${IDENTITIES}/${unlink.id}`)
-          pushToast({ tone: 'ok', title: text('Identity unlinked', 'تم فك ارتباط الهوية') })
+          pushToast({ tone: 'ok', title: t('signInSecurity.identityUnlinked') })
           await reload()
         }}
       />

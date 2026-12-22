@@ -26,14 +26,14 @@ import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
-  bi,
   buildBreadcrumbs,
   extractErrorMessage,
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
+import './messages.ts';
 
 type WindowPreset = '1h' | '6h' | '24h' | '7d';
 
@@ -197,12 +197,8 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     ) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Invalid threshold values', 'قيم حدود غير صالحة'),
-        description: bi(
-          locale,
-          'Enter non-negative integers and a percentage between 0 and 100.',
-          'أدخل أعداداً صحيحة غير سالبة ونسبة مئوية بين 0 و100.',
-        ),
+        title: translate(locale, 'xwhmMail.mailMonitor.invalidThresholdValues'),
+        description: translate(locale, 'xwhmMail.mailMonitor.enterNonnegativeIntegersPercentageBetween'),
       });
       return;
     }
@@ -217,13 +213,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
       limitsForm.markSaved();
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Send limits saved', 'تم حفظ حدود الإرسال'),
+        title: translate(locale, 'xwhmMail.mailMonitor.sendLimitsSaved'),
       });
       await loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Failed to save limits', 'تعذر حفظ الحدود'),
+        title: translate(locale, 'xwhmMail.mailMonitor.failedSaveLimits'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -234,7 +230,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
   const relayerColumns: DataTableColumn<RelayerRow>[] = [
     {
       id: 'user',
-      header: bi(locale, 'Sender / User', 'المرسل / المستخدم'),
+      header: translate(locale, 'xwhmMail.mailMonitor.senderUser'),
       sortValue: (r) => r.user,
       cell: (r) => (
         <div className="space-y-2">
@@ -245,13 +241,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'domain',
-      header: bi(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xwhmMail.common.domain'),
       sortValue: (r) => r.domain,
       cell: (r) => <Bdi>{r.domain}</Bdi>,
     },
     {
       id: 'messages',
-      header: bi(locale, 'Messages', 'الرسائل'),
+      header: translate(locale, 'xwhmMail.mailMonitor.messages'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.messages,
@@ -259,7 +255,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'sent',
-      header: bi(locale, 'Sent', 'المرسل'),
+      header: translate(locale, 'xwhmMail.mailMonitor.sent'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.sent,
@@ -267,7 +263,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'deferred',
-      header: bi(locale, 'Deferred', 'المؤجل'),
+      header: translate(locale, 'xwhmMail.mailMonitor.deferred'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.deferred,
@@ -275,7 +271,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'failed',
-      header: bi(locale, 'Failed', 'الفاشل'),
+      header: translate(locale, 'xwhmMail.mailMonitor.failed'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.failed,
@@ -288,7 +284,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'bytes',
-      header: bi(locale, 'Volume', 'الحجم'),
+      header: translate(locale, 'xwhmMail.mailMonitor.volume'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.bytes,
@@ -299,7 +295,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
   const summaryColumns: DataTableColumn<SentSummaryRow>[] = [
     {
       id: 'domain',
-      header: bi(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xwhmMail.common.domain'),
       sortValue: (r) => r.domain,
       cell: (r) => (
         <div className="space-y-2">
@@ -310,7 +306,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'messages',
-      header: bi(locale, 'Messages', 'الرسائل'),
+      header: translate(locale, 'xwhmMail.mailMonitor.messages'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.messages,
@@ -318,7 +314,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'sent',
-      header: bi(locale, 'Sent', 'المرسل'),
+      header: translate(locale, 'xwhmMail.mailMonitor.sent'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.sent,
@@ -326,7 +322,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'deferred',
-      header: bi(locale, 'Deferred', 'المؤجل'),
+      header: translate(locale, 'xwhmMail.mailMonitor.deferred'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.deferred,
@@ -334,7 +330,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'failed',
-      header: bi(locale, 'Failed', 'الفاشل'),
+      header: translate(locale, 'xwhmMail.mailMonitor.failed'),
       align: 'end',
       numeric: true,
       sortValue: (r) => r.failed,
@@ -342,7 +338,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'alerts',
-      header: bi(locale, 'Thresholds', 'الحدود'),
+      header: translate(locale, 'xwhmMail.mailMonitor.thresholds'),
       cell: (r) => {
         if (r.overHourly || r.overDeferFail) {
           return (
@@ -350,15 +346,15 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
               tone="warn"
               label={
                 r.overHourly && r.overDeferFail
-                  ? bi(locale, 'Hourly & defer/fail', 'حد الساعة والتأجيل/الفشل')
+                  ? translate(locale, 'xwhmMail.mailMonitor.hourlyDeferFail')
                   : r.overHourly
-                    ? bi(locale, 'Over hourly limit', 'تجاوز حد الساعة')
-                    : bi(locale, 'Defer/fail alert', 'تنبيه التأجيل/الفشل')
+                    ? translate(locale, 'xwhmMail.mailMonitor.overHourlyLimit')
+                    : translate(locale, 'xwhmMail.mailMonitor.deferFailAlert')
               }
             />
           );
         }
-        return <StatusBadge tone="ok" label={bi(locale, 'Within limits', 'ضمن الحدود')} />;
+        return <StatusBadge tone="ok" label={translate(locale, 'xwhmMail.mailMonitor.withinLimits')} />;
       },
     },
   ];
@@ -370,32 +366,28 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     ? [
         {
           id: 'messages',
-          label: bi(locale, 'Messages observed', 'الرسائل المرصودة'),
+          label: translate(locale, 'xwhmMail.mailMonitor.messagesObserved'),
           value: formatNumber(monitor.summary.messages, locale),
-          helper: bi(
-            locale,
-            `${formatNumber(monitor.counts.events, locale)} log events`,
-            `${formatNumber(monitor.counts.events, locale)} حدث سجل`,
-          ),
+          helper: translate(locale, 'xwhmMail.mailMonitor.eventsLogEvents', { events: formatNumber(monitor.counts.events, locale) }),
         },
         {
           id: 'sent',
-          label: bi(locale, 'Sent', 'مرسل'),
+          label: translate(locale, 'xwhmMail.common.sent'),
           value: formatNumber(monitor.summary.statuses.sent, locale),
-          badge: { tone: 'ok' as const, label: bi(locale, 'Delivered', 'تم التسليم') },
+          badge: { tone: 'ok' as const, label: translate(locale, 'xwhmMail.mailMonitor.delivered') },
         },
         {
           id: 'deferred',
-          label: bi(locale, 'Deferred', 'مؤجل'),
+          label: translate(locale, 'xwhmMail.common.deferred'),
           value: formatNumber(monitor.summary.statuses.deferred, locale),
           badge: {
             tone: monitor.summary.statuses.deferred > 0 ? ('warn' as const) : ('neutral' as const),
-            label: bi(locale, 'Retrying', 'إعادة محاولة'),
+            label: translate(locale, 'xwhmMail.mailMonitor.retrying'),
           },
         },
         {
           id: 'bounced',
-          label: bi(locale, 'Bounced & rejected', 'مرتد ومرفوض'),
+          label: translate(locale, 'xwhmMail.mailMonitor.bouncedRejected'),
           value: formatNumber(
             monitor.summary.statuses.bounced +
               monitor.summary.statuses.rejected +
@@ -407,7 +399,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
               monitor.summary.statuses.bounced + monitor.summary.statuses.rejected > 0
                 ? ('bad' as const)
                 : ('neutral' as const),
-            label: bi(locale, 'Failures', 'إخفاقات'),
+            label: translate(locale, 'xwhmMail.mailMonitor.failures'),
           },
         },
       ]
@@ -417,11 +409,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Mail transfer telemetry, top relayers, and domain send-limit alerts.',
-          'قياسات نقل البريد وأكثر المرسلين وتنبيهات حدود الإرسال للنطاقات.',
-        )}
+        subtitle={translate(locale, 'xwhmMail.mailMonitor.mailTransferTelemetryTopRelayers')}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           <>
@@ -433,15 +421,15 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
             )}
             {/* The window scopes every tab, so it sits on the header's status line. */}
             <Select
-              ariaLabel={bi(locale, 'Time window', 'النطاق الزمني')}
+              ariaLabel={translate(locale, 'xwhmMail.common.timeWindow')}
               className="w-44"
               value={preset}
               onValueChange={(val) => setPreset(val as WindowPreset)}
               options={[
-                { value: '1h', label: bi(locale, 'Last 1 hour', 'آخر ساعة') },
-                { value: '6h', label: bi(locale, 'Last 6 hours', 'آخر 6 ساعات') },
-                { value: '24h', label: bi(locale, 'Last 24 hours', 'آخر 24 ساعة') },
-                { value: '7d', label: bi(locale, 'Last 7 days', 'آخر 7 أيام') },
+                { value: '1h', label: translate(locale, 'xwhmMail.mailMonitor.last1Hour') },
+                { value: '6h', label: translate(locale, 'xwhmMail.mailMonitor.last6Hours') },
+                { value: '24h', label: translate(locale, 'xwhmMail.mailMonitor.last24Hours') },
+                { value: '7d', label: translate(locale, 'xwhmMail.mailMonitor.last7Days') },
               ]}
             />
           </>
@@ -456,7 +444,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to read mail telemetry', 'تعذر قراءة قياسات البريد')}
+          title={translate(locale, 'xwhmMail.mailMonitor.unableReadMailTelemetry')}
           message={error}
           onRetry={() => void loadData()}
         />
@@ -466,14 +454,10 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
         <Card>
           <CardBody>
             <EmptyState
-              title={bi(locale, 'Mail log telemetry unavailable', 'سجلات قياس البريد غير متاحة')}
+              title={translate(locale, 'xwhmMail.mailMonitor.mailLogTelemetryUnavailable')}
               description={
                 monitor.reason ??
-                bi(
-                  locale,
-                  'Mail delivery logs are not accessible from the host observation service.',
-                  'تعذر الوصول إلى سجلات تسليم البريد من خدمة المراقبة.',
-                )
+                translate(locale, 'xwhmMail.mailMonitor.mailDeliveryLogsNotAccessible')
               }
               action={<LiveReadState state="unavailable" detail={formatTimestamp(monitor.observedAt, locale)} />}
             />
@@ -486,7 +470,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
           items={[
             {
               value: 'overview',
-              label: bi(locale, 'Overview', 'نظرة عامة'),
+              label: translate(locale, 'xwhmMail.mailMonitor.overview'),
               content: monitor ? (
                 <div className="space-y-6">
                   <StatStrip items={statItems} />
@@ -494,17 +478,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <Card>
                       <CardHeader
-                        title={bi(locale, 'Top senders', 'أكثر المرسلين')}
-                        subtitle={bi(
-                          locale,
-                          `Observed ${formatTimestamp(monitor.observedAt, locale)}`,
-                          `آخر رصد ${formatTimestamp(monitor.observedAt, locale)}`,
-                        )}
+                        title={translate(locale, 'xwhmMail.mailMonitor.topSenders')}
+                        subtitle={translate(locale, 'xwhmMail.common.observedObservedat', { observedAt: formatTimestamp(monitor.observedAt, locale) })}
                       />
                       <CardBody>
                         {monitor.summary.topSenders.length === 0 ? (
                           <p className="text-muted">
-                            {bi(locale, 'No senders recorded in this window.', 'لا يوجد مرسلون في هذا النطاق.')}
+                            {translate(locale, 'xwhmMail.mailMonitor.noSendersRecordedWindow')}
                           </p>
                         ) : (
                           <ul className="space-y-2">
@@ -524,13 +504,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
 
                     <Card>
                       <CardHeader
-                        title={bi(locale, 'Top recipient domains', 'أكثر نطاقات المستلمين')}
-                        subtitle={bi(locale, 'Recipient volume by domain', 'حجم المستلمين حسب النطاق')}
+                        title={translate(locale, 'xwhmMail.mailMonitor.topRecipientDomains')}
+                        subtitle={translate(locale, 'xwhmMail.mailMonitor.recipientVolumeDomain')}
                       />
                       <CardBody>
                         {monitor.summary.topRecipientDomains.length === 0 ? (
                           <p className="text-muted">
-                            {bi(locale, 'No recipient domains recorded.', 'لم تُسجّل نطاقات مستلمين.')}
+                            {translate(locale, 'xwhmMail.mailMonitor.noRecipientDomainsRecorded')}
                           </p>
                         ) : (
                           <ul className="space-y-2">
@@ -551,17 +531,13 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
 
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Deferral reasons', 'أسباب التأجيل')}
-                      subtitle={bi(
-                        locale,
-                        'Grouped by DSN and SMTP diagnostic text',
-                        'مجمعة حسب رمز DSN ونص استجابة SMTP',
-                      )}
+                      title={translate(locale, 'xwhmMail.mailMonitor.deferralReasons')}
+                      subtitle={translate(locale, 'xwhmMail.mailMonitor.groupedDsnSmtpDiagnosticText')}
                     />
                     <CardBody>
                       {monitor.summary.deferralReasons.length === 0 ? (
                         <p className="text-muted">
-                          {bi(locale, 'No deferrals recorded in this window.', 'لا توجد رسائل مؤجلة في هذا النطاق.')}
+                          {translate(locale, 'xwhmMail.mailMonitor.noDeferralsRecordedWindow')}
                         </p>
                       ) : (
                         <ul className="space-y-2">
@@ -583,59 +559,47 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
             },
             {
               value: 'relayers',
-              label: bi(locale, 'Relayers', 'المرحلون'),
+              label: translate(locale, 'xwhmMail.mailMonitor.relayers'),
               content: (
                 <DataTable
                   rows={relayers?.rows ?? []}
                   columns={relayerColumns}
                   getRowId={(r) => `${r.user}:${r.domain}`}
                   searchable
-                  searchPlaceholder={bi(locale, 'Search sender or domain', 'ابحث بالمرسل أو النطاق')}
-                  emptyTitle={bi(locale, 'No relayer activity', 'لا يوجد نشاط ترحيل')}
-                  emptyDescription={bi(
-                    locale,
-                    'No outbound relays matched the selected time window.',
-                    'لم يطابق أي ترحيل صادر النطاق الزمني المحدد.',
-                  )}
+                  searchPlaceholder={translate(locale, 'xwhmMail.mailMonitor.searchSenderDomain')}
+                  emptyTitle={translate(locale, 'xwhmMail.mailMonitor.noRelayerActivity')}
+                  emptyDescription={translate(locale, 'xwhmMail.mailMonitor.noOutboundRelaysMatchedSelected')}
                 />
               ),
             },
             {
               value: 'summary',
-              label: bi(locale, 'Domain summary', 'ملخص النطاقات'),
+              label: translate(locale, 'xwhmMail.mailMonitor.domainSummary'),
               content: (
                 <DataTable
                   rows={sentSummary?.rows ?? []}
                   columns={summaryColumns}
                   getRowId={(r) => r.domain}
                   searchable
-                  searchPlaceholder={bi(locale, 'Search domain or account', 'ابحث بالنطاق أو الحساب')}
-                  emptyTitle={bi(locale, 'No domain send totals', 'لا توجد إجماليات إرسال')}
-                  emptyDescription={bi(
-                    locale,
-                    'No sent messages were grouped by domain in this window.',
-                    'لم تُجمع رسائل مرسلة حسب النطاق في هذا النطاق الزمني.',
-                  )}
+                  searchPlaceholder={translate(locale, 'xwhmMail.common.searchDomainAccount')}
+                  emptyTitle={translate(locale, 'xwhmMail.mailMonitor.noDomainSendTotals')}
+                  emptyDescription={translate(locale, 'xwhmMail.mailMonitor.noSentMessagesGroupedDomain')}
                 />
               ),
             },
             {
               value: 'limits',
-              label: bi(locale, 'Report alerts', 'تنبيهات التقارير'),
+              label: translate(locale, 'xwhmMail.mailMonitor.reportAlerts'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Mail report threshold alerts', 'حدود تنبيه تقارير البريد')}
-                    subtitle={bi(
-                      locale,
-                      `Current hourly limit: ${formatNumber(limits.domainHourlyLimit, locale)}`,
-                      `الحد الساعي الحالي: ${formatNumber(limits.domainHourlyLimit, locale)}`,
-                    )}
+                    title={translate(locale, 'xwhmMail.mailMonitor.mailReportThresholdAlerts')}
+                    subtitle={translate(locale, 'xwhmMail.mailMonitor.currentHourlyLimitDomainhourlylimit', { domainHourlyLimit: formatNumber(limits.domainHourlyLimit, locale) })}
                   />
                   <CardBody>
                     <LiveFormNotice form={limitsForm} className="mb-4" />
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <Field label={bi(locale, 'Domain hourly send threshold', 'حد الإرسال الساعي للنطاق')}>
+                      <Field label={translate(locale, 'xwhmMail.mailMonitor.domainHourlySendThreshold')}>
                         {({ id, describedBy, invalid }) => (
                           <Input
                             id={id}
@@ -649,7 +613,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Defer/fail alert percentage', 'نسبة تنبيه التأجيل/الفشل')}>
+                      <Field label={translate(locale, 'xwhmMail.mailMonitor.deferFailAlertPercentage')}>
                         {({ id, describedBy, invalid }) => (
                           <Input
                             id={id}
@@ -664,7 +628,7 @@ export function MailMonitorPage({ surface, section, page }: WorkspacePageProps) 
                           />
                         )}
                       </Field>
-                      <Field label={bi(locale, 'Minimum messages before alert', 'الحد الأدنى للرسائل قبل التنبيه')}>
+                      <Field label={translate(locale, 'xwhmMail.mailMonitor.minimumMessagesBeforeAlert')}>
                         {({ id, describedBy, invalid }) => (
                           <Input
                             id={id}

@@ -1034,7 +1034,8 @@ pub async fn report(
     Ok(view)
 }
 
-/// `DELETE /api/webmail/inbox/{uid}`: to Trash, or removed for good with `confirm=delete`.
+/// `DELETE /api/webmail/inbox/{uid}`: to Trash, or removed for good with `permanent=true` or
+/// when it is in Trash.
 pub async fn delete(
     dovecot: &Dovecot<'_>,
     ctx: &ResolvedMailbox,
@@ -1046,18 +1047,14 @@ pub async fn delete(
         payload.get("query").and_then(|q| q.get("uidValidity")),
         "uidValidity",
     )?;
-    let permanent = match query_str(payload, "confirm") {
-        None => false,
-        Some("delete") => true,
-        Some(_) => return Err(unchanged(ErrorCode::Validation, "confirm must be delete")),
+    let permanent = match query_str(payload, "permanent") {
+        None => folder == "Trash",
+        Some("true") => true,
+        Some(_) => {
+            return Err(unchanged(ErrorCode::Validation, "permanent must be true"));
+        }
     };
     if !permanent {
-        if folder == "Trash" {
-            return Err(unchanged(
-                ErrorCode::Conflict,
-                "messages in Trash are removed for good only with confirmation",
-            ));
-        }
         let moved = move_message(dovecot, ctx, &folder, uid, validity, "Trash").await?;
         return Ok(json!({
             "ok": true,
@@ -1848,11 +1845,12 @@ pub async fn folder_change(
                 .await
                 .map(|s| s.messages)
                 .unwrap_or(0);
-            match body.get("confirm") {
+            // The count the page showed: a folder that gained messages since then is refused.
+            match body.get("expectedMessages") {
                 None | Some(Value::Null) if messages > 0 => {
                     return Err(xpanel_err_detail(
                         ErrorCode::Conflict,
-                        "the folder still contains messages; confirm its message count to delete it",
+                        "the folder still contains messages; reload it to see how many",
                         &[
                             ("stateChanged", json!(false)),
                             ("reason", json!("folder_not_empty")),
@@ -1862,9 +1860,7 @@ pub async fn folder_change(
                 }
                 None | Some(Value::Null) => {}
                 Some(c) => {
-                    if c["folder"].as_str() != Some(folder.as_str())
-                        || c["messages"].as_u64() != Some(u64::from(messages))
-                    {
+                    if c.as_u64() != Some(u64::from(messages)) {
                         return Err(xpanel_err_detail(
                             ErrorCode::Conflict,
                             "the folder changed since it was read; review it again",

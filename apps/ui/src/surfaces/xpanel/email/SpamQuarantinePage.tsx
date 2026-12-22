@@ -18,9 +18,9 @@ import {
   EmailPageShell,
   getErrorDetail,
   LtrCode,
-  useEmailTx,
 } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import './messages.ts'
 
 interface QuarantineLocator {
   readonly mailboxGuid: string
@@ -67,8 +67,7 @@ interface QuarantineReadResponse {
 }
 
 export function SpamQuarantinePage(props: WorkspacePageProps) {
-  const { t } = useI18n()
-  const { locale, tx } = useEmailTx()
+  const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
   const [mailboxChoice, setMailboxChoice] = useState<string>('')
@@ -113,7 +112,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         expectedRevision: msg.revision,
       })
       pushToast({
-        title: tx('Message released to Inbox', 'تم تحرير الرسالة إلى الوارد'),
+        title: t('xpanelEmail.spamQuarantine.messageReleasedInbox'),
         description: msg.subject || msg.from,
         tone: 'ok',
       })
@@ -121,14 +120,14 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
       await loadQuarantine(selectedMailbox, beforeUid)
     } catch (err) {
       pushToast({
-        title: tx('Release failed', 'فشل التحرير'),
+        title: t('xpanelEmail.spamQuarantine.releaseFailed'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
     } finally {
       setActionBusyUid(null)
     }
-  }, [beforeUid, inspectMsg, loadQuarantine, pushToast, selectedMailbox, t, tx])
+  }, [beforeUid, inspectMsg, loadQuarantine, pushToast, selectedMailbox, t])
 
   const handleDelete = useCallback(async (msg: QuarantineMessage) => {
     if (!selectedMailbox) return
@@ -138,13 +137,13 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
       expectedRevision: msg.revision,
     })
     pushToast({
-      title: tx('Quarantined message deleted', 'تم حذف الرسالة المحتجزة'),
+      title: t('xpanelEmail.spamQuarantine.quarantinedMessageDeleted'),
       description: msg.subject || msg.from,
       tone: 'ok',
     })
     if (inspectMsg?.locator.uid === msg.locator.uid) setInspectMsg(null)
     await loadQuarantine(selectedMailbox, beforeUid)
-  }, [beforeUid, inspectMsg, loadQuarantine, pushToast, selectedMailbox, tx])
+  }, [beforeUid, inspectMsg, loadQuarantine, pushToast, selectedMailbox, t])
 
   const handleExpireWindow = async () => {
     if (!selectedMailbox || !revision) return
@@ -154,11 +153,11 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         expectedRevision: revision,
         ...(beforeUid ? { beforeUid } : {}),
       })
-      pushToast({ title: tx('Expired quarantine items purged', 'تمت إزالة العناصر منتهية الصلاحية'), tone: 'ok' })
+      pushToast({ title: t('xpanelEmail.spamQuarantine.expiredQuarantineItemsPurged'), tone: 'ok' })
       await loadQuarantine(selectedMailbox, null)
     } catch (err) {
       pushToast({
-        title: tx('Could not expire messages', 'تعذر إزالة العناصر'),
+        title: t('xpanelEmail.spamQuarantine.couldNotExpireMessages'),
         description: getErrorDetail(err, t('states.errorDefaultBody')).message,
         tone: 'bad',
       })
@@ -168,7 +167,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
   const bulkActions = useMemo<DataTableBulkAction<QuarantineMessage>[]>(() => [
     {
       id: 'release',
-      label: tx('Release selected', 'تحرير المحدد'),
+      label: t('xpanelEmail.spamQuarantine.releaseSelected'),
       onAction: (selected) => {
         void (async () => {
           for (const msg of selected) {
@@ -191,24 +190,24 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         })()
       },
     },
-  ], [handleDelete, handleRelease, t, tx])
+  ], [handleDelete, handleRelease, t])
 
   const columns = useMemo<DataTableColumn<QuarantineMessage>[]>(() => [
     {
       id: 'message',
-      header: tx('Sender & Subject', 'المرسل والموضوع'),
+      header: t('xpanelEmail.spamQuarantine.senderSubject'),
       sortValue: row => row.subject || row.from,
       mobileRole: 'primary',
       cell: row => (
         <div className="min-w-0 space-y-0.5">
-          <div className="font-medium text-text truncate">{row.subject || tx('(No subject)', '(بدون موضوع)')}</div>
+          <div className="font-medium text-text truncate">{row.subject || t('xpanelEmail.common.noSubject')}</div>
           <div className="text-[12px] text-muted truncate"><LtrCode>{row.from}</LtrCode></div>
         </div>
       ),
     },
     {
       id: 'score',
-      header: tx('Spam score', 'الدرجة'),
+      header: t('xpanelEmail.spamQuarantine.spamScore'),
       numeric: true,
       sortValue: row => row.score ?? 0,
       mobileRole: 'metric',
@@ -224,7 +223,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
     },
     {
       id: 'heldAt',
-      header: tx('Held at', 'وقت الحجز'),
+      header: t('xpanelEmail.spamQuarantine.held'),
       sortValue: row => row.heldAt ?? row.receivedAt ?? '',
       mobileRole: 'secondary',
       cell: row => (
@@ -235,7 +234,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
     },
     {
       id: 'size',
-      header: tx('Size', 'الحجم'),
+      header: t('xpanelEmail.spamQuarantine.size'),
       numeric: true,
       sortValue: row => row.sizeBytes,
       cell: row => (
@@ -257,7 +256,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
             leadingIcon={<Eye className="size-3.5" />}
             onClick={() => setInspectMsg(row)}
           >
-            {tx('Inspect', 'فحص')}
+            {t('xpanelEmail.spamQuarantine.inspect')}
           </Button>
           <Button
             variant="secondary"
@@ -267,7 +266,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
             loading={actionBusyUid === row.locator.uid}
             onClick={() => { void handleRelease(row) }}
           >
-            {tx('Release', 'تحرير')}
+            {t('xpanelEmail.spamQuarantine.release')}
           </Button>
           <Button
             variant="ghost"
@@ -281,7 +280,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [actionBusyUid, handleRelease, locale, t, tx])
+  ], [actionBusyUid, handleRelease, locale, t])
 
   return (
     <EmailPageShell
@@ -304,7 +303,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
           ? [
               {
                 id: 'expire',
-                label: tx('Purge expired in window', 'إزالة المنتهي صلاحيته'),
+                label: t('xpanelEmail.spamQuarantine.purgeExpiredWindow'),
                 icon: <ShieldAlert className="size-4" />,
                 onSelect: () => {
                   void handleExpireWindow()
@@ -327,16 +326,13 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
           icon={<Inbox className="size-5" />}
           title={
             unavailableReason === 'no_mailboxes'
-              ? tx('No email accounts found', 'لا توجد صناديق بريد')
-              : tx('Quarantine source unavailable', 'مصدر الحجر غير متاح')
+              ? t('xpanelEmail.spamQuarantine.noEmailAccountsFound')
+              : t('xpanelEmail.spamQuarantine.quarantineSourceUnavailable')
           }
           description={
             unavailableReason === 'no_mailboxes'
-              ? tx('Create an email account before inspecting spam quarantine.', 'أنشئ صندوق بريد قبل فحص الحجر.')
-              : tx(
-                  'Native Dovecot quarantine inspection requires a connected host mail profile.',
-                  'يتطلب فحص الحجر ربط ملف البريد الفعلي على الخادم.',
-                )
+              ? t('xpanelEmail.spamQuarantine.createEmailAccountBeforeInspecting')
+              : t('xpanelEmail.spamQuarantine.nativeDovecotQuarantineInspectionRequires')
           }
           action={
             <Button variant="secondary" size="sm" onClick={() => { void loadQuarantine(selectedMailbox) }}>
@@ -353,17 +349,17 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
           selectable
           bulkActions={bulkActions}
           searchable
-          searchPlaceholder={tx('Search sender or subject...', 'ابحث بالمرسل أو الموضوع...')}
+          searchPlaceholder={t('xpanelEmail.spamQuarantine.searchSenderSubject')}
           searchMatcher={(r, q) =>
             r.from.toLowerCase().includes(q) || r.subject.toLowerCase().includes(q)
           }
-          emptyTitle={tx('Quarantine is clear', 'لا توجد رسائل محجوزة')}
-          emptyDescription={tx('No held spam messages were found for this mailbox.', 'لم يتم العثور على رسائل محجوزة لهذا الصندوق.')}
+          emptyTitle={t('xpanelEmail.spamQuarantine.quarantineClear')}
+          emptyDescription={t('xpanelEmail.spamQuarantine.noHeldSpamMessagesFound')}
           toolbarExtra={
             <div className="flex flex-wrap items-center gap-2">
               {mailboxes.length > 0 && (
                 <Select
-                  ariaLabel={tx('Mailbox', 'صندوق البريد')}
+                  ariaLabel={t('xpanelEmail.common.mailbox')}
                   value={selectedMailbox}
                   onValueChange={(nextMb) => {
                     setBeforeUid(null)
@@ -382,7 +378,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
                     void loadQuarantine(selectedMailbox, nextBeforeUid)
                   }}
                 >
-                  {tx('Older messages', 'رسائل أقدم')}
+                  {t('xpanelEmail.spamQuarantine.olderMessages')}
                 </Button>
               )}
               {beforeUid !== null && (
@@ -394,7 +390,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
                     void loadQuarantine(selectedMailbox, null)
                   }}
                 >
-                  {tx('Newest', 'الأحدث')}
+                  {t('xpanelEmail.spamQuarantine.newest')}
                 </Button>
               )}
             </div>
@@ -408,7 +404,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setInspectMsg(null)
         }}
-        title={tx('Quarantined message review', 'مراجعة الرسالة المحجوزة')}
+        title={t('xpanelEmail.spamQuarantine.quarantinedMessageReview')}
         description={inspectMsg?.from}
         footer={
           inspectMsg ? (
@@ -425,7 +421,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
                 loading={actionBusyUid === inspectMsg.locator.uid}
                 onClick={() => { void handleRelease(inspectMsg) }}
               >
-                {tx('Release to Inbox', 'تحرير إلى الوارد')}
+                {t('xpanelEmail.spamQuarantine.releaseInbox')}
               </Button>
             </>
           ) : undefined
@@ -434,13 +430,13 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         {inspectMsg && (
           <div className="space-y-4">
             <div className="space-y-2 rounded-control border border-line bg-subtle p-3 text-[13px]">
-              <div><span className="text-muted">{tx('From:', 'من:')}</span> <LtrCode>{inspectMsg.from}</LtrCode></div>
-              <div><span className="text-muted">{tx('To:', 'إلى:')}</span> <LtrCode>{inspectMsg.to}</LtrCode></div>
-              <div><span className="text-muted">{tx('Subject:', 'الموضوع:')}</span> {inspectMsg.subject || '—'}</div>
-              <div><span className="text-muted">{tx('Reason:', 'السبب:')}</span> {inspectMsg.reason}</div>
+              <div><span className="text-muted">{t('xpanelEmail.spamQuarantine.from')}</span> <LtrCode>{inspectMsg.from}</LtrCode></div>
+              <div><span className="text-muted">{t('xpanelEmail.spamQuarantine.to')}</span> <LtrCode>{inspectMsg.to}</LtrCode></div>
+              <div><span className="text-muted">{t('xpanelEmail.spamQuarantine.subject')}</span> {inspectMsg.subject || '—'}</div>
+              <div><span className="text-muted">{t('xpanelEmail.spamQuarantine.reason')}</span> {inspectMsg.reason}</div>
             </div>
             <div className="space-y-1.5">
-              <p className="text-[13px] font-semibold text-text">{tx('Raw headers', 'الترويسات الكاملة')}</p>
+              <p className="text-[13px] font-semibold text-text">{t('xpanelEmail.spamQuarantine.rawHeaders')}</p>
               <pre
                 tabIndex={0}
                 dir="ltr"
@@ -460,8 +456,8 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
-        title={tx('Delete quarantined message', 'حذف الرسالة المحجوزة')}
-        description={tx('The held message is deleted and is never delivered.', 'تُحذف الرسالة المحجوزة ولن تُسلَّم أبدًا.')}
+        title={t('xpanelEmail.spamQuarantine.deleteQuarantinedMessage')}
+        description={t('xpanelEmail.spamQuarantine.heldMessageDeletedNeverDelivered')}
         targetLabel={deleteTarget ? `${deleteTarget.from} — ${deleteTarget.subject || '(no subject)'}` : ''}
         destructive
         confirmLabel={t('common.delete')}

@@ -17,9 +17,8 @@ import {
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
-import { useI18n } from '../../../lib/i18n.tsx';
+import { translate, useI18n } from '../../../lib/i18n.tsx';
 import {
-  bi,
   buildBreadcrumbs,
   describeMailxApplication,
   extractErrorMessage,
@@ -30,6 +29,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx';
 import { stateLabel } from '../../../lib/state-labels.ts'
+import './messages.ts'
 
 type RoutingMode = 'local' | 'backup' | 'remote';
 
@@ -138,7 +138,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Failed to update routing', 'تعذر تحديث التوجيه'),
+        title: translate(locale, 'xwhmMail.mailRouting.failedUpdateRouting'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -160,7 +160,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Apply failed', 'فشل التطبيق'),
+        title: translate(locale, 'xwhmMail.common.applyFailed'),
         description: extractErrorMessage(err, locale).message,
       });
     } finally {
@@ -169,15 +169,15 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
   };
 
   const modeBadge = (mode: RoutingMode) => {
-    if (mode === 'local') return <StatusBadge tone="ok" label={bi(locale, 'Local', 'محلي')} />;
-    if (mode === 'backup') return <StatusBadge tone="warn" label={bi(locale, 'Backup MX', 'احتياطي')} />;
-    return <StatusBadge tone="info" label={bi(locale, 'Remote', 'خارجي')} />;
+    if (mode === 'local') return <StatusBadge tone="ok" label={translate(locale, 'xwhmMail.mailRouting.local')} />;
+    if (mode === 'backup') return <StatusBadge tone="warn" label={translate(locale, 'xwhmMail.mailRouting.backupMx')} />;
+    return <StatusBadge tone="info" label={translate(locale, 'xwhmMail.mailRouting.remote')} />;
   };
 
   const columns: DataTableColumn<MergedRoutingRow>[] = [
     {
       id: 'domain',
-      header: bi(locale, 'Domain', 'النطاق'),
+      header: translate(locale, 'xwhmMail.common.domain'),
       sortValue: (r) => r.domain,
       cell: (r) => (
         <div className="space-y-2">
@@ -188,18 +188,18 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
     },
     {
       id: 'mode',
-      header: bi(locale, 'Routing mode', 'وضع التوجيه'),
+      header: translate(locale, 'xwhmMail.mailRouting.routingMode'),
       sortValue: (r) => r.policyMode,
       cell: (r) => (
         <div className="flex flex-wrap items-center gap-2">
           {modeBadge(r.policyMode)}
-          {r.autoDetect ? <StatusBadge tone="neutral" label={bi(locale, 'Auto', 'تلقائي')} /> : null}
+          {r.autoDetect ? <StatusBadge tone="neutral" label={translate(locale, 'xwhmMail.mailRouting.auto')} /> : null}
         </div>
       ),
     },
     {
       id: 'mx',
-      header: bi(locale, 'MX records', 'سجلات MX'),
+      header: translate(locale, 'xwhmMail.mailRouting.mxRecords'),
       cell: (r) =>
         r.mx.length === 0 ? (
           <StatusBadge tone="warn" label={stateLabel(locale, r.state)} />
@@ -220,10 +220,10 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
       cell: (r) =>
         !policyReadOnly && policyRes ? (
           <Button size="sm" variant="secondary" onClick={() => handleOpenEdit(r)}>
-            {bi(locale, 'Configure', 'ضبط')}
+            {translate(locale, 'xwhmMail.mailRouting.configure')}
           </Button>
         ) : (
-          <span className="text-muted text-[12px]">{bi(locale, 'Root only', 'للمشرف فقط')}</span>
+          <span className="text-muted text-[12px]">{translate(locale, 'xwhmMail.mailRouting.rootOnly')}</span>
         ),
     },
   ];
@@ -235,11 +235,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Control local, backup MX, and remote transport routing per hosted domain.',
-          'التحكم في توجيه البريد المحلي أو الاحتياطي أو الخارجي لكل نطاق مستضاف.',
-        )}
+        subtitle={translate(locale, 'xwhmMail.mailRouting.controlLocalBackupMxRemote')}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           policyRes ? (
@@ -252,7 +248,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
         primaryAction={
           policyRes && !policyReadOnly
             ? {
-                label: bi(locale, 'Apply routing', 'تطبيق التوجيه'),
+                label: translate(locale, 'xwhmMail.mailRouting.applyRouting'),
                 icon: <Check className="size-4" />,
                 onClick: () => void handleApply(),
                 disabled: applying,
@@ -280,7 +276,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
 
       {error ? (
         <ErrorState
-          title={bi(locale, 'Unable to load mail routing', 'تعذر تحميل توجيه البريد')}
+          title={translate(locale, 'xwhmMail.mailRouting.unableLoadMailRouting')}
           message={error}
           onRetry={() => void loadData()}
         />
@@ -292,16 +288,12 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
           columns={columns}
           getRowId={(r) => r.domain}
           searchable
-          searchPlaceholder={bi(locale, 'Search domain or account', 'ابحث بالنطاق أو الحساب')}
+          searchPlaceholder={translate(locale, 'xwhmMail.common.searchDomainAccount')}
           searchMatcher={(r, q) =>
             r.domain.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
           }
-          emptyTitle={bi(locale, 'No domains available', 'لا توجد نطاقات متاحة')}
-          emptyDescription={bi(
-            locale,
-            'Hosted domains will appear here to manage local, backup, or remote mail exchanger routing.',
-            'تظهر النطاقات المستضافة هنا لإدارة التوجيه المحلي أو الاحتياطي أو الخارجي للبريد.',
-          )}
+          emptyTitle={translate(locale, 'xwhmMail.mailRouting.noDomainsAvailable')}
+          emptyDescription={translate(locale, 'xwhmMail.mailRouting.hostedDomainsAppearHereManage')}
         />
       )}
 
@@ -311,7 +303,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
           if (!open) setEditRow(null);
         }}
         title={editRow ? editRow.domain : ''}
-        description={bi(locale, 'Configure Postfix transport routing for this domain', 'ضبط توجيه النقل في Postfix لهذا النطاق')}
+        description={translate(locale, 'xwhmMail.mailRouting.configurePostfixTransportRoutingDomain')}
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setEditRow(null)}>
@@ -324,7 +316,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
         }
       >
         <div className="space-y-4">
-          <Field label={bi(locale, 'Mail exchanger mode', 'وضع خادم البريد')}>
+          <Field label={translate(locale, 'xwhmMail.mailRouting.mailExchangerMode')}>
             {({ id, describedBy }) => (
               <Select
                 id={id}
@@ -334,15 +326,15 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
                 options={[
                   {
                     value: 'local',
-                    label: bi(locale, 'Local mail exchanger (deliver on this server)', 'خادم بريد محلي (التسليم على هذا الخادم)'),
+                    label: translate(locale, 'xwhmMail.mailRouting.localMailExchangerDeliverServer'),
                   },
                   {
                     value: 'backup',
-                    label: bi(locale, 'Backup mail exchanger (queue & relay when primary returns)', 'خادم بريد احتياطي'),
+                    label: translate(locale, 'xwhmMail.mailRouting.backupMailExchangerQueueRelay'),
                   },
                   {
                     value: 'remote',
-                    label: bi(locale, 'Remote mail exchanger (do not deliver locally)', 'خادم بريد خارجي (عدم التسليم محلياً)'),
+                    label: translate(locale, 'xwhmMail.mailRouting.remoteMailExchangerDoNot'),
                   },
                 ]}
               />
@@ -351,7 +343,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
           <Switch
             checked={autoDraft}
             onCheckedChange={setAutoDraft}
-            label={bi(locale, 'Allow automatic MX detection', 'السماح بالاكتشاف التلقائي لسجلات MX')}
+            label={translate(locale, 'xwhmMail.mailRouting.allowAutomaticMxDetection')}
           />
         </div>
       </Dialog>

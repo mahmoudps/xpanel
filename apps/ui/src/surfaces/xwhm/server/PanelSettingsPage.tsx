@@ -21,13 +21,14 @@ import {
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  bi,
   extractErrorInfo,
   formatTimestamp,
   parseCommaOrLineList,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { translate } from '../../../lib/i18n.tsx'
+import './messages.ts'
 
 interface PanelSettingsData {
   readonly offlineMode: boolean
@@ -66,28 +67,13 @@ interface TweakSettingsResponse {
   readonly definitions?: readonly TweakSettingDef[] | Record<string, Omit<TweakSettingDef, 'key'>>
 }
 
-// Arabic for each tweak the server defines; English comes from the server's own definitions.
-const TWEAK_AR: Record<string, { readonly label: string; readonly description: string }> = {
-  'security.apiShell': {
-    label: 'مستكشف واجهة API',
-    description: 'عند الإيقاف يُرفض مستكشف واجهة API للمدير ولكل مالك حساب.',
-  },
-  'sql.autotuneLimits': {
-    label: 'ضبط open_files_limit و max_allowed_packet',
-    description: 'يكتب قيم الخادم لعدد الملفات المفتوحة وأكبر حزمة في ملف إعداد MariaDB الخاص بـ xPanel.',
-  },
-  'sql.innodbBufferPoolByRam': {
-    label: 'تحديد حجم InnoDB buffer pool من ذاكرة الخادم',
-    description: 'يضبط innodb_buffer_pool_size على ربع ذاكرة الخادم، وبحد أدنى 128 MiB. الإيقاف يُبقي القيمة الافتراضية لـ MariaDB.',
-  },
-  'sql.longQueryTime': {
-    label: 'حد الاستعلام البطيء (بالثواني)',
-    description: 'يُسجَّل كل استعلام يستغرق هذه المدة أو أكثر ما دام تسجيل الاستعلامات البطيئة مفعّلًا.',
-  },
-  'sql.slowQueryLog': {
-    label: 'تسجيل الاستعلامات البطيئة',
-    description: 'يكتب الاستعلامات التي تتجاوز الحد في سجل الاستعلامات البطيئة لـ MariaDB.',
-  },
+// The words for each tweak the server defines; a tweak missing here reads as the server wrote it.
+const TWEAK_MESSAGES: Record<string, string> = {
+  'security.apiShell': 'xwhmServer.panelSettings.tweaks.apiShell',
+  'sql.autotuneLimits': 'xwhmServer.panelSettings.tweaks.autotuneLimits',
+  'sql.innodbBufferPoolByRam': 'xwhmServer.panelSettings.tweaks.innodbBufferPoolByRam',
+  'sql.longQueryTime': 'xwhmServer.panelSettings.tweaks.longQueryTime',
+  'sql.slowQueryLog': 'xwhmServer.panelSettings.tweaks.slowQueryLog',
 }
 
 const TLS_DEFAULTS = { tls12: true, tls13: true, ciphers: 'HIGH:!aNULL:!MD5' }
@@ -192,13 +178,13 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Panel settings saved', 'تم حفظ إعدادات اللوحة'),
+        title: translate(locale, 'xwhmServer.panelSettings.panelSettingsSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save panel settings', 'تعذر حفظ إعدادات اللوحة'),
+        title: translate(locale, 'xwhmServer.panelSettings.failedSavePanelSettings'),
         description: parsed.message,
       })
     } finally {
@@ -214,7 +200,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
     if (protocols.length === 0) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Enable at least one TLS protocol', 'يجب تفعيل بروتوكول TLS واحد على الأقل'),
+        title: translate(locale, 'xwhmServer.panelSettings.enableLeastOneTlsProtocol'),
       })
       return
     }
@@ -229,13 +215,13 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'Panel TLS policy saved', 'تم حفظ سياسة TLS للوحة'),
+        title: translate(locale, 'xwhmServer.panelSettings.panelTlsPolicySaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save TLS policy', 'تعذر حفظ سياسة TLS'),
+        title: translate(locale, 'xwhmServer.panelSettings.failedSaveTlsPolicy'),
         description: parsed.message,
       })
     } finally {
@@ -255,13 +241,13 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: bi(locale, 'System tweak settings saved', 'تم حفظ إعدادات الضبط المتقدمة'),
+        title: translate(locale, 'xwhmServer.panelSettings.systemTweakSettingsSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Failed to save tweak settings', 'تعذر حفظ إعدادات الضبط'),
+        title: translate(locale, 'xwhmServer.panelSettings.failedSaveTweakSettings'),
         description: parsed.message,
       })
     } finally {
@@ -275,10 +261,10 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
     : ((tweakData?.definitions ?? {}) as Record<string, Omit<TweakSettingDef, 'key'>>)
   const tweakText = (key: string) => {
     const def = tweakDefs[key]
-    const ar = TWEAK_AR[key]
+    const messages = TWEAK_MESSAGES[key]
     return {
-      label: (locale === 'ar' ? ar?.label : undefined) ?? def?.label ?? key,
-      description: (locale === 'ar' ? ar?.description : undefined) ?? def?.description,
+      label: messages ? translate(locale, `${messages}.label`) : def?.label ?? key,
+      description: messages ? translate(locale, `${messages}.description`) : def?.description,
     }
   }
 
@@ -289,7 +275,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={{
-          label: bi(locale, 'Save panel settings', 'حفظ إعدادات اللوحة'),
+          label: translate(locale, 'xwhmServer.panelSettings.savePanelSettings'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSavePanel(),
           disabled: loading || savingPanel || !panelData,
@@ -318,20 +304,16 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'general',
-              label: bi(locale, 'General & runtime', 'الإعدادات العامة والتشغيل'),
+              label: translate(locale, 'xwhmServer.panelSettings.generalRuntime'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Control panel behavior', 'سلوك لوحة التحكم')}
-                    subtitle={bi(
-                      locale,
-                      `Last updated: ${formatTimestamp(panelData?.updatedAt, locale)}`,
-                      `آخر تحديث: ${formatTimestamp(panelData?.updatedAt, locale)}`,
-                    )}
+                    title={translate(locale, 'xwhmServer.panelSettings.controlPanelBehavior')}
+                    subtitle={translate(locale, 'xwhmServer.common.lastUpdatedUpdatedat', { updatedAt: formatTimestamp(panelData?.updatedAt, locale) })}
                     actions={
                       <StatusBadge
                         tone={offlineMode ? 'warn' : 'ok'}
-                        label={offlineMode ? bi(locale, 'Maintenance mode', 'وضع الصيانة') : bi(locale, 'Online', 'متاح')}
+                        label={offlineMode ? translate(locale, 'xwhmServer.panelSettings.maintenanceMode') : translate(locale, 'xwhmServer.panelSettings.online')}
                       />
                     }
                   />
@@ -340,15 +322,11 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                     <Switch
                       checked={offlineMode}
                       onCheckedChange={setOfflineMode}
-                      label={bi(locale, 'Offline maintenance mode', 'وضع الصيانة دون اتصال')}
-                      description={bi(
-                        locale,
-                        'Display a maintenance notice to user and webmail sessions while administrators remain active.',
-                        'يعرض إشعار صيانة لجلسات المستخدمين والبريد مع بقاء جلسات المسؤول نشطة.',
-                      )}
+                      label={translate(locale, 'xwhmServer.panelSettings.offlineMaintenanceMode')}
+                      description={translate(locale, 'xwhmServer.panelSettings.displayMaintenanceNoticeUserWebmail')}
                     />
 
-                    <Field label={bi(locale, 'Maintenance notice message', 'رسالة إشعار الصيانة')}>
+                    <Field label={translate(locale, 'xwhmServer.panelSettings.maintenanceNoticeMessage')}>
                       {({ id }) => (
                         <Input
                           id={id}
@@ -361,21 +339,13 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                     <Switch
                       checked={developerMode}
                       onCheckedChange={setDeveloperMode}
-                      label={bi(locale, 'Developer mode', 'وضع المطوّر')}
-                      description={bi(
-                        locale,
-                        'Panel answers carry a Server-Timing header, so the browser network panel shows the time spent on each request.',
-                        'تحمل ردود اللوحة ترويسة Server-Timing، فتعرض أدوات الشبكة في المتصفح الوقت المستغرق لكل طلب.',
-                      )}
+                      label={translate(locale, 'xwhmServer.panelSettings.developerMode')}
+                      description={translate(locale, 'xwhmServer.panelSettings.panelAnswersCarryServertimingHeader')}
                     />
 
                     <Field
-                      label={bi(locale, 'Remote hosts sites may proxy to (one per line)', 'الخوادم البعيدة المسموح للمواقع بالتوجيه إليها (واحد في كل سطر)')}
-                      hint={bi(
-                        locale,
-                        'IP addresses or host names an account owner may use as a reverse proxy target. Empty keeps every proxy on this server. A host name also needs saved DNS resolvers.',
-                        'عناوين IP أو أسماء خوادم يمكن لصاحب الحساب توجيه موقعه إليها. اتركها فارغة لإبقاء كل توجيه على هذا الخادم. يحتاج اسم الخادم أيضاً إلى خوادم DNS محفوظة.',
-                      )}
+                      label={translate(locale, 'xwhmServer.panelSettings.remoteHostsSitesMayProxy')}
+                      hint={translate(locale, 'xwhmServer.panelSettings.ipAddressesHostNamesAccount')}
                     >
                       {({ id }) => (
                         <textarea
@@ -396,7 +366,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                       loading={savingPanel}
                       onClick={() => void handleSavePanel()}
                     >
-                      {bi(locale, 'Save panel settings', 'حفظ إعدادات اللوحة')}
+                      {translate(locale, 'xwhmServer.panelSettings.savePanelSettings')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -404,11 +374,11 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
             },
             {
               value: 'tls',
-              label: bi(locale, 'Panel TLS policy', 'سياسة TLS للوحة'),
+              label: translate(locale, 'xwhmServer.panelSettings.panelTlsPolicy'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Control plane TLS protocols & ciphers', 'بروتوكولات وتشفير TLS للوحة')}
+                    title={translate(locale, 'xwhmServer.panelSettings.controlPlaneTlsProtocolsCiphers')}
                     actions={<Shield className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">
@@ -434,8 +404,8 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                           label="TLSv1.3"
                         />
                         <Field
-                          label={bi(locale, 'OpenSSL cipher list', 'قائمة تشفير OpenSSL')}
-                          hint={bi(locale, 'Example: HIGH:!aNULL:!MD5', 'مثال: HIGH:!aNULL:!MD5')}
+                          label={translate(locale, 'xwhmServer.panelSettings.opensslCipherList')}
+                          hint={translate(locale, 'xwhmServer.panelSettings.exampleHighAnullMd5')}
                         >
                           {({ id }) => (
                             <Input
@@ -457,7 +427,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                       disabled={!tlsData}
                       onClick={() => void handleSaveTls()}
                     >
-                      {bi(locale, 'Save TLS policy', 'حفظ سياسة TLS')}
+                      {translate(locale, 'xwhmServer.panelSettings.saveTlsPolicy')}
                     </Button>
                   </CardFooter>
                 </Card>
@@ -465,16 +435,12 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
             },
             {
               value: 'tweaks',
-              label: bi(locale, 'System tweak settings', 'إعدادات الضبط'),
+              label: translate(locale, 'xwhmServer.panelSettings.systemTweakSettings'),
               content: (
                 <Card>
                   <CardHeader
-                    title={bi(locale, 'Server & panel tweak parameters', 'معاملات الضبط المتقدمة')}
-                    subtitle={bi(
-                      locale,
-                      'Tune panel session limits, mailbox behavior, and resource defaults.',
-                      'اضبط حدود الجلسات وسلوك البريد والإعدادات الافتراضية للموارد.',
-                    )}
+                    title={translate(locale, 'xwhmServer.panelSettings.serverPanelTweakParameters')}
+                    subtitle={translate(locale, 'xwhmServer.panelSettings.tunePanelSessionLimitsMailbox')}
                   />
                   <CardBody className="ds-form">
                     <LiveFormNotice form={tweakForm} />
@@ -488,7 +454,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                       />
                     ) : tweakEntries.length === 0 ? (
                       <p className="text-[14px] text-text-2">
-                        {bi(locale, 'No adjustable tweak entries returned.', 'لم يتم إرجاع معاملات ضبط قابلة للتعديل.')}
+                        {translate(locale, 'xwhmServer.panelSettings.noAdjustableTweakEntriesReturned')}
                       </p>
                     ) : (
                       tweakEntries.map(([key, val]) => {
@@ -535,7 +501,7 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                       disabled={!tweakData || tweakEntries.length === 0}
                       onClick={() => void handleSaveTweaks()}
                     >
-                      {bi(locale, 'Save tweak settings', 'حفظ إعدادات الضبط')}
+                      {translate(locale, 'xwhmServer.panelSettings.saveTweakSettings')}
                     </Button>
                   </CardFooter>
                 </Card>

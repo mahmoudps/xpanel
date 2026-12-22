@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { toAsciiDigits } from '../lib/formatters.ts'
-import { useI18n } from '../lib/i18n.tsx'
+import { translate, useI18n } from '../lib/i18n.tsx'
 import { Bdi } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { Field } from './Field.tsx'
@@ -23,6 +23,14 @@ const PRESETS = [
 
 const CRON_FIELDS = ['minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek'] as const
 
+const NAMED_SCHEDULES: Readonly<Record<string, string>> = {
+  '* * * * *': 'cron.describe.everyMinute',
+  '0 * * * *': 'cron.describe.hourly',
+  '0 0 * * *': 'cron.describe.daily',
+  '0 0 * * 0': 'cron.describe.weekly',
+  '0 0 1 * *': 'cron.describe.monthly',
+}
+
 function normalizeCron(expr: string) {
   return toAsciiDigits(expr).trim().replace(/\s+/g, ' ')
 }
@@ -31,17 +39,10 @@ export function describeCronExpression(expr: string, locale: 'en' | 'ar'): strin
   const clean = normalizeCron(expr)
   const parts = clean.split(' ')
   if (parts.length !== CRON_FIELDS.length) return clean || '—'
-  if (clean === '* * * * *') return locale === 'ar' ? 'كل دقيقة' : 'Every minute'
-  if (clean === '0 * * * *') return locale === 'ar' ? 'عند الدقيقة 0 من كل ساعة' : 'At minute 0 of every hour'
-  if (clean === '0 0 * * *') return locale === 'ar' ? 'يوميًا عند 00:00' : 'Daily at 00:00'
-  if (clean === '0 0 * * 0') return locale === 'ar' ? 'أسبوعيًا يوم الأحد عند 00:00' : 'Weekly on Sunday at 00:00'
-  if (clean === '0 0 1 * *') return locale === 'ar' ? 'شهريًا في اليوم 1 عند 00:00' : 'Monthly on day 1 at 00:00'
-
-  const [min, hour, dom, month, dow] = parts
-  if (locale === 'ar') {
-    return `دقيقة: ${min}، ساعة: ${hour}، يوم: ${dom}، شهر: ${month}، يوم الأسبوع: ${dow}`
-  }
-  return `Minute ${min}, hour ${hour}, day ${dom}, month ${month}, weekday ${dow}`
+  const named = NAMED_SCHEDULES[clean]
+  if (named) return translate(locale, named)
+  const [minute = '', hour = '', day = '', month = '', weekday = ''] = parts
+  return translate(locale, 'cron.describe.fields', { minute, hour, day, month, weekday })
 }
 
 export function CronBuilder({ value, onChange, disabled = false }: CronBuilderProps) {
