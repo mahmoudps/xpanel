@@ -1720,6 +1720,7 @@
     "verifyAgain": "إعادة الفحص",
     "reviewCleanup": "مراجعة التنظيف",
     "rollBack": "تراجع",
+    "phaseList": "المراحل",
     "phases": {
       "preflight": "الفحص المسبق",
       "snapshot": "اللقطة",

@@ -524,7 +524,7 @@ export function InplaceRunView(props: InplaceRunViewProps) {
             {blocked.map(line => <li key={line} className="wrap-anywhere">{line}</li>)}
           </ul>
         )}
-        <ol className="flex flex-wrap gap-4 list-none p-0" aria-label={translate(locale, 'xwhmServer.inplaceMigrations.phases')}>
+        <ol className="flex flex-wrap gap-4 list-none p-0" aria-label={translate(locale, 'xwhmServer.inplaceMigrations.phaseList')}>
           {INPLACE_PHASES.map(phase => {
             const status = phaseStatus(locale, phase, detail)
             return (

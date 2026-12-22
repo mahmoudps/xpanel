@@ -1,4 +1,5 @@
 import features from '../../../../../../rust/crates/xpanel-core/src/account_features.json' with { type: 'json' }
+import './messages.ts'
 
 export interface FeatureCatalogEntry {
   readonly groupId: string
