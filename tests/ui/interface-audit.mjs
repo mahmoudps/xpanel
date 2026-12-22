@@ -47,15 +47,13 @@ mkdirSync(out, { recursive: true, mode: 0o700 })
 
 function inventory(surface, ui = 'tools-grid') {
   const pages = manifest.navigation.find(s => s.surface === surface).sections.flatMap(section => section.pages)
-  const canonical = pages.map(page => page.route)
-  const aliases = manifest.aliases.filter(a => canonical.includes(a.parentRoute)).map(a => a.route)
   const extra = ['/account/password', '/missing-page']
   if (surface === 'xwhm') extra.push('/whm/monitoring/health/ops-assistant')
   if (ui === 'tools-grid') {
     if (surface === 'xmail') extra.push('/mail')
     else extra.push(surface === 'xpanel' ? '/home?view=overview' : '/whm?view=overview')
   }
-  return requested([...canonical, ...aliases, ...extra])
+  return requested([...pages.map(page => page.route), ...extra])
 }
 
 function urlFor(base, route, { lang, theme, ui }) {

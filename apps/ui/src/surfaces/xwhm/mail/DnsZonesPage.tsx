@@ -1,6 +1,5 @@
 import { FileCode2, Plus, RefreshCw, ShieldCheck, Trash2, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { useLocation } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
@@ -118,7 +117,6 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const { locale, t, tPage, tSection } = useI18n()
   const { principal } = useAuth()
   const { pushToast } = useToast()
-  const location = useLocation()
   const isRoot = principal?.kind === 'root'
 
   const pageTitle = tPage(surface, page.id, page.name)
@@ -128,9 +126,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const [activeTab, setActiveTab] = useState<string>(() =>
-    isRoot && location.pathname === '/whm/dns/more' ? 'tools' : 'zones',
-  )
+  const [activeTab, setActiveTab] = useState('zones')
   const zonesResource = useLiveResource(async (signal) => {
     const [zonesRes, accRes] = await Promise.all([
       apiGet<{ zones: DnsZoneItem[] }>('/api/dns/zones', { signal }),

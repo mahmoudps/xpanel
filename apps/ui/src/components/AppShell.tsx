@@ -86,11 +86,6 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
       .filter(section => section.pages.length > 0)
   }, [manifest, canAccessPage])
 
-  const canonicalPath = useMemo(() => {
-    const alias = manifest.aliases.find(item => item.route === pathname)
-    return alias ? alias.parentRoute : pathname
-  }, [manifest, pathname])
-
   const passwordRoute = passwordSettingsRoute(surface, me)
   const surfaceName = useSurfaceName()
   const productTitle = context.branding.productName || surfaceName
@@ -122,7 +117,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
     if (current.top < bounds.top || current.bottom > bounds.bottom) {
       nav.scrollTop += current.top - bounds.top - (bounds.height - current.height) / 2
     }
-  }, [canonicalPath, collapsed, mobile, mobileOpen, locale])
+  }, [pathname, collapsed, mobile, mobileOpen, locale])
 
   const wsLabel =
     wsStatus === 'connected'
@@ -185,7 +180,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
           {authorizedSections.map((section) => {
             const sectionLabel = tSection(surface, section.id, section.name)
             const groupId = `panel-section-${section.id}`
-            const current = section.pages.some(page => canonicalPath === page.route)
+            const current = section.pages.some(page => pathname === page.route)
             const icon = SECTION_ICONS[section.icon] ?? <Icon className="size-4 shrink-0" aria-hidden="true" />
             return (
               <div key={section.id} className="space-y-1">
@@ -215,9 +210,8 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
                 <ul hidden={collapsed} id={groupId} aria-label={sectionLabel} className="p-0 list-none space-y-0.5">
                   {section.pages.map((page) => {
                     const pageLabel = tPage(surface, page.id, page.name)
-                    // The shell decides the current page (aliases resolve to their parent);
-                    // NavLink's own prefix match would mark /whm on every xWHM page and miss aliases.
-                    const isCurrent = canonicalPath === page.route
+                    // NavLink's own prefix match would mark /whm on every xWHM page.
+                    const isCurrent = pathname === page.route
                     return (
                       <li key={page.id}>
                         <Link

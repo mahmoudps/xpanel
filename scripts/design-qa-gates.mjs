@@ -384,10 +384,6 @@ export function scanStaticDesignCompliance(options = {}) {
     if (!manifest.pageDispositions || typeof manifest.pageDispositions !== 'object' || Object.keys(manifest.pageDispositions).length === 0) {
       findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: 'Missing pageDispositions registry' })
     }
-    const aliasCount = Array.isArray(manifest.aliases) ? manifest.aliases.length : 0
-    if (aliasCount !== 18) {
-      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `Expected 18 registered document aliases, found ${aliasCount}` })
-    }
   }
 
   findings.gates = {

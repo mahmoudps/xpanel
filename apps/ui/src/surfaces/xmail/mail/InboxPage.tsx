@@ -83,14 +83,9 @@ const PAGE_LIMIT = 25
 const MAIL_EVENT_TOPICS = ['mail.received', 'mail.flags', 'mail.changed'] as const
 const MAILBOX_LIVE_TOPICS = ['state', 'job', ...MAIL_EVENT_TOPICS] as const
 
-function resolveFolderFromLocation(pathname: string, search: string): string {
-  const params = new URLSearchParams(search)
-  const queryFolder = params.get('folder')?.trim()
-  if (queryFolder) return queryFolder.toUpperCase() === 'INBOX' ? 'INBOX' : queryFolder
-  if (pathname === '/mail/sent') return 'Sent'
-  if (pathname === '/mail/drafts') return 'Drafts'
-  if (pathname === '/mail/trash') return 'Trash'
-  return 'INBOX'
+function resolveFolderFromLocation(search: string): string {
+  const folder = new URLSearchParams(search).get('folder')?.trim()
+  return !folder || folder.toUpperCase() === 'INBOX' ? 'INBOX' : folder
 }
 
 function folderIconFor(folder: string) {
@@ -135,7 +130,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const navigate = useNavigate()
 
   const pageTitle = tPage(surface, page.id, page.name)
-  const activeFolder = resolveFolderFromLocation(location.pathname, location.search)
+  const activeFolder = resolveFolderFromLocation(location.search)
   const initialQuery = new URLSearchParams(location.search).get('q') ?? ''
   const initialUidParam = new URLSearchParams(location.search).get('uid')
 
