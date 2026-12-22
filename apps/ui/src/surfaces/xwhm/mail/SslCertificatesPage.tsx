@@ -534,7 +534,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           ) : (
             <div className="ds-form">
               <LiveFormNotice form={autoSslForm} />
-              <div className="flex flex-wrap gap-x-8">
+              <div className="flex flex-wrap gap-x-8 gap-y-2">
                 <Switch
                   className="max-sm:w-full"
                   checked={autoEnabled}

@@ -1308,7 +1308,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                     <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.mariadbTweakSettings')} />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={dbSettingsForm} />
-                      <div className="flex flex-wrap gap-x-8">
+                      <div className="flex flex-wrap gap-x-8 gap-y-2">
                         <Switch
                           className="max-sm:w-full"
                           checked={autotuneLimits}
