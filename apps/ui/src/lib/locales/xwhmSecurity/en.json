@@ -649,6 +649,25 @@
     "deleteFirewallRule": "Delete firewall rule",
     "firewallChangesOnceRuleComes": "The firewall changes at once. The rule comes back by itself unless you confirm the connection in time."
   },
+  "prefixLists": {
+    "savedLists": "Saved prefix lists",
+    "noLists": "No saved lists yet.",
+    "newList": "New list",
+    "editName": "Edit {name}",
+    "openName": "Open {name}",
+    "entriesCount": "Addresses: {count}",
+    "noRule": "No rule",
+    "nameRule": "Use lowercase letters, digits and _, up to 24, starting with a letter.",
+    "nameTaken": "This list is already saved. Open it to see its addresses; yours are added to them.",
+    "ruleDecides": "The rule of this list decides. To change it, delete the rule under Firewall rules, then choose here.",
+    "removesCount": "Saved addresses this removes: {count}",
+    "removeTitle": "Remove saved addresses from {name}: {count}",
+    "removedLoseAccess": "These addresses lose the access this list gives them. The firewall changes at once. The list comes back by itself unless you confirm the connection in time.",
+    "removedNotBlocked": "This list no longer blocks these addresses. The firewall changes at once. The list comes back by itself unless you confirm the connection in time.",
+    "removedNoRule": "No active rule uses this list, so nothing changes for these addresses now. The list comes back by itself unless you confirm the connection in time.",
+    "typedIsLost": "What you typed in the list form is lost.",
+    "emptyList": "An empty list matches no address: its rule opens nothing and blocks nothing."
+  },
   "panelAccess": {
     "panelIpAllowlistsSaved": "Panel IP allowlists saved",
     "allowlistRefused": "Allowlist refused",

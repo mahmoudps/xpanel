@@ -1,5 +1,7 @@
 // The forms of the xWHM service and security pages in the built interface, on synthetic data offline: the header
-// saves only the form on the screen, every form has its own save, and an edit outlives a change of the tab.
+// saves only the form on the screen, every form has its own save, an edit outlives a change of the tab, and a
+// firewall prefix list is never replaced unseen.
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { headerAlertReplies } from './fixtures/header-alerts.mjs'
@@ -114,11 +116,129 @@ async function stackIsSavedByItsOwnButton(browser, language, width) {
   await context.close()
 }
 
+/** A firewall that keeps what it is sent, and refuses a change based on an older revision. */
+function firewall() {
+  const state = {
+    revision: revision('a'),
+    lists: [{ name: 'office', entries: ['203.0.113.0/24', '198.51.100.7'] }, { name: 'partners', entries: ['192.0.2.4'] }],
+    rules: [{ id: 'list-office', kind: 'prefix-list', action: 'allow', protocol: null, port: null, source: null, forwardTo: null, list: 'office', comment: '', enabled: true }],
+  }
+  const view = () => ({
+    rules: state.rules, prefixLists: state.lists, revision: state.revision, enabled: true, blockPing: false, session: { ip: '192.0.2.1' },
+    pending: null, confirmWindowSeconds: 90, staged: null,
+    observation: { state: 'read', filtering: true, trafficLimits: false, bans: false, observedAt: '2026-01-01T00:00:00.000Z' },
+  })
+  const put = name => request => {
+    const { entries, expectedRevision } = request.postDataJSON()
+    if (expectedRevision !== state.revision) {
+      const message = 'the firewall changed; read it again'
+      return { status: 409, contentType: 'application/problem+json', body: JSON.stringify({ code: 'CONFLICT', message, detail: message }) }
+    }
+    state.lists = [...state.lists.filter(list => list.name !== name), { name, entries }].sort((a, b) => a.name.localeCompare(b.name))
+    state.revision = revision(String.fromCharCode(state.revision.charCodeAt(0) + 1))
+    return { json: view() }
+  }
+  return {
+    state,
+    replies: {
+      'GET /api/firewall': () => ({ json: view() }),
+      'GET /api/firewall/bans': { state: 'read', bans: [] },
+      ...Object.fromEntries(['office', 'partners', 'home'].map(name => [`PUT /api/firewall/prefix-lists/${name}`, put(name)])),
+    },
+  }
+}
+
+async function savedListIsNeverReplacedUnseen(browser, language, width) {
+  const { shell, firewall: text, prefixLists } = TEXT[language]
+  const { state, replies } = firewall()
+  const { context, page, sent } = await open(browser, language, width, replies)
+  await page.goto(`${origin}/whm/security/firewall`)
+  await page.getByRole('main').getByRole('tab').nth(2).click()
+  const name = page.getByLabel(text.listName)
+  const entries = page.getByLabel(text.ipv4Ipv6AddressesCidrsOne)
+  const save = page.getByRole('tabpanel').getByRole('button', { name: text.savePrefixList, exact: true })
+  const dialog = page.getByRole('dialog')
+  const saves = () => sent.filter(({ key }) => key.startsWith('PUT /api/firewall/prefix-lists/'))
+
+  // A new list has no name of its own accord, and one of a saved name is not saved.
+  await expect(name).toHaveValue('')
+  await name.fill('office')
+  await entries.fill('192.0.2.9')
+  await expect(page.getByText(prefixLists.nameTaken)).toBeVisible()
+  await expect(save).toBeDisabled()
+
+  // Opening it brings its addresses and keeps the typed one; the rule is a fact.
+  await page.getByRole('button', { name: prefixLists.openName.replace('{name}', 'office'), exact: true }).click()
+  await expect(entries).toHaveValue('203.0.113.0/24\n198.51.100.7\n192.0.2.9')
+  await expect(page.getByText(prefixLists.ruleDecides)).toBeVisible()
+  await expect(page.getByRole('combobox', { name: text.ruleAction })).toHaveCount(0)
+  await save.click()
+  await expect.poll(() => state.lists[0].entries).toEqual(['203.0.113.0/24', '198.51.100.7', '192.0.2.9'])
+  await expect(dialog).toHaveCount(0)
+  assert.equal('action' in saves()[0].body, false)
+
+  // Removing addresses says how many before the save, and asks.
+  await entries.fill('192.0.2.9')
+  await expect(page.getByText(prefixLists.removesCount.replace('{count}', '2'))).toBeVisible()
+  await entries.fill('')
+  await expect(page.getByText(prefixLists.emptyList)).toBeVisible()
+  await entries.fill('192.0.2.9')
+  await save.click()
+  await expect(dialog.getByRole('heading')).toHaveText(new RegExp('office.*2'))
+  await expect(dialog).toContainText('203.0.113.0/24')
+  await expect(dialog).toContainText(prefixLists.removedLoseAccess)
+  await dialog.getByRole('button', { name: shell.cancel, exact: true }).click()
+  assert.equal(saves().length, 1)
+
+  // A list opened over unsaved text asks first; the text outlives a change of the tab.
+  const tabs = page.getByRole('main').getByRole('tab')
+  await tabs.nth(0).click()
+  await tabs.nth(2).click()
+  await expect(entries).toHaveValue('192.0.2.9')
+  await page.getByRole('button', { name: prefixLists.editName.replace('{name}', 'partners'), exact: true }).click()
+  await dialog.getByRole('button', { name: shell.discard, exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(entries).toHaveValue('192.0.2.4')
+  await expect(page.getByRole('combobox', { name: text.ruleAction })).toBeVisible()
+
+  // Another administrator was faster: the save is refused and the text stays.
+  await entries.fill('192.0.2.4\n192.0.2.5')
+  state.revision = revision('m')
+  await save.click()
+  await expect(page.locator('[data-toast]').filter({ hasText: 'the firewall changed' })).toBeVisible()
+  await expect(entries).toHaveValue('192.0.2.4\n192.0.2.5')
+  assert.deepEqual(state.lists.find(list => list.name === 'partners').entries, ['192.0.2.4'])
+
+  // A list that appeared after the first letter is refused, then named.
+  await page.getByRole('button', { name: prefixLists.newList, exact: true }).click()
+  await dialog.getByRole('button', { name: shell.discard, exact: true }).click()
+  await name.fill('home')
+  await entries.fill('192.0.2.77')
+  state.lists = [...state.lists, { name: 'home', entries: ['203.0.113.200'] }]
+  state.revision = revision('q')
+  await save.click()
+  await expect(page.getByText(prefixLists.nameTaken)).toBeVisible()
+  await expect(entries).toHaveValue('192.0.2.77')
+  assert.deepEqual(state.lists.find(list => list.name === 'home').entries, ['203.0.113.200'])
+
+  // A confirmed removal is saved and leaves the page free.
+  await page.getByRole('button', { name: prefixLists.editName.replace('{name}', 'office'), exact: true }).click()
+  await dialog.getByRole('button', { name: shell.discard, exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await entries.fill('203.0.113.0/24')
+  await save.click()
+  await dialog.getByRole('button', { name: text.savePrefixList, exact: true }).click()
+  await expect.poll(() => state.lists.find(list => list.name === 'office').entries).toEqual(['203.0.113.0/24'])
+  await expect(dialog).toHaveCount(0)
+  await context.close()
+}
+
 const browser = await chromium.launch()
 try {
   for (const language of ['en', 'ar']) for (const width of [1440, 390]) {
     await headerSavesTheFormOnTheScreen(browser, language, width)
     await stackIsSavedByItsOwnButton(browser, language, width)
+    await savedListIsNeverReplacedUnseen(browser, language, width)
     console.log(`${language} ${width}: ok`)
   }
 } finally {

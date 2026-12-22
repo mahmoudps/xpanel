@@ -113,8 +113,9 @@ node apps/ui/scripts/test-table-navigation.mjs
   field, a result replaces the older error without covering a button, a saved row shows before the list is read
   again, and a tab that cannot be drawn leaves the page and its other tabs working. English and Arabic at 1280,
   390 and 320 px.
-- Service and security forms: the header saves only the form on the screen, each form keeps its own save, and an unsaved
-  edit outlives a change of the tab. English and Arabic at 1440 and 390 px, on generated replies.
+- Service and security forms: the header saves only the form on the screen, each form keeps its own save, an unsaved
+  edit outlives a change of the tab, and a firewall prefix list is never replaced unseen. English and Arabic at 1440 and
+  390 px, on generated replies.
 - Folder paths: copies and moves a file through the file manager dialogs with typed, picked and missing folders.
 - [Transfers](planning/SERVER-MIGRATION.md) uses two isolated source responses with a shared username to check
   selection resets, port validation and duplicate submission prevention without an SSH connection.

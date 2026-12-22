@@ -7,6 +7,8 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Column,
+  Columns,
   ConfirmDialog,
   DataTable,
   Drawer,
@@ -31,7 +33,9 @@ import { runOnAll } from './bulk.ts'
 import { confirmChange, hasPendingState, useConfirmationWindow, type PendingChange } from './firewall-confirmation.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FirewallImportDialog, StagedRulesCard, type StagedRules } from './FirewallDraft.tsx'
-import { HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
+import { NEW_LIST, type PrefixList } from './prefix-lists.ts'
+import { PrefixListForm, SavedPrefixLists } from './PrefixLists.tsx'
+import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import { readFirewall, type FirewallObservation, type WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
@@ -49,11 +53,6 @@ interface FirewallRule {
   readonly list: string | null
   readonly comment: string
   readonly enabled: boolean
-}
-
-interface PrefixList {
-  readonly name: string
-  readonly entries: readonly string[]
 }
 
 interface FirewallStateResponse {
@@ -132,24 +131,8 @@ export function FirewallPage(props: WorkspacePageProps) {
   const [ruleSource, setRuleSource] = useState('')
   const [ruleComment, setRuleComment] = useState('')
 
-  // Prefix list form: the revision the first edit was based on, so a concurrent change is refused (409)
-  const [listName, setListNameState] = useState('allowlist')
-  const [listEntriesText, setListEntriesTextState] = useState('')
-  const [listAction, setListActionState] = useState<'allow' | 'deny'>('allow')
-  const [listRevision, setListRevision] = useState<string | null>(null)
-  const noteListEdit = () => setListRevision((current) => current ?? fw?.revision ?? null)
-  const setListName = (value: string) => {
-    noteListEdit()
-    setListNameState(value)
-  }
-  const setListEntriesText = (value: string) => {
-    noteListEdit()
-    setListEntriesTextState(value)
-  }
-  const setListAction = (value: 'allow' | 'deny') => {
-    noteListEdit()
-    setListActionState(value)
-  }
+  // Kept here, so an unsaved list outlives a change of the tab.
+  const [listDraft, setListDraft] = useState(NEW_LIST)
 
   // Delete confirm
   const [deleteTarget, setDeleteTarget] = useState<FirewallRule | null>(null)
@@ -285,35 +268,6 @@ export function FirewallPage(props: WorkspacePageProps) {
       pushToast({
         tone: 'bad',
         title: t('xwhmSecurity.firewall.unbanFailed'),
-        description: describeApiError(err, locale).message,
-      })
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleSavePrefixList = async () => {
-    if (rulesLocked) return
-    setSaving(true)
-    try {
-      await apiPut<FirewallChangeResponse>(
-        `/api/firewall/prefix-lists/${encodeURIComponent(listName.trim())}`,
-        {
-          entries: parseLineList(listEntriesText),
-          action: listAction,
-          expectedRevision: listRevision ?? fw.revision,
-        },
-      )
-      setListRevision(null)
-      await loadData()
-      pushToast({
-        tone: 'ok',
-        title: t('xwhmSecurity.firewall.prefixListUpdated'),
-      })
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: t('xwhmSecurity.firewall.prefixListFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -625,87 +579,51 @@ export function FirewallPage(props: WorkspacePageProps) {
             value: 'policy',
             label: t('xwhmSecurity.firewall.policyPrefixLists'),
             content: (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <Card>
-                  <CardHeader
-                    title={t('xwhmSecurity.firewall.firewallEnginePolicy')}
-                    subtitle={
-                      fw?.session.ip
-                        ? t('xwhmSecurity.firewall.currentSessionIpIp', { ip: fw.session.ip })
-                        : undefined
-                    }
-                  />
-                  <CardBody>
-                    <div className="ds-form">
-                      <LiveFormNotice form={policyForm} />
-                      <Switch
-                        checked={enabled}
-                        onCheckedChange={setEnabled}
-                        label={t('xwhmSecurity.firewall.enableHostFirewallNftables')}
-                        description={t('xwhmSecurity.firewall.selflockoutGuardPreservesCurrentPanel')}
-                      />
-                      <Switch
-                        checked={blockPing}
-                        onCheckedChange={setBlockPing}
-                        label={t('xwhmSecurity.firewall.dropInboundIcmpEchoPing')}
-                      />
-                    </div>
-                  </CardBody>
-                  <CardFooter>
-                    <Button variant="primary" loading={saving} disabled={rulesLocked} onClick={() => void handleSavePolicy()}>
-                      {t('xwhmSecurity.firewall.applyPolicy')}
-                    </Button>
-                  </CardFooter>
-                </Card>
-
-                <Card>
-                  <CardHeader
-                    title={t('xwhmSecurity.firewall.ipPrefixListRule')}
-                    subtitle={t('xwhmSecurity.firewall.uploadNamedCidrListAllow')}
-                  />
-                  <CardBody>
-                    <div className="ds-form">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={t('xwhmSecurity.firewall.listName')}>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              value={listName}
-                              onChange={(e) => setListName(e.target.value)}
-                              technicalLtr
-                            />
-                          )}
-                        </Field>
-                        <Field label={t('xwhmSecurity.firewall.ruleAction')}>
-                          {({ id }) => (
-                            <Select
-                              id={id}
-                              value={listAction}
-                              onValueChange={(v) => setListAction(v as 'allow' | 'deny')}
-                              options={[
-                                { value: 'allow', label: t('xwhmSecurity.firewall.allow') },
-                                { value: 'deny', label: t('xwhmSecurity.firewall.deny') },
-                              ]}
-                            />
-                          )}
-                        </Field>
+              <Columns>
+                <Column>
+                  <Card>
+                    <CardHeader
+                      title={t('xwhmSecurity.firewall.firewallEnginePolicy')}
+                      subtitle={
+                        fw?.session.ip
+                          ? t('xwhmSecurity.firewall.currentSessionIpIp', { ip: fw.session.ip })
+                          : undefined
+                      }
+                    />
+                    <CardBody>
+                      <div className="ds-form">
+                        <LiveFormNotice form={policyForm} />
+                        <Switch
+                          checked={enabled}
+                          onCheckedChange={setEnabled}
+                          label={t('xwhmSecurity.firewall.enableHostFirewallNftables')}
+                          description={t('xwhmSecurity.firewall.selflockoutGuardPreservesCurrentPanel')}
+                        />
+                        <Switch
+                          checked={blockPing}
+                          onCheckedChange={setBlockPing}
+                          label={t('xwhmSecurity.firewall.dropInboundIcmpEchoPing')}
+                        />
                       </div>
-                      <ListTextareaField
-                        label={t('xwhmSecurity.firewall.ipv4Ipv6AddressesCidrsOne')}
-                        value={listEntriesText}
-                        onChange={setListEntriesText}
-                        placeholder={joinLineList(['203.0.113.0/24', '2001:db8::/32'])}
-                        rows={4}
-                      />
-                    </div>
-                  </CardBody>
-                  <CardFooter>
-                    <Button variant="secondary" loading={saving} disabled={rulesLocked} onClick={() => void handleSavePrefixList()}>
-                      {t('xwhmSecurity.firewall.savePrefixList')}
-                    </Button>
-                  </CardFooter>
-                </Card>
-              </div>
+                    </CardBody>
+                    <CardFooter>
+                      <Button variant="primary" loading={saving} disabled={rulesLocked} onClick={() => void handleSavePolicy()}>
+                        {t('xwhmSecurity.firewall.applyPolicy')}
+                      </Button>
+                    </CardFooter>
+                  </Card>
+                  <SavedPrefixLists lists={fw.prefixLists} rules={fw.rules} draft={listDraft} onDraft={setListDraft} />
+                </Column>
+                <PrefixListForm
+                  lists={fw.prefixLists}
+                  rules={fw.rules}
+                  draft={listDraft}
+                  onDraft={setListDraft}
+                  revision={fw.revision}
+                  locked={rulesLocked}
+                  reload={loadData}
+                />
+              </Columns>
             ),
           },
         ]}
