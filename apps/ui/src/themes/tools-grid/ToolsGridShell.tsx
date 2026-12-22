@@ -6,6 +6,7 @@ import { Bdi } from '../../components/Bdi.tsx'
 import { CommandPalette } from '../../components/CommandPalette.tsx'
 import { surfaceIcon, useSurfaceName } from '../../components/surface-brand.ts'
 import { NavigationDrawer, useNarrowLayout, useNavigationDrawer } from '../../components/NavigationDrawer.tsx'
+import { PanelFooter } from '../../components/PanelFooter.tsx'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { passwordSettingsRoute } from '../../lib/password-settings.ts'
 import { useI18n } from '../../lib/i18n.tsx'
@@ -231,15 +232,18 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
           </nav>
         </NavigationDrawer>
 
-        <main id="main-content" className="tg-main" tabIndex={-1}>
-          {me?.impersonation ? (
-            <div className="tg-banner" role="status">
-              {t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}
-            </div>
-          ) : null}
-          {me?.qualificationMode ? <div className="tg-banner" role="status">{t('shell.qualificationBanner')}</div> : null}
-          {home ?? children}
-        </main>
+        <div className="tg-column">
+          <main id="main-content" className="tg-main" tabIndex={-1}>
+            {me?.impersonation ? (
+              <div className="tg-banner" role="status">
+                {t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}
+              </div>
+            ) : null}
+            {me?.qualificationMode ? <div className="tg-banner" role="status">{t('shell.qualificationBanner')}</div> : null}
+            {home ?? children}
+          </main>
+          <PanelFooter />
+        </div>
       </div>
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} surface={surface} sections={authorizedSections} routeForPage={toolRoute} />

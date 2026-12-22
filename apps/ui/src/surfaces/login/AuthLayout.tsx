@@ -1,9 +1,10 @@
 import { Globe, Mail, Moon, Sun } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Bdi, IsolatedText } from '../../components/Bdi.tsx'
+import { Bdi } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
 import { surfaceIcon, useSurfaceName } from '../../components/surface-brand.ts'
 import { Card } from '../../components/Card.tsx'
+import { PanelFooter } from '../../components/PanelFooter.tsx'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 
@@ -77,8 +78,8 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
           </Card>
         </main>
 
-        {(branding.footerText || !branding.hidePoweredBy || supportEmail) && (
-          <footer className="text-center text-[13px] leading-(--ds-lh-13) text-muted">
+        {(branding.footerText || supportEmail) && (
+          <div className="text-center text-[13px] leading-(--ds-lh-13) text-muted">
             {branding.footerText && <p dir="auto">{branding.footerText}</p>}
             {supportEmail && (
               <a href={`mailto:${supportEmail}`} className="inline-flex max-w-full min-h-11 items-center gap-2 text-accent underline underline-offset-4">
@@ -86,9 +87,9 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
                 <Bdi className="min-w-0">{supportEmail}</Bdi>
               </a>
             )}
-            {!branding.hidePoweredBy && <p><IsolatedText text={t('auth.poweredBy')} tokens={['xPanel']} /></p>}
-          </footer>
+          </div>
         )}
+        <PanelFooter />
       </div>
     </div>
   )

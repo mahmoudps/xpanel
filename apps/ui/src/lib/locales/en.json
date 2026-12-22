@@ -54,6 +54,8 @@
     }
   },
   "shell": {
+    "technologyBy": "Technology by",
+    "opensInNewTab": "(opens in a new tab)",
     "searchResultCount": "Results: {count}",
     "openMenu": "Open navigation menu",
     "closeMenu": "Close navigation menu",
@@ -143,7 +145,6 @@
     "notFoundMessage": "The requested destination is not registered on this panel.",
     "returnHome": "Return to dashboard",
     "sessionExpired": "Your session expired. Please sign in again.",
-    "poweredBy": "Powered by xPanel",
     "questionsTitle": "Answer your security questions",
     "questionsSubtitle": "You have not signed in from this address before.",
     "answerRequired": "Enter your answer.",
