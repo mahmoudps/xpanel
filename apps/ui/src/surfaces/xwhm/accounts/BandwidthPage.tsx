@@ -17,6 +17,7 @@ import {
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
+  type RowAction,
 } from '../../../components/index.ts'
 import { apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
@@ -328,27 +329,23 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         )
       },
     },
+  ], [locale, t])
+
+  const rowActions = useMemo<RowAction<CombinedBandwidthRow>[]>(() => [
     {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <div className="flex items-center justify-end gap-2">
-          {canEdit && (
-            <Button
-              variant="secondary"
-              size="sm"
-              leadingIcon={<SlidersHorizontal className="size-3.5" />}
-              onClick={() => openEditDrawer(r)}
-            >
-              {t('common.edit')}
-            </Button>
-          )}
-        </div>
+      id: 'edit',
+      action: r => canEdit && (
+        <Button
+          variant="secondary"
+          size="sm"
+          leadingIcon={<SlidersHorizontal className="size-3.5" />}
+          onClick={() => openEditDrawer(r)}
+        >
+          {t('common.edit')}
+        </Button>
       ),
     },
-  ], [locale, t, canEdit, openEditDrawer])
+  ], [t, canEdit, openEditDrawer])
 
   const bulkActions = useMemo<DataTableBulkAction<CombinedBandwidthRow>[]>(() => {
     if (!isRoot) return []
@@ -404,6 +401,7 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         <DataTable
           rows={filteredRows}
           columns={columns}
+          rowActions={rowActions}
           getRowId={r => r.accountId}
           getRowLabel={r => r.username}
           selectable={isRoot}
@@ -419,21 +417,19 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
                   {report.updatedAt ? <> · <Bdi>{formatDateTime(report.updatedAt, locale)}</Bdi></> : null}
                 </span>
               )}
-              <div className="w-44">
-                <Select
-                  ariaLabel={t('common.filter')}
-                  value={stateFilter}
-                  onValueChange={setStateFilter}
-                  options={[
-                    { value: 'all', label: translate(locale, 'xwhmAccounts.common.allAccounts') },
-                    { value: 'over', label: translate(locale, 'xwhmAccounts.bandwidth.overLimit') },
-                    { value: 'near', label: translate(locale, 'xwhmAccounts.bandwidth.nearLimit') },
-                    { value: 'within', label: translate(locale, 'xwhmAccounts.bandwidth.withinLimit') },
-                    { value: 'custom', label: translate(locale, 'xwhmAccounts.bandwidth.customLimits') },
-                    { value: 'unmeasured', label: translate(locale, 'xwhmAccounts.bandwidth.unmeasured') },
-                  ]}
-                />
-              </div>
+              <Select
+                ariaLabel={t('common.filter')}
+                value={stateFilter}
+                onValueChange={setStateFilter}
+                options={[
+                  { value: 'all', label: translate(locale, 'xwhmAccounts.common.allAccounts') },
+                  { value: 'over', label: translate(locale, 'xwhmAccounts.bandwidth.overLimit') },
+                  { value: 'near', label: translate(locale, 'xwhmAccounts.bandwidth.nearLimit') },
+                  { value: 'within', label: translate(locale, 'xwhmAccounts.bandwidth.withinLimit') },
+                  { value: 'custom', label: translate(locale, 'xwhmAccounts.bandwidth.customLimits') },
+                  { value: 'unmeasured', label: translate(locale, 'xwhmAccounts.bandwidth.unmeasured') },
+                ]}
+              />
               <Button variant="secondary" size="sm" leadingIcon={<RefreshCw className="size-4" />} onClick={() => void load()}>
                 {t('common.refresh')}
               </Button>

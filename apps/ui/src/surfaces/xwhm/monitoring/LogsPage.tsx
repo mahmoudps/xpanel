@@ -2,8 +2,9 @@ import { Eye, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
-import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { Card } from '../../../components/Card.tsx'
+import { CutNotice } from '../../../components/CutNotice.tsx'
+import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -178,12 +179,12 @@ export default function LogsPage(props: WorkspacePageProps) {
       ),
       mobileRole: 'primary',
     },
+  ], [locale])
+
+  const journalActions = useMemo<RowAction<(typeof journalRows)[number]>[]>(() => [
     {
-      id: 'inspect',
-      header: t('common.details'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: ({ entry: row }) => (
+      id: 'details',
+      action: ({ entry: row }) => (
         <Button
           variant="ghost"
           size="sm"
@@ -194,7 +195,7 @@ export default function LogsPage(props: WorkspacePageProps) {
         </Button>
       ),
     },
-  ], [locale, t])
+  ], [t])
 
   const dbColumns = useMemo<DataTableColumn<(typeof dbRows)[number]>[]>(() => [
     {
@@ -221,7 +222,7 @@ export default function LogsPage(props: WorkspacePageProps) {
       id: 'content',
       header: translate(locale, 'xwhmMonitoring.logs.entry'),
       cell: ({ entry: row }) => (
-        <div className="font-mono text-[12px] leading-[18px] text-text max-w-2xl break-all">
+        <div className="font-mono text-[12px] leading-[18px] text-text max-w-2xl wrap-anywhere">
           <Bdi>{row.message || row.sql || '—'}</Bdi>
         </div>
       ),
@@ -309,6 +310,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                   <DataTable
                     rows={journalRows}
                     columns={journalColumns}
+                    rowActions={journalActions}
                     getRowId={(r) => r.rowId}
                     getRowLabel={(r) => `${r.entry.unit ?? ''} ${r.entry.message ?? ''}`}
                     searchPlaceholder={translate(locale, 'xwhmMonitoring.logs.searchLoadedLogEntries')}
@@ -398,6 +400,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                             {formatBytes(dbLogResource.data.sizeBytes, locale)}
                           </span>
                         )}
+                        {dbLogResource.data?.truncated && <CutNotice />}
                       </div>
                     }
                     emptyTitle={translate(locale, 'xwhmMonitoring.logs.noDatabaseLogEntries')}
@@ -412,27 +415,26 @@ export default function LogsPage(props: WorkspacePageProps) {
             value: 'security',
             label: translate(locale, 'xwhmMonitoring.logs.securityLogAnalysis'),
             content: (
-              <div className="space-y-4">
+              <div className="space-y-6">
                 {domains.length > 0 && (
-                  <Card>
-                    <CardHeader
-                      title={translate(locale, 'xwhmMonitoring.logs.accessLogScan')}
-                      actions={
-                        <Select
-                          ariaLabel={translate(locale, 'xwhmMonitoring.logs.selectDomain')}
-                          value={effectiveDomainId}
-                          onValueChange={setSelectedDomainId}
-                          options={domains.map(d => ({ value: d.id, label: d.name }))}
-                        />
-                      }
+                  <Card className="ds-card--row">
+                    <h2 className="text-[16px] leading-[24px] font-semibold text-text">{translate(locale, 'xwhmMonitoring.logs.accessLogScan')}</h2>
+                    <div className="flex min-w-0 grow flex-wrap gap-x-4 gap-y-2 text-[13px] text-text-2 tabular-nums">
+                      {securityAnalysisResource.data && (
+                        <>
+                          <span>{translate(locale, 'xwhmMonitoring.logs.requestsScanned')}: {formatNumber(securityAnalysisResource.data.scan.requests, locale)}</span>
+                          <span>{translate(locale, 'xwhmMonitoring.logs.flagged')}: {formatNumber(securityAnalysisResource.data.scan.flagged, locale)}</span>
+                          <span>{translate(locale, 'xwhmMonitoring.common.size')}: {formatBytes(securityAnalysisResource.data.scan.scannedBytes, locale)}</span>
+                        </>
+                      )}
+                    </div>
+                    <Select
+                      ariaLabel={translate(locale, 'xwhmMonitoring.logs.selectDomain')}
+                      className="w-auto"
+                      value={effectiveDomainId}
+                      onValueChange={setSelectedDomainId}
+                      options={domains.map(d => ({ value: d.id, label: d.name }))}
                     />
-                    {securityAnalysisResource.data && (
-                      <CardBody className="flex flex-wrap items-center gap-4 text-[13px] text-text-2 tabular-nums">
-                        <span>{translate(locale, 'xwhmMonitoring.logs.requestsScanned')}: {formatNumber(securityAnalysisResource.data.scan.requests, locale)}</span>
-                        <span>{translate(locale, 'xwhmMonitoring.logs.flagged')}: {formatNumber(securityAnalysisResource.data.scan.flagged, locale)}</span>
-                        <span>{translate(locale, 'xwhmMonitoring.common.size')}: {formatBytes(securityAnalysisResource.data.scan.scannedBytes, locale)}</span>
-                      </CardBody>
-                    )}
                   </Card>
                 )}
 
@@ -486,7 +488,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                 <StatusBadge tone="warn" label={translate(locale, 'xwhmMonitoring.logs.truncated4Kib')} />
               )}
             </div>
-            <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap break-all">
+            <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap wrap-anywhere">
               <Bdi>{selectedLogEntry.message ?? ''}</Bdi>
             </pre>
           </div>

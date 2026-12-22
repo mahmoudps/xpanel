@@ -50,7 +50,7 @@ export function StatStrip({ items, className = '' }: StatStripProps) {
             <dd className="@container min-w-0 space-y-2">
               <div className="flex min-h-8 items-center gap-4 @min-[9rem]:min-h-(--ds-lh-26) @min-[13rem]:min-h-(--ds-lh-32)">
                 <div className={`${item.sparkline?.length ? 'shrink-0' : 'min-w-0'} text-[20px] leading-(--ds-lh-20) font-bold text-text tabular-nums ${isWords(item.value) ? 'wrap-break-word' : NUMBER_SIZE}`} data-ds-metric="true">
-                  {item.value}
+                  {typeof item.value === 'string' ? <bdi>{item.value}</bdi> : item.value}
                 </div>
                 {item.sparkline && item.sparkline.length > 0 && (
                   <Sparkline values={item.sparkline} label={item.label} className="min-w-0 grow" />
