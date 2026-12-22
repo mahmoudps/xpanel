@@ -127,7 +127,8 @@ async function completeReads(ctx, base, surface, mode) {
       const reply = json === false ? undefined : completeReply(surface, call, body, { mode, now })
       const text = JSON.stringify(reply ?? body ?? '')
       if (THIS_MACHINE.some(name => text.includes(name))) revealing.add(call)
-      await (reply === undefined ? route.fallback() : route.fulfill({ json: reply }))
+      // `null` is a reply too: the server sends it as JSON.
+      await (reply === undefined ? route.fallback() : route.fulfill({ contentType: 'application/json', body: JSON.stringify(reply) }))
     } catch (error) {
       // The page went on to another route, or the server closed the connection: the next read asks again.
       reads.delete(key)
@@ -387,11 +388,14 @@ function measureSpace() {
   }
 
   // A word that a badge, a cell or a button breaks across two lines. Addresses, paths and codes may break.
+  // Text for screen readers only is clipped to a pixel, but a range over it has its full width and its lines.
+  const spoken = el => Boolean(el.closest('.sr-only')) || Math.min(el.getBoundingClientRect().width, el.getBoundingClientRect().height) <= 1
   const broken = []
   for (const el of area.querySelectorAll('.ds-badge, .ds-btn, button, td, th')) {
     if (!shown(el)) continue
     const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     for (let node = nodes.nextNode(); node && broken.length < 20; node = nodes.nextNode()) {
+      if (spoken(node.parentElement)) continue
       for (const { 0: word, index } of node.data.matchAll(/(?<=^|\s)\p{L}{3,24}(?=$|[\s.,:;!?…])/gu)) {
         const range = document.createRange()
         range.setStart(node, index)
@@ -417,8 +421,7 @@ function measureSpace() {
         const out = []
         const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
         for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
-          // A label for screen readers only is clipped to a pixel, but a range over it has its full width.
-          if (!node.data.trim() || node.parentElement.closest('.sr-only') || !node.parentElement.checkVisibility({ visibilityProperty: true })) continue
+          if (!node.data.trim() || spoken(node.parentElement) || !node.parentElement.checkVisibility({ visibilityProperty: true })) continue
           const range = document.createRange()
           range.selectNodeContents(node)
           out.push(range)
@@ -637,6 +640,8 @@ async function exercise(browser, base, storage, surface, settings, paths) {
       for (const [view, tab] of [null, ...names].entries()) {
         if (tab !== null) {
           await tabs.nth(view).click()
+          // A row under the pointer is painted: it would count as what its cells show.
+          await page.mouse.move(0, 0)
           settled = await settle()
         }
         for (const width of widths) {
