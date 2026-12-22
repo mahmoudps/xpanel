@@ -295,32 +295,23 @@ function ComponentTable({
 
   const rowActions: readonly RowAction<SoftwareComponentRow>[] = [
     {
-      id: 'install',
-      action: r => r.activeJob ? null : r.state === 'partial'
-        ? <BundlePackages key={JSON.stringify(r.installed)} row={r} disabled={busy || !canManage} review={onAction} />
-        : r.state === 'absent' && (
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={busy || !canManage}
-          onClick={() => onAction('install', r.id)}
-        >
-          {translate(locale, 'xwhmSoftware.common.install')}
-        </Button>
-      ),
-    },
-    {
-      id: 'remove',
-      action: r => !r.activeJob && r.state === 'installed' && (
-        <Button
-          size="sm"
-          variant="danger"
-          disabled={busy || !canManage}
-          onClick={() => onAction('remove', r.id)}
-        >
-          {translate(locale, 'xwhmSoftware.common.remove')}
-        </Button>
-      ),
+      id: 'change',
+      action: (r) => {
+        if (r.activeJob) return null
+        if (r.state === 'partial') return (
+          <BundlePackages key={JSON.stringify(r.installed)} row={r} disabled={busy || !canManage} review={onAction} />
+        )
+        if (r.state === 'absent') return (
+          <Button size="sm" variant="primary" disabled={busy || !canManage} onClick={() => onAction('install', r.id)}>
+            {translate(locale, 'xwhmSoftware.common.install')}
+          </Button>
+        )
+        return r.state === 'installed' && (
+          <Button size="sm" variant="danger" disabled={busy || !canManage} onClick={() => onAction('remove', r.id)}>
+            {translate(locale, 'xwhmSoftware.common.remove')}
+          </Button>
+        )
+      },
     },
   ]
 
@@ -1302,36 +1293,37 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                     emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noSignedCatalogLoaded')}
                   />
 
-                  <Columns split="7:5">
+                  <Columns peers>
                     <Card>
-                      <FactGrid
-                        columns={2}
-                        items={[
-                          {
-                            id: 'trust',
-                            label: translate(locale, 'xwhmSoftware.softwareCenter.signingTrust'),
-                            value: <ServiceStateBadge state={siteView?.host?.trust.state ?? 'unavailable'} locale={locale} />,
-                          },
-                          {
-                            id: 'keys',
-                            label: translate(locale, 'xwhmSoftware.softwareCenter.keyIds'),
-                            value: siteView?.host?.trust.keyIds.join(', ') || '—',
-                            technical: true,
-                          },
-                          {
-                            id: 'seq',
-                            label: translate(locale, 'xwhmSoftware.softwareCenter.catalogSequence'),
-                            value: siteView?.host?.catalog.sequence !== null && siteView?.host?.catalog.sequence !== undefined
-                              ? String(siteView.host.catalog.sequence)
-                              : '—',
-                          },
-                          {
-                            id: 'expires',
-                            label: translate(locale, 'xwhmSoftware.softwareCenter.expires'),
-                            value: <TimestampCell value={siteView?.host?.catalog.expiresAt} locale={locale} />,
-                          },
-                        ]}
+                      <CardHeader
+                        title={translate(locale, 'xwhmSoftware.softwareCenter.signingTrust')}
+                        actions={<ServiceStateBadge state={siteView?.host?.trust.state ?? 'unavailable'} locale={locale} />}
                       />
+                      <CardBody>
+                        <FactGrid
+                          columns={2}
+                          items={[
+                            {
+                              id: 'keys',
+                              label: translate(locale, 'xwhmSoftware.softwareCenter.keyIds'),
+                              value: siteView?.host?.trust.keyIds.join(', ') || '—',
+                              technical: true,
+                            },
+                            {
+                              id: 'seq',
+                              label: translate(locale, 'xwhmSoftware.softwareCenter.catalogSequence'),
+                              value: siteView?.host?.catalog.sequence !== null && siteView?.host?.catalog.sequence !== undefined
+                                ? String(siteView.host.catalog.sequence)
+                                : '—',
+                            },
+                            {
+                              id: 'expires',
+                              label: translate(locale, 'xwhmSoftware.softwareCenter.expires'),
+                              value: <TimestampCell value={siteView?.host?.catalog.expiresAt} locale={locale} />,
+                            },
+                          ]}
+                        />
+                      </CardBody>
                     </Card>
                     <Card>
                       <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.importSignedCatalogEnvelope')} />

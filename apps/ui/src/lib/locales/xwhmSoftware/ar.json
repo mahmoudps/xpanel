@@ -752,7 +752,6 @@
     "mariadbUpDateConfiguredRepositories": "MariaDB محدثة وفق المستودعات المهيأة.",
     "backupPolicy": "سياسة النسخ الاحتياطي",
     "completeLogicalBackupCapturedBefore": "يُؤخذ نسخ احتياطي منطقي كامل قبل بدء ترقية الحزم. إذا فشل النسخ الاحتياطي، تتوقف الترقية تلقائياً.",
-    "backupDirectory": "مجلد النسخ الاحتياطي",
     "packageManager": "مدير الحزم",
     "startMariadbUpgrade": "بدء ترقية MariaDB؟",
     "allDatabasesBackedUpFirst": "تُنسخ جميع قواعد البيانات أولًا، ثم يُعاد تشغيل MariaDB وتفقد المواقع قواعد بياناتها لوقت قصير. لا يعود الإصدار القديم تلقائيًا.",

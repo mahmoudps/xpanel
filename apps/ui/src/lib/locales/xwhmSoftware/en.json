@@ -752,7 +752,6 @@
     "mariadbUpDateConfiguredRepositories": "MariaDB is up to date for the configured repositories.",
     "backupPolicy": "Backup policy",
     "completeLogicalBackupCapturedBefore": "A complete logical backup is captured before package upgrades begin. If backup fails, the upgrade halts automatically.",
-    "backupDirectory": "Backup directory",
     "packageManager": "Package manager",
     "startMariadbUpgrade": "Start MariaDB upgrade?",
     "allDatabasesBackedUpFirst": "All databases are backed up first. MariaDB then restarts and sites lose their database for a short time. The old version does not come back automatically.",

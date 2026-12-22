@@ -1118,7 +1118,7 @@ export function DbServicePanel({
           </Card>
 
           {(engine === 'redis' || engine === 'postgresql') && (
-            <Columns split={engine === 'redis' ? '7:5' : '5:7'}>
+            <Columns peers>
               {engine === 'redis' && (
                 <Card>
                   <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.redisAuthentication')} />
