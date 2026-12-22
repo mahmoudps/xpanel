@@ -121,7 +121,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         <div className="min-w-0">
           <div className="font-mono font-semibold text-text truncate"><Bdi>{row.comm}</Bdi></div>
           <div className="text-[12px] text-muted">
-            PID <Bdi className="font-mono tabular-nums">{row.pid}</Bdi> · <Bdi className="font-mono">{row.stat}</Bdi> · {formatDuration(row.elapsedSeconds, locale)}
+            <Bdi>PID <span className="font-mono tabular-nums">{row.pid}</span></Bdi> · <Bdi className="font-mono">{row.stat}</Bdi> · <bdi>{formatDuration(row.elapsedSeconds, locale)}</bdi>
           </div>
         </div>
       ),

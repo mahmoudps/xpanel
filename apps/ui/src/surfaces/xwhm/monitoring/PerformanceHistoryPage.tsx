@@ -233,7 +233,7 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
               <CardHeader
                 title={translate(locale, 'xwhmMonitoring.performanceHistory.trendOverview')}
                 subtitle={<>
-                  {translate(locale, 'xwhmMonitoring.performanceHistory.interval')} <Bdi>{formatDuration(history.bucketSeconds, locale)}</Bdi>
+                  {translate(locale, 'xwhmMonitoring.performanceHistory.interval')} <bdi>{formatDuration(history.bucketSeconds, locale)}</bdi>
                   {history.observedAt && <> · {translate(locale, 'xwhmMonitoring.common.lastMeasurement')} <Bdi>{formatDateTime(history.observedAt, locale)}</Bdi></>}
                 </>}
               />
