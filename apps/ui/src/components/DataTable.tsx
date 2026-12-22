@@ -21,6 +21,13 @@ export interface DataTableColumn<T> {
   readonly className?: string
 }
 
+/** The place of one action in the last column of a table: it stands at the same edge in every row. */
+export interface RowAction<T> {
+  readonly id: string
+  /** The button of this row, or nothing. Actions that take turns, such as Start and Stop, share one place. */
+  readonly action: (row: T) => ReactNode
+}
+
 export interface DataTableBulkAction<T> {
   readonly id: string
   readonly label: string
@@ -42,6 +49,8 @@ export interface DataTableProps<T> {
   /** Present when the server pages the list. The columns then do not sort: only the server sees every row. */
   readonly serverPage?: DataTableServerPage
   readonly columns: readonly DataTableColumn<T>[]
+  /** The main action first, then the others with a text, then the icons, and what removes the row last. */
+  readonly rowActions?: readonly RowAction<T>[]
   readonly getRowId: (row: T) => string
   readonly getRowLabel?: (row: T) => string
   readonly selectable?: boolean
@@ -72,6 +81,7 @@ export function DataTable<T>({
   rows,
   serverPage,
   columns,
+  rowActions = [],
   getRowId,
   getRowLabel,
   selectable = false,
@@ -417,12 +427,13 @@ export function DataTable<T>({
                   </th>
                 )
               })}
+              {rowActions.length > 0 && <th scope="col" colSpan={rowActions.length}>{t('common.actions')}</th>}
             </tr>
           </thead>
           <tbody>
             {pagedRows.length === 0 ? (
               <tr>
-                <td colSpan={columns.length + (selectable ? 1 : 0)}>
+                <td colSpan={columns.length + rowActions.length + (selectable ? 1 : 0)}>
                   {query.trim() ? (
                     <EmptyState
                       title={t('states.noResultsTitle')}
@@ -486,6 +497,11 @@ export function DataTable<T>({
                         </td>
                       )
                     })}
+                    {rowActions.length > 0 && (
+                      <td data-cell="actions" colSpan={rowActions.length} className="ds-row-actions">
+                        {rowActions.map(place => <div key={place.id} data-action={place.id}>{place.action(row)}</div>)}
+                      </td>
+                    )}
                   </tr>
                 )
               })
