@@ -170,18 +170,17 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
           <DataTable
             rows={repoPaths.map(path => ({ path }))}
             toolbarExtra={
-              <div className="w-56">
-                <Select
-                  ariaLabel={translate(locale, 'xwhmSoftware.common.account')}
-                  value={selectedAccount}
-                  onValueChange={setSelectedAccount}
-                  placeholder={translate(locale, 'xwhmSoftware.common.selectAccount')}
-                  options={data.accounts.map(acc => ({
-                    value: acc.username,
-                    label: acc.gitAllowed ? acc.username : `${acc.username} (${translate(locale, 'xwhmSoftware.project.gitRestricted')})`,
-                  }))}
-                />
-              </div>
+              <Select
+                ariaLabel={translate(locale, 'xwhmSoftware.common.account')}
+                className="w-56"
+                value={selectedAccount}
+                onValueChange={setSelectedAccount}
+                placeholder={translate(locale, 'xwhmSoftware.common.selectAccount')}
+                options={data.accounts.map(acc => ({
+                  value: acc.username,
+                  label: acc.gitAllowed ? acc.username : `${acc.username} (${translate(locale, 'xwhmSoftware.project.gitRestricted')})`,
+                }))}
+              />
             }
             getRowId={r => r.path}
             getRowLabel={r => r.path}

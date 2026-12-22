@@ -78,6 +78,7 @@ export function PearPackages() {
       <div className="flex flex-wrap items-center gap-2">
         <Select
           ariaLabel={translate(locale, 'xwhmSoftware.common.phpVersion')}
+          className="w-36"
           value={version}
           onValueChange={(next) => { setChosen(next); setResults(null) }}
           options={data.versions.map(value => ({ value, label: `PHP ${value}`, technical: true }))}
@@ -85,6 +86,7 @@ export function PearPackages() {
         {data.state === 'read' && (
           <Form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void search() }}>
             <Input
+              className="w-64"
               aria-label={translate(locale, 'xwhmSoftware.pearPackages.packageNamePearChannel')}
               placeholder="Mail_Mime"
               technicalLtr

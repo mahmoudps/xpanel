@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import { IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -343,8 +344,8 @@ export function AddonServicesPage(props: WorkspacePageProps) {
               value: 'config',
               label: translate(locale, 'xwhmSoftware.addonUpdates.resourceLimitsBind'),
               content: (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  <Card className="lg:col-span-6">
+                <Columns>
+                  <Card>
                     <CardHeader title={translate(locale, 'xwhmSoftware.addonUpdates.systemdDropinConfiguration')} />
                     <CardBody className="space-y-4">
                       {configError && (
@@ -357,26 +358,26 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                         />
                       )}
                       <LiveFormNotice form={cfgForm} />
-                      <Field label={translate(locale, 'xwhmSoftware.common.service')}>
-                        {({ id }) => (
-                          <Select
-                            id={id}
-                            value={cfgService}
-                            onValueChange={val => {
-                              cfgForm.discard()
-                              setCfgPreview(null)
-                              setCfgService(val as AddonServiceId)
-                            }}
-                            options={[
-                              { value: 'memcached', label: 'Memcached' },
-                              { value: 'rabbitmq', label: 'RabbitMQ' },
-                              { value: 'elasticsearch', label: 'Elasticsearch' },
-                              { value: 'opensearch', label: 'OpenSearch' },
-                            ]}
-                          />
-                        )}
-                      </Field>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <Field label={translate(locale, 'xwhmSoftware.common.service')}>
+                          {({ id }) => (
+                            <Select
+                              id={id}
+                              value={cfgService}
+                              onValueChange={val => {
+                                cfgForm.discard()
+                                setCfgPreview(null)
+                                setCfgService(val as AddonServiceId)
+                              }}
+                              options={[
+                                { value: 'memcached', label: 'Memcached' },
+                                { value: 'rabbitmq', label: 'RabbitMQ' },
+                                { value: 'elasticsearch', label: 'Elasticsearch' },
+                                { value: 'opensearch', label: 'OpenSearch' },
+                              ]}
+                            />
+                          )}
+                        </Field>
                         <Field label={translate(locale, 'xwhmSoftware.addonUpdates.memoryLimitMib')} hint={cfgUnset.memory ? t('states.notSetOnServer') : undefined}>
                           {({ id }) => <Input id={id} type="number" technicalLtr value={cfgMem} onChange={e => setCfgMem(e.target.value)} disabled={busy} />}
                         </Field>
@@ -395,12 +396,12 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
+                        {cfgService === 'memcached' && (
+                          <Field label={translate(locale, 'xwhmSoftware.addonUpdates.maxConnections')} hint={cfgUnset.maxConn ? t('states.notSetOnServer') : undefined}>
+                            {({ id }) => <Input id={id} type="number" technicalLtr value={cfgMaxConn} onChange={e => setCfgMaxConn(e.target.value)} disabled={busy} />}
+                          </Field>
+                        )}
                       </div>
-                      {cfgService === 'memcached' && (
-                        <Field label={translate(locale, 'xwhmSoftware.addonUpdates.maxConnections')} hint={cfgUnset.maxConn ? t('states.notSetOnServer') : undefined}>
-                          {({ id }) => <Input id={id} type="number" technicalLtr value={cfgMaxConn} onChange={e => setCfgMaxConn(e.target.value)} disabled={busy} />}
-                        </Field>
-                      )}
                       <div className="flex flex-wrap gap-2">
                         <Button size="sm" variant="secondary" disabled={busy || !configData} onClick={() => void submitDropIn('preview')}>
                           {translate(locale, 'xwhmSoftware.common.previewDropin')}
@@ -412,15 +413,13 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                     </CardBody>
                   </Card>
 
-                  <div className="min-w-0 lg:col-span-6">
-                    <CodeBlock
-                      title={translate(locale, 'xwhmSoftware.common.dropinPreview')}
-                      language="systemd"
-                      code={cfgPreview}
-                      copyable={previewText !== null}
-                    />
-                  </div>
-                </div>
+                  <CodeBlock
+                    title={translate(locale, 'xwhmSoftware.common.dropinPreview')}
+                    language="systemd"
+                    code={cfgPreview}
+                    copyable={previewText !== null}
+                  />
+                </Columns>
               ),
             },
           ]}
@@ -677,7 +676,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
           <span role="status" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 font-medium text-warn">
             <span className="min-w-0 wrap-anywhere">{warning}</span>
             {needsRepair && (
-              <Link to="/whm/monitoring/repair" className="ds-link">
+              <Link to="/whm/monitoring/repair" className="text-accent underline underline-offset-2">
                 {translate(locale, 'xwhmSoftware.addonUpdates.openRepairCenter')}
               </Link>
             )}
@@ -721,7 +720,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
       ) : !data ? null : data.plan.state === 'unavailable' ? (
         <ErrorState hostGated message={t('states.errorDefaultTitle')} />
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-6">
           <DataTable
             rows={data.plan.packages}
             columns={columns}

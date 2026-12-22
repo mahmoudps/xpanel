@@ -302,7 +302,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
               <Card>
                 <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.signonPrerequisites')} />
                 <CardBody>
-                  <ol className="p-0 list-none space-y-3">
+                  <ol className="p-0 list-none space-y-2">
                     {checks.map(item => (
                       <li key={item.label} className="flex items-center justify-between gap-3 py-1 border-b border-line last:border-b-0">
                         <span className="text-[14px] leading-[22px] text-text">{item.label}</span>
@@ -659,21 +659,19 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
               content: (
                 <div className="space-y-6">
                   <Card>
-                    <CardBody>
-                      <FactGrid
-                        columns={4}
-                        items={[
-                          { id: 'version', label: translate(locale, 'xwhmSoftware.dbAdmin.mariadbVersion'), value: view?.version ?? '—', technical: Boolean(view?.version) },
-                          { id: 'observedAt', label: translate(locale, 'xwhmSoftware.common.observed'), value: <TimestampCell value={view?.observedAt} locale={locale} /> },
-                          { id: 'dropIn', label: translate(locale, 'xwhmSoftware.dbAdmin.dropinPath'), value: view?.dropIn.path ?? '—', technical: true },
-                          {
-                            id: 'rollback',
-                            label: translate(locale, 'xwhmSoftware.dbAdmin.rollbackSnapshot'),
-                            value: view?.dropIn.rollbackAvailable ? translate(locale, 'xwhmSoftware.dbAdmin.available') : translate(locale, 'xwhmSoftware.dbAdmin.none'),
-                          },
-                        ]}
-                      />
-                    </CardBody>
+                    <FactGrid
+                      columns={4}
+                      items={[
+                        { id: 'version', label: translate(locale, 'xwhmSoftware.dbAdmin.mariadbVersion'), value: view?.version ?? '—', technical: Boolean(view?.version) },
+                        { id: 'observedAt', label: translate(locale, 'xwhmSoftware.common.observed'), value: <TimestampCell value={view?.observedAt} locale={locale} /> },
+                        { id: 'dropIn', label: translate(locale, 'xwhmSoftware.dbAdmin.dropinPath'), value: view?.dropIn.path ?? '—', technical: true },
+                        {
+                          id: 'rollback',
+                          label: translate(locale, 'xwhmSoftware.dbAdmin.rollbackSnapshot'),
+                          value: view?.dropIn.rollbackAvailable ? translate(locale, 'xwhmSoftware.dbAdmin.available') : translate(locale, 'xwhmSoftware.dbAdmin.none'),
+                        },
+                      ]}
+                    />
                   </Card>
 
                   <Card>
@@ -683,7 +681,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                     />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={tuningForm} />
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                         {TUNING_FIELDS.map(key => (
                           <Field key={key} label={key}>
                             {({ id }) =>
@@ -1303,18 +1301,20 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                     <CardHeader title={translate(locale, 'xwhmSoftware.dbAdmin.mariadbTweakSettings')} />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={dbSettingsForm} />
-                      <Switch
-                        checked={autotuneLimits}
-                        onCheckedChange={setAutotuneLimits}
-                        disabled={busy || !dbSettings}
-                        label={translate(locale, 'xwhmSoftware.dbAdmin.setOpenFilesLimitMax')}
-                      />
-                      <Switch
-                        checked={innodbByRam}
-                        onCheckedChange={setInnodbByRam}
-                        disabled={busy || !dbSettings}
-                        label={translate(locale, 'xwhmSoftware.dbAdmin.sizeInnodbBufferPoolServer')}
-                      />
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4">
+                        <Switch
+                          checked={autotuneLimits}
+                          onCheckedChange={setAutotuneLimits}
+                          disabled={busy || !dbSettings}
+                          label={translate(locale, 'xwhmSoftware.dbAdmin.setOpenFilesLimitMax')}
+                        />
+                        <Switch
+                          checked={innodbByRam}
+                          onCheckedChange={setInnodbByRam}
+                          disabled={busy || !dbSettings}
+                          label={translate(locale, 'xwhmSoftware.dbAdmin.sizeInnodbBufferPoolServer')}
+                        />
+                      </div>
                       <Button
                         size="sm"
                         variant="primary"

@@ -488,7 +488,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
               value: 'databases',
               label: translate(locale, 'xwhmSoftware.dbOverview.databasesDrift'),
               content: (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   <DataTable
                     rows={filteredDatabases}
                     columns={dbColumns}
@@ -538,7 +538,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
               value: 'maintenance',
               label: translate(locale, 'xwhmSoftware.dbOverview.checkRepair'),
               content: (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   <Card>
                     <CardHeader title={translate(locale, 'xwhmSoftware.dbOverview.databaseTableMaintenance')} />
                     <CardBody className="space-y-4">
@@ -569,10 +569,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                       </div>
-                      <div className="flex items-center justify-between gap-4">
-                        <div className="text-[13px] leading-[20px] text-muted">
-                          {maintObservedAt ? <TimestampCell value={maintObservedAt} locale={locale} /> : null}
-                        </div>
+                      <div className="flex flex-wrap items-center gap-4">
                         <Button
                           size="sm"
                           variant="primary"
@@ -585,6 +582,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
                         >
                           {translate(locale, 'xwhmSoftware.dbOverview.runOperation')}
                         </Button>
+                        {maintObservedAt && <span className="text-[13px] leading-[20px]"><TimestampCell value={maintObservedAt} locale={locale} /></span>}
                       </div>
                     </CardBody>
                   </Card>
@@ -645,11 +643,11 @@ export function DatabasesPage(props: WorkspacePageProps) {
                   onRetry={() => void load()}
                 />
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   <Card>
                     <CardHeader title={translate(locale, 'xwhmSoftware.dbOverview.databaseSizeLimit')} />
                     <CardBody className="flex flex-wrap items-end gap-4">
-                      <Field label={translate(locale, 'xwhmSoftware.common.database')} className="min-w-[220px]">
+                      <Field label={translate(locale, 'xwhmSoftware.common.database')} className="w-60">
                         {({ id }) => (
                           <Select
                             id={id}

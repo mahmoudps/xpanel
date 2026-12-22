@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -602,8 +603,7 @@ export function PhpPage(props: WorkspacePageProps) {
       {loading && !manage ? (
         <TableSkeleton rows={6} columns={5} />
       ) : (
-        <div className="space-y-4">
-
+        <div className="space-y-6">
           <Tabs
             items={[
               {
@@ -677,12 +677,12 @@ export function PhpPage(props: WorkspacePageProps) {
                 value: 'ini',
                 label: translate(locale, 'xwhmSoftware.php.globalPhpIni'),
                 content: (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    <Card className="lg:col-span-7">
+                  <Columns split="7:5">
+                    <Card>
                       <CardHeader title={translate(locale, 'xwhmSoftware.php.managedPhpDirectives')} />
                       <CardBody className="space-y-4">
                         <LiveFormNotice form={iniForm} />
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                           {INI_KEYS.map(key => (
                             <Field key={key} label={key}>
                               {({ id }) => (
@@ -745,10 +745,8 @@ export function PhpPage(props: WorkspacePageProps) {
                       </CardBody>
                     </Card>
 
-                    <div className="min-w-0 lg:col-span-5">
-                      <CodeBlock title={translate(locale, 'xwhmSoftware.php.iniPreview')} language="INI" code={iniPreviewText} />
-                    </div>
-                  </div>
+                    <CodeBlock title={translate(locale, 'xwhmSoftware.php.iniPreview')} language="INI" code={iniPreviewText} />
+                  </Columns>
                 ),
               },
               {
@@ -764,7 +762,7 @@ export function PhpPage(props: WorkspacePageProps) {
                     />
                     <CardBody className="space-y-4">
                       <LiveFormNotice form={poolForm} />
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                         <Field label="pm">
                           {({ id }) => (
                             <Select
@@ -846,7 +844,7 @@ export function PhpPage(props: WorkspacePageProps) {
                 value: 'exceptions',
                 label: translate(locale, 'xwhmSoftware.php.functionExceptions'),
                 content: (
-                  <div className="space-y-4">
+                  <div className="space-y-6">
                     <Card>
                       <CardHeader title={translate(locale, 'xwhmSoftware.php.grantPeraccountFunctionException')} />
                       <CardBody className="space-y-4">
@@ -858,7 +856,7 @@ export function PhpPage(props: WorkspacePageProps) {
                             {({ id }) => <Input id={id} value={excReason} maxLength={500} onChange={e => setExcReason(e.target.value)} disabled={busy} />}
                           </Field>
                         </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                        <div className="flex flex-wrap gap-x-8 gap-y-2">
                           {DANGEROUS_FUNCTIONS.map(fn => (
                             <Switch
                               key={fn}

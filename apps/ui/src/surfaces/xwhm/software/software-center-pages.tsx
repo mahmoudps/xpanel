@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -709,11 +710,11 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                   onRetry={() => void loadPython()}
                 />
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   <Card>
                     <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.createPythonEnvironment')} />
                     <CardBody className="flex flex-wrap items-end gap-4">
-                      <Field label={translate(locale, 'xwhmSoftware.common.account')} className="min-w-[180px]">
+                      <Field label={translate(locale, 'xwhmSoftware.common.account')} className="w-48">
                         {({ id }) => (
                           <Select
                             id={id}
@@ -735,7 +736,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                           />
                         )}
                       </Field>
-                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.environmentName')} className="min-w-[200px]">
+                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.environmentName')} className="w-60">
                         {({ id }) => (
                           <Input
                             id={id}
@@ -1296,10 +1297,10 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                     emptyTitle={translate(locale, 'xwhmSoftware.softwareCenter.noSignedCatalogLoaded')}
                   />
 
-                  <Card>
-                    <CardBody>
+                  <Columns split="7:5">
+                    <Card>
                       <FactGrid
-                        columns={4}
+                        columns={2}
                         items={[
                           {
                             id: 'trust',
@@ -1326,30 +1327,29 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                           },
                         ]}
                       />
-                    </CardBody>
-                  </Card>
-
-                  <Card>
-                    <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.importSignedCatalogEnvelope')} />
-                    <CardBody className="flex flex-wrap items-center gap-4">
-                      {siteView && !siteView.actions.importCatalog && (
-                        <p role="note" className="w-full text-sm text-muted">
-                          {translate(locale, 'xwhmSoftware.softwareCenter.serverHasNoCatalogTrust')}
-                        </p>
-                      )}
-                      <input
-                        type="file"
-                        accept="application/json,.json"
-                        disabled={busy}
-                        onChange={e => setCatalogFile(e.target.files?.[0] ?? null)}
-                        aria-label={translate(locale, 'xwhmSoftware.softwareCenter.signedCatalogFile')}
-                        className="ds-input max-w-md"
-                      />
-                      <Button size="sm" variant="primary" disabled={busy || !siteView?.actions.importCatalog || !catalogFile} onClick={() => void importCatalog()}>
-                        {translate(locale, 'xwhmSoftware.softwareCenter.importCatalog')}
-                      </Button>
-                    </CardBody>
-                  </Card>
+                    </Card>
+                    <Card>
+                      <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.importSignedCatalogEnvelope')} />
+                      <CardBody className="flex flex-wrap items-center gap-4">
+                        {siteView && !siteView.actions.importCatalog && (
+                          <p role="note" className="w-full text-sm text-muted">
+                            {translate(locale, 'xwhmSoftware.softwareCenter.serverHasNoCatalogTrust')}
+                          </p>
+                        )}
+                        <input
+                          type="file"
+                          accept="application/json,.json"
+                          disabled={busy}
+                          onChange={e => setCatalogFile(e.target.files?.[0] ?? null)}
+                          aria-label={translate(locale, 'xwhmSoftware.softwareCenter.signedCatalogFile')}
+                          className="ds-input max-w-md"
+                        />
+                        <Button size="sm" variant="primary" disabled={busy || !siteView?.actions.importCatalog || !catalogFile} onClick={() => void importCatalog()}>
+                          {translate(locale, 'xwhmSoftware.softwareCenter.importCatalog')}
+                        </Button>
+                      </CardBody>
+                    </Card>
+                  </Columns>
                 </div>
               ),
             },
@@ -1369,7 +1369,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                   <Card>
                     <CardHeader title={translate(locale, 'xwhmSoftware.softwareCenter.uploadSignedReleaseArchive')} />
                     <CardBody className="flex flex-wrap items-end gap-4">
-                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.release')} className="min-w-[240px]">
+                      <Field label={translate(locale, 'xwhmSoftware.softwareCenter.release')} className="w-60">
                         {({ id }) => (
                           <Select
                             id={id}

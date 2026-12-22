@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Columns } from '../../../components/Columns.tsx'
 import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -883,7 +884,8 @@ export function DbServicePanel({
               }
             />
             <CardBody className="space-y-4">
-              <FactGrid items={serviceFacts} columns={3} />
+              {/* Four in a row, except where that leaves one fact alone in the last row. */}
+              <FactGrid items={serviceFacts} columns={serviceFacts.length % 4 === 1 ? 3 : 4} />
               {data && !manageable && (
                 <p role="note" className="text-sm text-muted">
                   {controllable && configurable
@@ -1110,151 +1112,153 @@ export function DbServicePanel({
             </CardBody>
           </Card>
 
-          {engine === 'redis' && (
-            <Card>
-              <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.redisAuthentication')} />
-              <CardBody className="space-y-4">
-                <div className="flex flex-wrap items-end gap-4">
-                  <Field label={translate(locale, 'xwhmSoftware.common.newPassword')} className="flex-1 min-w-[240px]">
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="password"
-                        allowPasswordToggle
-                        technicalLtr
-                        value={redisPassword}
-                        onChange={e => setRedisPassword(e.target.value)}
-                        disabled={locked}
-                        autoComplete="new-password"
-                        onGenerate={setRedisPassword}
-                      />
-                    )}
-                  </Field>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={locked || redisPassword.length < 12}
-                    onClick={() =>
-                      void runAction(async () => {
-                        await apiPost(`${base}/password`, { password: redisPassword })
-                        setRedisPassword('')
-                      }, translate(locale, 'xwhmSoftware.dbServicePanel.redisPasswordUpdated'))
-                    }
-                  >
-                    {translate(locale, 'xwhmSoftware.dbServicePanel.setPassword')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={locked || data?.passwordConfigured === false}
-                    onClick={() =>
-                      setConfirmState({
-                        title: translate(locale, 'xwhmSoftware.dbServicePanel.removeRedisPassword'),
-                        targetLabel: data?.service?.unit ?? engine,
-                        reversible: true,
-                        description: translate(locale, 'xwhmSoftware.dbServicePanel.anyProgramServerConnectWithout'),
-                        destructive: true,
-                        confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.removePassword'),
-                        onConfirm: () =>
-                          runAction(
-                            () => apiPost(`${base}/password`, { password: null }),
-                            translate(locale, 'xwhmSoftware.dbServicePanel.redisPasswordRemoved'),
-                          ),
-                      })
-                    }
-                  >
-                    {translate(locale, 'xwhmSoftware.dbServicePanel.clearPassword')}
-                  </Button>
-                </div>
-              </CardBody>
-            </Card>
-          )}
-
-          {(engine === 'redis' || engine === 'postgresql') && otherVersions.length > 0 && (
-            <Card>
-              <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion')} />
-              <CardBody className="flex flex-wrap items-end gap-4">
-                <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.targetVersion')} className="min-w-[200px]">
-                  {({ id }) => (
-                    <Select
-                      id={id}
-                      value={targetVersion}
-                      onValueChange={setTargetVersion}
-                      disabled={busy}
-                      options={otherVersions.map(v => ({ value: v, label: v }))}
-                    />
-                  )}
-                </Field>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={locked || !targetVersion}
-                  onClick={() =>
-                    setConfirmState({
-                      title: translate(locale, 'xwhmSoftware.dbServicePanel.switchVersionTitle', { version: targetVersion }),
-                      reversible: false,
-                      description: translate(locale, 'xwhmSoftware.dbServicePanel.backupRunsFirstServiceStops'),
-                      targetLabel: targetVersion,
-                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion'),
-                      onConfirm: () =>
-                        runAction(
-                          () =>
-                            apiPost(
-                              `${base}/version`,
-                              engine === 'redis'
-                                ? { version: targetVersion }
-                                : { major: Number(targetVersion) },
+          {(engine === 'redis' || engine === 'postgresql') && (
+            <Columns split={engine === 'redis' ? '7:5' : '5:7'}>
+              {engine === 'redis' && (
+                <Card>
+                  <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.redisAuthentication')} />
+                  <CardBody className="space-y-4">
+                    <div className="flex flex-wrap items-end gap-4">
+                      <Field label={translate(locale, 'xwhmSoftware.common.newPassword')} className="grow basis-60">
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            type="password"
+                            allowPasswordToggle
+                            technicalLtr
+                            value={redisPassword}
+                            onChange={e => setRedisPassword(e.target.value)}
+                            disabled={locked}
+                            autoComplete="new-password"
+                            onGenerate={setRedisPassword}
+                          />
+                        )}
+                      </Field>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={locked || redisPassword.length < 12}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await apiPost(`${base}/password`, { password: redisPassword })
+                            setRedisPassword('')
+                          }, translate(locale, 'xwhmSoftware.dbServicePanel.redisPasswordUpdated'))
+                        }
+                      >
+                        {translate(locale, 'xwhmSoftware.dbServicePanel.setPassword')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={locked || data?.passwordConfigured === false}
+                        onClick={() =>
+                          setConfirmState({
+                            title: translate(locale, 'xwhmSoftware.dbServicePanel.removeRedisPassword'),
+                            targetLabel: data?.service?.unit ?? engine,
+                            reversible: true,
+                            description: translate(locale, 'xwhmSoftware.dbServicePanel.anyProgramServerConnectWithout'),
+                            destructive: true,
+                            confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.removePassword'),
+                            onConfirm: () =>
+                              runAction(
+                                () => apiPost(`${base}/password`, { password: null }),
+                                translate(locale, 'xwhmSoftware.dbServicePanel.redisPasswordRemoved'),
+                              ),
+                          })
+                        }
+                      >
+                        {translate(locale, 'xwhmSoftware.dbServicePanel.clearPassword')}
+                      </Button>
+                    </div>
+                  </CardBody>
+                </Card>
+              )}
+              {otherVersions.length > 0 && (
+                <Card>
+                  <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion')} />
+                  <CardBody className="flex flex-wrap items-end gap-4">
+                    <Field label={translate(locale, 'xwhmSoftware.dbServicePanel.targetVersion')} className="w-48">
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={targetVersion}
+                          onValueChange={setTargetVersion}
+                          disabled={busy}
+                          options={otherVersions.map(v => ({ value: v, label: v }))}
+                        />
+                      )}
+                    </Field>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={locked || !targetVersion}
+                      onClick={() =>
+                        setConfirmState({
+                          title: translate(locale, 'xwhmSoftware.dbServicePanel.switchVersionTitle', { version: targetVersion }),
+                          reversible: false,
+                          description: translate(locale, 'xwhmSoftware.dbServicePanel.backupRunsFirstServiceStops'),
+                          targetLabel: targetVersion,
+                          confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion'),
+                          onConfirm: () =>
+                            runAction(
+                              () =>
+                                apiPost(
+                                  `${base}/version`,
+                                  engine === 'redis'
+                                    ? { version: targetVersion }
+                                    : { major: Number(targetVersion) },
+                                ),
+                              translate(locale, 'xwhmSoftware.dbServicePanel.versionSwitchSubmitted'),
                             ),
-                          translate(locale, 'xwhmSoftware.dbServicePanel.versionSwitchSubmitted'),
-                        ),
-                    })
-                  }
-                >
-                  {translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion')}
-                </Button>
-              </CardBody>
-            </Card>
-          )}
-
-          {engine === 'postgresql' && (
-            <Card>
-              <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.moveDataDirectory')} />
-              <CardBody className="flex flex-wrap items-end gap-4">
-                <div className="flex-1 min-w-[260px]">
-                  <FolderPathField
-                    label={translate(locale, 'xwhmSoftware.dbServicePanel.newDataDirectoryPath')}
-                    value={pgDataTarget}
-                    onChange={setPgDataTarget}
-                    expect="new"
-                    server
-                    placeholder="/srv/postgresql"
-                    disabled={locked}
-                  />
-                </div>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={locked || !pgDataTarget.trim()}
-                  onClick={() =>
-                    setConfirmState({
-                      title: translate(locale, 'xwhmSoftware.dbServicePanel.movePostgresqlDataDirectory'),
-                      reversible: false,
-                      description: translate(locale, 'xwhmSoftware.dbServicePanel.postgresqlStopsUntilCopyFinishes'),
-                      targetLabel: pgDataTarget.trim(),
-                      destructive: true,
-                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.moveDataDirectoryConfirmlabel'),
-                      onConfirm: () =>
-                        runAction(
-                          () => apiPost(`${base}/data-directory`, { target: pgDataTarget.trim() }),
-                          translate(locale, 'xwhmSoftware.dbServicePanel.dataDirectoryMoveSubmitted'),
-                        ),
-                    })
-                  }
-                >
-                  {translate(locale, 'xwhmSoftware.dbServicePanel.moveDirectory')}
-                </Button>
-              </CardBody>
-            </Card>
+                        })
+                      }
+                    >
+                      {translate(locale, 'xwhmSoftware.dbServicePanel.switchVersion')}
+                    </Button>
+                  </CardBody>
+                </Card>
+              )}
+              {engine === 'postgresql' && (
+                <Card>
+                  <CardHeader title={translate(locale, 'xwhmSoftware.dbServicePanel.moveDataDirectory')} />
+                  <CardBody className="flex flex-wrap items-end gap-4">
+                    <div className="min-w-0 grow basis-60">
+                      <FolderPathField
+                        label={translate(locale, 'xwhmSoftware.dbServicePanel.newDataDirectoryPath')}
+                        value={pgDataTarget}
+                        onChange={setPgDataTarget}
+                        expect="new"
+                        server
+                        placeholder="/srv/postgresql"
+                        disabled={locked}
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={locked || !pgDataTarget.trim()}
+                      onClick={() =>
+                        setConfirmState({
+                          title: translate(locale, 'xwhmSoftware.dbServicePanel.movePostgresqlDataDirectory'),
+                          reversible: false,
+                          description: translate(locale, 'xwhmSoftware.dbServicePanel.postgresqlStopsUntilCopyFinishes'),
+                          targetLabel: pgDataTarget.trim(),
+                          destructive: true,
+                          confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.moveDataDirectoryConfirmlabel'),
+                          onConfirm: () =>
+                            runAction(
+                              () => apiPost(`${base}/data-directory`, { target: pgDataTarget.trim() }),
+                              translate(locale, 'xwhmSoftware.dbServicePanel.dataDirectoryMoveSubmitted'),
+                            ),
+                        })
+                      }
+                    >
+                      {translate(locale, 'xwhmSoftware.dbServicePanel.moveDirectory')}
+                    </Button>
+                  </CardBody>
+                </Card>
+              )}
+            </Columns>
           )}
         </div>
       ),
@@ -1306,50 +1310,52 @@ export function DbServicePanel({
                 >
                   {translate(locale, 'xwhmSoftware.dbServicePanel.saveKey')}
                 </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={locked}
-                  onClick={() =>
-                    setConfirmState({
-                      title: translate(locale, 'xwhmSoftware.dbServicePanel.flushRedisDatabaseDb', { db: redisDb }),
-                      reversible: false,
-                      description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyDatabaseDeletedCannot'),
-                      targetLabel: redisDb,
-                      destructive: true,
-                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushDb'),
-                      onConfirm: () =>
-                        runAction(async () => {
-                          await apiPost(`${base}/flush`, { db: Number(redisDb) })
-                          setRedisKeys([])
-                        }, translate(locale, 'xwhmSoftware.dbServicePanel.databaseFlushed')),
-                    })
-                  }
-                >
-                  {translate(locale, 'xwhmSoftware.dbServicePanel.flushSelectedDb')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={locked}
-                  onClick={() =>
-                    setConfirmState({
-                      title: translate(locale, 'xwhmSoftware.dbServicePanel.flushAllRedisDatabases'),
-                      reversible: false,
-                      description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyEveryRedisDatabase'),
-                      targetLabel: translate(locale, 'xwhmSoftware.common.allDatabases'),
-                      destructive: true,
-                      confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushAll'),
-                      onConfirm: () =>
-                        runAction(async () => {
-                          await apiPost(`${base}/flush`, { db: null })
-                          setRedisKeys([])
-                        }, translate(locale, 'xwhmSoftware.dbServicePanel.allRedisDatabasesFlushed')),
-                    })
-                  }
-                >
-                  {translate(locale, 'xwhmSoftware.dbServicePanel.flushAllDbs')}
-                </Button>
+                <div className="flex flex-wrap gap-2 sm:ms-auto">
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={locked}
+                    onClick={() =>
+                      setConfirmState({
+                        title: translate(locale, 'xwhmSoftware.dbServicePanel.flushRedisDatabaseDb', { db: redisDb }),
+                        reversible: false,
+                        description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyDatabaseDeletedCannot'),
+                        targetLabel: redisDb,
+                        destructive: true,
+                        confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushDb'),
+                        onConfirm: () =>
+                          runAction(async () => {
+                            await apiPost(`${base}/flush`, { db: Number(redisDb) })
+                            setRedisKeys([])
+                          }, translate(locale, 'xwhmSoftware.dbServicePanel.databaseFlushed')),
+                      })
+                    }
+                  >
+                    {translate(locale, 'xwhmSoftware.dbServicePanel.flushSelectedDb')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={locked}
+                    onClick={() =>
+                      setConfirmState({
+                        title: translate(locale, 'xwhmSoftware.dbServicePanel.flushAllRedisDatabases'),
+                        reversible: false,
+                        description: translate(locale, 'xwhmSoftware.dbServicePanel.everyKeyEveryRedisDatabase'),
+                        targetLabel: translate(locale, 'xwhmSoftware.common.allDatabases'),
+                        destructive: true,
+                        confirmLabel: translate(locale, 'xwhmSoftware.dbServicePanel.flushAll'),
+                        onConfirm: () =>
+                          runAction(async () => {
+                            await apiPost(`${base}/flush`, { db: null })
+                            setRedisKeys([])
+                          }, translate(locale, 'xwhmSoftware.dbServicePanel.allRedisDatabasesFlushed')),
+                      })
+                    }
+                  >
+                    {translate(locale, 'xwhmSoftware.dbServicePanel.flushAllDbs')}
+                  </Button>
+                </div>
               </div>
             </CardBody>
           </Card>
@@ -1368,7 +1374,7 @@ export function DbServicePanel({
                   placeholder={translate(locale, 'xwhmSoftware.dbServicePanel.patternEGSession')}
                   value={redisMatch}
                   onChange={e => setRedisMatch(e.target.value)}
-                  className="w-48"
+                  className="w-72"
                 />
                 <Button size="sm" variant="secondary" disabled={locked} onClick={() => void fetchRedisKeys('0')}>
                   {translate(locale, 'xwhmSoftware.dbServicePanel.scanKeys')}
