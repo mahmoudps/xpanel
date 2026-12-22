@@ -33,6 +33,7 @@ const SHARED = {
   scope: ['account', 'domain'], provider: ['cloudflare', 'local'], origin: ['upload', 'account'], comparator: ['over', 'under'],
   engine: ['mariadb', 'postgresql'], role: ['administrator', 'operator'], result: ['sent'], phase: ['verify'], runtime: ['php'],
   surface: ['xpanel', 'xwhm', 'xmail'], frequency: ['daily', 'weekly'], source: ['account', 'server'], kind: ['full'], mode: ['automatic'],
+  specialties: ['server', 'security', 'web', 'mail'],
 }
 function valuesOf(name, call) {
   const area = call.split('/').find(part => typeof labelsOfShell[part] === 'object')
