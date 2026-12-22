@@ -424,10 +424,6 @@ impl PeerListener {
     pub fn mode(&self) -> u32 {
         self.mode
     }
-
-    pub fn is_closed(&self) -> bool {
-        self.closed
-    }
 }
 
 impl Drop for PeerListener {

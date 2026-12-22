@@ -16,11 +16,9 @@ use time::format_description::well_known::Rfc3339;
 use xpanel_core::{Account, AccountStatus, EntryPoint, ErrorCode, Principal, TeamRole};
 
 use crate::cli_socket::CliPeer;
-use crate::config::{
-    entry_point_admits_principal, entry_point_name, is_mailbox_principal_username,
-};
+use crate::config::entry_point_name;
 use crate::csrf::{read_csrf_header, verify_csrf_token};
-use crate::routes::{ApiError, CallerContext, ImpersonatorInfo, MailboxContext};
+use crate::routes::{ApiError, CallerContext, MailboxContext};
 
 pub const SESSION_COOKIE_NAME: &str = "xpanel_session";
 pub const HOST_SESSION_COOKIE_NAME: &str = "__Host-xpanel_session";
@@ -236,13 +234,6 @@ pub fn extract_session_token_from_headers_with_secure(
             .or_else(|| cookies.get(SESSION_COOKIE_NAME))
             .cloned(),
     }
-}
-
-pub fn extract_session_token_from_headers(
-    headers: &HeaderMap,
-    entry_point: Option<EntryPoint>,
-) -> Option<String> {
-    extract_session_token_from_headers_with_secure(headers, entry_point, true)
 }
 
 fn aes_gcm_key(purpose_prefix: &str, server_secret: &str) -> Result<[u8; 32], ApiError> {
@@ -578,26 +569,6 @@ pub fn build_mailbox_context(
         service_user_id,
         account,
     })
-}
-
-pub fn entry_point_permits_caller(entry_point: Option<EntryPoint>, caller: &CallerContext) -> bool {
-    let Some(ep) = entry_point else {
-        return true;
-    };
-    let kind = caller.kind_str();
-    let username = caller.username();
-    if !entry_point_admits_principal(ep, kind, username) {
-        return false;
-    }
-    if ep == EntryPoint::Xmail {
-        caller.is_mailbox || is_mailbox_principal_username(username)
-    } else {
-        !caller.is_mailbox && !is_mailbox_principal_username(username)
-    }
-}
-
-pub fn build_impersonator_info(login: String, target: Option<String>) -> ImpersonatorInfo {
-    ImpersonatorInfo { login, target }
 }
 
 pub fn mfa_gate_blocks_route(caller: &CallerContext, method: &Method, path: &str) -> bool {

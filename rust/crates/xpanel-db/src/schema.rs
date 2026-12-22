@@ -1,5 +1,5 @@
 use crate::migrate::checksum_of;
-use crate::{OPERATIONAL_MIGRATION_NAMES, OPERATIONAL_SCHEMA_VERSION, OperationalMigrationMode};
+use crate::{OPERATIONAL_SCHEMA_VERSION, OperationalMigrationMode};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
@@ -179,11 +179,4 @@ pub fn matches_reviewed_operational_migrations(
         Ok(exact_applied) => receipt == exact_applied,
         Err(_) => false,
     }
-}
-
-pub fn expected_migration_names_match() -> bool {
-    EMBEDDED_MIGRATION_SQLS
-        .iter()
-        .map(|(n, _)| *n)
-        .eq(OPERATIONAL_MIGRATION_NAMES.iter().copied())
 }

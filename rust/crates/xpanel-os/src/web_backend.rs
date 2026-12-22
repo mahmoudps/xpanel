@@ -18,8 +18,8 @@ use crate::validate::{
     apache_quote, assert_account, assert_backend_port, assert_domain_name,
     assert_handler_available, assert_php_version, assert_safe_abs_path, assert_served_name,
     assert_system_user, assert_web_directives, disabled_functions, include_lines, ini_value,
-    invalid, ols_value, php_ini_scope, refuse_prefork, sanitize_php_ini, sh_quote,
-    validate_apache_workers, validate_domain_index_files, validate_fpm, validate_username,
+    invalid, ols_value, php_ini_scope, refuse_prefork, sanitize_php_ini, validate_apache_workers,
+    validate_domain_index_files, validate_fpm, validate_username,
 };
 use crate::web::{
     ACCOUNT_PAGE_ALIAS, AccountPageKind, SiteGroup, SiteMode, XP_APACHE_LOG_DIR,
@@ -98,19 +98,6 @@ pub fn cgi_wrapper_name(version: &str, kind: &str) -> Result<String> {
     let v = assert_php_version(version)?;
     let ext = if kind == "fcgi" { "fcgi" } else { "cgi" };
     Ok(format!("php{v}.{ext}"))
-}
-
-pub fn cgi_wrapper_path(
-    user: &str,
-    version: &str,
-    kind: &str,
-    os: &XpanelOsProfile,
-) -> Result<String> {
-    Ok(format!(
-        "{}/{}",
-        cgi_wrapper_dir(user, os)?,
-        cgi_wrapper_name(version, kind)?
-    ))
 }
 
 // ---- PHP Isolation & INI entries ----------------------------------------------------------------
@@ -454,26 +441,6 @@ pub fn fpm_config_test(
             paths.config,
         ],
     })
-}
-
-pub fn render_user_ini(
-    ini: &BTreeMap<String, String>,
-    max_memory_mb: Option<Limit>,
-) -> Result<String> {
-    let entries = ini_entries(ini, max_memory_mb)?;
-    if !entries.pool.is_empty() {
-        let keys: Vec<&str> = entries.pool.iter().map(|(k, _)| k.as_str()).collect();
-        return Err(invalid(
-            "PHP setting",
-            &keys.join(", "),
-            "is read only at PHP startup; set it on the pool, not in .user.ini",
-        ));
-    }
-    let mut lines = vec!["; Managed by xPanel: PHP settings for this directory".to_string()];
-    for (k, v) in entries.user {
-        lines.push(format!("{k} = {v}"));
-    }
-    Ok(format!("{}\n", lines.join("\n")))
 }
 
 // ---- Apache (`mpm_itk`) -------------------------------------------------------------------------
@@ -1072,27 +1039,6 @@ fn render_group_vhost(
     })
 }
 
-pub fn render_apache_vhost(
-    account: &Account,
-    domain: &Domain,
-    settings: &ServerSettings,
-    os: &XpanelOsProfile,
-    opts: &ApacheVhostOptions,
-) -> Result<RenderedFile> {
-    assert_apache_engine(settings)?;
-    let mut all = vec![domain.clone()];
-    all.extend(opts.aliases.iter().cloned());
-    let groups = group_sites(account, &all)?;
-    if groups.len() != 1 || groups[0].main.id != domain.id {
-        return Err(invalid(
-            "aliases",
-            &domain.name,
-            &format!("must all be plain aliases of {}", domain.name),
-        ));
-    }
-    render_group_vhost(account, &groups[0], settings, os, opts)
-}
-
 pub fn render_apache_vhosts(
     account: &Account,
     domains: &[Domain],
@@ -1105,137 +1051,6 @@ pub fn render_apache_vhosts(
         .iter()
         .map(|g| render_group_vhost(account, g, settings, os, opts))
         .collect()
-}
-
-pub fn render_php_cgi_wrapper(
-    account: &Account,
-    domain: &Domain,
-    settings: &ServerSettings,
-    os: &XpanelOsProfile,
-    opts: &PhpIsolationOptions,
-) -> Result<RenderedFile> {
-    assert_apache_engine(settings)?;
-    let groups = group_sites(account, std::slice::from_ref(domain))?;
-    if groups.is_empty() {
-        return Err(invalid("domain", &domain.name, "is required"));
-    }
-    assert_handler_available(
-        domain.php.handler,
-        Engine::Apache,
-        settings.apache_mpm,
-        true,
-    )?;
-    if domain.php.handler == PhpHandler::Fpm {
-        return Err(invalid(
-            "PHP handler",
-            "fpm",
-            "PHP-FPM does not use a CGI wrapper",
-        ));
-    }
-    let version = assert_php_version(&domain.php.version)?;
-    let iso = php_isolation(account, os, version, opts)?;
-    let bin = os.php_cgi_binary(version)?;
-    let ini = ini_entries(&domain.php.ini, None)?;
-
-    let mut pairs = Vec::new();
-    pairs.extend(ini.user);
-    pairs.extend(ini.pool);
-    for (k, v) in iso.admin {
-        let quoted = ini_value(&v, &k)?;
-        pairs.push((k, quoted));
-    }
-    if let Some(path) = &iso.include_path {
-        let quoted = ini_value(path, "PEAR library")?;
-        pairs.push(("include_path".to_string(), quoted));
-    }
-    pairs.push(("cgi.force_redirect".to_string(), "1".to_string()));
-
-    let mut args = Vec::with_capacity(pairs.len());
-    for (i, (k, v)) in pairs.iter().enumerate() {
-        let suffix = if i + 1 < pairs.len() { " \\" } else { "" };
-        args.push(format!(
-            "    -d {}{suffix}",
-            sh_quote(&format!("{k}={v}"), "shell word")?
-        ));
-    }
-    let mut lines = vec![
-        "#!/bin/sh".to_string(),
-        format!(
-            "# Managed by xPanel: PHP {version} (cgi-action) for {}. Regenerated on every config generation.",
-            account.username
-        ),
-        format!("export TMPDIR={}", sh_quote(&iso.tmp_dir, "shell word")?),
-        format!("exec {} \\", sh_quote(&bin, "shell word")?),
-    ];
-    lines.extend(args);
-    Ok(RenderedFile {
-        path: cgi_wrapper_path(&account.username, version, "cgi", os)?,
-        content: format!("{}\n", lines.join("\n")),
-        mode: 0o755,
-    })
-}
-
-pub fn cgi_wrapper_dirs(
-    account: &Account,
-    settings: &ServerSettings,
-    os: &XpanelOsProfile,
-) -> Result<Vec<HostAction>> {
-    assert_apache_engine(settings)?;
-    Ok(vec![
-        HostAction::EnsureDir {
-            path: cgi_wrapper_root(os)?,
-            mode: 0o755,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        },
-        HostAction::EnsureDir {
-            path: cgi_wrapper_dir(&account.username, os)?,
-            mode: 0o755,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        },
-    ])
-}
-
-pub fn required_apache_modules(
-    settings: &ServerSettings,
-    domains: &[Domain],
-) -> Result<Vec<String>> {
-    assert_apache_engine(settings)?;
-    let mut mods: BTreeSet<&'static str> = [
-        "mpm_prefork",
-        "remoteip",
-        "setenvif",
-        "alias",
-        "dir",
-        "mime",
-        "authz_core",
-        "authz_host",
-        "rewrite",
-        "headers",
-        "auth_basic",
-        "authn_core",
-        "authn_file",
-        "authz_user",
-        "status",
-        "mpm_itk",
-    ]
-    .into_iter()
-    .collect();
-    for d in domains {
-        if d.site_type != SiteType::Php {
-            continue;
-        }
-        assert_handler_available(d.php.handler, Engine::Apache, settings.apache_mpm, true)?;
-        if d.php.handler == PhpHandler::Fpm {
-            mods.insert("proxy");
-            mods.insert("proxy_fcgi");
-        } else {
-            mods.insert("actions");
-            mods.insert("cgi");
-        }
-    }
-    Ok(mods.into_iter().map(|s| s.to_string()).collect())
 }
 
 // ---- .htaccess isolation & PHP directive translation --------------------------------------------
@@ -1266,111 +1081,6 @@ fn join_apache_logical_lines(content: &str) -> Vec<(usize, usize, String)> {
         i += 1;
     }
     out
-}
-
-pub fn inspect_htaccess_isolation(
-    account: &Account,
-    htaccess_content: &str,
-) -> Result<Vec<HtaccessIsolationViolation>> {
-    assert_account(account)?;
-    if htaccess_content.contains('\0') {
-        return Err(invalid(
-            ".htaccess",
-            &htaccess_content.chars().take(64).collect::<String>(),
-            "contains NUL bytes",
-        ));
-    }
-    static ID_RE: OnceLock<Regex> = OnceLock::new();
-    static PROXY_RE: OnceLock<Regex> = OnceLock::new();
-    static REWRITE_P_RE: OnceLock<Regex> = OnceLock::new();
-    static FORCED_DIR_RE: OnceLock<Regex> = OnceLock::new();
-
-    let id_re = ID_RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)^\s*(AssignUserId|SuexecUserGroup|MaxClientsVHost|LimitUIDRange|LimitGIDRange)\b",
-        )
-        .unwrap()
-    });
-    let proxy_re = PROXY_RE.get_or_init(|| {
-        Regex::new(r"(?i)^\s*(SetHandler|AddHandler|AddType|ForceType|Action|ProxyPass|ProxyPassMatch|FcgidWrapper|ScriptAlias)\b(.*)$").unwrap()
-    });
-    let rw_re = REWRITE_P_RE
-        .get_or_init(|| Regex::new(r"(?i)^\s*RewriteRule\b.*\s\[[^\]]*\bP\b[^\]]*\]").unwrap());
-    let forced_re = FORCED_DIR_RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:ProxyPass|ProxyPassMatch|FcgidWrapper|ScriptAlias|Action)$").unwrap()
-    });
-
-    let mut violations = Vec::new();
-    let user = &account.username;
-    let user_lower = user.to_ascii_lowercase();
-
-    for (start_idx, _, text) in join_apache_logical_lines(htaccess_content) {
-        let line = start_idx + 1;
-        if text.is_empty() || text.starts_with('#') {
-            continue;
-        }
-        if let Some(caps) = id_re.captures(&text) {
-            let dir = caps[1].to_string();
-            violations.push(HtaccessIsolationViolation {
-                line,
-                directive: dir.clone(),
-                reason: format!("identity/MPM directive {dir} is forbidden in tenant .htaccess"),
-            });
-            continue;
-        }
-        if rw_re.is_match(&text) {
-            violations.push(HtaccessIsolationViolation {
-                line,
-                directive: "RewriteRule [P]".to_string(),
-                reason: "RewriteRule proxy flag [P] is forbidden in tenant .htaccess to prevent backend/socket bypass".to_string(),
-            });
-            continue;
-        }
-        if let Some(caps) = proxy_re.captures(&text) {
-            let directive = &caps[1];
-            let args = caps[2].trim();
-            let lower_args = args.to_ascii_lowercase();
-            if forced_re.is_match(directive)
-                || lower_args.contains("proxy:")
-                || lower_args.contains("fcgi://")
-                || lower_args.contains("unix:")
-                || lower_args.contains(".sock")
-                || lower_args.contains("/run/")
-            {
-                let foreign = lower_args.contains("/run/xpanel-fpm/")
-                    && !lower_args.contains(&format!("/run/xpanel-fpm/{user_lower}-"));
-                violations.push(HtaccessIsolationViolation {
-                    line,
-                    directive: format!("{directive} {args}").trim().to_string(),
-                    reason: if foreign {
-                        format!(
-                            "cross-tenant PHP-FPM socket reference in {directive} is forbidden (account {user})"
-                        )
-                    } else {
-                        format!(
-                            "custom proxy/socket/handler binding via {directive} is forbidden in tenant .htaccess"
-                        )
-                    },
-                });
-            }
-        }
-    }
-    Ok(violations)
-}
-
-pub fn assert_htaccess_isolation<'a>(
-    account: &Account,
-    htaccess_content: &'a str,
-) -> Result<&'a str> {
-    let violations = inspect_htaccess_isolation(account, htaccess_content)?;
-    if let Some(first) = violations.first() {
-        return Err(invalid(
-            ".htaccess",
-            &first.directive,
-            &format!("{} (line {})", first.reason, first.line),
-        ));
-    }
-    Ok(htaccess_content)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1946,27 +1656,6 @@ fn ols_render_group(
             names: map_names,
         },
     })
-}
-
-pub fn render_ols_vhost(
-    account: &Account,
-    domain: &Domain,
-    aliases: &[Domain],
-    settings: &ServerSettings,
-    os: &XpanelOsProfile,
-    opts: &OlsPhpOptions,
-) -> Result<OlsVhost> {
-    assert_ols_engine(settings)?;
-    let mut all = vec![domain.clone()];
-    all.extend(aliases.iter().cloned());
-    let groups = group_sites(account, &all)?;
-    if groups.len() != 1 || groups[0].main.id != domain.id {
-        return Err(XpanelError::new(
-            ErrorCode::Validation,
-            format!("aliases must all be plain aliases of {}", domain.name),
-        ));
-    }
-    ols_render_group(account, &groups[0], os, opts)
 }
 
 pub fn render_ols_account(

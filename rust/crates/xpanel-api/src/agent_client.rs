@@ -67,11 +67,6 @@ impl AgentClient {
         })
     }
 
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
     pub fn with_strict_ownership(mut self, strict: bool) -> Self {
         self.strict_socket_ownership = strict;
         self

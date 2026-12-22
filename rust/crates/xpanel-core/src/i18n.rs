@@ -951,16 +951,6 @@ pub fn message_arguments(source: &str) -> Result<BTreeSet<String>, String> {
     Ok(names)
 }
 
-pub fn escape_message_text(text: &str) -> String {
-    if !text.contains('{') && !text.contains('}') && !text.contains("''") {
-        return text.to_string();
-    }
-    let doubled = text.replace('\'', "''");
-    static BRACE_RUN: OnceLock<Regex> = OnceLock::new();
-    let re = BRACE_RUN.get_or_init(|| Regex::new(r"[{}]+").expect("valid brace regex"));
-    re.replace_all(&doubled, "'$0'").into_owned()
-}
-
 // ---- Embedded Backend Catalog & Translator --------------------------------------------------
 
 fn embedded_ar_catalog() -> &'static BTreeMap<String, String> {
@@ -1262,15 +1252,6 @@ impl<'a> Translator<'a> {
         }
     }
 
-    pub fn from_catalog(locale: Locale, catalog: BTreeMap<String, String>) -> Self {
-        Self {
-            locale,
-            catalog: None,
-            owned_catalog: Some(catalog),
-            installed: None,
-        }
-    }
-
     pub fn locale(&self) -> Locale {
         self.locale
     }
@@ -1541,50 +1522,6 @@ pub fn validate_locale_catalog(tag: &str, text: &str, shipped: &PoCatalog) -> Ca
         problems,
         problem_count,
     }
-}
-
-/// Wraps technical values in LRI/PDI (`\u{2066}...\u{2069}`) when formatting into an RTL locale.
-pub fn isolate_client_values(
-    locale: Locale,
-    values: &BTreeMap<String, MessageValue>,
-) -> BTreeMap<String, MessageValue> {
-    if locale.dir() != LocaleDirection::Rtl {
-        return values.clone();
-    }
-    static TECH_RE: OnceLock<Regex> = OnceLock::new();
-    static NUM_RE: OnceLock<Regex> = OnceLock::new();
-    let tech_re = TECH_RE.get_or_init(|| Regex::new(r"[A-Za-z0-9/~@._:-]").expect("valid tech re"));
-    let num_re = NUM_RE.get_or_init(|| Regex::new(r"^-?\d+(?:\.\d+)?$").expect("valid num re"));
-
-    values
-        .iter()
-        .map(|(k, v)| {
-            let new_val = match v {
-                MessageValue::Str(s) => {
-                    let starts_isolate = s.starts_with('\u{2066}')
-                        || s.starts_with('\u{2067}')
-                        || s.starts_with('\u{2068}');
-                    let has_rtl_script = s.chars().any(|c| {
-                        let code = c as u32;
-                        (0x0590..=0x08ff).contains(&code)
-                            || (0xfb1d..=0xfdff).contains(&code)
-                            || (0xfe70..=0xfeff).contains(&code)
-                    });
-                    if !starts_isolate
-                        && !has_rtl_script
-                        && tech_re.is_match(s)
-                        && !num_re.is_match(s)
-                    {
-                        MessageValue::Str(format!("\u{2066}{s}\u{2069}"))
-                    } else {
-                        MessageValue::Str(s.clone())
-                    }
-                }
-                other => other.clone(),
-            };
-            (k.clone(), new_val)
-        })
-        .collect()
 }
 
 #[cfg(test)]

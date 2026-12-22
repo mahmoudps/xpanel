@@ -614,10 +614,6 @@ pub fn validate_wildcard_name(input: &str) -> Result<String> {
     Ok(name)
 }
 
-pub fn is_wildcard_name(name: &str) -> bool {
-    name.starts_with("*.")
-}
-
 pub fn normalize_host(host: &str) -> Option<String> {
     if host.is_empty() || host.len() > 300 {
         return None;
@@ -1210,14 +1206,6 @@ pub fn parse_port_spec(input: &str) -> Option<PortRange> {
     })
 }
 
-pub fn assert_port(v: u64, what: &str) -> Result<u16> {
-    if (1..=65_535).contains(&v) {
-        Ok(v as u16)
-    } else {
-        Err(invalid(format!("invalid {what}: integer in 1..65535")))
-    }
-}
-
 pub fn parse_forward_target(input: &str) -> Option<(IpAddr, u16)> {
     if input.len() > 64 {
         return None;
@@ -1315,30 +1303,6 @@ pub fn assert_upstream(v: &str) -> Result<UpstreamTarget> {
             None
         },
     })
-}
-
-pub fn assert_redirect_target(v: &str) -> Result<String> {
-    if v.len() > 2048 {
-        return Err(invalid(
-            "invalid redirect: absolute http(s) URL without spaces, quotes, braces, \";\" or \"\\\"",
-        ));
-    }
-    static HEAD_RE: OnceLock<Regex> = OnceLock::new();
-    let head_re = HEAD_RE.get_or_init(|| Regex::new(r"^https?://[^/]").expect("valid head re"));
-    let has_forbidden = v.chars().any(|c| {
-        c.is_whitespace()
-            || c.is_control()
-            || matches!(
-                c,
-                '"' | '\'' | '<' | '>' | '{' | '}' | '|' | '^' | '`' | ';' | '\\'
-            )
-    });
-    if !head_re.is_match(v) || has_forbidden {
-        return Err(invalid(
-            "invalid redirect: absolute http(s) URL without spaces, quotes, braces, \";\" or \"\\\"",
-        ));
-    }
-    Ok(v.to_string())
 }
 
 // ---- Hashes, Text Lines, Names, SemVer, Dates, Privileges ----------------------------------

@@ -4,13 +4,12 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::Result;
 
 use crate::crypto::{hex_upper, sha1};
-use crate::types::{HostAction, SqlEngine};
 use crate::validate::{
     assert_mariadb_user_name, assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6,
-    db_grant_pattern, invalid, parse_cidr_strict, validation_err,
+    db_grant_pattern, invalid, validation_err,
 };
 
 pub const MARIADB_PRIVILEGES: &[&str] = &[
@@ -266,16 +265,6 @@ pub fn ed25519_user(user: &str, host: &str, hash: &str) -> Result<Vec<String>> {
     ])
 }
 
-pub fn drop_user(user: &str, host: &str) -> Result<Vec<String>> {
-    let u = assert_db_user(user)?;
-    let h = assert_db_host(host)?;
-    Ok(vec![format!(
-        "DROP USER IF EXISTS {}@{};",
-        quote_string(&u)?,
-        quote_string(&h)?
-    )])
-}
-
 pub fn grant_privileges(
     db: &str,
     user: &str,
@@ -289,26 +278,6 @@ pub fn grant_privileges(
     let pat = db_grant_pattern(&d)?;
     Ok(vec![format!(
         "GRANT {} ON {}.* TO {}@{};",
-        privs.join(", "),
-        quote_ident(&pat)?,
-        quote_string(&u)?,
-        quote_string(&h)?
-    )])
-}
-
-pub fn revoke_privileges(
-    db: &str,
-    user: &str,
-    host: &str,
-    privileges: Option<&[String]>,
-) -> Result<Vec<String>> {
-    let d = assert_database_name(db)?;
-    let u = assert_db_user(user)?;
-    let h = assert_db_host(host)?;
-    let privs = normalize_privileges(privileges)?;
-    let pat = db_grant_pattern(&d)?;
-    Ok(vec![format!(
-        "REVOKE {} ON {}.* FROM {}@{};",
         privs.join(", "),
         quote_ident(&pat)?,
         quote_string(&u)?,
@@ -344,13 +313,6 @@ pub fn database_trash_comment(name: &str, trashed_at: Option<&str>) -> Result<Ve
     )])
 }
 
-pub fn sql_action(engine: SqlEngine, statements: Vec<String>) -> Result<HostAction> {
-    if statements.is_empty() {
-        return Err(validation_err("SQL action requires at least one statement"));
-    }
-    Ok(HostAction::Sql { engine, statements })
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteMysqlGrantInput {
@@ -361,23 +323,6 @@ pub struct RemoteMysqlGrantInput {
     pub password_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub privileges: Option<Vec<String>>,
-}
-
-pub fn render_remote_mysql_grants_sql(input: &RemoteMysqlGrantInput) -> Result<Vec<String>> {
-    let mut stmts = Vec::new();
-    for raw_host in &input.allowed_hosts {
-        let host = assert_db_host(raw_host)?;
-        if let Some(hash) = &input.password_hash {
-            stmts.extend(create_user(&input.user, &host, hash, true)?);
-        }
-        stmts.extend(grant_privileges(
-            &input.db,
-            &input.user,
-            &host,
-            input.privileges.as_deref(),
-        )?);
-    }
-    Ok(stmts)
 }
 
 // =================================================================================================
@@ -453,39 +398,6 @@ fn default_pg_auth() -> String {
     "scram-sha-256".to_string()
 }
 
-pub fn render_postgres_hba_entries(entries: &[PostgresHbaEntry]) -> Result<String> {
-    let mut lines = vec![
-        "# Managed by xPanel — pg_hba.conf host rules".to_string(),
-        "local   all             postgres                                peer".to_string(),
-    ];
-    for e in entries {
-        let db = if e.database == "sameuser" || e.database == "all" {
-            e.database.clone()
-        } else {
-            assert_database_name(&e.database)?
-        };
-        let user = if e.user == "all" {
-            "all".to_string()
-        } else {
-            assert_db_user(&e.user)?
-        };
-        let cidr = parse_cidr_strict(&e.address, "pg_hba address")?;
-        if !matches!(e.method.as_str(), "scram-sha-256" | "md5" | "reject") {
-            return Err(invalid(
-                "pg_hba auth method",
-                &e.method,
-                "unsupported method",
-            ));
-        }
-        lines.push(format!(
-            "host    {db:<16}{user:<16}{:<24}{}",
-            crate::validate::format_cidr(cidr),
-            e.method
-        ));
-    }
-    Ok(format!("{}\n", lines.join("\n")))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MongoProvisionInput {
@@ -493,26 +405,6 @@ pub struct MongoProvisionInput {
     pub user: String,
     #[serde(default)]
     pub read_only: bool,
-}
-
-pub fn render_mongo_provision_json(input: &MongoProvisionInput) -> Result<String> {
-    let db = assert_database_name(&input.db)?;
-    let user = assert_db_user(&input.user)?;
-    let role = if input.read_only { "read" } else { "readWrite" };
-    let doc = serde_json::json!({
-        "createUser": user,
-        "pwd": "__XPANEL_SEALED_SECRET__",
-        "roles": [
-            { "role": role, "db": db }
-        ],
-        "mechanisms": ["SCRAM-SHA-256"],
-    });
-    serde_json::to_string_pretty(&doc).map_err(|e| {
-        XpanelError::new(
-            ErrorCode::ServiceUnavailable,
-            format!("serialize mongo provision document: {e}"),
-        )
-    })
 }
 
 #[cfg(test)]

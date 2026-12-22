@@ -1,9 +1,8 @@
 //! Audit action labels, bilingual HTML formatting, and secret redaction
 //! matching `packages/core/src/audit-labels.ts` and `packages/core/src/rules/audit.ts`.
 
-use crate::i18n::{Locale, LocaleDirection, MessageValue, msgctxt, translator};
-use crate::validation::{has_control_chars, is_uuid};
-use crate::{ErrorCode, Principal, Result, XpanelError};
+use crate::i18n::{Locale, translator};
+use crate::validation::is_uuid;
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -841,24 +840,6 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
     }
 }
 
-fn escape_html(s: &str) -> String {
-    if s.is_empty() {
-        return String::new();
-    }
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 fn extract_peer_uid(
     actor: Option<&str>,
     detail: Option<&BTreeMap<String, Value>>,
@@ -897,138 +878,6 @@ pub fn audit_action_label(
         return format!("{base} (uid {uid})");
     }
     base
-}
-
-fn opaque_id_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mbx[0-9a-f]{8,})$")
-            .expect("valid opaque id regex")
-    })
-}
-
-pub fn audit_actor_label(actor: &str) -> String {
-    let value = actor.trim();
-    let body = if value.len() >= 5 && value[..5].eq_ignore_ascii_case("user:") {
-        &value[5..]
-    } else {
-        value
-    };
-    if opaque_id_re().is_match(body) {
-        String::new()
-    } else {
-        value.to_string()
-    }
-}
-
-pub fn audit_target_label(target: &str, locale: Locale) -> String {
-    let value = target.trim();
-    if value.is_empty() {
-        return String::new();
-    }
-    if let Some(gen_digits) = value.strip_prefix("generation:")
-        && !gen_digits.is_empty()
-        && gen_digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        let mut values = BTreeMap::new();
-        values.insert(
-            "generation".to_string(),
-            MessageValue::Str(gen_digits.to_string()),
-        );
-        return translator(locale).t_with("Generation {generation}", &values);
-    }
-    static PREFIXED_RE: OnceLock<Regex> = OnceLock::new();
-    let prefixed_re = PREFIXED_RE.get_or_init(|| {
-        Regex::new(r"(?i)^(principal|service-user|account|mailbox|mbx):(.+)$")
-            .expect("valid target prefix re")
-    });
-    if let Some(caps) = prefixed_re.captures(value) {
-        let prefix = &caps[1];
-        let body = caps[2].trim();
-        let body_lower_mbx = body.len() >= 4
-            && body[..3].eq_ignore_ascii_case("mbx")
-            && body.as_bytes()[3].is_ascii_hexdigit();
-        if body.is_empty() || opaque_id_re().is_match(body) || body_lower_mbx {
-            return String::new();
-        }
-        if prefix.eq_ignore_ascii_case("mbx") {
-            return if body.contains('@') {
-                body.to_string()
-            } else {
-                String::new()
-            };
-        }
-        return body.to_string();
-    }
-    let lower_mbx = value.len() >= 4
-        && value[..3].eq_ignore_ascii_case("mbx")
-        && value.as_bytes()[3].is_ascii_hexdigit();
-    if opaque_id_re().is_match(value) || lower_mbx {
-        String::new()
-    } else {
-        value.to_string()
-    }
-}
-
-pub fn audit_outcome_label(action: &str, outcome: &str, locale: Locale) -> String {
-    let t = translator(locale);
-    if outcome == "denied" {
-        return t.t(&msgctxt("audit", "Denied"));
-    }
-    if outcome != "ok" {
-        return t.t(&msgctxt("audit", "Failed"));
-    }
-    if action == "auth.login" {
-        return t.t(&msgctxt("audit", "Signed in"));
-    }
-    if action == "auth.logout" {
-        return t.t(&msgctxt("audit", "Done"));
-    }
-    t.t("Applied")
-}
-
-pub fn audit_action_html(
-    action: &str,
-    locale: Locale,
-    actor: Option<&str>,
-    detail: Option<&BTreeMap<String, Value>>,
-) -> String {
-    let label = audit_action_label(action, locale, actor, detail);
-    if locale.dir() == LocaleDirection::Rtl {
-        if label.contains('«') {
-            static GUILLEMET_RE: OnceLock<Regex> = OnceLock::new();
-            let re =
-                GUILLEMET_RE.get_or_init(|| Regex::new(r"«([^»]*)»").expect("valid guillemet re"));
-            let mut out = String::with_capacity(label.len() + 32);
-            let mut last = 0;
-            for caps in re.captures_iter(&label) {
-                let m = caps.get(0).expect("full match");
-                out.push_str(&escape_html(&label[last..m.start()]));
-                out.push_str("<bdi dir=\"ltr\">");
-                out.push_str(&escape_html(&caps[1]));
-                out.push_str("</bdi>");
-                last = m.end();
-            }
-            out.push_str(&escape_html(&label[last..]));
-            return out;
-        }
-        if label.contains("(uid ") {
-            static UID_RE: OnceLock<Regex> = OnceLock::new();
-            let re = UID_RE.get_or_init(|| Regex::new(r"\(uid \d+\)").expect("valid uid re"));
-            let mut out = String::with_capacity(label.len() + 32);
-            let mut last = 0;
-            for m in re.find_iter(&label) {
-                out.push_str(&escape_html(&label[last..m.start()]));
-                out.push_str("<bdi dir=\"ltr\">");
-                out.push_str(&escape_html(m.as_str()));
-                out.push_str("</bdi>");
-                last = m.end();
-            }
-            out.push_str(&escape_html(&label[last..]));
-            return out;
-        }
-    }
-    escape_html(&label)
 }
 
 // ---- Audit Secret Redaction (`packages/core/src/rules/audit.ts`) ----------------------------
@@ -1235,48 +1084,6 @@ pub fn redact_secrets(detail: &BTreeMap<String, Value>) -> BTreeMap<String, Valu
     );
     fallback.insert("keys".to_string(), Value::Number(detail.len().into()));
     fallback
-}
-
-pub fn audit_actor(principal: &Principal) -> Result<String> {
-    let (kind, username) = match principal {
-        Principal::Root { username, .. } => ("root", username.as_str()),
-        Principal::Reseller { username, .. } => ("reseller", username.as_str()),
-        Principal::User { username, .. } => ("user", username.as_str()),
-    };
-    if username.is_empty() {
-        return Err(XpanelError::new(
-            ErrorCode::Validation,
-            "audit actor must be a root, reseller or user principal",
-        ));
-    }
-    Ok(clean_string(&format!("{kind}:{username}"), 128))
-}
-
-pub fn validate_audit_action(action: &str) -> Result<()> {
-    static ACTION_RE: OnceLock<Regex> = OnceLock::new();
-    let re = ACTION_RE
-        .get_or_init(|| Regex::new(r"^[a-z][a-z0-9_.:-]{0,127}$").expect("valid action re"));
-    if !re.is_match(action) {
-        return Err(XpanelError::new(
-            ErrorCode::Validation,
-            "audit action must look like \"account.create\"",
-        ));
-    }
-    Ok(())
-}
-
-pub fn clean_audit_target(target: &str) -> String {
-    clean_value(target, 512)
-}
-
-pub fn validate_audit_id(id: &str) -> Result<String> {
-    if id.is_empty() || id.chars().count() > 128 || has_control_chars(id) {
-        return Err(XpanelError::new(
-            ErrorCode::Validation,
-            "audit id must be 1-128 printable characters",
-        ));
-    }
-    Ok(id.to_string())
 }
 
 #[cfg(test)]

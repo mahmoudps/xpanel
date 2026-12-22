@@ -11999,12 +11999,6 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
     Ok(())
 }
 
-// Keep StatusCode import clean if used conditionally.
-#[allow(dead_code)]
-fn _status_code_check(s: StatusCode) -> u16 {
-    s.as_u16()
-}
-
 #[cfg(test)]
 mod localize_problem_tests {
     use super::*;

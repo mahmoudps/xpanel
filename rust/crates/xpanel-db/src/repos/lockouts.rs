@@ -242,41 +242,6 @@ fn replace_lockout_tx(
     .map_db()
 }
 
-pub fn upsert_lockout(
-    db: &Db,
-    username: Option<&str>,
-    ip: Option<&str>,
-    failures: i64,
-    reason: &str,
-    locked_until: &str,
-) -> Result<LockoutRecord> {
-    if username.is_some() == ip.is_some() {
-        return Err(fail_validation(
-            "lockout must target either username or ip, not both",
-        ));
-    }
-    let uname = username
-        .map(|u| assert_line(u, 128, "username", false).map(|s| s.to_ascii_lowercase()))
-        .transpose()?;
-    let clean_ip = ip.map(|addr| assert_ip(addr.trim(), "ip")).transpose()?;
-    let failures = assert_int_range(failures, 0, 1_000_000, "failures")?;
-    let clean_reason = assert_line(reason, 255, "reason", true)?;
-    let locked_until = assert_iso_date(locked_until, "lockedUntil")?;
-    let now = now_iso();
-
-    db.transaction(|tx| {
-        replace_lockout_tx(
-            tx,
-            uname.as_deref(),
-            clean_ip.as_deref(),
-            failures,
-            &clean_reason,
-            &locked_until,
-            &now,
-        )
-    })
-}
-
 pub fn clear_lockout(db: &Db, username: Option<&str>, ip: Option<&str>) -> Result<usize> {
     let uname = username
         .map(|u| u.trim().to_ascii_lowercase())

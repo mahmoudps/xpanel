@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
@@ -245,13 +245,6 @@ pub(crate) fn resolve_socket_gid(group_name: &str) -> Result<u32> {
     } else {
         Ok(unsafe { libc::getegid() })
     }
-}
-
-#[allow(dead_code)]
-fn _default_socket_dir(path: &Path) -> PathBuf {
-    path.parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("/run/xpanel"))
 }
 
 fn apply_and_verify_socket_security(
