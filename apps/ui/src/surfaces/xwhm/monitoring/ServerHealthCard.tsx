@@ -13,7 +13,7 @@ import type { ServerHealthReport } from './types.ts'
 import './messages.ts'
 
 /** Every health check with its state, from the report the Server health page shows in full. */
-export function ServerHealthCard({ className }: { readonly className?: string }) {
+export function ServerHealthCard() {
   const { t } = useI18n()
   const navigate = useNavigate()
   const { data, error, stale, reload } = useLiveResource<ServerHealthReport>(
@@ -21,7 +21,7 @@ export function ServerHealthCard({ className }: { readonly className?: string })
     { topics: ['state', 'job', 'host:services'] },
   )
   return (
-    <Card className={className}>
+    <Card>
       <CardHeader
         title={t('xwhmMonitoring.common.serverHealth')}
         actions={
@@ -45,13 +45,15 @@ export function ServerHealthCard({ className }: { readonly className?: string })
 
 export function HealthChecks({ report }: { readonly report: Pick<ServerHealthReport, 'checks'> }) {
   const { locale } = useI18n()
+  // What needs attention stands first; the sort keeps the order inside each part.
+  const checks = [...report.checks].sort((a, b) => Number(a.state === 'ok') - Number(b.state === 'ok'))
   return (
-    <ul className="grid list-none grid-cols-1 gap-x-6 gap-y-4 p-0 sm:grid-cols-2 xl:grid-cols-5">
-      {report.checks.map((check) => {
+    <ul className="grid list-none grid-cols-2 gap-3 p-0 md:grid-cols-3 xl:grid-cols-6">
+      {checks.map((check) => {
         const badge = healthStateBadge(check.state, locale)
         return (
-          <li key={check.id} className="min-w-0 space-y-2">
-            <div className="text-[13px] leading-(--ds-lh-13) text-text-2">{healthCheckLabel(check.id, locale)}</div>
+          <li key={check.id} className="min-w-0 space-y-2 rounded-control border border-line bg-subtle p-3">
+            <div className="text-[13px] leading-(--ds-lh-13) font-medium text-text">{healthCheckLabel(check.id, locale)}</div>
             <StatusBadge tone={badge.tone} label={badge.label} />
             {check.state !== 'ok' && (
               <div className="text-[13px] leading-(--ds-lh-13) text-muted">{healthReasonLabel(check.reason, locale)}</div>

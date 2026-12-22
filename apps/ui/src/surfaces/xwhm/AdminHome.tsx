@@ -43,7 +43,15 @@ function ToolsPanel({ id, title, actions, inline = false, children }: PanelProps
 }
 
 function CardPanel({ title, actions, inline = false, children }: PanelProps) {
-  if (inline) return <Card><CardHeader className="border-b-0 pb-0" title={title} subtitle={children} actions={actions} /></Card>
+  if (inline) {
+    return (
+      <Card className="ds-card--row">
+        <h2 className="text-[16px] leading-[24px] font-semibold text-text">{title}</h2>
+        <div className="min-w-0 grow basis-32">{children}</div>
+        {actions}
+      </Card>
+    )
+  }
   return <Card><CardHeader title={title} actions={actions} /><CardBody>{children}</CardBody></Card>
 }
 

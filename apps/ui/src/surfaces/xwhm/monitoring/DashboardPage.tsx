@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { Column, Columns } from '../../../components/Columns.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -330,8 +331,8 @@ export default function DashboardPage(props: WorkspacePageProps) {
           </CardBody>
         </Card>
       ) : data ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <ServerHealthCard className="lg:col-span-2" />
+        <>
+          <ServerHealthCard />
 
           <Card>
             <CardHeader
@@ -360,7 +361,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                   description={translate(locale, 'xwhmMonitoring.dashboard.connectHostAgentInspectLive')}
                 />
               ) : (
-                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                   {data.services.map((svc) => (
                     <div
                       key={svc.id}
@@ -382,166 +383,170 @@ export default function DashboardPage(props: WorkspacePageProps) {
             </CardBody>
           </Card>
 
-          <Card>
-            <CardHeader
-              title={translate(locale, 'xwhmMonitoring.dashboard.configurationDrift')}
-              subtitle={
-                data.driftCheckedAt ? (
-                  <span data-ds-ts="true">
-                    {translate(locale, 'xwhmMonitoring.dashboard.checked')}: <Bdi>{formatDateTime(data.driftCheckedAt, locale)}</Bdi>
-                  </span>
-                ) : undefined
-              }
-              actions={
-                <Button
-                  variant={data.driftCount && data.driftCount > 0 ? 'primary' : 'secondary'}
-                  size="sm"
-                  leadingIcon={<Wrench className="size-4" />}
-                  loading={reconciling}
-                  onClick={() => { void handleReconcile() }}
-                >
-                  {translate(locale, 'xwhmMonitoring.dashboard.reconcile')}
-                </Button>
-              }
-            />
-            <CardBody className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="rounded-control border border-line bg-subtle p-3">
-                  <div className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xwhmMonitoring.dashboard.activeGeneration')}</div>
-                  <div className="mt-1 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
-                    {data.generationId !== null ? `#${String(data.generationId)}` : '—'}
-                  </div>
-                  {data.generationActivatedAt && (
-                    <div className="mt-1 text-[12px] leading-[18px] text-muted" data-ds-ts="true">
-                      <Bdi>{formatDateTime(data.generationActivatedAt, locale)}</Bdi>
-                    </div>
-                  )}
-                </div>
-                <div className="rounded-control border border-line bg-subtle p-3">
-                  <div className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xwhmMonitoring.dashboard.rollbackTarget')}</div>
-                  <div className="mt-1 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
-                    {data.rollbackGenerationId !== null ? `#${String(data.rollbackGenerationId)}` : '—'}
-                  </div>
-                  <div className="mt-1 text-[12px] leading-[18px] text-muted">
-                    {data.driftCount === null
-                      ? t('states.unavailable')
-                      : data.driftCount === 0
-                        ? translate(locale, 'xwhmMonitoring.dashboard.zeroDriftedFiles')
-                        : translate(locale, 'xwhmMonitoring.dashboard.countFilesDifferGeneration').replace('{count}', formatNumber(data.driftCount, locale))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <Button variant="secondary" size="sm" onClick={() => navigate('/whm/monitoring/repair')}>
-                  {translate(locale, 'xwhmMonitoring.dashboard.openRepairCenter')}
-                </Button>
-              </div>
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardHeader
-              title={translate(locale, 'xwhmMonitoring.dashboard.autosslAccountLimits')}
-              actions={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  loading={autoSslBusy}
-                  disabled={autoSslBusy}
-                  onClick={() => {
-                    void handleRunAutoSsl()
-                  }}
-                >
-                  {translate(locale, 'xwhmMonitoring.dashboard.runAutossl')}
-                </Button>
-              }
-            />
-            <CardBody className="space-y-4">
-              <div className="rounded-control border border-line bg-subtle p-3 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="text-[14px] leading-[22px] font-medium text-text">
-                    {translate(locale, 'xwhmMonitoring.dashboard.autosslScheduler')}
-                  </div>
-                  <div className="text-[12px] leading-[18px] text-muted" data-ds-ts="true">
-                    {data.autoSsl?.nextRunAt ? (
-                      <>
-                        {translate(locale, 'xwhmMonitoring.dashboard.nextRun')}: <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi>
-                      </>
-                    ) : data.autoSsl?.lastRunAt ? (
-                      <>
-                        {translate(locale, 'xwhmMonitoring.common.lastRun')}: <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi>
-                      </>
-                    ) : (
-                      translate(locale, 'xwhmMonitoring.dashboard.noScheduledRunRecorded')
-                    )}
-                  </div>
-                </div>
-                <StatusBadge
-                  tone={data.autoSsl?.state === 'active' ? 'ok' : data.autoSsl?.state === 'disabled' ? 'neutral' : 'warn'}
-                  label={
-                    data.autoSsl?.state === 'active'
-                      ? t('common.active')
-                      : data.autoSsl?.state === 'disabled'
-                        ? t('common.disabled')
-                        : t('states.unavailable')
+          <Columns>
+            <Column>
+              <Card>
+                <CardHeader
+                  title={translate(locale, 'xwhmMonitoring.dashboard.configurationDrift')}
+                  subtitle={
+                    data.driftCheckedAt ? (
+                      <span data-ds-ts="true">
+                        {translate(locale, 'xwhmMonitoring.dashboard.checked')}: <Bdi>{formatDateTime(data.driftCheckedAt, locale)}</Bdi>
+                      </span>
+                    ) : undefined
+                  }
+                  actions={
+                    <Button
+                      variant={data.driftCount && data.driftCount > 0 ? 'primary' : 'secondary'}
+                      size="sm"
+                      leadingIcon={<Wrench className="size-4" />}
+                      loading={reconciling}
+                      onClick={() => { void handleReconcile() }}
+                    >
+                      {translate(locale, 'xwhmMonitoring.dashboard.reconcile')}
+                    </Button>
                   }
                 />
-              </div>
-
-              {data.certificates !== null && data.certificates > 0 && (
-                <div className="text-[13px] leading-[20px] text-text-2">
-                  {translate(locale, 'xwhmMonitoring.dashboard.countTlsCertificatesTracked').replace('{count}', formatNumber(data.certificates, locale))}
-                  {' · '}
-                  <Button variant="ghost" size="sm" onClick={() => navigate('/whm/ssl')}>
-                    {translate(locale, 'xwhmMonitoring.dashboard.viewSslTls')}
-                  </Button>
-                </div>
-              )}
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardHeader
-              title={translate(locale, 'xwhmMonitoring.dashboard.recentAuditLog')}
-              actions={
-                <Button variant="ghost" size="sm" onClick={() => navigate('/whm/audit')}>
-                  {translate(locale, 'xwhmMonitoring.dashboard.viewAll')}
-                </Button>
-              }
-            />
-            <CardBody>
-              {data.recentAudit.length === 0 ? (
-                <EmptyState
-                  title={translate(locale, 'xwhmMonitoring.dashboard.noRecentAuditEvents')}
-                  description={translate(locale, 'xwhmMonitoring.dashboard.administrativeActionsAppearHere')}
-                />
-              ) : (
-                <div className="space-y-2">
-                  {data.recentAudit.slice(0, 6).map((entry) => (
-                    <div
-                      key={String(entry.id)}
-                      className="rounded-control border border-line bg-subtle px-3 py-2 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] leading-[20px] font-medium text-text wrap-anywhere">
-                          <Bdi>{entry.action}</Bdi>
-                        </div>
-                        <div className="text-[12px] leading-[18px] text-muted wrap-anywhere" data-ds-ts="true">
-                          <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi> · <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
-                        </div>
+                <CardBody className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="rounded-control border border-line bg-subtle p-3">
+                      <div className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xwhmMonitoring.dashboard.activeGeneration')}</div>
+                      <div className="mt-1 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
+                        {data.generationId !== null ? `#${String(data.generationId)}` : '—'}
                       </div>
-                      <StatusBadge
-                        tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
-                        label={stateLabel(locale, entry.outcome)}
-                      />
+                      {data.generationActivatedAt && (
+                        <div className="mt-1 text-[12px] leading-[18px] text-muted" data-ds-ts="true">
+                          <Bdi>{formatDateTime(data.generationActivatedAt, locale)}</Bdi>
+                        </div>
+                      )}
                     </div>
-                  ))}
-                </div>
-              )}
-            </CardBody>
-          </Card>
-        </div>
+                    <div className="rounded-control border border-line bg-subtle p-3">
+                      <div className="text-[12px] leading-[18px] text-muted">{translate(locale, 'xwhmMonitoring.dashboard.rollbackTarget')}</div>
+                      <div className="mt-1 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
+                        {data.rollbackGenerationId !== null ? `#${String(data.rollbackGenerationId)}` : '—'}
+                      </div>
+                      <div className="mt-1 text-[12px] leading-[18px] text-muted">
+                        {data.driftCount === null
+                          ? t('states.unavailable')
+                          : data.driftCount === 0
+                            ? translate(locale, 'xwhmMonitoring.dashboard.zeroDriftedFiles')
+                            : translate(locale, 'xwhmMonitoring.dashboard.countFilesDifferGeneration').replace('{count}', formatNumber(data.driftCount, locale))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="secondary" size="sm" onClick={() => navigate('/whm/monitoring/repair')}>
+                      {translate(locale, 'xwhmMonitoring.dashboard.openRepairCenter')}
+                    </Button>
+                  </div>
+                </CardBody>
+              </Card>
+
+              <Card>
+                <CardHeader
+                  title={translate(locale, 'xwhmMonitoring.dashboard.autosslAccountLimits')}
+                  actions={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={autoSslBusy}
+                      disabled={autoSslBusy}
+                      onClick={() => {
+                        void handleRunAutoSsl()
+                      }}
+                    >
+                      {translate(locale, 'xwhmMonitoring.dashboard.runAutossl')}
+                    </Button>
+                  }
+                />
+                <CardBody className="space-y-4">
+                  <div className="rounded-control border border-line bg-subtle p-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[14px] leading-[22px] font-medium text-text">
+                        {translate(locale, 'xwhmMonitoring.dashboard.autosslScheduler')}
+                      </div>
+                      <div className="text-[12px] leading-[18px] text-muted" data-ds-ts="true">
+                        {data.autoSsl?.nextRunAt ? (
+                          <>
+                            {translate(locale, 'xwhmMonitoring.dashboard.nextRun')}: <Bdi>{formatDateTime(data.autoSsl.nextRunAt, locale)}</Bdi>
+                          </>
+                        ) : data.autoSsl?.lastRunAt ? (
+                          <>
+                            {translate(locale, 'xwhmMonitoring.common.lastRun')}: <Bdi>{formatDateTime(data.autoSsl.lastRunAt, locale)}</Bdi>
+                          </>
+                        ) : (
+                          translate(locale, 'xwhmMonitoring.dashboard.noScheduledRunRecorded')
+                        )}
+                      </div>
+                    </div>
+                    <StatusBadge
+                      tone={data.autoSsl?.state === 'active' ? 'ok' : data.autoSsl?.state === 'disabled' ? 'neutral' : 'warn'}
+                      label={
+                        data.autoSsl?.state === 'active'
+                          ? t('common.active')
+                          : data.autoSsl?.state === 'disabled'
+                            ? t('common.disabled')
+                            : t('states.unavailable')
+                      }
+                    />
+                  </div>
+
+                  {data.certificates !== null && data.certificates > 0 && (
+                    <div className="text-[13px] leading-[20px] text-text-2">
+                      {translate(locale, 'xwhmMonitoring.dashboard.countTlsCertificatesTracked').replace('{count}', formatNumber(data.certificates, locale))}
+                      {' · '}
+                      <Button variant="ghost" size="sm" onClick={() => navigate('/whm/ssl')}>
+                        {translate(locale, 'xwhmMonitoring.dashboard.viewSslTls')}
+                      </Button>
+                    </div>
+                  )}
+                </CardBody>
+              </Card>
+            </Column>
+
+            <Card>
+              <CardHeader
+                title={translate(locale, 'xwhmMonitoring.dashboard.recentAuditLog')}
+                actions={
+                  <Button variant="ghost" size="sm" onClick={() => navigate('/whm/audit')}>
+                    {translate(locale, 'xwhmMonitoring.dashboard.viewAll')}
+                  </Button>
+                }
+              />
+              <CardBody>
+                {data.recentAudit.length === 0 ? (
+                  <EmptyState
+                    title={translate(locale, 'xwhmMonitoring.dashboard.noRecentAuditEvents')}
+                    description={translate(locale, 'xwhmMonitoring.dashboard.administrativeActionsAppearHere')}
+                  />
+                ) : (
+                  <div className="space-y-2">
+                    {data.recentAudit.slice(0, 6).map((entry) => (
+                      <div
+                        key={String(entry.id)}
+                        className="rounded-control border border-line bg-subtle px-3 py-2 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] leading-[20px] font-medium text-text wrap-anywhere">
+                            <Bdi>{entry.action}</Bdi>
+                          </div>
+                          <div className="text-[12px] leading-[18px] text-muted wrap-anywhere" data-ds-ts="true">
+                            <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi> · <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
+                          </div>
+                        </div>
+                        <StatusBadge
+                          tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
+                          label={stateLabel(locale, entry.outcome)}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardBody>
+            </Card>
+          </Columns>
+        </>
       ) : null}
     </div>
   )
