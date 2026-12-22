@@ -150,7 +150,7 @@ export function SecurityAdvisorPage(props: WorkspacePageProps) {
         : rootLogin === 'yes'
           ? t('xwhmSecurity.securityAdvisor.directRootPasswordSigninPermitted')
           : t('xwhmSecurity.securityAdvisor.directRootPasswordSigninRestricted'),
-      observed: rootLogin === undefined ? null : `PermitRootLogin ${rootLogin}`,
+      observed: rootLogin ?? null,
       technical: true,
       route: '/whm/security/ssh',
     })
