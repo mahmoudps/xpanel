@@ -15,7 +15,7 @@ import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.ts
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { formatDateTime } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
@@ -105,7 +105,7 @@ export function ConfigCluster() {
       header: translate(locale, 'xwhmServer.configCluster.version'),
       cell: row => (
         <div>
-          <div className="font-medium text-text">{formatNumber(row.number, locale)}{row.note && <> · <span dir="auto">{row.note}</span></>}</div>
+          <div className="font-medium text-text">{row.number}{row.note && <> · <span dir="auto">{row.note}</span></>}</div>
           <div className="text-[13px] text-muted"><Bdi>{formatDateTime(row.createdAt, locale)}</Bdi> · <Bdi>{row.actor}</Bdi></div>
         </div>
       ),
@@ -214,13 +214,13 @@ export function ConfigCluster() {
         rows={[...data.versions]}
         columns={columns}
         getRowId={row => String(row.number)}
-        getRowLabel={row => translate(locale, 'xwhmServer.configCluster.versionNumber', { number: formatNumber(row.number, locale) })}
+        getRowLabel={row => translate(locale, 'xwhmServer.configCluster.versionNumber', { number: String(row.number) })}
         emptyTitle={translate(locale, 'xwhmServer.configCluster.noVersionsYet')}
         emptyDescription={translate(locale, 'xwhmServer.configCluster.createVersionSendMembers')}
       />
 
       <ConfirmDialog
-        targetLabel={pushing ? translate(locale, 'xwhmServer.configCluster.versionNumber', { number: formatNumber(pushing.number, locale) }) : ''}
+        targetLabel={pushing ? translate(locale, 'xwhmServer.configCluster.versionNumber', { number: String(pushing.number) }) : ''}
         reversible
         open={pushing !== null}
         onOpenChange={(open) => { if (!open) setPushing(null) }}

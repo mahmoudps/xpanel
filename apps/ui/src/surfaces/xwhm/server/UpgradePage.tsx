@@ -378,7 +378,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
         sortValue: (row) => row.id,
         cell: (row) => (
           <div className="flex items-center gap-2">
-            <span className="font-mono font-medium"><Bdi>#{formatCount(row.id, locale)}</Bdi></span>
+            <span className="font-mono font-medium"><Bdi>#{row.id}</Bdi></span>
             {activeGenerationId === row.id ? (
               <StatusBadge tone="ok" label={translate(locale, 'common.active')} />
             ) : null}
@@ -493,7 +493,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
               {
                 id: 'current-gen',
                 label: translate(locale, 'xwhmServer.upgrade.activeGeneration'),
-                value: activeGenerationId != null ? `#${formatCount(activeGenerationId, locale)}` : '—',
+                value: activeGenerationId != null ? `#${activeGenerationId}` : '—',
                 helper: upgradePlan?.current?.version,
               },
               {

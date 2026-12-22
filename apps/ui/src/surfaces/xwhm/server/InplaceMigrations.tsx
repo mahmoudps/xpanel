@@ -415,7 +415,7 @@ function ChecksTable({ locale, checks }: { readonly locale: LocaleCode; readonly
 
 function StepsTable({ locale, steps }: { readonly locale: LocaleCode; readonly steps: readonly InplaceStep[] }) {
   const columns: DataTableColumn<InplaceStep>[] = [
-    { id: 'seq', header: '#', numeric: true, cell: step => formatCount(step.seq, locale), sortValue: step => step.seq },
+    { id: 'seq', header: '#', numeric: true, cell: step => step.seq, sortValue: step => step.seq },
     {
       id: 'step',
       header: translate(locale, 'xwhmServer.inplaceMigrations.step'),
